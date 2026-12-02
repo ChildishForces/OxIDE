@@ -333,6 +333,10 @@ pub mod workbench_actions {
     pub const RESTORE_DEFAULT_SETTINGS: Action = Action::new("ide.restoreDefaultSettings");
     pub const INVALIDATE_CACHES: Action = Action::new("ide.invalidateCaches");
     pub const CREATE_LAUNCHER: Action = Action::new("ide.createLauncher");
+    /// File ▸ File Properties ▸ Toggle Read-Only Attribute (S19).
+    pub const TOGGLE_READ_ONLY: Action = Action::new("ide.toggleReadOnly");
+    /// Configure Current File Analysis (⌃⌥⇧H, S19): the level's menu.
+    pub const CONFIGURE_ANALYSIS: Action = Action::new("editor.configureHighlightingLevel");
     /// Find Action's ⌥⏎ on an action (S19): `ide.assignShortcut:<id>`.
     pub const ASSIGN_SHORTCUT_PREFIX: &str = "ide.assignShortcut:";
     pub const SEND_TO_REPL: Action = Action::new("ide.sendToRepl");
@@ -423,6 +427,25 @@ impl Anchor {
 /// column and the bottom row; the first area's split shows the place, the
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// A file's read-only attribute (S19): its write permission taken away,
+/// or given back to its owner.
+fn set_file_read_only(path: &Path, read_only: bool) -> std::io::Result<()> {
+    let mut perms = std::fs::metadata(path)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = perms.mode();
+        perms.set_mode(if read_only {
+            mode & !0o222
+        } else {
+            mode | 0o200
+        });
+    }
+    #[cfg(not(unix))]
+    perms.set_readonly(read_only);
+    std::fs::set_permissions(path, perms)
+}
 
 /// Restore Default Settings (S19): `settings.toml` kept as
 /// `settings.<when>.bak.toml` beside it and removed, so the app starts
@@ -919,6 +942,8 @@ pub(crate) enum CtxAct {
     /// language, or everywhere).
     StickyConfigure,
     StickyDisable(Option<String>),
+    /// The highlighting level for an editor's file (S19).
+    ProblemLevel(WidgetId, oxide_editor::ProblemLevel),
     Action(Action),
     /// An editor toolbar's choice (D-803): the file, the option, and
     /// the toolbar's item it's for.
@@ -974,6 +999,8 @@ pub(crate) enum CtxAct {
     Terminal(PathBuf),
     /// Run or debug (true) a file's program from the Project tree (D-620).
     RunMarker(profile::RunMarker, bool),
+    /// Run with Coverage from the Project view's menu (S19).
+    CoverMarker(profile::RunMarker),
     /// + ▸ Attach Image…: the file picker for chat `usize` (D-285, D-287).
     ChooseFiles(usize),
     /// + ▸ Reference a File: `@` in chat `usize`'s prompt (D-287).
@@ -2017,6 +2044,8 @@ pub struct Workbench {
     /// agreed to (the next frame quits).
     sweep_ask: Option<SweepAsk>,
     exit_now: bool,
+    /// Files' highlighting levels other than All (S19), remembered.
+    problem_levels: std::collections::BTreeMap<PathBuf, oxide_editor::ProblemLevel>,
     /// Startup Tasks (S19): taken once per window; the ones still waiting
     /// for their configuration (detected ones come later), until when.
     startup_ran: bool,
@@ -3196,6 +3225,11 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("ctrl+`", QUICK_SWITCH_SCHEME, "Quick Switch Scheme…"),
         ("ctrl+shift+q", CONTEXT_INFO, "Context Info"),
         ("alt+f1", SELECT_IN, "Select In…"),
+        (
+            "ctrl+alt+shift+h",
+            CONFIGURE_ANALYSIS,
+            "Configure Current File Analysis…",
+        ),
         // IntelliJ's keys for the main toolbar's and the status bar's
         // widgets (D-915).
         (
@@ -3398,6 +3432,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…"),
         (INVALIDATE_CACHES, "Invalidate Caches…"),
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
+        (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
@@ -4138,6 +4173,7 @@ impl Workbench {
             exit_now: false,
             idle_seen: None,
             startup_ran: false,
+            problem_levels: std::collections::BTreeMap::new(),
             startup_waiting: Vec::new(),
             startup_until: None,
             assign_shortcut: None,
@@ -5040,6 +5076,23 @@ impl Workbench {
         editors: Vec<WidgetId>,
         mut run: FormatRun,
     ) {
+        // Do not format (S19): those files left alone.
+        let before = editors.len();
+        let editors: Vec<WidgetId> = editors
+            .into_iter()
+            .filter(|e| {
+                self.all_docs()
+                    .iter()
+                    .find(|(d, _)| d == e)
+                    .is_none_or(|(_, p)| !self.format_excluded(p))
+            })
+            .collect();
+        if editors.is_empty() {
+            if before > 0 && run.tell {
+                self.notice = Some("Not reformatted: the file is in Do not format".into());
+            }
+            return;
+        }
         match &mut self.format_run {
             Some(r) if r.save == run.save && r.tell == run.tell => r.queue.extend(editors),
             _ => {
@@ -5083,7 +5136,7 @@ impl Workbench {
         self.save_editor(tree, editor);
         match web_server::url_for(&self.root_dir, path) {
             Ok(url) => {
-                if !oxide_ui::open_url(&url) {
+                if !web_server::open(&url) {
                     self.notice = Some(format!("Can't open {url}"));
                 }
             }
@@ -5426,6 +5479,10 @@ impl Workbench {
         // documentation popups' text (hover's delay goes to the editors in
         // `sync_minimap`).
         analysis::set_completion_case(&self.settings.text(settings::COMPLETION_CASE));
+        analysis::set_formatter_markers(self.settings.bool(settings::FORMAT_MARKERS));
+        github::set_passwords_in_memory(self.settings.text(settings::PASSWORDS) == "memory");
+        web_server::set_browser(&self.settings.text(settings::BROWSER));
+        web_server::set_reload(self.settings.bool(settings::BROWSER_RELOAD));
         self.run.on_close_running = self.settings.text(settings::ON_CLOSE_RUNNING);
         diff::set_context_lines(self.settings.int(settings::DIFF_CONTEXT).max(0) as usize);
         oxide_git::set_date_format(
@@ -5796,7 +5853,7 @@ impl Workbench {
                     None => oxide_text::read_text(p).ok().map(|(t, _)| t),
                 };
                 let root = self.root_dir.clone();
-                self.set_usage_looks();
+                self.set_usage_looks(tree);
                 self.usages.show_titled(
                     tree,
                     usages::Kind::Occurrences,
@@ -6694,6 +6751,13 @@ impl Workbench {
             if let Some(at) = at {
                 self.show_sticky_menu(tree, editor, at);
             }
+            // Its highlighting level's (S19).
+            let at = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.take_level_menu());
+            if let Some(at) = at {
+                self.show_level_menu(tree, editor, at);
+            }
         }
         if let Some((menu, chosen, acts)) = self.ctx_menu.take() {
             match chosen.get() {
@@ -7045,6 +7109,16 @@ impl Workbench {
                 let row = MenuRow::new(format!("Debug '{}'", m.name), acts.len() - 1);
                 entries.push(if keys { row.keys("⌃⇧D") } else { row }.into());
             }
+            if self
+                .run_configs
+                .kind(&m.kind)
+                .is_some_and(|t| t.coverage.is_some())
+            {
+                acts.push(CtxAct::CoverMarker(m.clone()));
+                entries.push(
+                    MenuRow::new(format!("Run '{}' with Coverage", m.name), acts.len() - 1).into(),
+                );
+            }
         }
         if let Some(m) = program {
             acts.push(CtxAct::RunMarker(m.clone(), false));
@@ -7063,6 +7137,16 @@ impl Workbench {
                     MenuRow::new(format!("Debug '{}'", m.name), acts.len() - 1)
                         .keys("⌃⇧D")
                         .into(),
+                );
+            }
+            if self
+                .run_configs
+                .kind(&m.kind)
+                .is_some_and(|t| t.coverage.is_some())
+            {
+                acts.push(CtxAct::CoverMarker(m.clone()));
+                entries.push(
+                    MenuRow::new(format!("Run '{}' with Coverage", m.name), acts.len() - 1).into(),
                 );
             }
         }
@@ -7697,6 +7781,19 @@ impl Workbench {
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
+            CtxAct::ProblemLevel(editor, level) => {
+                if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                    e.set_problem_level(level);
+                }
+                // Remembered for its file (S19).
+                if let Some((_, path)) = self.all_docs().into_iter().find(|(e, _)| *e == editor) {
+                    if level == oxide_editor::ProblemLevel::All {
+                        self.problem_levels.remove(&path);
+                    } else {
+                        self.problem_levels.insert(path, level);
+                    }
+                }
+            }
             CtxAct::StickyConfigure => {
                 self.settings_dialog.show(tree, &self.settings, true);
                 self.settings_dialog.select_page(tree, "Editor/General");
@@ -7727,6 +7824,10 @@ impl Workbench {
             }
             CtxAct::ToolbarChoice(path, option, item) => {
                 self.toolbar_choose(tree, &path, &option, item);
+            }
+            CtxAct::CoverMarker(m) => {
+                let name = self.marker_configuration(&m);
+                self.run_with_coverage(tree, &name);
             }
             CtxAct::RunMarker(m, debug) => {
                 let name = self.marker_configuration(&m);
@@ -8753,6 +8854,13 @@ impl Workbench {
         self.recent_locations_open = false;
         let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
         let popup = list_popup::ListPopup::show(tree, title, rows, selected, width);
+        // Files' scope colours (S19), as the Project view has them.
+        if let Some(tint) = self.search_tint(tree) {
+            let paths: Vec<PathBuf> = targets.iter().map(|(p, _)| p.clone()).collect();
+            popup.set_tints(tree, move |i| {
+                paths.get(i).and_then(|p| tint(p)).map(|t| t.get())
+            });
+        }
         self.list_popup = Some((popup, targets));
     }
 
@@ -9065,7 +9173,9 @@ impl Workbench {
 
     /// How the Find window colours its results' code and shows files'
     /// icons (D-232): the languages' grammars and icons.
-    fn set_usage_looks(&self) {
+    fn set_usage_looks(&mut self, tree: &mut WidgetTree) {
+        let tint = self.search_tint(tree);
+        self.usages.set_tint(tint);
         let icons = self.editors.icons.clone();
         self.usages.set_looks(
             self.syntax.code_styler(),
@@ -9151,7 +9261,7 @@ impl Workbench {
                 None => oxide_text::read_text(p).ok().map(|(t, _)| t),
             };
             let root = self.root_dir.clone();
-            self.set_usage_looks();
+            self.set_usage_looks(tree);
             self.usages.show_titled(
                 tree,
                 usages::Kind::Occurrences,
@@ -16927,7 +17037,7 @@ impl Workbench {
             None => oxide_text::read_text(p).ok().map(|(t, _)| t),
         };
         let root = self.root_dir.clone();
-        self.set_usage_looks();
+        self.set_usage_looks(tree);
         self.usages.show(tree, name, found, &root, &text_of);
         // Rerun asks again from where it was asked (D-236).
         if let Some(path) = self.path_of(editor)
@@ -17574,6 +17684,13 @@ impl Workbench {
         ws.branches["show_ignored"] = serde_json::json!(self.commit.show_ignored());
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
+        ws.problem_levels = serde_json::Value::Object(
+            self.problem_levels
+                .iter()
+                .filter(|(p, _)| p.is_file())
+                .map(|(p, l)| (p.to_string_lossy().into_owned(), serde_json::json!(l.key())))
+                .collect(),
+        );
         // Where Find in Files' and Settings' windows were (ADR 0013,
         // D-324), each its own key.
         let mut windows = serde_json::Map::new();
@@ -17769,6 +17886,21 @@ impl Workbench {
                 }
             }
         }
+        // Files' highlighting levels (S19).
+        if let Some(m) = ws.problem_levels.as_object() {
+            for (p, l) in m {
+                if let Some(l) = l.as_str().and_then(oxide_editor::ProblemLevel::from_key) {
+                    self.problem_levels.insert(PathBuf::from(p), l);
+                }
+            }
+            for (editor, path) in self.all_docs() {
+                if let Some(&l) = self.problem_levels.get(&path)
+                    && let Some(e) = tree.get_mut::<EditorView>(editor)
+                {
+                    e.set_problem_level(l);
+                }
+            }
+        }
         // Their buttons in the order they were dragged to (D-383).
         let order = ws.stripes.clone();
         self.apply_stripe_order(tree, &order);
@@ -17920,6 +18052,8 @@ impl Workbench {
         // (environment files, D-832).
         self.toolbar_files_changed(&paths);
         self.reload_changed(tree, &paths);
+        // Pages open from the web server reload (S19).
+        web_server::files_changed();
         // Endpoints found again (D-914) once the files rest a second.
         if paths.iter().any(|p| {
             let ext = language::file_ext(p).unwrap_or_default();
@@ -18582,7 +18716,14 @@ impl Workbench {
                     )),
                 );
                 file.items.insert(8, MenuItem::Action(INVALIDATE_CACHES));
-                file.items.insert(9, MenuItem::Separator);
+                file.items.insert(
+                    9,
+                    MenuItem::Submenu(oxide_ui::kit::Menu::new(
+                        "File Properties",
+                        vec![MenuItem::Action(TOGGLE_READ_ONLY)],
+                    )),
+                );
+                file.items.insert(10, MenuItem::Separator);
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -19041,6 +19182,41 @@ impl Workbench {
             self.intentions.preview_off = !on;
             return Some(true);
         }
+        if *action == CONFIGURE_ANALYSIS {
+            let editor = self.editors.active().map(|d| d.editor)?;
+            let at = self.popup_point(tree);
+            self.show_level_menu(tree, editor, at);
+            return Some(true);
+        }
+        if *action == TOGGLE_READ_ONLY {
+            let Some((editor, path)) = self.editors.active().map(|d| (d.editor, d.path.clone()))
+            else {
+                return Some(false);
+            };
+            // Only the project's own files (and scratches): library sources
+            // stay read-only, and their files aren't ours to change.
+            if !path.starts_with(&self.root_dir) && !self.scratches.holds(&path) {
+                self.notice = Some("Files outside the project stay read-only".into());
+                return Some(true);
+            }
+            let now = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.buffer.read_only());
+            self.notice = Some(match set_file_read_only(&path, !now) {
+                Ok(()) => {
+                    if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                        e.buffer.set_read_only(!now);
+                    }
+                    if now {
+                        "The file is writable".into()
+                    } else {
+                        "The file is read-only".into()
+                    }
+                }
+                Err(e) => format!("Couldn't change {}: {e}", path.display()),
+            });
+            return Some(true);
+        }
         if *action == RESTORE_DEFAULT_SETTINGS {
             self.show_sweep_ask(
                 tree,
@@ -19190,6 +19366,27 @@ impl Workbench {
         None
     }
 
+    /// Whether `path` matches the project's Do not format patterns (S19):
+    /// by its name, or its path from the project's folder.
+    fn format_excluded(&self, path: &Path) -> bool {
+        let patterns = self.settings.list(settings::FORMAT_EXCLUDE);
+        if patterns.is_empty() {
+            return false;
+        }
+        let rel = path
+            .strip_prefix(&self.root_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        patterns
+            .iter()
+            .any(|p| scopes::Glob::new(p.trim()).is_ok_and(|g| g.matches(&rel) || g.matches(&name)))
+    }
+
     /// Startup Tasks (S19): the configurations named, run; a name with
     /// no configuration said in the status bar.
     fn run_startup_tasks(&mut self) {
@@ -19281,6 +19478,31 @@ impl Workbench {
                 tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), now + wait);
             }
         }
+    }
+
+    /// The highlighting level's menu (S19, IntelliJ's Configure Current
+    /// File Analysis): All Problems, Errors Only, None, the current
+    /// one checked.
+    fn show_level_menu(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::MenuRow;
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.problem_level())
+            .unwrap_or_default();
+        let mut acts = Vec::new();
+        let entries = oxide_editor::ProblemLevel::ALL
+            .into_iter()
+            .map(|l| {
+                acts.push(CtxAct::ProblemLevel(editor, l));
+                let row = MenuRow::new(l.title(), acts.len() - 1);
+                if l == now {
+                    row.icon(oxide_ui::icons::actions_checked()).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// The sticky lines' menu (S19, IntelliJ's): Configure, Disable for
@@ -20175,7 +20397,17 @@ impl Workbench {
         {
             let editor = self.editors.docs[i].editor;
             let strip = self.strip_for(path);
+            // A file that's read-only on disk opens read-only (S19).
+            let locked = std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
+            // Its highlighting level, as last chosen (S19).
+            let level = self.problem_levels.get(path).copied();
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                if let Some(l) = level {
+                    e.set_problem_level(l);
+                }
+                if locked {
+                    e.buffer.set_read_only(true);
+                }
                 e.set_strip_on_save(strip);
                 // ⌘S is Save All, the workbench's (D-593).
                 e.set_owner_saves(true);
@@ -21147,6 +21379,16 @@ impl Workbench {
                         self.start_post_checks(tree, files);
                     }
                     if title.starts_with("Commit") && result.is_ok() {
+                        // Local History's label (S19, IntelliJ's).
+                        let msg = self
+                            .commit
+                            .message()
+                            .and_then(|m| tree.get_mut_quiet::<EditorView>(m))
+                            .map(|e| e.buffer.text())
+                            .unwrap_or_default();
+                        let first = msg.lines().next().unwrap_or("").trim().to_string();
+                        let root = self.root_dir.clone();
+                        self.history.put_label(&root, &format!("Commit: {first}"));
                         self.after_commit();
                         let next = if self.settings.bool("commit.clear_initial_message") {
                             String::new()
@@ -28994,6 +29236,11 @@ impl Workbench {
                 self.notice = Some("The file is read-only".into());
                 return true;
             }
+            // Do not format (S19).
+            if self.format_excluded(&d.path) {
+                self.notice = Some("Not reformatted: the file is in Do not format".into());
+                return true;
+            }
             self.pending_format = Some(d.editor);
         } else if *action == actions::MOVE {
             // Move (D-611): the items at the carets or in the selection,
@@ -29514,6 +29761,8 @@ impl WindowDelegate for Workbench {
             || *action == bar_focus::FOCUS_STATUS_BAR
             || (*action == JUMP_TO_LAST_TOOL_WINDOW && self.last_tool_window.is_some())
             || *action == VCS_OPERATIONS
+            || (*action == TOGGLE_READ_ONLY && self.editors.active().is_some())
+            || (*action == CONFIGURE_ANALYSIS && self.editors.active().is_some())
             || *action == QUICK_SWITCH_SCHEME
             || *action == SELECT_IN
             || STRETCH_TOOL_WINDOW.contains(action)
@@ -29682,6 +29931,13 @@ impl WindowDelegate for Workbench {
         }
         // The tool window last focused (S19), learned when the focus moves.
         self.track_tool_focus(tree);
+        // Local History's automatic labels (S19): test runs'.
+        if !self.run.history_labels.is_empty() {
+            let root = self.root_dir.clone();
+            for l in std::mem::take(&mut self.run.history_labels) {
+                self.history.put_label(&root, &l);
+            }
+        }
         // S19's questions, and Quit once agreed to.
         self.poll_sweep_asks(tree);
         self.save_when_idle(tree);
@@ -30307,6 +30563,7 @@ impl WindowDelegate for Workbench {
             recent.push(active);
         }
         recent.reverse();
+        self.search.tint = self.search_tint(tree);
         self.search
             .open(tree, scope, actions, recent, cx.size.0, restore_focus);
         true
@@ -31128,6 +31385,106 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Group 4b of S19 (D-923): Toggle Read-Only, Do not format, the
+    /// highlighting level remembered per file, and file colours in search
+    /// results.
+    #[test]
+    fn read_only_format_exclusions_levels_and_search_tints() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let ro = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .read_only()
+        };
+        // Read-only: on disk and in the editor, and back.
+        wb.perform_action_without_cx(&mut tree, &TOGGLE_READ_ONLY);
+        assert!(ro(&mut tree));
+        assert!(std::fs::metadata(&a).unwrap().permissions().readonly());
+        wb.perform_action_without_cx(&mut tree, &TOGGLE_READ_ONLY);
+        assert!(!ro(&mut tree));
+        assert!(!std::fs::metadata(&a).unwrap().permissions().readonly());
+        // A file read-only on disk opens read-only.
+        let b = dir.join("b.txt");
+        set_file_read_only(&b, true).unwrap();
+        wb.open(&mut tree, &b).unwrap();
+        let eb = wb.editors.active().unwrap().editor;
+        assert!(
+            tree.get_mut_quiet::<EditorView>(eb)
+                .unwrap()
+                .buffer
+                .read_only()
+        );
+        set_file_read_only(&b, false).unwrap();
+        // Do not format: by name or by the path in the project.
+        assert!(!wb.format_excluded(&a));
+        wb.settings.set(
+            settings::FORMAT_EXCLUDE,
+            Some(serde_json::json!(["*.txt"])),
+            settings::Scope::Global,
+        );
+        assert!(wb.format_excluded(&a));
+        wb.settings.set(
+            settings::FORMAT_EXCLUDE,
+            Some(serde_json::json!(["sub/**"])),
+            settings::Scope::Global,
+        );
+        assert!(!wb.format_excluded(&a));
+        assert!(wb.format_excluded(&dir.join("sub/x.rs")));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/x.txt"), "x\n").unwrap();
+        wb.open(&mut tree, &dir.join("sub/x.txt")).unwrap();
+        wb.perform_action_without_cx(&mut tree, &actions::REFORMAT_CODE);
+        assert!(wb.pending_format.is_none(), "left alone");
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Do not format"))
+        );
+        // The highlighting level: chosen from its menu, remembered for the
+        // file in the workspace and restored.
+        wb.show_level_menu(&mut tree, editor, (10.0, 10.0));
+        wb.run_ctx_act(
+            &mut tree,
+            CtxAct::ProblemLevel(editor, oxide_editor::ProblemLevel::Errors),
+        );
+        let level = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .problem_level()
+        };
+        assert_eq!(level(&mut tree), oxide_editor::ProblemLevel::Errors);
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(ws.problem_levels[a.to_string_lossy().as_ref()], "errors");
+        wb.run_ctx_act(
+            &mut tree,
+            CtxAct::ProblemLevel(editor, oxide_editor::ProblemLevel::All),
+        );
+        assert!(wb.problem_levels.is_empty());
+        // File colours in search results: on with File Colors, off with
+        // its setting.
+        assert!(wb.search_tint(&mut tree).is_none(), "no colours yet");
+        wb.pv.scopes.colors.push(scopes::FileColor {
+            scope: scopes::PROJECT_FILES.into(),
+            color: "Green".into(),
+            shared: false,
+        });
+        wb.pv.generation += 1;
+        let tint = wb.search_tint(&mut tree).expect("a tint");
+        assert!(tint(&a).is_some());
+        assert!(tint(Path::new("/elsewhere/x.txt")).is_none());
+        wb.settings.set(
+            settings::FILE_COLORS_SEARCH,
+            Some(serde_json::Value::Bool(false)),
+            settings::Scope::Global,
+        );
+        assert!(wb.search_tint(&mut tree).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The bars from the keyboard (D-915): ⌥PgUp focuses the title
@@ -35663,6 +36020,27 @@ mod tests {
         let names: Vec<String> = p.templates().into_iter().map(|t| t.name).collect();
         assert_eq!(names, ["aa", "bb", "aa1"]);
         assert_eq!(get(&p, "aa1").text, "$X$ $Y$");
+        // Export… (S19): the selected template as IntelliJ's set; Import…
+        // adds it back, renamed where the name's taken.
+        let xml_file = dir.join("exported.xml");
+        p.select_for_tests(win, "bb");
+        p.file_chosen_for_tests(win, true, &xml_file);
+        let written = std::fs::read_to_string(&xml_file).unwrap();
+        assert!(
+            written.contains("<templateSet") && written.contains("name=\"bb\""),
+            "{written}"
+        );
+        assert_eq!(parse_xml(&written).unwrap().len(), 1);
+        p.file_chosen_for_tests(win, false, &xml_file);
+        let names: Vec<String> = p.templates().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["aa", "bb", "aa1", "bb1"]);
+        std::fs::write(&xml_file, "not xml").unwrap();
+        p.file_chosen_for_tests(win, false, &xml_file);
+        assert_eq!(p.templates().len(), 4, "nothing imported");
+        // Back to the four the rest expects.
+        p.select_for_tests(win, "bb1");
+        p.ask_for_tests(win, Req::Remove);
+        assert_eq!(p.templates().len(), 3);
         // A duplicate abbreviation: Apply refused, the message shown.
         p.select_for_tests(win, "aa1");
         p.name_for_tests(win, "bb");
@@ -38284,6 +38662,55 @@ mod tests {
         // Again: the same configuration, not another.
         perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
         assert_eq!(wb.run_configs.list.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run with Coverage from the Project tree (S19): offered beside Run
+    /// where the configuration's type measures coverage, and run so.
+    #[test]
+    fn the_project_tree_runs_with_coverage() {
+        let (mut tree, mut wb, dir) = bench();
+        let marker = profile::RunMarker {
+            line: 0,
+            kind: "program".into(),
+            name: "Run alpha".into(),
+            values: [("program".to_string(), "/bin/echo".to_string())].into(),
+            test: None,
+        };
+        let m = marker.clone();
+        wb.set_run_markers(vec![(
+            vec!["txt"],
+            profile::RunMarkers {
+                find: std::sync::Arc::new(|_, _| Vec::new()),
+                mark: Box::new(move |_, _| vec![m.clone()]),
+            },
+        )]);
+        let covers = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            wb.show_project_menu(tree, &dir.join("a.txt"), (10.0, 10.0));
+            wb.ctx_menu
+                .as_ref()
+                .unwrap()
+                .2
+                .contains(&CtxAct::CoverMarker(marker.clone()))
+        };
+        wb.set_run_config_types(Rc::new(vec![run_configs::program_type()]));
+        assert!(!covers(&mut wb, &mut tree), "the type doesn't measure it");
+        let mut t = run_configs::program_type();
+        t.coverage = Some(Box::new(|_, _, _| Err("no coverage tool here".into())));
+        wb.set_run_config_types(Rc::new(vec![t]));
+        assert!(covers(&mut wb, &mut tree));
+        wb.run_ctx_act(&mut tree, CtxAct::CoverMarker(marker.clone()));
+        assert_eq!(
+            wb.run_configs.current().map(|c| c.name.clone()).as_deref(),
+            Some("Run alpha")
+        );
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("no coverage tool")),
+            "{:?}",
+            wb.notice
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -100,11 +100,27 @@ fn cache(key: &str, token: Option<&str>) {
     }
 }
 
-/// Keep `token` for `a` in the secret store.
+/// Passwords (S19, IntelliJ's Settings ▸ Passwords): kept in the
+/// system's secret store (the Keychain on macOS), or for this run only.
+static IN_MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep passwords for this run only (`true`), or in the secret store.
+pub fn set_passwords_in_memory(on: bool) {
+    IN_MEMORY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn in_memory() -> bool {
+    IN_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Keep `token` for `a` in the secret store (or, with passwords kept in
+/// memory, for this run only).
 pub fn store_token(a: &Account, token: &str) -> Result<(), String> {
-    entry(a)?
-        .set_password(token)
-        .map_err(|e| format!("Can't keep the token: {e}"))?;
+    if !in_memory() {
+        entry(a)?
+            .set_password(token)
+            .map_err(|e| format!("Can't keep the token: {e}"))?;
+    }
     cache(&a.key(), Some(token));
     Ok(())
 }
@@ -113,6 +129,9 @@ pub fn store_token(a: &Account, token: &str) -> Result<(), String> {
 pub fn token(a: &Account) -> Option<String> {
     if let Some(t) = cached(&a.key()) {
         return Some(t);
+    }
+    if in_memory() {
+        return None;
     }
     let t = entry(a).ok()?.get_password().ok()?;
     cache(&a.key(), Some(&t));
@@ -940,6 +959,22 @@ pub fn day(iso: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Passwords kept in memory (S19): a token is kept for the run only,
+    /// never asked of the system's store.
+    #[test]
+    fn tokens_in_memory_stay_out_of_the_keychain() {
+        set_passwords_in_memory(true);
+        let a = Account {
+            server: "github.example.test".into(),
+            login: format!("oxide-test-{:?}", std::thread::current().id()),
+        };
+        assert_eq!(token(&a), None);
+        store_token(&a, "secret").unwrap();
+        assert_eq!(token(&a).as_deref(), Some("secret"));
+        cache(&a.key(), None);
+        assert_eq!(token(&a), None, "not in the keychain");
+    }
 
     #[test]
     fn remotes_servers_and_urls() {

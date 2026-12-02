@@ -58,6 +58,9 @@ pub(crate) enum Req {
     DefaultExpand(usize),
     /// Edit Variables… and its dialog: a row moved up or down, OK.
     EditVariables,
+    /// Export… and Import… (S19): a group as IntelliJ's XML file.
+    Export,
+    Import,
     MoveVar(usize, bool),
     /// The list's Copy, Paste and Delete (IntelliJ's `LiveTemplateTree`).
     Copy,
@@ -135,6 +138,8 @@ pub struct LiveTemplatesPage {
     /// The selected row is to be scrolled into view (once the list has
     /// its size).
     reveal: bool,
+    /// Export's or Import's file chosen (S19): whether exporting, and it.
+    chosen: Rc<RefCell<Option<(bool, std::path::PathBuf)>>>,
     /// Edit Template Variables, while open.
     vars_dialog: Option<VarsDialog>,
     /// The list's row last selected (a group's row too, for Copy and
@@ -210,6 +215,8 @@ impl LiveTemplatesPage {
             ("Duplicate", Req::Duplicate),
             ("Remove", Req::Remove),
             ("Restore Defaults", Req::Restore),
+            ("Export…", Req::Export),
+            ("Import…", Req::Import),
         ] {
             let p = push(&reqs);
             buttons.push(tree.add_child(top, Button::new(title).on_click(move |_| p(req.clone()))));
@@ -345,6 +352,7 @@ impl LiveTemplatesPage {
             contexts: None,
             vars_for: Vec::new(),
             reveal: false,
+            chosen: Rc::default(),
             vars_dialog: None,
             group_row: std::cell::Cell::new(None),
             problem_cell,
@@ -754,6 +762,10 @@ impl LiveTemplatesPage {
 
     /// Each frame: what the controls asked, and the text box's edits.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
+        let chosen = self.chosen.borrow_mut().take();
+        if let Some((export, path)) = chosen {
+            self.file_chosen(tree, export, &path);
+        }
         let f = tree.frame(self.list);
         if self.reveal && f.h > 0.0 {
             self.reveal = false;
@@ -974,6 +986,30 @@ impl LiveTemplatesPage {
                 }
                 self.build_var_rows(tree);
             }
+            Req::Export | Req::Import => {
+                let export = r == Req::Export;
+                let chosen = self.chosen.clone();
+                let name = format!(
+                    "{}.xml",
+                    self.selected_group()
+                        .unwrap_or_else(|| USER_GROUP.to_string())
+                );
+                if let Some(w) = tree.native_window() {
+                    if export {
+                        oxide_ui::choose_save_file(w, "Export", &name, move |p| {
+                            if let Some(p) = p {
+                                *chosen.borrow_mut() = Some((true, p));
+                            }
+                        });
+                    } else {
+                        oxide_ui::choose_files(w, "Import", &["xml"], move |files| {
+                            if let Some(p) = files.into_iter().next() {
+                                *chosen.borrow_mut() = Some((false, p));
+                            }
+                        });
+                    }
+                }
+            }
             Req::Copy => {
                 let picked: Vec<LiveTemplate> = self.picked();
                 if !picked.is_empty() {
@@ -1012,6 +1048,61 @@ impl LiveTemplatesPage {
         }
     }
 
+    /// Export… or Import…'s file (S19): the templates picked (or the
+    /// selected group's) written as IntelliJ's `<templateSet>`; or a set
+    /// read and added, renamed where a name's taken.
+    fn file_chosen(&mut self, tree: &mut WidgetTree, export: bool, path: &std::path::Path) {
+        if export {
+            let mut picked = self.picked();
+            if picked.is_empty()
+                && let Some(g) = self.selected_group()
+            {
+                picked = self
+                    .shown
+                    .borrow()
+                    .templates
+                    .iter()
+                    .filter(|t| t.group == g)
+                    .cloned()
+                    .collect();
+            }
+            if picked.is_empty() {
+                return;
+            }
+            if let Err(e) = std::fs::write(path, crate::live_templates::to_xml(&picked)) {
+                *self.problem_cell.borrow_mut() = Some(format!("Can't export: {e}"));
+            }
+            return;
+        }
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let Ok(found) = crate::live_templates::parse_xml(&text) else {
+            *self.problem_cell.borrow_mut() =
+                Some(format!("{} isn't a live template set", path.display()));
+            return;
+        };
+        let mut last = None;
+        for mut t in found {
+            while self
+                .shown
+                .borrow()
+                .templates
+                .iter()
+                .any(|o| o.group == t.group && o.name == t.name)
+            {
+                t.name.push('1');
+            }
+            self.shown.borrow_mut().templates.push(t);
+            last = Some(self.shown.borrow().templates.len() - 1);
+        }
+        if last.is_some() {
+            self.selected = last;
+            self.reveal = true;
+            self.save();
+            self.refresh_list(tree);
+            self.build_pane(tree);
+        }
+    }
+
     /// What a control would ask (tests), then a frame.
     #[cfg(test)]
     pub(crate) fn ask_for_tests(&mut self, tree: &mut WidgetTree, r: Req) {
@@ -1041,6 +1132,17 @@ impl LiveTemplatesPage {
     pub(crate) fn vars_dialog_for_tests(&self) -> Option<(Choice, Vec<Variable>)> {
         let d = self.vars_dialog.as_ref()?;
         Some((d.choice.clone(), d.vars.borrow().clone()))
+    }
+
+    /// Export's or Import's file chosen (tests: no native panel).
+    #[cfg(test)]
+    pub fn file_chosen_for_tests(
+        &mut self,
+        tree: &mut WidgetTree,
+        export: bool,
+        path: &std::path::Path,
+    ) {
+        self.file_chosen(tree, export, path);
     }
 
     /// What a control would ask (tests): the list's row, a field's text.

@@ -387,12 +387,28 @@ pub enum ProblemLevel {
 }
 
 impl ProblemLevel {
-    fn next(self) -> Self {
+    pub const ALL: [ProblemLevel; 3] = [Self::All, Self::Errors, Self::Off];
+
+    /// Its name in the menu.
+    pub fn title(self) -> &'static str {
         match self {
-            Self::All => Self::Errors,
-            Self::Errors => Self::Off,
-            Self::Off => Self::All,
+            Self::All => "All Problems",
+            Self::Errors => "Errors Only",
+            Self::Off => "None",
         }
+    }
+
+    /// Its name in the remembered state.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Errors => "errors",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == k)
     }
 
     fn label(self) -> &'static str {
@@ -657,6 +673,8 @@ pub struct EditorView {
     context_menu: Option<(f32, f32)>,
     /// A right-click on a sticky line since the last call (S19): its menu.
     sticky_menu: Option<(f32, f32)>,
+    /// A click on the problems widget's level since the last call (S19).
+    level_menu: Option<(f32, f32)>,
     /// Lines changed against version control (D-152), and the ones
     /// clicked (by index) for the owner.
     changes: Vec<ChangeMarker>,
@@ -2566,6 +2584,7 @@ impl EditorView {
             icons_w: 0.0,
             context_menu: None,
             sticky_menu: None,
+            level_menu: None,
             changes: Vec::new(),
             coverage: HashMap::new(),
             change_clicks: Vec::new(),
@@ -3836,6 +3855,11 @@ impl EditorView {
     /// A right-click on a sticky line since the last call (S19).
     pub fn take_sticky_menu(&mut self) -> Option<(f32, f32)> {
         self.sticky_menu.take()
+    }
+
+    /// A click on the problems widget's level since the last call (S19).
+    pub fn take_level_menu(&mut self) -> Option<(f32, f32)> {
+        self.level_menu.take()
     }
 
     /// The annotated lines clicked since the last call.
@@ -7599,9 +7623,9 @@ impl Widget for EditorView {
             // problem, the level steps on, the arrows go back and on.
             Event::MouseDown { pos, .. } if self.widget_part(*pos).is_some() => {
                 match self.widget_part(*pos) {
+                    // The level: its menu, the owner's (S19).
                     Some(1) => {
-                        let next = self.problem_level.next();
-                        self.set_problem_level(next);
+                        self.level_menu = Some(*pos);
                     }
                     Some(2) => {
                         self.go_to_problem(false);
@@ -9452,11 +9476,14 @@ mod tests {
         e.set_diagnostics(vec![p(5, false), p(20, true)]);
         let w = e.problems_widget().expect("the widget");
         let at = |part: f32| (w.x + 4.0 + part, w.y + w.h / 2.0);
-        // The level: errors only.
+        // The level: a click asks the owner for its menu (S19), which
+        // sets errors only.
         tree.mouse_down(at(WIDGET_COUNTS + 5.0), MouseButton::Left, 1);
         tree.mouse_up(at(WIDGET_COUNTS + 5.0), MouseButton::Left);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
-        assert_eq!(e.problem_level(), ProblemLevel::Errors);
+        assert!(e.take_level_menu().is_some() && e.take_level_menu().is_none());
+        assert_eq!(e.problem_level(), ProblemLevel::All, "not cycled");
+        e.set_problem_level(ProblemLevel::Errors);
         assert_eq!(e.diagnostics().len(), 1);
         tree.perform_action(&NEXT_ERROR);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();

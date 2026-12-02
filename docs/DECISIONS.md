@@ -12142,6 +12142,21 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Startup Tasks** (Settings ▸ Tools ▸ Startup Tasks, per project): run configurations by name, started once the project is trusted (Safe Mode holds them, D-750), each waited for up to 30 s in case it's one the project detects later.
 - **Checked:** tests `restore_invalidate_launch_and_start` (backup and removal; the index cleared and Local History kept, then cleared; the launcher's script and mode; a Startup Task started and a missing one waited for, then reported) and the Plugins page's Enable All and Disable All.
 
+### D-923 · S19: files, formatting, history, keys and the browser
+
+- **What (IntelliJ's):**
+  - **Project view:** Run '…' with Coverage beside Run and Debug, for a file's program or the tests in a selection, where the configuration's type measures coverage.
+  - **File ▸ File Properties ▸ Toggle Read-Only Attribute:** the file's write permission taken away or given back (project files and scratches only); a file read-only on disk opens read-only.
+  - **Configure Current File Analysis (⌃⌥⇧H, or the problems widget's level):** a menu of All Problems, Errors Only and None, the level remembered per file in the workspace (`problem_levels`).
+  - **Code Style ▸ Formatter:** Do not format (per-project globs on the path or the name; Reformat Code, Reformat File, the tree's Reformat and Actions on Save skip those files) and `@formatter:off`/`@formatter:on` markers. A formatter edit that touches a marked region is dropped whole: a server answering with one edit for the whole file then changes nothing. Splitting such edits needs a diff of the server's text against ours; revisit if a server is found to do that.
+  - **Live Templates:** Export… and Import… as IntelliJ's `<templateSet>` XML.
+  - **Local History:** a search field over the revisions' text (either side of a change), Create Patch… (a unified diff, `oxide_git::patch::unified_text`), and automatic labels after a commit ("Commit: " and its first line) and a test run.
+  - **Keymap:** double Shift and double Ctrl are keymap entries (`double-shift`, shown ⇧⇧), so they can be removed or moved; a shortcut others have asks Remove, Leave or Cancel; one of macOS's own is warned of.
+  - **Passwords:** "Do not save, forget passwords after restart" keeps hosting tokens in memory only, never the keychain.
+  - **Web Browsers and Preview:** the browser by application name, and pages served by the built-in web server reload when a project file is saved (an injected script polls a generation counter; the setting turns it off).
+  - **File colours in search results:** Recent Files and the other list popups, Search Everywhere's files and the Find window's files and usages are tinted by scope, behind **Use in search results**.
+- **Checked:** tests `read_only_format_exclusions_levels_and_search_tints`, `the_project_tree_runs_with_coverage`, `history_is_searched_and_made_a_patch`, `conflicts_are_found_and_resolved_both_ways`, `double_modifiers_are_in_the_keymap`, `formatter_markers_keep_regions`, `pages_reload_when_files_change`, `tokens_in_memory_stay_out_of_the_keychain`, `unified_hunks_as_git_writes_them`, and Export/Import in `live_templates_page_options_variables_copy_and_checks`. Not checked: a chosen browser actually opening (it starts a process), and the tints by eye.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

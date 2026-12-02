@@ -180,6 +180,13 @@ References to files written in the code follow every move, in the moved files an
 - The changes are one undo step, and the caret stays with the code it was on.
 - If the file is formatted already, the status bar says "Already formatted".
 
+### Leaving code unformatted
+
+The **Formatter** section of **Settings ▸ Editor ▸ Code Style** has two ways to keep the formatter off code, as IntelliJ's:
+
+- **Do not format:** files the formatter leaves alone, as patterns separated by semicolons (`*.min.js`, `generated/**`), matched against the file's path in the project or its name. Reformat Code, Reformat File, the project tree's Reformat Code and Actions on Save skip them.
+- **Turn formatter on/off with markers in code comments:** a comment containing `@formatter:off` keeps the formatter's changes away from it and the lines after it, up to a comment containing `@formatter:on` (or the file's end). A change touching those lines is dropped, so the formatter's other changes still apply.
+
 ### Reformat File and Optimize Imports
 
 - {{action:editor.reformatFile}} (**Code ▸ Reformat File…**) asks how: **Only the selected text** (when there's a selection) and **Optimize imports** too. It remembers your choices for next time.
@@ -214,7 +221,7 @@ The language server's errors and warnings show in the editor as you work:
 - **Error Description:** {{action:editor.showErrorDescription}} (**View** menu) shows the problem at the caret in full, with where it came from. If the language server links a page explaining it (a compiler's error code, a lint's documentation), its code is a link to that page.
 - **Faded code** is code the language server says is unused or inactive (switched off by conditional compilation, for instance). **Struck-through** names are deprecated. Their colours are **Syntax ▸ diagnostic.unnecessary** and **diagnostic.deprecated** in Settings ▸ Editor ▸ Color Scheme (see [Editing colours in Settings](doc:appearance#editing-colours-in-settings)).
 - **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden. Rest the mouse on a mark to read its problem beside it, and click it to go there.
-- **The problems widget** at the top right of the editor counts the file's errors and warnings. Click the counts to go to the next problem, or its ⌃ and ⌄ to go back and on. Click the level (**All**) to show **Errors** only, then **Off** to hide every problem in this editor, then all of them again; the level also decides what {{keys:editor.gotoNextError}} visits.
+- **The problems widget** at the top right of the editor counts the file's errors and warnings. Click the counts to go to the next problem, or its ⌃ and ⌄ to go back and on. Click the level (**All**), or press {{keys:editor.configureHighlightingLevel}} ({{action:editor.configureHighlightingLevel}}), for a menu of the levels: **All Problems**, **Errors Only**, or **None** to hide every problem in this file. The level is remembered for the file, across restarts, and also decides what {{keys:editor.gotoNextError}} visits.
 - **The status bar** shows how many problems the current file has.
 
 OxIDE shows the problems reported for the text on screen, and asks the server again after you edit, so they follow your changes within moments. Some checks run only when a file is saved, so a problem they find can take a moment to appear or go.

@@ -20,6 +20,67 @@ struct Server {
 
 static SERVERS: OnceLock<std::sync::Mutex<Vec<Server>>> = OnceLock::new();
 
+/// Reloading pages (S19, IntelliJ's "Reload behavior"): whether served
+/// HTML reloads itself when the project's files change, and a counter
+/// bumped on each change, which the page polls.
+static RELOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_reload(on: bool) {
+    RELOAD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The project's files changed: open pages reload.
+pub fn files_changed() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The polling address under a server's token.
+const RELOAD_PATH: &str = "__oxide_reload";
+
+/// HTML with the reload script before `</body>` (or at the end).
+fn with_reload(body: Vec<u8>, token: &str) -> Vec<u8> {
+    let g = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    let script = format!(
+        "<script>(function(){{var g='{g}';setInterval(function(){{fetch('/{token}/{RELOAD_PATH}',{{cache:'no-store'}}).then(function(r){{return r.text()}}).then(function(t){{if(t!==g)location.reload()}}).catch(function(){{}})}},1000)}})()</script>"
+    );
+    let text = String::from_utf8_lossy(&body);
+    let at = text
+        .to_ascii_lowercase()
+        .rfind("</body>")
+        .unwrap_or(text.len());
+    let mut out = String::with_capacity(text.len() + script.len());
+    out.push_str(&text[..at]);
+    out.push_str(&script);
+    out.push_str(&text[at..]);
+    out.into_bytes()
+}
+
+/// The browser Open in Browser uses (S19, IntelliJ's Web Browsers):
+/// the system's default (empty), or an application by name.
+static BROWSER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_browser(name: &str) {
+    if let Ok(mut b) = BROWSER.lock() {
+        *b = name.trim().to_string();
+    }
+}
+
+/// Open `url` in the chosen browser (the default one when none is).
+pub fn open(url: &str) -> bool {
+    let chosen = BROWSER.lock().map(|b| b.clone()).unwrap_or_default();
+    if chosen.is_empty() || std::env::var_os("OXIDE_OPEN_URLS_TO").is_some() {
+        return oxide_ui::open_url(url);
+    }
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open")
+        .args(["-a", &chosen, url])
+        .spawn();
+    #[cfg(not(target_os = "macos"))]
+    let r = std::process::Command::new(&chosen).arg(url).spawn();
+    r.is_ok() || oxide_ui::open_url(url)
+}
+
 /// The address `file` (inside `root`) has on the built-in server, the
 /// server started for `root` if it isn't yet; `Err` with why not.
 pub fn url_for(root: &Path, file: &Path) -> Result<String, String> {
@@ -140,11 +201,29 @@ fn answer(method: &str, target: &str, root: &Path, token: &str) -> (&'static str
     else {
         return refuse("404 Not Found");
     };
+    if rest == RELOAD_PATH {
+        let g = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+        return (
+            "200 OK",
+            "text/plain; charset=utf-8".into(),
+            g.to_string().into_bytes(),
+        );
+    }
     let Some(file) = resolve(root, rest) else {
         return refuse("404 Not Found");
     };
     match std::fs::read(&file) {
-        Ok(body) => ("200 OK", content_type(&file).to_string(), body),
+        Ok(body) => {
+            let kind = content_type(&file);
+            let body = if kind.starts_with("text/html")
+                && RELOAD.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                with_reload(body, token)
+            } else {
+                body
+            };
+            ("200 OK", kind.to_string(), body)
+        }
         Err(_) => refuse("404 Not Found"),
     }
 }
@@ -253,6 +332,33 @@ mod tests {
         (head.lines().next().unwrap().to_string(), body.to_string())
     }
 
+    /// Reload on change (S19): HTML pages poll the generation, which a
+    /// change moves on; other files are served as they are.
+    #[test]
+    fn pages_reload_when_files_change() {
+        let page = with_reload(b"<html><BODY>hi</BODY></html>".to_vec(), "t0k");
+        let page = String::from_utf8(page).unwrap();
+        let script = page.find("<script>").unwrap();
+        assert!(script > page.find("hi").unwrap() && script < page.find("</BODY>").unwrap());
+        assert!(page.contains("/t0k/__oxide_reload"));
+        let dir =
+            std::env::temp_dir().join(format!("oxide-web-r-{:?}", std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let generation = |dir: &Path| -> u64 {
+            let (status, _, body) = answer("GET", "/t0k/__oxide_reload", dir, "t0k");
+            assert_eq!(status, "200 OK");
+            String::from_utf8(body).unwrap().parse().unwrap()
+        };
+        let g = generation(&dir);
+        files_changed();
+        assert!(generation(&dir) > g);
+        std::fs::write(dir.join("a.css"), "body{}").unwrap();
+        let (_, _, css) = answer("GET", "/t0k/a.css", &dir, "t0k");
+        assert_eq!(css, b"body{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A project's page and what it links to are served under the token;
     /// nothing without it, nothing outside the project.
     #[test]
@@ -265,13 +371,10 @@ mod tests {
         std::fs::write(dir.with_extension("secret"), "no").unwrap();
         let url = url_for(&dir, &dir.join("site/index.html")).unwrap();
         assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/site/index.html"));
-        assert_eq!(
-            get(&url),
-            (
-                "HTTP/1.1 200 OK".into(),
-                "<link href=\"css/a b.css\">".into()
-            )
-        );
+        // (Its live reload script after it, S19.)
+        let (status, body) = get(&url);
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert!(body.starts_with("<link href=\"css/a b.css\"><script>"));
         let css = url.replace("index.html", "css/a%20b.css");
         assert_eq!(get(&css).1, "body{}");
         // The folder's index.

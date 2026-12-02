@@ -100,6 +100,9 @@ pub struct SearchItem {
     /// If set, accepting the item dispatches this action through the
     /// responder chain (Find Action's behaviour).
     pub action: Option<Action>,
+    /// The row's background (a file's colour by scope), under the
+    /// selection.
+    pub tint: Option<crate::theme::Paint>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -779,6 +782,9 @@ impl Widget for SearchPopup {
                 }
                 Row::Item(sec, i) => {
                     let selected = Some(row) == self.selected;
+                    if let Some(t) = self.sections[sec].items[i].tint {
+                        cx.scene.quad(Quad::fill(r, t.get()).rounded(4.0));
+                    }
                     if selected {
                         cx.scene
                             .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));

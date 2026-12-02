@@ -837,6 +837,13 @@ pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
 pub const CONSOLE_FONT_OWN: &str = "console.font.own";
 pub const DIFF_CONTEXT: &str = "diff.context_lines";
 pub const STARTUP_TASKS: &str = "run.startup_tasks";
+pub const FORMAT_EXCLUDE: &str = "format.do_not_format";
+pub const PASSWORDS: &str = "passwords.store";
+pub const BROWSER: &str = "web.browser";
+pub const BROWSER_RELOAD: &str = "web.reload_on_change";
+/// File colours in search results (S19).
+pub const FILE_COLORS_SEARCH: &str = "file_colors.search";
+pub const FORMAT_MARKERS: &str = "format.markers";
 pub const DIFF_NEXT_FILE: &str = "diff.next_file_after_last";
 pub const CONSOLE_FONT_FAMILY: &str = "console.font.family";
 pub const CONSOLE_FONT_SIZE: &str = "console.font.size";
@@ -1287,6 +1294,13 @@ pub fn platform() -> Vec<SettingDef> {
             crate::settings_dialog::FILE_COLORS_PAGE,
             true,
         ),
+        SettingDef::bool(
+            FILE_COLORS_SEARCH,
+            "Use in search results",
+            crate::settings_dialog::FILE_COLORS_PAGE,
+            true,
+        )
+        .help("Recent Files, Search Everywhere's files and the Find window's files are tinted with their scope's colour."),
         // Auto Import (D-601), IntelliJ's Editor ▸ General ▸ Auto Import.
         SettingDef::bool(
             "editor.auto_import.on_the_fly",
@@ -1421,6 +1435,47 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("The merge tool takes every change that doesn't conflict as it opens, leaving only the conflicts."),
+        // Passwords (S19, IntelliJ's Appearance & Behavior ▸ System
+        // Settings ▸ Passwords).
+        SettingDef::choice(
+            PASSWORDS,
+            "Save passwords",
+            "Appearance & Behavior/System Settings/Passwords",
+            &[
+                ("keychain", "In the system's keychain"),
+                ("memory", "Do not save, forget passwords after restart"),
+            ],
+            "keychain",
+        )
+        .help("Where accounts' tokens (GitHub) are kept. Forgetting them: you sign in again each time OxIDE starts. Git's own passwords are its credential helper's."),
+        // Web Browsers (S19, IntelliJ's Tools ▸ Web Browsers and Preview).
+        SettingDef::text(BROWSER, "Browser", "Tools/Web Browsers and Preview", "")
+            .help("The browser Open in Browser uses, by its application's name (`Safari`, `Firefox`, `Google Chrome`). Empty: the system's default."),
+        SettingDef::bool(
+            BROWSER_RELOAD,
+            "Reload pages when files change",
+            "Tools/Web Browsers and Preview",
+            true,
+        )
+        .help("A page opened through OxIDE's web server reloads itself when you save a file in the project."),
+        // Formatter (S19, IntelliJ's Code Style ▸ Formatter).
+        SettingDef::list(
+            FORMAT_EXCLUDE,
+            "Do not format",
+            "Editor/Code Style",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .per_project()
+        .section("Formatter")
+        .help("Files Reformat Code and reformatting on save leave alone: patterns of their names or paths from the project's folder (`*.min.js`, `generated/**`)."),
+        SettingDef::bool(
+            FORMAT_MARKERS,
+            "Turn formatter on/off with markers in code comments",
+            "Editor/Code Style",
+            false,
+        )
+        .section("Formatter")
+        .help("Lines between a comment with `@formatter:off` and one with `@formatter:on` keep their layout."),
         // Startup Tasks (S19, IntelliJ's Tools ▸ Startup Tasks): per
         // project, once it's trusted.
         SettingDef::list(

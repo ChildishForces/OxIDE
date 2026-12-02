@@ -522,8 +522,8 @@ Low gaps placed here by S19 (D-918):
 
 *§1*
 
-- [ ] Inspections widget and per-file highlighting level (§1, L97, also L562): The editor-corner problems widget with counts and a level cycling All/Errors/Off exists (D-590); missing IntelliJ's level popup (click only cycles) and a per-file level remembered across sessions (D-590 "Not done")
-- [ ] Run a file or module from the Project view (§1, L103): Run/Debug a file's program and its tests from the tree menu are done (D-620, project-view.md:153-154); Run with Coverage is not in the tree's menu (coverage.md lists only the run widget and gutter)
+- [x] Inspections widget and per-file highlighting level (§1, L97, also L562; D-923): The editor-corner problems widget with counts and a level cycling All/Errors/Off exists (D-590); missing IntelliJ's level popup (click only cycles) and a per-file level remembered across sessions (D-590 "Not done")
+- [x] Run a file or module from the Project view (§1, L103; D-923): Run/Debug a file's program and its tests from the tree menu are done (D-620, project-view.md:153-154); Run with Coverage is not in the tree's menu (coverage.md lists only the run widget and gutter)
 - [x] Restore Default Settings (§1, L118; D-922): No action backs up settings.toml and restarts with defaults; only per-page Restore Defaults (inspections, live templates, themes)
 - [x] Resize tool windows from the keyboard (§1, L128; D-920): No stretch/resize tool window actions in the action list; tool-windows.md describes mouse dragging only
 - [x] Assign a shortcut from Find Action (⌥⏎ on a result) (§1, L140; D-920): Find Action only shows shortcuts (search-everywhere.md:74); adding one happens only on the Keymap page
@@ -531,9 +531,9 @@ Low gaps placed here by S19 (D-918):
 - [x] VCS Operations popup (⌃V) (§1, L163, also L652; D-920): No quick-list action; Vcs.QuickListPopupAction appears only in the ported keymap XMLs
 - [x] Quick Switch Scheme (⌃`) (§1, L168, also L474; D-920): No such popup; the gear's Theme ▸ and Keymap ▸ menus remain the only quick switch
 - [x] A separate console font (§1, L174; D-921): Terminal has its own font, size and line height (terminal.md:154); the Run/Debug console still follows the editor font, no console.font setting
-- [ ] Double-modifier shortcuts that can be changed or turned off (§1, L185): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
-- [ ] Conflict warnings, including with system shortcuts (§1, L186): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
-- [ ] File colours by scope (§1, L191, also L293): File Colors by scope tint the Project view and editor tabs (D-736, scopes.md:63-67); search results (Search Everywhere, Recent Files, Find) aren't tinted
+- [x] Double-modifier shortcuts that can be changed or turned off (§1, L185; D-923): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
+- [x] Conflict warnings, including with system shortcuts (§1, L186; D-923): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
+- [x] File colours by scope (§1, L191, also L293; D-923): File Colors by scope tint the Project view and editor tabs (D-736, scopes.md:63-67); search results (Search Everywhere, Recent Files, Find) aren't tinted
 - [x] Cleaning caches (Invalidate Caches, Delete Leftover IDE Directories) (§1, L196, also L324; D-922): No action clears the search index, plugin-cache/ or other caches
 - [x] Bulk disable, and starting without third-party plugins (§1, L205; D-922): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
 - [x] Command-line launcher setup (§1, L215; D-922): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
@@ -542,9 +542,9 @@ Low gaps placed here by S19 (D-918):
 - [x] Confirm before exiting the IDE (§1, L230; D-921): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
 - [x] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231; D-921): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
 - [x] Default project directory (§1, L232; D-921): New Project starts beside the latest project or home; no default-directory setting
-- [ ] Password storage (Keychain / KeePass) (§1, L238): GitHub tokens are kept in the system keychain via keyring (D-880, github.rs:76); no Passwords settings page or choice of store (KeePass, don't save)
+- [x] Password storage (Keychain / KeePass) (§1, L238; D-923): GitHub tokens are kept in the system keychain via keyring (D-880, github.rs:76); no Passwords settings page or choice of store (KeePass, don't save)
 - [x] Date format override and "pretty" relative dates (§1, L239; D-921): No date-format setting; relative "ago" times are fixed (agents.rs:4546)
-- [ ] Web browsers and preview (§1, L245): Open in Browser through a built-in web server is done (D-907, D-908 browser-only preview); no default-browser choice and no reload on save/change
+- [x] Web browsers and preview (§1, L245; D-923): Open in Browser through a built-in web server is done (D-907, D-908 browser-only preview); no default-browser choice and no reload on save/change
 - [x] Diff & Merge settings (§1, L249; D-921): Tools ▸ Diff & Merge has Automatically apply non-conflicting changes (settings.rs:1222); context lines still fixed at four, no "go to next file after last change" or merge-gutter highlighting options
 - [x] Startup Tasks (§1, L252; D-922): No run configurations launched on project open (D-750: "OxIDE has no startup tasks a project can carry")
 
@@ -580,7 +580,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Sort Lines / Reverse Lines (§3, L451; D-919): Sort Lines and Remove Duplicate Lines still exist only in the example text-tools plugin (D-380, DECISIONS.md:4597); nothing built in and no Reverse Lines
 - [x] Transpose (§3, L452; D-919): No transpose action anywhere in oxide-ui's action list or the editor
 - [x] Split a string literal on Enter (§3, L453; D-919): No string-splitting Enter handler found; Enter only breaks the line
-- [ ] Toggle a file read-only / writable (§3, L456): Library files open read-only and the status bar says so (editor.md "Read-only files"); no lock toggle or Make Writable
+- [x] Toggle a file read-only / writable (§3, L456; D-923): Library files open read-only and the status bar says so (editor.md "Read-only files"); no lock toggle or Make Writable
 - [x] Recursive and level folding (§3, L461; D-919): Collapse/Expand/Collapse All/Expand All/Fold Selection/Custom Folding exist (editor.md "Code folding", D-590); no Expand/Collapse Recursively, Expand All to level 1–5, or Expand/Collapse Doc Comments
 - [x] Tab limit and closing policy (§3, L468; D-921): No tab limit setting or automatic closing (no match in settings.rs)
 - [x] Smart Keys and completion-popup settings (§3, L488; D-921): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
@@ -604,12 +604,12 @@ Low gaps placed here by S19 (D-918):
 - [x] Copy tooltip text (§3, L547; D-920): No ⌥-click to copy a tooltip
 - [x] Toggle the intention preview and hide the bulb (§3, L571; D-921): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
 - [x] Auto-Indent Lines (§3, L577; D-919): No Auto-Indent Lines action (⌃⌥I)
-- [ ] Exclude from formatting (§3, L579): No "Do not format" globs or formatter:off markers
-- [ ] Share templates (§3, L595): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
+- [x] Exclude from formatting (§3, L579; D-923): No "Do not format" globs or formatter:off markers
+- [x] Share templates (§3, L595; D-923): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
 - [ ] docs.rs gutter icon on dependencies (§3, L604): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon
 - [x] Autosave settings (§3, L612; D-921): Saves on tab close, app switch and quit always (D-076); no settings and no idle save
-- [ ] Labels and automatic labels (§3, L617): Put Label exists (local-history.md "Labels", D-815–817); no automatic labels for tests, runs or commits (D-817 "Not done")
-- [ ] Revert Selected and Later Changes, search by content, Create Patch (§3, L619): Revert of a change and every later one exists in folder history (local-history.md:53); searching revisions by content and Create Patch from Local History are not done (DECISIONS.md:11080)
+- [x] Labels and automatic labels (§3, L617; D-923): Put Label exists (local-history.md "Labels", D-815–817); no automatic labels for tests, runs or commits (D-817 "Not done")
+- [x] Revert Selected and Later Changes, search by content, Create Patch (§3, L619; D-923): Revert of a change and every later one exists in folder history (local-history.md:53); searching revisions by content and Create Patch from Local History are not done (DECISIONS.md:11080)
 
 *§4*
 

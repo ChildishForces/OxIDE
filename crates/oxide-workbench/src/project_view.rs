@@ -726,6 +726,36 @@ impl Workbench {
         self.set_tab_tints(tree, tints);
     }
 
+    /// Files' scope colours for search results (S19: Recent Files,
+    /// Search Everywhere, Find), while File Colors are on and used there.
+    pub(crate) fn search_tint(&mut self, tree: &mut WidgetTree) -> Option<scopes::FileTint> {
+        let s = &self.settings;
+        if !s.bool("file_colors.enabled")
+            || !s.bool(crate::settings::FILE_COLORS_SEARCH)
+            || self.pv.scopes.colors.is_empty()
+        {
+            return None;
+        }
+        let facts = self.scope_facts_cached(tree);
+        let colors: Vec<(Matcher, oxide_ui::theme::Token)> = self
+            .pv
+            .scopes
+            .colors
+            .iter()
+            .filter_map(|c| {
+                Some((
+                    Matcher::named(&c.scope, facts.clone())?,
+                    scopes::color_token(&c.color)?,
+                ))
+            })
+            .collect();
+        let root = self.root_dir.clone();
+        Some(Rc::new(move |p: &Path| {
+            let r = rel(&root, p)?;
+            colors.iter().find(|(m, _)| m.matches(&r)).map(|(_, t)| *t)
+        }))
+    }
+
     /// The editor tabs' file colours, the tabs redrawn where they changed.
     fn set_tab_tints(
         &mut self,
@@ -1181,7 +1211,7 @@ impl Workbench {
                 .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
         };
         let root = self.root_dir.clone();
-        self.set_usage_looks();
+        self.set_usage_looks(tree);
         self.usages.show(tree, &title, found, &root, &text_of);
         self.show_tool_window(tree, &usages::Usages::action(), true);
         if let Some(list) = self.usages.list() {

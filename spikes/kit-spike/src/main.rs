@@ -740,6 +740,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 hint: hint.into(),
                 badge: Some((badge, theme::syntax_fg("type"))),
                 enabled: true,
+                tint: None,
                 action: None,
             };
             vec![

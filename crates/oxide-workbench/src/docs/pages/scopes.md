@@ -64,4 +64,4 @@ A scope that refers to itself, directly or through other scopes (`$A` in A's pat
 
 **Settings ▸ Appearance & Behavior ▸ File Colors** colours files by scope: each row is a scope and a colour (Blue, Green, Orange, Rose, Violet, Yellow or Gray). A file gets the colour of the first row whose scope holds it; **Move Up** and **Move Down** change the order. **Add** and **Remove** add and delete rows; **Share through the project** keeps a row in `.oxide/scopes.toml`.
 
-The colour shows as the background of the file's row in the Project view and of its editor tab. Turn colours off with **Enable file colors**, or just in one place with **Use in editor tabs** and **Use in project view**.
+The colour shows as the background of the file's row in the Project view and of its editor tab. Search results show it too: the file rows of Recent Files, Search Everywhere and the Find window. Turn colours off with **Enable file colors**, or just in one place with **Use in editor tabs**, **Use in project view** and **Use in search results**.

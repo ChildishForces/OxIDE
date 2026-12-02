@@ -217,3 +217,5 @@ OxIDE watches the project folder, so changes made by other programs (Git, a form
 ## Read-only files
 
 Files outside the project, such as library sources you reach with Go to Declaration, open read-only: the status bar says so, and they're never saved. Diffs' old sides and consoles are read-only too.
+
+A project file that's read-only on disk opens read-only as well. **File ▸ File Properties ▸ Toggle Read-Only Attribute** makes the file you're editing read-only (on disk too, so other programs see it) or writable again. It doesn't change files outside the project.

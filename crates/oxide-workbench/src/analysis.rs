@@ -84,10 +84,51 @@ fn files_under(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Lookup rows from a server's items for `prefix` (typed over `typed`,
-/// chars): matched fuzzily, prefix matches first, then the server's own
-/// order; at most 200. Returns them and the row to select (the server's
-/// preselected item, else the first).
+/// Formatter markers (S19, IntelliJ's "Turn formatter on/off with markers
+/// in code comments"): off by default.
+static FORMATTER_MARKERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_formatter_markers(on: bool) {
+    FORMATTER_MARKERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A formatter's edits less those touching lines between `@formatter:off`
+/// and `@formatter:on` (or the end), when the markers are on.
+pub fn keep_formatter_off(
+    lines: &[String],
+    edits: Vec<(oxide_lsp::Range, String)>,
+) -> Vec<(oxide_lsp::Range, String)> {
+    if !FORMATTER_MARKERS.load(std::sync::atomic::Ordering::Relaxed) {
+        return edits;
+    }
+    let mut off: Vec<(u32, u32)> = Vec::new();
+    let mut start: Option<u32> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let i = i as u32;
+        if start.is_none() && l.contains("@formatter:off") {
+            start = Some(i);
+        } else if let Some(s) = start
+            && l.contains("@formatter:on")
+        {
+            off.push((s, i));
+            start = None;
+        }
+    }
+    if let Some(s) = start {
+        off.push((s, u32::MAX));
+    }
+    if off.is_empty() {
+        return edits;
+    }
+    edits
+        .into_iter()
+        .filter(|(r, _)| {
+            !off.iter()
+                .any(|&(a, b)| r.start.line <= b && r.end.line >= a)
+        })
+        .collect()
+}
+
 /// Completion's Match case (S19, IntelliJ's Code Completion setting):
 /// 0 none, 1 the first letter (IntelliJ's default), 2 all letters.
 static COMPLETION_CASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
@@ -121,6 +162,10 @@ fn case_matches(candidate: &str, typed: &str) -> bool {
     }
 }
 
+/// Lookup rows from a server's items for `prefix` (typed over `typed`,
+/// chars): matched fuzzily, prefix matches first, then the server's own
+/// order; at most 200. Returns them and the row to select (the server's
+/// preselected item, else the first).
 fn completion_entries(
     buffer: &oxide_text::Buffer,
     items: Vec<oxide_lsp::CompletionItem>,
@@ -3751,10 +3796,18 @@ impl Analysis {
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id)) =>
             {
                 let (_, _, editor, version) = self.save_formatting.take().expect("there");
-                let current = tree
+                let lines = tree
                     .get_mut_quiet::<EditorView>(editor)
-                    .is_some_and(|e| e.buffer.version() == version);
-                self.save_format_result = Some((editor, current.then_some(edits)));
+                    .filter(|e| e.buffer.version() == version)
+                    .map(|e| {
+                        e.buffer
+                            .text()
+                            .lines()
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    });
+                let edits = lines.map(|l| keep_formatter_off(&l, edits));
+                self.save_format_result = Some((editor, edits));
             }
             LspEvent::Formatted { id, edits } => {
                 let Some((server, want, editor, version, _)) = self.formatting else {
@@ -3771,7 +3824,11 @@ impl Analysis {
                     self.format_error = Some("The file changed; reformat again".into());
                     return;
                 }
-                self.format_result = Some((editor, edits));
+                let lines: Vec<String> = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map(|e| e.buffer.text().lines().map(str::to_string).collect())
+                    .unwrap_or_default();
+                self.format_result = Some((editor, keep_formatter_off(&lines, edits)));
             }
             LspEvent::WillRenameFiles { id, edit } => {
                 if let Some(i) = self.will_rename_pending.iter().position(|&p| p == (s, id)) {
@@ -4474,6 +4531,46 @@ mod tests {
     }
 
     use super::*;
+
+    /// Formatter markers (S19): with them on, edits touching lines from
+    /// `@formatter:off` to `@formatter:on` (or the end) are dropped.
+    #[test]
+    fn formatter_markers_keep_regions() {
+        let lines: Vec<String> = [
+            "a",
+            "// @formatter:off",
+            "b",
+            "// @formatter:on",
+            "c",
+            "// @formatter:off",
+            "d",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let at = |l: u32| {
+            let p = |c| oxide_lsp::Position {
+                line: l,
+                character: c,
+            };
+            (
+                oxide_lsp::Range {
+                    start: p(0),
+                    end: p(1),
+                },
+                "x".to_string(),
+            )
+        };
+        let edits = vec![at(0), at(2), at(4), at(6)];
+        set_formatter_markers(true);
+        let kept: Vec<u32> = keep_formatter_off(&lines, edits.clone())
+            .iter()
+            .map(|(r, _)| r.start.line)
+            .collect();
+        assert_eq!(kept, [0, 4]);
+        set_formatter_markers(false);
+        assert_eq!(keep_formatter_off(&lines, edits).len(), 4);
+    }
 
     /// Code actions from a document's servers (D-519): merged once all
     /// have answered, the main server's first, each title once, each

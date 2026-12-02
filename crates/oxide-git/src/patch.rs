@@ -119,3 +119,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A unified diff of one file (S19: Local History's Create Patch), as
+/// `git diff` writes it: `a/` and `b/` paths (`/dev/null` for a side that
+/// didn't exist), three lines of context, hunks merged where their
+/// context meets. Empty when nothing changed.
+pub fn unified_text(rel: &str, old: Option<&str>, new: Option<&str>) -> String {
+    const CTX: usize = 3;
+    let (o, n) = (old.unwrap_or(""), new.unwrap_or(""));
+    let changes = crate::diff::line_changes(o, n);
+    if changes.is_empty() {
+        return String::new();
+    }
+    let ol: Vec<&str> = o.lines().collect();
+    let nl: Vec<&str> = n.lines().collect();
+    let mut out = format!("diff --git a/{rel} b/{rel}\n");
+    out.push_str(&match old {
+        Some(_) => format!("--- a/{rel}\n"),
+        None => "--- /dev/null\n".to_string(),
+    });
+    out.push_str(&match new {
+        Some(_) => format!("+++ b/{rel}\n"),
+        None => "+++ /dev/null\n".to_string(),
+    });
+    let mut i = 0;
+    while i < changes.len() {
+        let mut j = i;
+        while j + 1 < changes.len() && changes[j + 1].old.start <= changes[j].old.end + 2 * CTX {
+            j += 1;
+        }
+        let first = &changes[i];
+        let last = &changes[j];
+        let so = first.old.start.saturating_sub(CTX);
+        let sn = first.new.start - (first.old.start - so);
+        let eo = (last.old.end + CTX).min(ol.len());
+        let en = (last.new.end + (eo - last.old.end)).min(nl.len());
+        let mut body = String::new();
+        let mut at = so;
+        for c in &changes[i..=j] {
+            for l in &ol[at..c.old.start] {
+                body.push_str(&format!(" {l}\n"));
+            }
+            for l in &ol[c.old.clone()] {
+                body.push_str(&format!("-{l}\n"));
+            }
+            for l in &nl[c.new.clone()] {
+                body.push_str(&format!("+{l}\n"));
+            }
+            at = c.old.end;
+        }
+        for l in &ol[at..eo] {
+            body.push_str(&format!(" {l}\n"));
+        }
+        let span = |start: usize, len: usize| {
+            if len == 0 {
+                format!("{start},0")
+            } else {
+                format!("{},{len}", start + 1)
+            }
+        };
+        out.push_str(&format!(
+            "@@ -{} +{} @@\n",
+            span(so, eo - so),
+            span(sn, en - sn)
+        ));
+        out.push_str(&body);
+        i = j + 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod unified_tests {
+    #[test]
+    fn unified_hunks_as_git_writes_them() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
+        let t = super::unified_text("x.txt", Some(old), Some(new));
+        assert_eq!(
+            t,
+            "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n\
+             @@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n d\n e\n\
+             @@ -8,3 +8,4 @@\n h\n i\n j\n+k\n"
+        );
+        let added = super::unified_text("n.txt", None, Some("one\n"));
+        assert!(
+            added.contains("--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,1 @@\n+one\n"),
+            "{added}"
+        );
+        assert!(super::unified_text("s.txt", Some("same\n"), Some("same\n")).is_empty());
+    }
+}

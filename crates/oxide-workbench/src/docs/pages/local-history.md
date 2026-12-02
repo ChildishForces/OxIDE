@@ -42,6 +42,8 @@ A label marks the project as it is now, so you can find this moment again in its
 
 Labels show in every history: a file's list shows "Label: name" with the file as it was then, and a folder's list shows the label among the changes.
 
+OxIDE puts some labels itself, as IntelliJ does: **Commit: ** and the commit message's first line after each commit, and **Tests passed: ** or **Tests failed: ** and the configuration's name after a test run.
+
 ## A folder's, the project's or several files' history
 
 1. In the Project view, right-click a folder, the project's own folder at the top, or several selected files and folders.
@@ -52,6 +54,9 @@ The **Local History** window lists the changes made to the files in it, newest f
 - **Show Difference** (or double-click a file): what the change did to the file, in a diff tab: before on the left, after on the right.
 - **Revert**: goes back to before the selected change. It, and every later change to the files in the folder, is undone. On a label, it puts the files back as they were when the label was put.
 - **Revert Selection**: does the same for the selected file only.
+- **Create Patch…**: saves what the selected change did as a patch file (a unified diff, as `git diff` writes it), to apply with Git or **Git ▸ Patch ▸ Apply Patch…**.
+
+The field beside the buttons searches the files' text: type a word and the list keeps the changes where a file contained it, before or after (case doesn't matter). Clear it to see every change again.
 
 Your open files are saved first, so unsaved edits are reverted too. Files that weren't open are written; open ones change in their editors, as one undo step, and are saved. A file that didn't exist then goes to the Trash. If a file that isn't open was changed by another program since Local History last kept it (or a new file is where a deleted one was), its text is kept first, as an "External change", so a revert never loses it. The revert is itself a change in the history ("Revert to …"), the files it deletes included, so you can revert it in turn.
 

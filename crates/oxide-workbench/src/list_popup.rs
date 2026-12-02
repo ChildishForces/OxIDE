@@ -22,6 +22,9 @@ pub struct Row {
 /// An open list: its overlay, and the row chosen (by index), once.
 pub struct ListPopup {
     overlay: WidgetId,
+    list: WidgetId,
+    /// Rows' names as the list has them (their paths in it).
+    names: Rc<[String]>,
     chosen: Rc<Cell<Option<usize>>>,
 }
 
@@ -48,6 +51,7 @@ impl ListPopup {
             kind: None,
             unloaded: false,
         }];
+        let mut names: Vec<String> = Vec::new();
         let mut icons = vec![None];
         let mut spans = vec![None];
         for r in &rows {
@@ -57,6 +61,7 @@ impl ListPopup {
                 format!("{}  {}", r.name, r.detail)
             };
             let muted = r.name.len()..name.len();
+            names.push(name.clone());
             nodes.push(Node {
                 name: name.into(),
                 parent: 0,
@@ -135,7 +140,12 @@ impl ListPopup {
         tree.add_child(column, Label::new(title).bold());
         let list = tree.add_child(column, view);
         tree.set_focus(Some(list));
-        Self { overlay, chosen }
+        Self {
+            overlay,
+            list,
+            names: names.into(),
+            chosen,
+        }
     }
 
     /// The row chosen, once (the popup closes); `Err` once it's gone
@@ -150,6 +160,23 @@ impl ListPopup {
         } else {
             Err(())
         }
+    }
+
+    /// Rows' background tints (file colours by scope, S19): `f` is asked
+    /// for each row by its index.
+    pub fn set_tints(
+        &self,
+        tree: &mut WidgetTree,
+        f: impl Fn(usize) -> Option<oxide_render::Color> + 'static,
+    ) {
+        let Some(view) = tree.get_mut::<TreeView>(self.list) else {
+            return;
+        };
+        // A row's path in the list is its name.
+        let names = self.names.clone();
+        view.set_tints(Some(Rc::new(move |path: &str, _| {
+            names.iter().position(|n| n == path).and_then(&f)
+        })));
     }
 
     pub fn close(&self, tree: &mut WidgetTree) {

@@ -25,13 +25,17 @@ const W: f32 = 860.0;
 type Ids = (Option<WidgetId>, Option<WidgetId>, Vec<WidgetId>);
 const H: f32 = 440.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Req {
     Change(usize),
     File(usize),
     Diff,
     Revert,
     RevertSelection,
+    /// Create Patch… for the selected change (S19).
+    Patch,
+    /// The search field's text (S19): changes whose files' text has it.
+    Search(String),
 }
 
 /// What the window asks of the workbench.
@@ -55,6 +59,9 @@ pub enum Outcome {
         only: Option<Vec<PathBuf>>,
         what: String,
     },
+    /// Create Patch… (S19): the selected change as a unified diff, to
+    /// save.
+    Patch(String),
     Closed,
 }
 
@@ -65,6 +72,8 @@ pub struct FolderHistory {
     #[cfg_attr(not(test), allow(dead_code))]
     root: PathBuf,
     changes: Rc<RefCell<Vec<Change>>>,
+    /// Every change, before the search (S19).
+    all_changes: Vec<Change>,
     /// The selected change's files.
     files: Rc<RefCell<Vec<Entry>>>,
     reqs: Rc<RefCell<Vec<Req>>>,
@@ -185,15 +194,25 @@ impl FolderHistory {
                     ("Revert", Req::Revert),
                     ("Show Difference", Req::Diff),
                     ("Revert Selection", Req::RevertSelection),
+                    ("Create Patch…", Req::Patch),
                 ] {
                     let r = r.clone();
-                    let b = Button::new(t).on_click(move |_| r.borrow_mut().push(q));
+                    let b = Button::new(t).on_click(move |_| r.borrow_mut().push(q.clone()));
                     buttons.push(tree.add_child(bar, b));
                 }
                 if empty {
                     tree.add_child(
                         bar,
                         Label::new("No changes kept here yet").color(theme::UI_TEXT_SECONDARY),
+                    );
+                } else {
+                    // Search the revisions' text (S19, IntelliJ's).
+                    let r = r.clone();
+                    tree.add_child(
+                        bar,
+                        oxide_ui::kit::widgets::TextField::new("Search the files' text")
+                            .width(200.0)
+                            .on_change(move |_, t| r.borrow_mut().push(Req::Search(t.to_string()))),
                     );
                 }
                 let panes = tree.add_child(
@@ -265,11 +284,13 @@ impl FolderHistory {
             0,
         );
         let (cl, fl, buttons) = std::mem::take(&mut *ids.borrow_mut());
+        let all_changes = changes.borrow().clone();
         let mut w = Self {
             overlay,
             choice,
             scope,
             root: root.to_path_buf(),
+            all_changes,
             changes,
             files,
             reqs,
@@ -320,6 +341,7 @@ impl FolderHistory {
             self.change.is_some(),
             self.file.is_some(),
             self.file.is_some(),
+            self.change.is_some(),
         ];
         for (b, on) in self.buttons.iter().zip(on) {
             if let Some(w) = tree.get_mut::<Button>(*b)
@@ -359,6 +381,60 @@ impl FolderHistory {
                 }
             }
             Req::File(k) => self.file = Some(k),
+            Req::Search(q) => {
+                let q = q.trim().to_lowercase();
+                let kept: Vec<Change> = if q.is_empty() {
+                    self.all_changes.clone()
+                } else {
+                    let has = |r: &Option<crate::history::Revision>| {
+                        r.as_ref()
+                            .and_then(|r| history.text(r))
+                            .is_some_and(|t| t.to_lowercase().contains(&q))
+                    };
+                    self.all_changes
+                        .iter()
+                        .filter(|c| c.entries.iter().any(|e| has(&e.after) || has(&e.before)))
+                        .cloned()
+                        .collect()
+                };
+                let n = kept.len();
+                *self.changes.borrow_mut() = kept;
+                if let Some(l) = tree.get_mut::<ListView>(self.changes_list) {
+                    l.set_rows(n);
+                }
+                if n > 0 {
+                    self.select_change(tree, 0);
+                } else {
+                    self.change = None;
+                    self.file = None;
+                    self.files.borrow_mut().clear();
+                    if let Some(l) = tree.get_mut::<ListView>(self.files_list) {
+                        l.set_rows(0);
+                    }
+                }
+                self.enable(tree);
+            }
+            Req::Patch => {
+                let c = self.changes.borrow().get(self.change?).cloned()?;
+                let text =
+                    |r: &Option<crate::history::Revision>| r.as_ref().and_then(|r| history.text(r));
+                let mut patch = String::new();
+                for e in &c.entries {
+                    let rel = e
+                        .path
+                        .strip_prefix(&self.root)
+                        .unwrap_or(&e.path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let (before, after) = (text(&e.before), text(&e.after));
+                    patch.push_str(&oxide_git::patch::unified_text(
+                        &rel,
+                        before.as_deref(),
+                        after.as_deref(),
+                    ));
+                }
+                return Some(Outcome::Patch(patch));
+            }
             Req::Diff => {
                 let e = self.files.borrow().get(self.file?).cloned()?;
                 let c = self.changes.borrow().get(self.change?).cloned()?;
@@ -440,7 +516,11 @@ impl FolderHistory {
         let q = match button {
             "Revert" => Req::Revert,
             "Revert Selection" => Req::RevertSelection,
-            _ => Req::Diff,
+            "Create Patch…" => Req::Patch,
+            _ => match button.strip_prefix("search:") {
+                Some(q) => Req::Search(q.to_string()),
+                None => Req::Diff,
+            },
         };
         self.reqs.borrow_mut().push(q);
     }

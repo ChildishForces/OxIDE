@@ -208,6 +208,9 @@ pub struct Workspace {
     /// Tool windows' ids in stripe order (D-383): left stripe top to
     /// bottom, then the right.
     pub stripes: Vec<String>,
+    /// Files' highlighting levels (S19): path → `all`, `errors` or `off`;
+    /// files not listed show all.
+    pub problem_levels: Value,
     /// The Project view's (S13): local scopes and file colours, file type
     /// overrides.
     pub project_view: Value,
@@ -252,6 +255,7 @@ impl Workspace {
             "branches": self.branches,
             "folders": self.folders,
             "stripes": self.stripes,
+            "problem_levels": self.problem_levels,
             "project_view": self.project_view,
             "terminal": self.terminal,
         })
@@ -309,6 +313,7 @@ impl Workspace {
             folders: v["folders"].clone(),
             project_view: v["project_view"].clone(),
             terminal: v["terminal"].clone(),
+            problem_levels: v["problem_levels"].clone(),
             stripes: v["stripes"]
                 .as_array()
                 .map(|a| {
@@ -508,6 +513,7 @@ mod tests {
             run: json!({ "selected": "Test adds", "configurations": [] }),
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
+            problem_levels: json!({ "/p/src/a.rs": "errors" }),
             view_modes: json!({ "modes": { "terminal": "float" }, "frames": { "terminal": [10.0, 20.0, 500.0, 300.0] }, "shown": ["terminal"] }),
             folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
             anchors: [("structure".to_string(), "right".to_string())].into(),

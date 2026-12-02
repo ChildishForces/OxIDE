@@ -49,7 +49,17 @@ Click an action to select it, or move the selection with ↑ and ↓.
 
 A shortcut needs ⌘, ⌃ or ⌥ (or a function key): a plain letter or digit can't be a shortcut, because typing it inserts text. An action can have several shortcuts; adding one keeps the ones it already has.
 
-If another action already had that shortcut, it's taken from that action, and the page says so: "Added", the shortcut, then "removed from" and that action's name.
+If other actions already have that shortcut, the page asks what to do, as IntelliJ does:
+
+- **Remove** takes it from them, and the page says so: "Added", the shortcut, then "removed from" and their names.
+- **Leave** lets them keep it too. When several actions share a shortcut, the one that applies where you are runs.
+- **Cancel** adds nothing.
+
+A shortcut macOS uses itself (⌘Space for Spotlight, ⌃↑ for Mission Control, ⌘H to hide the app, …) can still be added, but the page warns you that macOS may take it before OxIDE sees it.
+
+### Double-modifier shortcuts
+
+Pressing Shift twice opens Search Everywhere, and Control twice opens Run Anything. These are keymap entries like any other, shown as ⇧⇧ and ⌃⌃: remove them or reset them on this page as you would any shortcut.
 
 ### Two-stroke shortcuts
 

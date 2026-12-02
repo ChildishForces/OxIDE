@@ -199,6 +199,8 @@ pub struct Search {
     pub text_index: Option<oxide_index::Handle>,
     /// Wakes the UI thread when a Text search is done.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Files' scope colours (S19), while File Colors are used in search.
+    pub tint: Option<crate::scopes::FileTint>,
 }
 
 impl Search {
@@ -240,6 +242,7 @@ impl Search {
             index_seen: false,
             text_index: None,
             wake: None,
+            tint: None,
         }
     }
 
@@ -595,6 +598,7 @@ impl Search {
                         badge: Some(symbol_badge(s.kind)),
                         enabled: true,
                         action: None,
+                        tint: None,
                     }
                 };
             let classes: Vec<SearchItem> = classes
@@ -632,7 +636,10 @@ impl Search {
                     .enumerate()
                     .map(|(i, p)| {
                         let rel = p.strip_prefix(&self.root).unwrap_or(p);
-                        file_item(FILE | RECENT | i as u64, &rel.to_string_lossy(), Vec::new())
+                        let mut it =
+                            file_item(FILE | RECENT | i as u64, &rel.to_string_lossy(), Vec::new());
+                        it.tint = self.tint.as_ref().and_then(|t| t(p)).map(Into::into);
+                        it
                     })
                     .collect()
             } else {
@@ -641,7 +648,13 @@ impl Search {
                     .take(limit(ALL_FILES))
                     .filter_map(|h| {
                         let p = index.paths.get(h.path)?;
-                        Some(file_item(FILE | h.path as u64, p, h.ranges.clone()))
+                        let mut it = file_item(FILE | h.path as u64, p, h.ranges.clone());
+                        it.tint = self
+                            .tint
+                            .as_ref()
+                            .and_then(|t| t(&self.root.join(p)))
+                            .map(Into::into);
+                        Some(it)
                     })
                     .collect()
             };
@@ -703,6 +716,7 @@ impl Search {
                         badge: None,
                         enabled: a.enabled,
                         action: Some(a.action.clone()),
+                        tint: None,
                     }
                 })
                 .collect();
@@ -738,6 +752,7 @@ impl Search {
                     badge: Some(file_badge(&name)),
                     enabled: true,
                     action: None,
+                    tint: None,
                 });
             }
             sections.push(SearchSection {
@@ -787,6 +802,7 @@ fn file_item(id: u64, rel: &str, ranges: Vec<Range<usize>>) -> SearchItem {
         badge: Some(file_badge(name)),
         enabled: true,
         action: None,
+        tint: None,
     }
 }
 

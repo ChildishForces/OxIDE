@@ -73,6 +73,11 @@ impl Workbench {
         self.folder_history = None;
         match outcome {
             Outcome::Closed => {}
+            // Create Patch… (S19): saved where you choose.
+            Outcome::Patch(text) if text.is_empty() => {
+                self.notice = Some("No changes for a patch".into());
+            }
+            Outcome::Patch(text) => self.save_patch = Some((text, "local-history.patch".into())),
             Outcome::Diff {
                 path,
                 before,
@@ -815,6 +820,50 @@ mod tests {
             .text();
         assert_eq!(text, "one\ntwo words\n", "{:?}", wb.notice);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "one\ntwo words\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Searching the window's revisions' text, and Create Patch… for a
+    /// change (S19).
+    #[test]
+    fn history_is_searched_and_made_a_patch() {
+        let (mut tree, mut wb, dir) = bench("search-patch");
+        let a = dir.join("src/a.txt");
+        let b = dir.join("src/b.txt");
+        // (Each file's first text is where its history starts.)
+        wb.history.clock = Some(100);
+        wb.history.record(&a, "one\n", "Opened");
+        wb.history.record(&b, "apple\n", "Opened");
+        wb.history.clock = Some(200);
+        wb.history.record(&a, "one\ntwo\n", "Saved a");
+        wb.history.clock = Some(300);
+        wb.history.record(&b, "apple pie\n", "Saved b");
+        wb.history.clock = Some(400);
+        wb.history.record(&a, "one\nTWO\n", "Saved");
+        wb.history.clock = Some(500);
+        wb.show_folder_history(&mut tree, vec![dir.join("src")]);
+        let w = wb.folder_history.as_mut().unwrap();
+        assert_eq!(w.rows_for_tests(&mut tree).0.len(), 3);
+        // The text of a revision either side of a change.
+        w.press_for_tests(&mut tree, 0, None, "search:APPLE");
+        wb.run_folder_history(&mut tree);
+        let w = wb.folder_history.as_mut().unwrap();
+        let (changes, _) = w.rows_for_tests(&mut tree);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(changes[0].contains("Saved b"), "{changes:?}");
+        w.press_for_tests(&mut tree, 0, None, "search:");
+        wb.run_folder_history(&mut tree);
+        let w = wb.folder_history.as_mut().unwrap();
+        assert_eq!(w.rows_for_tests(&mut tree).0.len(), 3);
+        // The newest change as a patch, to save.
+        w.press_for_tests(&mut tree, 0, None, "Create Patch…");
+        wb.run_folder_history(&mut tree);
+        let (patch, name) = wb.save_patch.take().expect("a patch");
+        assert_eq!(name, "local-history.patch");
+        assert!(
+            patch.contains("--- a/src/a.txt") && patch.contains("+TWO"),
+            "{patch}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

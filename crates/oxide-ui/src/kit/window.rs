@@ -504,6 +504,13 @@ impl<D: WindowDelegate> KitWindow<D> {
     /// Send an action along the whole responder chain: key-taking overlays,
     /// the first responder and its ancestors, the window, then the
     /// delegate (ADR 0002). Menus and Find Action call this too.
+    /// The action a double-modifier gesture is bound to in the keymap
+    /// (S19: `double-shift`, `double-ctrl`), if any.
+    fn double_modifier_action(&self, key: &str) -> Option<Action> {
+        let k = super::Keystroke::parse(key)?;
+        self.keymap.lookup(&k).first().cloned()
+    }
+
     pub fn perform_action(&mut self, cx: &mut Cx, action: &Action) -> bool {
         let handled = self.perform_action_inner(cx, action);
         if self.log_actions {
@@ -844,8 +851,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 use winit::keyboard::{Key, NamedKey};
                 if key.logical_key == Key::Named(NamedKey::Shift) {
                     let pressed = key.state == ElementState::Pressed;
-                    if self.double_shift.shift(pressed, Instant::now()) {
-                        let action = super::actions::SEARCH_EVERYWHERE;
+                    if self.double_shift.shift(pressed, Instant::now())
+                        && let Some(action) = self.double_modifier_action("double-shift")
+                    {
                         let handled = self.perform_action(cx, &action);
                         self.after_event(cx, handled);
                         return;
@@ -856,8 +864,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 // ⌃⌃: Run Anything (D-618), IntelliJ's gesture.
                 if key.logical_key == Key::Named(NamedKey::Control) {
                     let pressed = key.state == ElementState::Pressed;
-                    if self.double_ctrl.shift(pressed, Instant::now()) {
-                        let action = super::actions::RUN_ANYTHING;
+                    if self.double_ctrl.shift(pressed, Instant::now())
+                        && let Some(action) = self.double_modifier_action("double-ctrl")
+                    {
                         let handled = self.perform_action(cx, &action);
                         self.after_event(cx, handled);
                         return;

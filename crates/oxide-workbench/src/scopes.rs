@@ -294,6 +294,9 @@ pub struct ScopeDef {
     pub shared: bool,
 }
 
+/// A file's colour by scope, if it has one (S19: search results).
+pub type FileTint = std::rc::Rc<dyn Fn(&std::path::Path) -> Option<oxide_ui::theme::Token>>;
+
 /// A file colour (D-736): files in `scope` tinted `color` (a
 /// [`COLORS`] name).
 #[derive(Clone, Debug, PartialEq)]

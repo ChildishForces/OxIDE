@@ -537,7 +537,7 @@ Recent lines have a stronger blue background, and older ones fade. Rest the mous
 - **Log In with Token…**: the server (`github.com`, or your GitHub Enterprise server's address) and a personal access token. **Generate…** opens the server's page for a new token, with the scopes OxIDE needs ticked (`repo`, `workflow`, `read:org`, `gist`). The token is checked with GitHub before it's kept; if it's refused, the form says why.
 - **Use GitHub CLI's Account**: takes the token of the GitHub CLI (`gh`) if it's installed and signed in.
 
-Tokens are kept in your system's secret store (the Keychain on macOS, the Credential Manager on Windows, the Secret Service on Linux), never in OxIDE's files. **−** logs an account out and forgets its token; **Set as Default** puts it first.
+Tokens are kept in your system's secret store (the Keychain on macOS, the Credential Manager on Windows, the Secret Service on Linux), never in OxIDE's files. To keep them nowhere, set **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Passwords** to **Do not save, forget passwords after restart**: tokens are then kept only while OxIDE runs, and you log in again after a restart. **−** logs an account out and forgets its token; **Set as Default** puts it first.
 
 ### Open on GitHub
 

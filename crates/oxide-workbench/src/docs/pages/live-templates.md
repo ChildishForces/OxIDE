@@ -53,6 +53,8 @@ The checkbox beside a template turns it on or off; the one beside a group turns 
 
 **Add** makes a new template in the selected template's group, **Duplicate** copies the selected one, and **Remove** (or Delete) deletes it. To share templates, select one (or a group) and press ⌘C: they're copied as IntelliJ's template XML. Select a group, or a template in it, and press ⌘V to add templates copied that way (from OxIDE or a JetBrains IDE); one whose abbreviation the group already has gets a `1` after it. A change to a built-in template replaces it with your version. **Restore Defaults** puts back the built-in templates as they ship, keeping your own. Changes take effect with **Apply** or **OK**, unless a group holds a template without an abbreviation or text, or two with the same abbreviation: then the window says which and stays open. Your templates and changes are kept in `settings.toml`, under `live_templates`.
 
+**Export…** saves the selected templates (or the selected group's) as an IntelliJ template set (`.xml`), and **Import…** adds the templates in such a file (from OxIDE or a JetBrains IDE) to their groups, with a `1` added to an abbreviation the group already has.
+
 To make a template from code you've written, select it and choose {{action:editor.saveAsLiveTemplate}} (**Tools** menu). The Settings window opens on this page with a new template holding the selection, applicable in the file's language.
 
 ## Expressions

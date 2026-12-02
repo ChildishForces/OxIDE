@@ -11,6 +11,7 @@ Code coverage shows which lines of your code a run went through, as in IntelliJ.
 
 - **The selected configuration:** {{action:run.runWithCoverage}} (**Run ▸ Run with Coverage**), or the ▶ at the caret when none is selected.
 - **From the gutter:** click a ▶ and choose **Run '…' with Coverage**.
+- **From the Project view:** right-click a file, a folder or several files, and choose **Run '…' with Coverage** under Run and Debug, for the file's program or the tests in them.
 
 The run shows in the Run tool window as any run does. When it ends, its coverage is kept as a **suite** and shown: in the **Coverage** tool window, and in the gutter of each file it covers.
 

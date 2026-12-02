@@ -518,6 +518,9 @@ pub struct Run {
     /// answers given (a view and whether to terminate; `None`: keep the
     /// tab); and programs left running without their tabs.
     pub on_close_running: String,
+    /// Local History's automatic labels (S19): a test run's outcome, for
+    /// the workbench to put on the project.
+    pub history_labels: Vec<String>,
     close_asks: Vec<WidgetId>,
     close_answers: Vec<(WidgetId, Option<bool>)>,
     disconnected: Vec<Program>,
@@ -1517,10 +1520,16 @@ impl Run {
                                 (_, None) => {}
                                 (Some(run), Some(code)) => {
                                     let c = run.tree.borrow().counts();
-                                    event(if c.failed > 0 || code != 0 {
+                                    let failed = c.failed > 0 || code != 0;
+                                    event(if failed {
                                         SoundEvent::TestsFailed
                                     } else {
                                         SoundEvent::TestsPassed
+                                    });
+                                    self.history_labels.push(if failed {
+                                        format!("Tests failed: {}", t.config.name)
+                                    } else {
+                                        format!("Tests passed: {}", t.config.name)
                                     });
                                 }
                                 (None, Some(0)) => event(SoundEvent::RunSucceeded),

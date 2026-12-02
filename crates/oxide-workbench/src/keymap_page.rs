@@ -206,6 +206,70 @@ pub fn assign(
     taken
 }
 
+/// The other actions that have `k` (S19), by title.
+pub fn holders(
+    data: &KeymapData,
+    overrides: &BTreeMap<String, Vec<String>>,
+    action: &Action,
+    k: &Shortcut,
+) -> Vec<String> {
+    data.actions
+        .iter()
+        .filter(|(other, _)| other != action)
+        .filter(|(other, _)| effective(&data.defaults, overrides, other).contains(k))
+        .map(|(_, t)| t.clone())
+        .collect()
+}
+
+/// `k` added to `action`, the others keeping it too (S19: Leave).
+pub fn add_keeping(
+    data: &KeymapData,
+    overrides: &mut BTreeMap<String, Vec<String>>,
+    action: &Action,
+    k: &Shortcut,
+) {
+    let mut mine: Vec<String> = effective(&data.defaults, overrides, action)
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    if !mine.contains(&k.to_string()) {
+        mine.push(k.to_string());
+    }
+    overrides.insert(action.as_str().to_string(), mine);
+}
+
+/// What macOS itself does with `k`, if it's one of its own shortcuts
+/// (S19: IntelliJ warns of them).
+pub fn system_shortcut(k: &Shortcut) -> Option<&'static str> {
+    if k.second.is_some() {
+        return None;
+    }
+    const SYSTEM: [(&str, &str); 18] = [
+        ("cmd+tab", "app switcher"),
+        ("cmd+space", "Spotlight"),
+        ("ctrl+space", "input source switch"),
+        ("cmd+h", "Hide"),
+        ("alt+cmd+h", "Hide Others"),
+        ("cmd+m", "Minimize"),
+        ("cmd+`", "window cycling"),
+        ("alt+cmd+d", "Dock hiding"),
+        ("alt+cmd+escape", "Force Quit"),
+        ("ctrl+cmd+q", "Lock Screen"),
+        ("shift+cmd+3", "screenshot"),
+        ("shift+cmd+4", "screenshot"),
+        ("shift+cmd+5", "screenshot"),
+        ("ctrl+up", "Mission Control"),
+        ("ctrl+down", "App Exposé"),
+        ("ctrl+left", "Spaces switch"),
+        ("ctrl+right", "Spaces switch"),
+        ("cmd+q", "Quit"),
+    ];
+    SYSTEM
+        .iter()
+        .find(|(keys, _)| Keystroke::parse(keys).is_some_and(|s| s == k.first))
+        .map(|(_, what)| *what)
+}
+
 /// The actions a one-stroke shortcut can no longer reach because the same
 /// keystroke starts a two-stroke one (which waits for its second stroke):
 /// with `k` just given to `action`, those on the other side of the clash.
@@ -254,6 +318,9 @@ struct KeymapList {
     shaped: Vec<Option<(f32, ShapedLine, ShapedLine)>>,
     /// A message for the page (what a new shortcut displaced).
     note: Rc<RefCell<Option<String>>>,
+    /// A shortcut recorded that other actions have (S19): the action,
+    /// the shortcut and their titles, for the page to ask about.
+    conflict: Option<(Action, Shortcut, Vec<String>)>,
 }
 
 impl KeymapList {
@@ -324,12 +391,26 @@ impl KeymapList {
             (false, None) => Shortcut::from(k),
         };
         if let Some(a) = self.selected_action() {
+            // Others have it (S19): the page asks Remove, Leave or Cancel.
+            let others = holders(&self.data, &self.draft.borrow().keymap(), &a, &shortcut);
+            if !others.is_empty() {
+                self.conflict = Some((a, shortcut, others));
+                self.recording = None;
+                cx.set_needs_display();
+                return true;
+            }
             let (mut taken, mut hidden) = (Vec::new(), Vec::new());
             self.edit(|data, o| {
                 taken = assign(data, o, &a, &shortcut);
                 hidden = shadowed(data, o, &a, &shortcut);
             });
             let mut note = format!("Added {}", shortcut.display_mac());
+            if let Some(w) = system_shortcut(&shortcut) {
+                note += &format!(
+                    ". {} is macOS's {w}: macOS may take it first",
+                    shortcut.display_mac()
+                );
+            }
             if !taken.is_empty() {
                 note += &format!("; removed from {}", taken.join(", "));
             }
@@ -511,6 +592,14 @@ impl Widget for KeymapList {
     oxide_ui::impl_as_any!();
 }
 
+/// A clash's dialog, the button chosen, the action and the shortcut.
+type Asking = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    Action,
+    Shortcut,
+);
+
 /// The page's widgets, for the workbench to drive each frame.
 pub struct KeymapPage {
     list: WidgetId,
@@ -522,6 +611,9 @@ pub struct KeymapPage {
     /// chooser since the last frame.
     preset_ids: Vec<String>,
     preset_chosen: Rc<RefCell<Option<usize>>>,
+    /// A clash being asked about (S19): its dialog, the button chosen,
+    /// and the action, shortcut and other actions' titles.
+    asking: Option<Asking>,
 }
 
 impl KeymapPage {
@@ -633,6 +725,7 @@ impl KeymapPage {
             recording: None,
             shaped: Vec::new(),
             note: note.clone(),
+            conflict: None,
         };
         list.refilter();
         let list = tree.add_child(col, list);
@@ -644,7 +737,62 @@ impl KeymapPage {
             requests,
             preset_ids: presets.into_iter().map(|(id, _)| id).collect(),
             preset_chosen,
+            asking: None,
         }
+    }
+
+    /// A shortcut that others have (S19, IntelliJ's): asked Remove (from
+    /// them), Leave (all keep it) or Cancel; then done.
+    fn sync_conflict(&mut self, tree: &mut WidgetTree) {
+        let found = tree
+            .get_mut_quiet::<KeymapList>(self.list)
+            .and_then(|l| l.conflict.take());
+        if let Some((action, shortcut, others)) = found {
+            let line = format!(
+                "{} is already {} {}.",
+                shortcut.display_mac(),
+                if others.len() == 1 {
+                    "the shortcut of"
+                } else {
+                    "a shortcut of"
+                },
+                others.join(", ")
+            );
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                tree,
+                "Shortcut in Use",
+                &[&line, "Remove it from them, or leave it to them as well?"],
+                &["Remove", "Leave", "Cancel"],
+                0,
+                2,
+            );
+            self.asking = Some((overlay, choice, action, shortcut));
+        }
+        let Some(c) = self.asking.as_ref().and_then(|a| a.1.get()) else {
+            return;
+        };
+        let (overlay, _, action, shortcut) = self.asking.take().expect("asked");
+        tree.close_overlay(overlay);
+        let Some(l) = tree.get_mut::<KeymapList>(self.list) else {
+            return;
+        };
+        let note = match c {
+            0 => {
+                let mut taken = Vec::new();
+                l.edit(|data, o| taken = assign(data, o, &action, &shortcut));
+                format!(
+                    "Added {}; removed from {}",
+                    shortcut.display_mac(),
+                    taken.join(", ")
+                )
+            }
+            1 => {
+                l.edit(|data, o| add_keeping(data, o, &action, &shortcut));
+                format!("Added {}; the others keep it too", shortcut.display_mac())
+            }
+            _ => return,
+        };
+        *self.note.borrow_mut() = Some(note);
     }
 
     /// Record a shortcut for `action` (S19: Find Action's ⌥⏎): the list
@@ -674,6 +822,7 @@ impl KeymapPage {
 
     /// Each frame: the search, the buttons, and the note.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
+        self.sync_conflict(tree);
         let q = tree
             .get_mut_quiet::<TextField>(self.search)
             .map(|f| f.text().to_string())
@@ -793,6 +942,31 @@ mod tests {
         assert_eq!(d.defaults.shortcuts_for(&goto).len(), 2);
         // Back to the built-in one.
         assert_eq!(d.with_preset("").defaults.lookup(&ks("cmd+l")), [goto]);
+    }
+
+    /// A shortcut others have (S19): who has it, Remove takes it from
+    /// them, Leave lets both keep it; macOS's own shortcuts are named.
+    #[test]
+    fn conflicts_are_found_and_resolved_both_ways() {
+        let d = data();
+        let goto = Action::new("editor.gotoLine");
+        let k = Shortcut::parse("cmd+k").unwrap();
+        let mut o = BTreeMap::new();
+        assert_eq!(holders(&d, &o, &goto, &k), ["Commit…"]);
+        assert!(holders(&d, &o, &goto, &Shortcut::parse("cmd+j").unwrap()).is_empty());
+        // Leave: both have it.
+        add_keeping(&d, &mut o, &goto, &k);
+        assert_eq!(o["editor.gotoLine"], ["cmd+l", "cmd+k"]);
+        assert_eq!(holders(&d, &o, &goto, &k), ["Commit…"]);
+        // Remove: only this one.
+        let mut o = BTreeMap::new();
+        assert_eq!(assign(&d, &mut o, &goto, &k), ["Commit…"]);
+        assert!(holders(&d, &o, &goto, &k).is_empty());
+        assert_eq!(
+            system_shortcut(&Shortcut::parse("cmd+space").unwrap()),
+            Some("Spotlight")
+        );
+        assert_eq!(system_shortcut(&Shortcut::parse("cmd+l").unwrap()), None);
     }
 
     /// A two-stroke shortcut (D-901) is kept as `"cmd+k, cmd+c"`, applied

@@ -497,6 +497,12 @@ impl Keystroke {
             "tab" => "⇥",
             "escape" => "⎋",
             "space" => "Space",
+            // Double-modifier gestures (S19): a modifier pressed and
+            // released twice.
+            "double-shift" => "⇧⇧",
+            "double-ctrl" => "⌃⌃",
+            "double-alt" => "⌥⌥",
+            "double-cmd" => "⌘⌘",
             other => {
                 s.push_str(&other.to_uppercase());
                 return s;
@@ -787,6 +793,10 @@ impl Keymap {
             ("shift+cmd+pageup", CARET_TO_PAGE_TOP_SEL),
             ("shift+cmd+pagedown", CARET_TO_PAGE_BOTTOM_SEL),
             ("ctrl+l", SCROLL_TO_CENTER),
+            // IntelliJ's double-modifier gestures (S19: in the keymap,
+            // so they can be removed or given to another action).
+            ("double-shift", SEARCH_EVERYWHERE),
+            ("double-ctrl", RUN_ANYTHING),
             ("cmd+q", QUIT),
             ("ctrl+alt+i", AUTO_INDENT_LINES),
             ("cmd+alt+=", EXPAND_RECURSIVELY),
@@ -1204,6 +1214,20 @@ impl ActionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Double-modifier gestures (S19) are keymap entries: shown as
+    /// IntelliJ shows them, and looked up as any keystroke.
+    #[test]
+    fn double_modifiers_are_in_the_keymap() {
+        let k = Keystroke::parse("double-shift").unwrap();
+        assert_eq!(k.display_mac(), "⇧⇧");
+        let m = Keymap::default_macos();
+        assert_eq!(m.lookup(&k), [actions::SEARCH_EVERYWHERE]);
+        assert_eq!(
+            m.lookup(&Keystroke::parse("double-ctrl").unwrap()),
+            [actions::RUN_ANYTHING]
+        );
+    }
 
     /// Two-stroke shortcuts (D-901): parsed and shown as IntelliJ writes
     /// them; the first stroke waits (even when bound alone too), the

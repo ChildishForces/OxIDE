@@ -83,6 +83,8 @@ struct Tab {
     icons: Vec<Option<Icon>>,
     iconless: Vec<bool>,
     spans: Vec<Option<Spans>>,
+    /// Each node's file (a file's and its usages'), for file colours.
+    files: Vec<Option<PathBuf>>,
 }
 
 /// The results' tabs, and the one shown.
@@ -133,6 +135,8 @@ pub struct Usages {
     /// Colours code by language (the usages' lines).
     styler: RefCell<Option<CodeStyler>>,
     file_icon: RefCell<Option<FileIconFor>>,
+    /// Files' scope colours (S19), while File Colors are used in search.
+    tint: RefCell<Option<crate::scopes::FileTint>>,
     /// The preview's editor and its file, and the usage it shows.
     preview: RefCell<Option<(WidgetId, PathBuf)>>,
     previewed: RefCell<Option<Usage>>,
@@ -403,6 +407,11 @@ impl Usages {
         self.file_icon.replace(Some(file_icon));
     }
 
+    /// Files' scope colours for the next results (`None`: none).
+    pub fn set_tint(&self, tint: Option<crate::scopes::FileTint>) {
+        self.tint.replace(tint);
+    }
+
     /// The current tab's search, to run again (D-236).
     pub fn set_rerun(&self, tree: &mut WidgetTree, rerun: Rerun) {
         {
@@ -558,8 +567,20 @@ impl Usages {
                 icons: vec![None],
                 iconless: vec![true],
                 spans: vec![None],
+                files: vec![None],
             });
             view.set_tree(tab.tree.clone());
+            // Files' scope colours (S19), by the rows' paths in the tree.
+            let tint = self.tint.borrow().clone();
+            view.set_tints(tint.map(|tint| {
+                let by_path: std::collections::HashMap<String, PathBuf> = (0..tab.files.len())
+                    .filter_map(|i| Some((tab.tree.path(i as u32), tab.files[i].clone()?)))
+                    .collect();
+                let f: oxide_ui::tree::TintFor = Rc::new(move |p: &str, _| {
+                    by_path.get(p).and_then(|f| tint(f)).map(|t| t.get())
+                });
+                f
+            }));
             view.set_node_icons(tab.icons.clone());
             view.set_iconless(tab.iconless.clone());
             view.set_node_spans(tab.spans.clone());
@@ -829,6 +850,7 @@ fn build(
         icons: vec![None],
         iconless: vec![true],
         spans: vec![None],
+        files: vec![None],
     };
     let plain = SpanStyle {
         color: theme::UI_TEXT.get(),
@@ -860,6 +882,7 @@ fn build(
         tab.iconless.push(icon.is_none());
         tab.icons.push(icon);
         tab.spans.push(spans);
+        tab.files.push(usage.as_ref().map(|u| u.path.clone()));
         tab.usages.push(usage);
         id
     };
@@ -946,7 +969,9 @@ fn build(
                     Some(f) => f(&fname),
                     None => oxide_ui::icons::for_file(&fname).clone(),
                 };
-                add(&mut tab, parent, label, spans, Some(icon), None)
+                let id = add(&mut tab, parent, label, spans, Some(icon), None);
+                tab.files[id as usize] = Some(file.to_path_buf());
+                id
             } else {
                 parent
             };
