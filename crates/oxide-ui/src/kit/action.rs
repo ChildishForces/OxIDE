@@ -115,6 +115,12 @@ pub mod actions {
     /// Mnemonic bookmarks (D-905), IntelliJ's: ⌥F3 names the caret line's
     /// bookmark; ⌃N goes to bookmark N, ⇧⌃N toggles it on the caret line.
     pub const TOGGLE_BOOKMARK_MNEMONIC: Action = Action::new("editor.toggleBookmarkWithMnemonic");
+    /// S19, IntelliJ's: Edit Bookmark Description…, Next and Previous
+    /// Bookmark, and Bookmark Open Tabs.
+    pub const EDIT_BOOKMARK: Action = Action::new("editor.editBookmark");
+    pub const NEXT_BOOKMARK: Action = Action::new("ide.gotoNextBookmark");
+    pub const PREVIOUS_BOOKMARK: Action = Action::new("ide.gotoPreviousBookmark");
+    pub const BOOKMARK_OPEN_TABS: Action = Action::new("ide.bookmarkOpenTabs");
     pub const GOTO_BOOKMARK: [Action; 10] = [
         Action::new("ide.gotoBookmark0"),
         Action::new("ide.gotoBookmark1"),
@@ -1197,6 +1203,10 @@ impl ActionRegistry {
             (RESET_FONT_SIZE, "Reset Font Size"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
             (TOGGLE_BOOKMARK_MNEMONIC, "Toggle Bookmark with Mnemonic"),
+            (EDIT_BOOKMARK, "Edit Bookmark Description…"),
+            (NEXT_BOOKMARK, "Next Bookmark"),
+            (PREVIOUS_BOOKMARK, "Previous Bookmark"),
+            (BOOKMARK_OPEN_TABS, "Bookmark Open Tabs"),
         ] {
             r.register(a, t);
         }

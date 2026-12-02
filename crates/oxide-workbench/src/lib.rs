@@ -2541,6 +2541,10 @@ pub struct Workbench {
     bookmarks: Vec<(PathBuf, usize)>,
     /// Their mnemonics (D-905): character, file, line (a bookmark's).
     mnemonics: Vec<(char, PathBuf, usize)>,
+    /// Their descriptions (S19): file, line, text.
+    bookmark_notes: Vec<(PathBuf, usize, String)>,
+    /// Edit Bookmark Description's dialog, and the bookmark it's for.
+    bookmark_dialog: Option<(history_dialogs::TextDialog, PathBuf, usize)>,
     /// Toggle Bookmark with Mnemonic's picker, open, and the editor it's
     /// for.
     mnemonic_popup: Option<(mnemonic_popup::MnemonicPopup, WidgetId)>,
@@ -4435,6 +4439,8 @@ impl Workbench {
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
             mnemonics: Vec::new(),
+            bookmark_notes: Vec::new(),
+            bookmark_dialog: None,
             mnemonic_popup: None,
             bookmarks_shown: Default::default(),
             extended: None,
@@ -8466,6 +8472,11 @@ impl Workbench {
                 *p = to;
             }
         }
+        for (p, ..) in &mut self.bookmark_notes {
+            if let Some(to) = moved(p) {
+                *p = to;
+            }
+        }
         let mut changed = Vec::new();
         for b in &mut self.debug.breakpoints.list {
             if let Some(to) = moved(&b.path) {
@@ -8697,6 +8708,8 @@ impl Workbench {
             Some(i) => {
                 self.bookmarks.remove(i);
                 self.mnemonics.retain(|(_, p, l)| *p != path || *l != line);
+                self.bookmark_notes
+                    .retain(|(p, l, _)| *p != path || *l != line);
             }
             None => self.bookmarks.push(mark),
         }
@@ -8775,6 +8788,113 @@ impl Workbench {
         true
     }
 
+    /// A bookmark's description (S19).
+    fn bookmark_note(&self, path: &Path, line: usize) -> Option<&str> {
+        self.bookmark_notes
+            .iter()
+            .find(|(p, l, _)| p == path && *l == line)
+            .map(|(.., d)| d.as_str())
+    }
+
+    /// Next and Previous Bookmark (S19): the line bookmarks in order (by
+    /// file, then line), the one after (or before) the caret's place,
+    /// round from the end.
+    fn step_bookmark(&mut self, tree: &mut WidgetTree, forward: bool) {
+        self.sync_bookmarks(tree);
+        let mut marks: Vec<(PathBuf, usize)> = self
+            .bookmarks
+            .iter()
+            .filter(|(_, l)| *l != project_view::WHOLE)
+            .cloned()
+            .collect();
+        marks.sort();
+        if marks.is_empty() {
+            self.notice = Some("No bookmarks".into());
+            return;
+        }
+        let here = self.caret_place(tree);
+        let next = match &here {
+            Some(h) if forward => marks.iter().find(|m| *m > h).or(marks.first()),
+            Some(h) => marks.iter().rev().find(|m| *m < h).or(marks.last()),
+            None => marks.first(),
+        }
+        .cloned();
+        if let Some((p, l)) = next {
+            self.open_and_focus(tree, &p, Some((l as u32, 0)));
+        }
+    }
+
+    /// Edit Bookmark Description (S19): for the bookmark on the caret's
+    /// line, made first if there's none, as IntelliJ's.
+    fn edit_bookmark(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        let Some(path) = self.path_of(editor) else {
+            return;
+        };
+        self.sync_bookmarks(tree);
+        let Some(line) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)
+        else {
+            return;
+        };
+        if !self.bookmarks.contains(&(path.clone(), line)) {
+            self.toggle_bookmark(tree, editor);
+        }
+        let now = self.bookmark_note(&path, line).unwrap_or("").to_string();
+        let d = history_dialogs::TextDialog::show(
+            tree,
+            "Edit Bookmark Description",
+            "Description:",
+            &now,
+            None,
+            "OK",
+        );
+        self.bookmark_dialog = Some((d, path, line));
+    }
+
+    /// Edit Bookmark Description's answer (S19).
+    fn run_bookmark_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(answer) = self
+            .bookmark_dialog
+            .as_mut()
+            .and_then(|(d, ..)| d.sync(tree))
+        else {
+            return;
+        };
+        let (_, path, line) = self.bookmark_dialog.take().expect("open");
+        if let Some((text, _)) = answer {
+            self.bookmark_notes
+                .retain(|(p, l, _)| *p != path || *l != line);
+            if !text.trim().is_empty() {
+                self.bookmark_notes
+                    .push((path, line, text.trim().to_string()));
+            }
+        }
+    }
+
+    /// Bookmark Open Tabs (S19): each open file bookmarked (as a file).
+    fn bookmark_open_tabs(&mut self) {
+        let files: Vec<PathBuf> = self
+            .all_docs()
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| p.is_file())
+            .collect();
+        let mut n = 0;
+        for p in files {
+            let mark = (p, project_view::WHOLE);
+            if !self.bookmarks.contains(&mark) {
+                self.bookmarks.push(mark);
+                n += 1;
+            }
+        }
+        self.notice = Some(match n {
+            0 => "The open tabs are bookmarked already".into(),
+            1 => "1 tab bookmarked".into(),
+            n => format!("{n} tabs bookmarked"),
+        });
+    }
+
     fn bookmark_lines(&self, path: &Path) -> Vec<(usize, Option<char>)> {
         let mut lines: Vec<(usize, Option<char>)> = self
             .bookmarks
@@ -8815,6 +8935,22 @@ impl Workbench {
                 .is_some_and(|&v| v != version);
             let theirs = e.bookmarks().to_vec();
             if edited && theirs != mine && !taken.contains(&path) {
+                // Descriptions follow their bookmarks, in order (S19).
+                if theirs.len() == mine.len() {
+                    let moves: Vec<(usize, usize)> =
+                        mine.iter().zip(&theirs).map(|(o, n)| (o.0, n.0)).collect();
+                    for n in &mut self.bookmark_notes {
+                        if n.0 == path
+                            && let Some(&(_, to)) = moves.iter().find(|(o, _)| *o == n.1)
+                        {
+                            n.1 = to;
+                        }
+                    }
+                } else {
+                    let kept: Vec<usize> = theirs.iter().map(|t| t.0).collect();
+                    self.bookmark_notes
+                        .retain(|n| n.0 != path || kept.contains(&n.1));
+                }
                 // Its line bookmarks; one on the file itself stays (D-739).
                 self.bookmarks
                     .retain(|(p, l)| *p != path || *l == project_view::WHOLE);
@@ -8959,9 +9095,14 @@ impl Workbench {
                     .iter()
                     .find(|(_, q, l)| q == p && l == line)
                     .map_or_else(String::new, |(c, ..)| format!("{c}  "));
+                // Its description (S19), before the line's code.
+                let detail = match self.bookmark_note(p, *line) {
+                    Some(d) => format!("{d} · {}", code.trim()),
+                    None => code.trim().to_string(),
+                };
                 list_popup::Row {
                     name: format!("{mnemonic}{name}:{}", line + 1),
-                    detail: code.trim().to_string(),
+                    detail,
                     icon: Some(self.file_icon(p)),
                 }
             })
@@ -9629,6 +9770,21 @@ impl Workbench {
             row("Show History", TabMenu::LocalHistory).into(),
             row("Revert to Revision…", TabMenu::LocalHistoryRevert).into(),
         ];
+        // Bookmarks (S19, IntelliJ's tab menu).
+        let marked = self
+            .bookmarks
+            .contains(&(path.clone(), project_view::WHOLE));
+        let bookmark_rows = [
+            row(
+                if marked {
+                    "Remove Bookmark"
+                } else {
+                    "Bookmark"
+                },
+                TabMenu::Bookmark,
+            ),
+            row("Bookmark Open Tabs", TabMenu::BookmarkOpenTabs),
+        ];
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Copy Path/Reference…", copy).into());
         entries.push(MenuEntry::Separator);
@@ -9637,6 +9793,8 @@ impl Workbench {
         entries.push(MenuRow::submenu("Open In", open_in).into());
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Local History", history).into());
+        entries.push(MenuEntry::Separator);
+        entries.extend(bookmark_rows.into_iter().map(MenuEntry::from));
         let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let menu = ContextMenu::show(tree, entries, pos, chosen.clone());
         self.tab_menu = Some((menu, chosen, path, actions));
@@ -9652,6 +9810,22 @@ impl Workbench {
         if choice == TabMenu::Pin {
             let pinned = self.editors.docs[i].pinned;
             self.editors.set_pinned(tree, i, !pinned);
+            return;
+        }
+        if choice == TabMenu::Bookmark {
+            let mark = (path.to_path_buf(), project_view::WHOLE);
+            match self.bookmarks.iter().position(|b| *b == mark) {
+                Some(j) => {
+                    self.bookmarks.remove(j);
+                }
+                None => self.bookmarks.push(mark),
+            }
+            self.pv.generation += 1;
+            return;
+        }
+        if choice == TabMenu::BookmarkOpenTabs {
+            self.bookmark_open_tabs();
+            self.pv.generation += 1;
             return;
         }
         // Which tabs to close (from the end, so indices hold). Closing
@@ -13299,6 +13473,7 @@ impl Workbench {
                     let icon = match l.icon {
                         language::GutterLinkIcon::Compare => oxide_ui::icons::vcs_diff(),
                         language::GutterLinkIcon::Endpoint => oxide_ui::icons::endpoint(),
+                        language::GutterLinkIcon::Docs => oxide_ui::icons::doc_read(),
                     };
                     gutter.push((l.line, icon.clone()));
                     tips.push(((l.line, nth), l.tip.clone()));
@@ -15177,6 +15352,11 @@ impl Workbench {
                 let action = Action::new("toolwindow.endpoints");
                 self.show_tool_window(tree, &action, true);
                 self.endpoints_window.reveal(tree, &method, &path);
+            }
+            language::GutterTarget::Url(url) => {
+                if !oxide_ui::open_url(&url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
             }
             language::GutterTarget::Compare { older, newer } => {
                 if !newer.is_file() || !older.is_file() {
@@ -17244,6 +17424,8 @@ impl Workbench {
             && let Some(r) = e.confirm_link(at)
         {
             tree.invalidate(r);
+            // Its declaration (S19, IntelliJ's ⌘-hover info).
+            self.hover.link_info(editor, at);
         }
         if let Some((editor, kind, locations)) = self.analysis.goto_result.take() {
             // ⌘B on a declaration: its only definition is itself, so show
@@ -18000,6 +18182,12 @@ impl Workbench {
             .filter(|(_, p, l)| ws.bookmarks.contains(&(p.clone(), *l)))
             .cloned()
             .collect();
+        ws.bookmark_notes = self
+            .bookmark_notes
+            .iter()
+            .filter(|(p, l, _)| ws.bookmarks.contains(&(p.clone(), *l)))
+            .cloned()
+            .collect();
         ws.project_view = self.pv.to_json(&self.root_dir);
         ws.terminal = self.terminal.to_json(tree);
         ws.branches = self.branch_memory.to_json();
@@ -18086,6 +18274,7 @@ impl Workbench {
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();
         self.mnemonics = ws.mnemonics.clone();
+        self.bookmark_notes = ws.bookmark_notes.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
         // GitHub's accounts (S15): kept for every project.
@@ -21021,6 +21210,7 @@ impl Workbench {
         let shows = (
             self.settings.bool("editor.code_vision.usages"),
             self.settings.bool("editor.code_vision.authors"),
+            self.settings.bool("editor.code_vision.implementations"),
         );
         let (blames, hunks, blame_gen) = (&self.blames, &self.git.hunks, self.blame_gen);
         // What a file's authors depend on: its blame and its hunks
@@ -21074,6 +21264,14 @@ impl Workbench {
                     }
                     tree.set_focus(Some(editor));
                     self.perform_action_without_cx(tree, &actions::FIND_USAGES);
+                }
+                // Its implementations (S19).
+                code_vision::Click::Implementations(editor, at) => {
+                    if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                        e.buffer.set_caret(at, false);
+                    }
+                    tree.set_focus(Some(editor));
+                    self.perform_action_without_cx(tree, &actions::GOTO_IMPLEMENTATION);
                 }
                 // The author again closes it (D-484), in the editor clicked.
                 code_vision::Click::Annotate(editor) => {
@@ -25361,11 +25559,14 @@ impl Workbench {
             .filter(|d| d.path.is_file())
             .map(|d| d.path.to_string_lossy().into_owned())
             .collect();
+        // Bookmarks too (S19), as the workspace keeps them.
+        let marks = state::bookmarks_json(&self.bookmarks, &self.mnemonics, &self.bookmark_notes);
         serde_json::json!({
             "tabs": tabs,
             "active": self.editors.active().map(|d| d.path.to_string_lossy().into_owned()),
             "run": self.run_configs.selected,
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
+            "bookmarks": marks,
         })
     }
 
@@ -25373,12 +25574,20 @@ impl Workbench {
     /// and `to`'s brought back if it has one (its tabs in place of the
     /// open ones, its run configuration, its breakpoints).
     fn switch_branch_context(&mut self, tree: &mut WidgetTree, from: &str, to: &str) {
+        self.sync_bookmarks(tree);
         let now = self.branch_context();
         self.branch_contexts.insert(from.to_string(), now);
         let Some(c) = self.branch_contexts.get(to).cloned() else {
             return;
         };
         self.save_everything(tree);
+        // Its bookmarks (S19), before its tabs open with them.
+        if c.get("bookmarks").is_some() {
+            (self.bookmarks, self.mnemonics, self.bookmark_notes) =
+                state::bookmarks_from_json(&c["bookmarks"]);
+            self.bookmarks_shown.clear();
+            self.pv.generation += 1;
+        }
         for j in (0..self.editors.docs.len()).rev() {
             if self.editors.docs[j].path.is_file() {
                 self.editors.close(tree, j);
@@ -28695,6 +28904,21 @@ impl Workbench {
             self.toggle_bookmark(tree, editor);
             return true;
         }
+        // S19's bookmark actions.
+        if *action == actions::EDIT_BOOKMARK
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            self.edit_bookmark(tree, editor);
+            return true;
+        }
+        if *action == actions::NEXT_BOOKMARK || *action == actions::PREVIOUS_BOOKMARK {
+            self.step_bookmark(tree, *action == actions::NEXT_BOOKMARK);
+            return true;
+        }
+        if *action == actions::BOOKMARK_OPEN_TABS {
+            self.bookmark_open_tabs();
+            return true;
+        }
         // Mnemonic bookmarks (D-905).
         if *action == actions::TOGGLE_BOOKMARK_MNEMONIC
             && let Some(editor) = self.focused_editor(tree)
@@ -30148,6 +30372,12 @@ impl WindowDelegate for Workbench {
                 && self.agents.has_agents()
                 && self.editors.active().is_some_and(|d| d.path.is_file()))
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
+            || ((*action == actions::NEXT_BOOKMARK || *action == actions::PREVIOUS_BOOKMARK)
+                && self
+                    .bookmarks
+                    .iter()
+                    .any(|(_, l)| *l != project_view::WHOLE))
+            || (*action == actions::BOOKMARK_OPEN_TABS && !self.editors.docs.is_empty())
             || (*action == OPEN_REPL && !self.repls.is_empty())
             || *action == bar_focus::FOCUS_TITLE_BAR
             || *action == bar_focus::FOCUS_STATUS_BAR
@@ -30858,6 +31088,7 @@ impl WindowDelegate for Workbench {
         step.done("remember_folds");
         self.run_history(tree);
         self.run_folder_history(tree);
+        self.run_bookmark_dialog(tree);
         // External Tools' questions, and the tools that ended (D-818).
         self.run_tool_asks(tree);
         self.poll_tool_runs(tree);
@@ -31790,6 +32021,76 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Bookmarks (S19): a description given and kept with the workspace,
+    /// following its line; Next and Previous Bookmark across files, round
+    /// from the end; Bookmark Open Tabs and the tab menu's Bookmark; a
+    /// branch's bookmarks kept and brought back with its workspace.
+    #[test]
+    fn bookmarks_have_descriptions_steps_tabs_and_branches() {
+        let (mut tree, mut wb, dir) = bench();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        let ea = wb.editors.active().unwrap().editor;
+        let caret = |tree: &mut WidgetTree, e: WidgetId, line: usize| {
+            let ed = tree.get_mut_quiet::<EditorView>(e).unwrap();
+            let c = ed.buffer.line_col_to_char(line, 0);
+            ed.buffer.set_caret(c, false);
+        };
+        caret(&mut tree, ea, 2);
+        tree.set_focus(Some(ea));
+        perform(&mut wb, &mut tree, &actions::EDIT_BOOKMARK);
+        assert!(wb.bookmarks.contains(&(a.clone(), 2)), "made first");
+        wb.bookmark_dialog
+            .as_ref()
+            .unwrap()
+            .0
+            .answer_for_tests("the third");
+        wb.run_bookmark_dialog(&mut tree);
+        assert_eq!(wb.bookmark_note(&a, 2), Some("the third"));
+        // An edit above moves it, with its description.
+        caret(&mut tree, ea, 0);
+        tree.set_focus(Some(ea));
+        perform(&mut wb, &mut tree, &actions::INSERT_NEWLINE);
+        wb.sync_bookmarks(&mut tree);
+        assert_eq!(wb.bookmark_note(&a, 3), Some("the third"));
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(ws.bookmark_notes, [(a.clone(), 3, "the third".to_string())]);
+        // Next and Previous across files.
+        wb.open(&mut tree, &b).unwrap();
+        let eb = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(eb));
+        perform(&mut wb, &mut tree, &actions::TOGGLE_BOOKMARK);
+        perform(&mut wb, &mut tree, &actions::NEXT_BOOKMARK);
+        assert_eq!(
+            wb.caret_place(&mut tree),
+            Some((a.clone(), 3)),
+            "round to the first"
+        );
+        perform(&mut wb, &mut tree, &actions::NEXT_BOOKMARK);
+        assert_eq!(wb.caret_place(&mut tree), Some((b.clone(), 0)));
+        perform(&mut wb, &mut tree, &actions::PREVIOUS_BOOKMARK);
+        assert_eq!(wb.caret_place(&mut tree), Some((a.clone(), 3)));
+        // Bookmark Open Tabs, and the tab menu's Bookmark taking one away.
+        perform(&mut wb, &mut tree, &actions::BOOKMARK_OPEN_TABS);
+        assert!(wb.bookmarks.contains(&(a.clone(), project_view::WHOLE)));
+        assert!(wb.bookmarks.contains(&(b.clone(), project_view::WHOLE)));
+        wb.run_tab_menu(&mut tree, editors::TabMenu::Bookmark, &b);
+        assert!(!wb.bookmarks.contains(&(b.clone(), project_view::WHOLE)));
+        // Branches: main's kept on leaving it; feature's (none) kept on
+        // leaving that; back on main, its bookmarks are back.
+        let ours = wb.bookmarks.clone();
+        wb.switch_branch_context(&mut tree, "main", "feature");
+        wb.bookmarks.clear();
+        wb.bookmark_notes.clear();
+        wb.switch_branch_context(&mut tree, "feature", "main");
+        assert_eq!(wb.bookmarks, ours, "main's back");
+        assert_eq!(wb.bookmark_note(&a, 3), Some("the third"));
+        wb.switch_branch_context(&mut tree, "main", "feature");
+        assert!(wb.bookmarks.is_empty(), "feature's had none");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Copy Path/Reference (S19): from the source root it's in (marked

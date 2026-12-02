@@ -592,21 +592,21 @@ Low gaps placed here by S19 (D-918):
 - [x] Next Occurrence of the Word at Caret (§3, L518; D-919): No find-word-at-caret action; Find Next still needs the find bar's query
 - [x] Select In popup (§3, L519; D-920): Select Opened File and Open In ▸ Finder/Terminal exist separately; no ⌥F1 Select In popup
 - [x] Navigation bar with keyboard focus and Open In ▸ File Path (§3, L520; D-920): Keyboard focus to the status-bar breadcrumbs now exists (Focus Status Bar, D-915); Open In has no File Path popup (lib.rs:6590 lists file manager and Terminal only)
-- [ ] VCS status colours in Structure (§3, L527): No VCS colouring of Structure items
-- [ ] Bookmark files, folders and tabs (§3, L532): Files and folders can be bookmarked from the Project view (D-733); no Bookmark Open Tabs or tab bookmarks
-- [ ] Bookmark descriptions and Next/Previous Bookmark (§3, L533): No bookmark descriptions or Next/Previous Bookmark actions (only mnemonics and numbered go-tos, D-905)
-- [ ] Bookmarks per VCS branch (§3, L534): Restore workspace on branch switch keeps files, run config and breakpoints (D-886, git.md:335), not bookmarks
+- [x] VCS status colours in Structure (§3, L527; D-927): No VCS colouring of Structure items
+- [x] Bookmark files, folders and tabs (§3, L532; D-927): Files and folders can be bookmarked from the Project view (D-733); no Bookmark Open Tabs or tab bookmarks
+- [x] Bookmark descriptions and Next/Previous Bookmark (§3, L533; D-927): No bookmark descriptions or Next/Previous Bookmark actions (only mnemonics and numbered go-tos, D-905)
+- [x] Bookmarks per VCS branch (§3, L534; D-927): Restore workspace on branch switch keeps files, run config and breakpoints (D-886, git.md:335), not bookmarks
 - [x] Hover documentation settings (§3, L540; D-921): No setting to turn hover docs off, set the delay or popup font size (none in settings.rs)
-- [ ] Quick Definition (§3, L542): Quick Definition popup exists (completion.md:65, S4); ⌘-hover still only underlines the link with no definition/info popup
-- [ ] More Rust inlay hints (§3, L544): Only type, parameter-name and chain hints are configurable (profile-rust.md "Inlay hints"); no reborrow/adjustment, lifetime elision, binding-mode or closure hints
-- [ ] Code vision: implementations count (§3, L545): Usages and authors over declarations (D-481); no "N implementations" lens (code_vision.rs has no implementation count)
+- [x] Quick Definition (§3, L542; D-927): Quick Definition popup exists (completion.md:65, S4); ⌘-hover still only underlines the link with no definition/info popup
+- [x] More Rust inlay hints (§3, L544; D-927): Only type, parameter-name and chain hints are configurable (profile-rust.md "Inlay hints"); no reborrow/adjustment, lifetime elision, binding-mode or closure hints
+- [x] Code vision: implementations count (§3, L545; D-927): Usages and authors over declarations (D-481); no "N implementations" lens (code_vision.rs has no implementation count)
 - [x] Parameter Info delay setting (§3, L546; D-921): No Parameter Info setting
 - [x] Copy tooltip text (§3, L547; D-920): No ⌥-click to copy a tooltip
 - [x] Toggle the intention preview and hide the bulb (§3, L571; D-921): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
 - [x] Auto-Indent Lines (§3, L577; D-919): No Auto-Indent Lines action (⌃⌥I)
 - [x] Exclude from formatting (§3, L579; D-923): No "Do not format" globs or formatter:off markers
 - [x] Share templates (§3, L595; D-923): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
-- [ ] docs.rs gutter icon on dependencies (§3, L604): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon
+- [x] docs.rs gutter icon on dependencies (§3, L604; D-927): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon
 - [x] Autosave settings (§3, L612; D-921): Saves on tab close, app switch and quit always (D-076); no settings and no idle save
 - [x] Labels and automatic labels (§3, L617; D-923): Put Label exists (local-history.md "Labels", D-815–817); no automatic labels for tests, runs or commits (D-817 "Not done")
 - [x] Revert Selected and Later Changes, search by content, Create Patch (§3, L619; D-923): Revert of a change and every later one exists in folder history (local-history.md:53); searching revisions by content and Create Patch from Local History are not done (DECISIONS.md:11080)

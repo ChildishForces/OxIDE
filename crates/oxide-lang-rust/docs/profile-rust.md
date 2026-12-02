@@ -38,6 +38,13 @@ rust-analyzer's inlay hints follow RustRover's defaults: type hints, parameter n
 | **Type hints** | the inferred types of `let` bindings and similar |
 | **Parameter name hints** | parameter names at call sites |
 | **Method chain hints** | the type of each step in a method chain |
+| **Closure return type hints** | a closure's return type: Never, With a block body, or Always (Never at first) |
+| **Elided lifetime hints** | the lifetimes Rust fills in: Never, Skip trivial ones, or Always (Never at first) |
+| **Reborrow and adjustment hints** | the implicit `&*`, derefs and coercions in an expression: Never, Reborrows only, or Always (Never at first) |
+| **Binding mode hints** | `ref` and `&` on bindings that matching makes references (off at first) |
+| **Closure capture hints** | what each closure captures, and how (off at first) |
+| **Enum discriminant hints** | enum variants' values: Never, Fieldless enums, or Always (Never at first) |
+| **Implicit drop hints** | where values are dropped without a `drop` call (off at first) |
 
 ### Other server settings OxIDE applies
 
@@ -98,6 +105,10 @@ These are inspections under **Rust ▸ Cargo.toml** in **Settings ▸ Editor ▸
 ### Go to Declaration
 
 {{action:editor.gotoDeclaration}} (or ⌘-click) on a path dependency opens its `Cargo.toml`; on a crates.io dependency, the `Cargo.toml` of the version Cargo.lock locks, in Cargo's downloaded sources; on a feature (in a dependency's `features`, or in `[features]`), the line declaring it, here or in the dependency's manifest.
+
+### docs.rs
+
+Beside each crates.io dependency, a documentation icon in the gutter opens the crate's documentation on docs.rs, at the version the line asks for (`serde = "1.0.200"` opens `docs.rs/serde/1.0.200`; a version that's a range or missing opens its latest).
 
 ## Clippy on save: the external linter
 

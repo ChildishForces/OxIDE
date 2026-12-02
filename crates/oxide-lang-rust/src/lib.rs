@@ -249,7 +249,12 @@ impl Language for Rust {
             }],
             // Axum's endpoints, their handlers' gutter marks and nested
             // routes' whole paths (D-914).
-            gutter_links: vec![endpoints::gutter_links()],
+            // Axum's endpoints (D-914), and docs.rs beside Cargo.toml's
+            // dependencies (S19).
+            gutter_links: vec![
+                endpoints::gutter_links(),
+                crate::tooling::rust::cargo_toml::gutter_links(),
+            ],
             endpoints: vec![endpoints::endpoints()],
             endpoint_actions: Vec::new(),
             inlays: vec![endpoints::inlay_hints()],
@@ -298,6 +303,49 @@ impl Language for Rust {
                 SettingDef::bool("rust.inlay.parameters", "Parameter name hints", PAGE, true)
                     .section("Inlay Hints"),
                 SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true)
+                    .section("Inlay Hints"),
+                // rust-analyzer's other hints (S19), off at first as there.
+                SettingDef::choice(
+                    "rust.inlay.closure_returns",
+                    "Closure return type hints",
+                    PAGE,
+                    &[("never", "Never"), ("with_block", "With a block body"), ("always", "Always")],
+                    "never",
+                )
+                .section("Inlay Hints"),
+                SettingDef::choice(
+                    "rust.inlay.lifetimes",
+                    "Elided lifetime hints",
+                    PAGE,
+                    &[("never", "Never"), ("skip_trivial", "Skip trivial ones"), ("always", "Always")],
+                    "never",
+                )
+                .section("Inlay Hints"),
+                SettingDef::choice(
+                    "rust.inlay.adjustments",
+                    "Reborrow and adjustment hints",
+                    PAGE,
+                    &[("never", "Never"), ("reborrow", "Reborrows only"), ("always", "Always")],
+                    "never",
+                )
+                .help("The implicit `&*`, derefs and coercions rust-analyzer sees in an expression.")
+                .section("Inlay Hints"),
+                SettingDef::bool("rust.inlay.binding_modes", "Binding mode hints", PAGE, false)
+                    .help("`ref` and `&` on bindings that pattern matching makes references.")
+                    .section("Inlay Hints"),
+                SettingDef::bool("rust.inlay.closure_captures", "Closure capture hints", PAGE, false)
+                    .help("What each closure captures, and how (by value, by reference).")
+                    .section("Inlay Hints"),
+                SettingDef::choice(
+                    "rust.inlay.discriminants",
+                    "Enum discriminant hints",
+                    PAGE,
+                    &[("never", "Never"), ("fieldless", "Fieldless enums"), ("always", "Always")],
+                    "never",
+                )
+                .section("Inlay Hints"),
+                SettingDef::bool("rust.inlay.drops", "Implicit drop hints", PAGE, false)
+                    .help("Where values are dropped without a `drop` call.")
                     .section("Inlay Hints"),
                 // Completion (D-599), RustRover's Auto Import and postfix
                 // settings.
@@ -568,6 +616,14 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
             "typeHints": { "enable": s.bool("rust.inlay.types") },
             "parameterHints": { "enable": s.bool("rust.inlay.parameters") },
             "chainingHints": { "enable": s.bool("rust.inlay.chaining") },
+            // S19.
+            "closureReturnTypeHints": { "enable": s.text("rust.inlay.closure_returns") },
+            "lifetimeElisionHints": { "enable": s.text("rust.inlay.lifetimes") },
+            "expressionAdjustmentHints": { "enable": s.text("rust.inlay.adjustments") },
+            "bindingModeHints": { "enable": s.bool("rust.inlay.binding_modes") },
+            "closureCaptureHints": { "enable": s.bool("rust.inlay.closure_captures") },
+            "discriminantHints": { "enable": s.text("rust.inlay.discriminants") },
+            "implicitDrops": { "enable": s.bool("rust.inlay.drops") },
         } }),
     );
     // Completion (D-599).
@@ -806,6 +862,22 @@ mod tests {
             .settings
         };
         let v = spec(&settings);
+        // The other inlay hints (S19): off, as rust-analyzer has them.
+        assert_eq!(v["inlayHints"]["lifetimeElisionHints"]["enable"], "never");
+        assert_eq!(v["inlayHints"]["bindingModeHints"]["enable"], false);
+        settings.set(
+            "rust.inlay.lifetimes",
+            Some(json!("skip_trivial")),
+            Scope::Global,
+        );
+        settings.set(
+            "rust.inlay.closure_captures",
+            Some(json!(true)),
+            Scope::Global,
+        );
+        let h = &spec(&settings)["inlayHints"];
+        assert_eq!(h["lifetimeElisionHints"]["enable"], "skip_trivial");
+        assert_eq!(h["closureCaptureHints"]["enable"], true);
         assert_eq!(v["completion"]["autoimport"]["enable"], true);
         assert_eq!(
             v["completion"]["autoimport"]["exclude"],

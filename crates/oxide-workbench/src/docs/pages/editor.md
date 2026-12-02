@@ -132,7 +132,9 @@ Over each function, type, field and other declaration the Structure window lists
 
 Usages are counted for what's on screen once the language server has loaded the project, and again a moment after you stop typing. The caret goes over these lines; they aren't text.
 
-Turn either off in **Settings ▸ Editor ▸ Inlay Hints**: **Show usages over declarations** and **Show authors over declarations**.
+Over a trait, an interface, a protocol or an abstract class, and over their members, the line also says how many implementations it has ("2 implementations", from the language server); click it to go to them, as {{action:editor.gotoImplementation}} does.
+
+Turn each off in **Settings ▸ Editor ▸ Inlay Hints**: **Show usages over declarations**, **Show authors over declarations** and **Show implementations over declarations**.
 
 ## Breadcrumbs
 

@@ -32,6 +32,45 @@ pub struct Outline {
     pub at: Vec<(u32, u32)>,
     /// Each symbol's start byte (to find the one around the caret).
     pub starts: Vec<usize>,
+    /// Each symbol's lines, first to last (S19: its VCS colour).
+    pub lines: Vec<(usize, usize)>,
+}
+
+/// The rows' VCS colours (S19, IntelliJ's): a symbol whose lines are all
+/// added is the added colour, one with changes in it the modified colour;
+/// by each row's path in the tree.
+pub fn vcs_colors(
+    o_tree: &FileTree,
+    lines: &[(usize, usize)],
+    changes: &[oxide_editor::ChangeMarker],
+) -> std::collections::HashMap<String, oxide_ui::theme::Paint> {
+    use oxide_editor::ChangeKind;
+    let mut out = std::collections::HashMap::new();
+    for (i, &(a, b)) in lines.iter().enumerate().skip(1) {
+        let touched: Vec<&oxide_editor::ChangeMarker> = changes
+            .iter()
+            .filter(|c| {
+                if c.kind == ChangeKind::Deleted {
+                    c.lines.start > a && c.lines.start <= b
+                } else {
+                    c.lines.start <= b && c.lines.end > a
+                }
+            })
+            .collect();
+        if touched.is_empty() {
+            continue;
+        }
+        let added = touched
+            .iter()
+            .any(|c| c.kind == ChangeKind::Added && c.lines.start <= a && c.lines.end > b);
+        let paint = if added {
+            oxide_ui::theme::VCS_ADDED
+        } else {
+            oxide_ui::theme::VCS_MODIFIED
+        };
+        out.insert(o_tree.path(i as u32), paint.into());
+    }
+    out
 }
 
 /// The outline of `editor`'s document (`primary` holds its parse), its
@@ -61,6 +100,7 @@ pub fn outline(
     let mut marks = vec![None];
     let mut at = vec![(0, 0)];
     let mut starts = vec![0];
+    let mut lines = vec![(0, usize::MAX)];
     // Breadth first: (node, its start byte to ask for children; None for
     // the file).
     let mut queue = std::collections::VecDeque::from([(0u32, None::<usize>)]);
@@ -78,6 +118,7 @@ pub fn outline(
             let ch = rope.byte_to_char(sym.start.min(rope.len_bytes()));
             at.push(e.buffer.utf16_position(ch));
             starts.push(sym.start);
+            lines.push((sym.line, sym.end_line));
             icons.push(icon(sym.kind, sym.parent_kind));
             marks.push(sym.visibility.map(visibility_mark));
             nodes.push(Node {
@@ -105,6 +146,7 @@ pub fn outline(
         marks,
         at,
         starts,
+        lines,
     }
 }
 
@@ -164,6 +206,11 @@ pub struct Structure {
     built: Option<Instant>,
     /// Its symbols' starts (to follow the caret) and the one selected.
     starts: Vec<usize>,
+    /// Its symbols' lines and tree, and the changes they were coloured by
+    /// (S19).
+    lines: Vec<(usize, usize)>,
+    paths: Option<FileTree>,
+    coloured: Option<Vec<oxide_editor::ChangeMarker>>,
     selected: Option<u32>,
     /// The File Structure popup: its overlay and tree, where its nodes go,
     /// and the node chosen in it.
@@ -293,6 +340,9 @@ impl Structure {
             let here = node_at(&o, syntax, primary, e, caret);
             *self.targets.borrow_mut() = (path.clone(), o.at.clone());
             self.starts = o.starts.clone();
+            self.lines = o.lines.clone();
+            self.paths = Some(o.tree.clone());
+            self.coloured = None;
             if let Some(v) = tree.get_mut::<TreeView>(view) {
                 v.set_tree(o.tree);
                 v.set_node_icons(o.icons);
@@ -308,6 +358,23 @@ impl Structure {
             self.selected = here;
             return;
         }
+        // Symbols changed against version control (S19), coloured again
+        // when the changes do.
+        if self.coloured.as_deref() != Some(e.change_markers())
+            && let Some(paths) = &self.paths
+        {
+            let changes = e.change_markers().to_vec();
+            let colors = vcs_colors(paths, &self.lines, &changes);
+            self.coloured = Some(changes);
+            if let Some(v) = tree.get_mut_quiet::<TreeView>(view)
+                && v.set_colors(colors)
+            {
+                tree.invalidate(tree.frame(view));
+            }
+        }
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
         // Follow the caret.
         let caret = {
             let rope = e.buffer.rope();
@@ -439,6 +506,52 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VCS colours (S19): a symbol all added, one with a change in it,
+    /// one with a deletion inside, one untouched.
+    #[test]
+    fn symbols_take_their_changes_colours() {
+        use oxide_editor::{ChangeKind, ChangeMarker};
+        let node = |name: &str, parent| Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            is_dir: false,
+            depth: 1,
+            kind: None,
+            unloaded: false,
+        };
+        let mut nodes = vec![
+            node("f.rs", 0),
+            node("new", 0),
+            node("edited", 0),
+            node("cut", 0),
+            node("same", 0),
+        ];
+        nodes[0].children = vec![1, 2, 3, 4];
+        let t = FileTree {
+            root: PathBuf::from("/p/f.rs"),
+            nodes,
+            mounts: Vec::new(),
+        };
+        let lines = [(0, usize::MAX), (0, 3), (5, 9), (11, 14), (16, 20)];
+        let m = |lines: std::ops::Range<usize>, kind| ChangeMarker {
+            lines,
+            kind,
+            staged: false,
+        };
+        let changes = [
+            m(0..4, ChangeKind::Added),
+            m(7..8, ChangeKind::Modified),
+            m(12..12, ChangeKind::Deleted),
+        ];
+        let c = vcs_colors(&t, &lines, &changes);
+        let get = |n: &str| c.get(n).map(|p| p.get());
+        assert_eq!(get("new"), Some(oxide_ui::theme::VCS_ADDED.get()));
+        assert_eq!(get("edited"), Some(oxide_ui::theme::VCS_MODIFIED.get()));
+        assert_eq!(get("cut"), Some(oxide_ui::theme::VCS_MODIFIED.get()));
+        assert_eq!(get("same"), None);
+    }
 
     /// A tab with no structure (a chat; none at all) shows "Nothing to
     /// show" instead of the last file's tree (D-315).

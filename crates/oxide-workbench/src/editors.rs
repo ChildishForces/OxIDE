@@ -463,6 +463,10 @@ pub enum TabMenu {
     RevealAncestor(u8),
     LocalHistory,
     LocalHistoryRevert,
+    /// Bookmark the tab's file, or take its bookmark away; bookmark every
+    /// open tab's (S19).
+    Bookmark,
+    BookmarkOpenTabs,
 }
 
 #[cfg(target_os = "macos")]

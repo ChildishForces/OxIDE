@@ -235,6 +235,11 @@ impl MenuBar {
                             vec![
                                 A(TOGGLE_BOOKMARK),
                                 A(TOGGLE_BOOKMARK_MNEMONIC),
+                                A(EDIT_BOOKMARK),
+                                A(BOOKMARK_OPEN_TABS),
+                                Sep,
+                                A(NEXT_BOOKMARK),
+                                A(PREVIOUS_BOOKMARK),
                                 A(SHOW_BOOKMARKS),
                             ],
                         )),

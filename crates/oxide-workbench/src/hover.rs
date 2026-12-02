@@ -28,6 +28,33 @@ enum Source {
     Mouse,
     /// Quick Documentation (F1) at the caret.
     Caret,
+    /// ⌘ held over a link (S19, IntelliJ's): its declaration only.
+    Link,
+}
+
+/// What ⌘-hover shows (S19): the declaration, a hover's first code
+/// block, else its first paragraph.
+pub fn declaration_only(markdown: &str) -> String {
+    let mut lines = markdown.lines();
+    let mut out = Vec::new();
+    while let Some(l) = lines.next() {
+        if l.trim_start().starts_with("```") {
+            out.push(l);
+            for l in lines.by_ref() {
+                out.push(l);
+                if l.trim_start().starts_with("```") {
+                    break;
+                }
+            }
+            return out.join("\n");
+        }
+    }
+    markdown
+        .split("\n\n")
+        .find(|p| !p.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 /// What the editor looked like when the popup opened.
@@ -83,6 +110,9 @@ pub struct Hover {
     open: Option<Open>,
     /// F1 asked for this editor.
     quick_doc: Option<WidgetId>,
+    /// ⌘-hover's link resolved (S19): its editor and place, to show its
+    /// declaration.
+    link: Option<(WidgetId, usize)>,
     /// The request in flight: editor, char, source, word under the mouse.
     pending: Option<(WidgetId, usize, Source, Option<Range<usize>>)>,
     /// Links clicked in the popup.
@@ -171,6 +201,12 @@ impl Hover {
         self.quick_doc = Some(editor);
     }
 
+    /// ⌘ held over a name that resolves (S19): its declaration in a small
+    /// popup, on the next frame.
+    pub fn link_info(&mut self, editor: WidgetId, at: usize) {
+        self.link = Some((editor, at));
+    }
+
     pub fn close(&mut self, tree: &mut WidgetTree) {
         if let Some(o) = self.open.take() {
             tree.close_overlay(o.popup);
@@ -231,6 +267,13 @@ impl Hover {
                 return Some("No language server for this file".into());
             }
             self.pending = Some((editor, at, Source::Caret, None));
+        } else if let Some((editor, at)) = self.link.take()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+        {
+            let word = e.hovered_word();
+            if analysis.hover(tree, editor, at) {
+                self.pending = Some((editor, at, Source::Link, word));
+            }
         } else if let Some(editor) = active
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
             && let Some(at) = e.hover_request(Instant::now())
@@ -249,9 +292,17 @@ impl Hover {
         let Some(markdown) = markdown else {
             return (source == Source::Caret).then(|| "No documentation found".to_string());
         };
+        let markdown = if source == Source::Link {
+            declaration_only(&markdown)
+        } else {
+            markdown
+        };
+        if markdown.trim().is_empty() {
+            return None;
+        }
         let e = tree.get_mut_quiet::<EditorView>(editor)?;
         // The mouse moved on while we asked.
-        if source == Source::Mouse && e.hovered_word() != word {
+        if source != Source::Caret && e.hovered_word() != word {
             return None;
         }
         let seen = Seen::of(e);
@@ -275,7 +326,7 @@ impl Hover {
         self.open = Some(Open {
             popup,
             editor,
-            word: (source == Source::Mouse).then_some(word).flatten(),
+            word: (source != Source::Caret).then_some(word).flatten(),
             seen,
             away_since: None,
             name,
@@ -397,6 +448,18 @@ impl Hover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⌘-hover's declaration (S19): a hover's first code block, else its
+    /// first paragraph.
+    #[test]
+    fn link_info_is_the_declaration() {
+        let md = "```rust\npub fn add(a: i32) -> i32\n```\n\nAdds one.\n\nMore.";
+        assert_eq!(
+            declaration_only(md),
+            "```rust\npub fn add(a: i32) -> i32\n```"
+        );
+        assert_eq!(declaration_only("A constant.\n\nIts value."), "A constant.");
+    }
     use oxide_ui::kit::widgets::Panel;
 
     /// An editor and a hover popup about its first word.

@@ -888,6 +888,76 @@ pub fn definition(
 // ── The contributions ───────────────────────────────────────────────────
 
 /// Cargo.toml's inspections and version hints.
+/// docs.rs for each registry dependency of a `Cargo.toml` (S19,
+/// RustRover's gutter icon): its documentation at the version it asks for.
+pub fn doc_links(
+    path: &Path,
+    text: &str,
+    _root: &Path,
+) -> Vec<oxide_workbench::language::GutterLink> {
+    use oxide_workbench::language::{GutterLink, GutterLinkIcon, GutterTarget};
+    if path.file_name().is_none_or(|n| n != "Cargo.toml") {
+        return Vec::new();
+    }
+    let m = super::manifest::parse(text);
+    m.dependencies
+        .iter()
+        .filter(|e| e.is_registry() && super::manifest::is_dependency_table(&e.table))
+        .map(|e| {
+            let name = e.package();
+            let version: String = e
+                .str("version")
+                .map(|(v, _)| {
+                    v.trim_start_matches(['^', '~', '=', '>', '<', ' '])
+                        .to_string()
+                })
+                .filter(|v| !v.is_empty() && !v.contains(['*', ',']))
+                .unwrap_or_else(|| "latest".into());
+            GutterLink {
+                line: line_of(text, e.key_span.start),
+                icon: GutterLinkIcon::Docs,
+                tip: format!("{name} on docs.rs"),
+                target: GutterTarget::Url(format!("https://docs.rs/{name}/{version}")),
+            }
+        })
+        .collect()
+}
+
+pub fn gutter_links() -> oxide_workbench::language::GutterLinksContribution {
+    oxide_workbench::language::GutterLinksContribution {
+        extensions: vec!["toml"],
+        find: doc_links,
+    }
+}
+
+#[cfg(test)]
+mod doc_link_tests {
+    use super::*;
+
+    /// docs.rs beside registry dependencies (S19), at their version.
+    #[test]
+    fn dependencies_link_to_docs_rs() {
+        let text = "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"^1.0.200\"\nlocal = { path = \"../local\" }\njson = { package = \"serde_json\", version = \"1\" }\nany = \"*\"\n";
+        let links = doc_links(Path::new("/p/Cargo.toml"), text, Path::new("/p"));
+        let got: Vec<(usize, String)> = links
+            .iter()
+            .map(|l| match &l.target {
+                oxide_workbench::language::GutterTarget::Url(u) => (l.line, u.clone()),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (4, "https://docs.rs/serde/1.0.200".to_string()),
+                (6, "https://docs.rs/serde_json/1".to_string()),
+                (7, "https://docs.rs/any/latest".to_string()),
+            ]
+        );
+        assert!(doc_links(Path::new("/p/other.toml"), text, Path::new("/p")).is_empty());
+    }
+}
+
 pub fn inspections() -> InspectionContribution {
     InspectionContribution {
         names: vec!["Cargo.toml"],

@@ -46,6 +46,29 @@ struct Decl {
     name_char: usize,
     lines: (usize, usize),
     key: String,
+    /// A trait, interface, protocol or abstract class, or one of their
+    /// members (S19): its implementations are counted.
+    implementable: bool,
+}
+
+/// Whether a symbol of this kind (in one of `parent`'s) can be
+/// implemented (S19).
+fn implementable(kind: &str, parent: Option<&str>) -> bool {
+    let abstracts = |k: &str| {
+        ["trait", "interface", "protocol", "abstract"]
+            .iter()
+            .any(|w| k.contains(w))
+    };
+    abstracts(kind) || parent.is_some_and(abstracts)
+}
+
+/// "2 implementations", "1 implementation" (S19).
+pub fn implementations_label(n: usize) -> String {
+    if n == 1 {
+        "1 implementation".into()
+    } else {
+        format!("{n} implementations")
+    }
 }
 
 /// One editor's state.
@@ -59,6 +82,9 @@ struct Vision {
     counts: HashMap<String, (usize, u64)>,
     /// Counts in flight: tag to key and version.
     pending: HashMap<u64, (String, u64)>,
+    /// Implementations counted, and in flight (S19).
+    impls: HashMap<String, (usize, u64)>,
+    impl_pending: HashMap<u64, (String, u64)>,
     /// When the text last changed (counting waits for it to rest).
     changed_at: Option<(u64, Instant)>,
     /// The hints as last given to the editor.
@@ -74,7 +100,7 @@ struct Built {
     read: (u64, u64),
     counts_rev: u64,
     blame: u64,
-    shows: (bool, bool),
+    shows: (bool, bool, bool),
 }
 
 /// An editor's lines' authors and commits (`None` where unknown; the
@@ -86,6 +112,8 @@ pub type LineAuthors<'a> = dyn Fn(WidgetId, &PathBuf, usize) -> Vec<Option<(Stri
 pub enum Click {
     /// Find the usages of the declaration whose name is at this char.
     Usages(WidgetId, usize),
+    /// Go to its implementations (S19).
+    Implementations(WidgetId, usize),
     /// Annotate the file with blame.
     Annotate(WidgetId),
 }
@@ -194,7 +222,7 @@ impl CodeVision {
         syntax: &Syntax,
         analysis: &mut Analysis,
         shown: &[(WidgetId, WidgetId, PathBuf)],
-        (show_usages, show_authors): (bool, bool),
+        (show_usages, show_authors, show_impls): (bool, bool, bool),
         blame_of: &dyn Fn(WidgetId, &PathBuf) -> u64,
         authors: &LineAuthors<'_>,
     ) -> (Option<Instant>, Vec<PathBuf>) {
@@ -206,6 +234,13 @@ impl CodeVision {
                 if let Some((key, version)) = v.pending.remove(&tag) {
                     if let Some(n) = n {
                         v.counts.insert(key, (n, version));
+                        v.counts_rev += 1;
+                    }
+                    break;
+                }
+                if let Some((key, version)) = v.impl_pending.remove(&tag) {
+                    if let Some(n) = n {
+                        v.impls.insert(key, (n, version));
                         v.counts_rev += 1;
                     }
                     break;
@@ -222,7 +257,7 @@ impl CodeVision {
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
-            if !show_usages && !show_authors {
+            if !show_usages && !show_authors && !show_impls {
                 if !v.shown.is_empty() {
                     v.shown.clear();
                     v.built = None;
@@ -250,7 +285,7 @@ impl CodeVision {
             // Usages: once the text has rested, those in view not counted
             // at this version, a few at a time.
             let rested = v.changed_at.is_none_or(|(_, at)| now >= at + SETTLE);
-            if show_usages && !rested {
+            if (show_usages || show_impls) && !rested {
                 let at = v.changed_at.map_or(now, |(_, at)| at + SETTLE);
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
@@ -276,6 +311,35 @@ impl CodeVision {
                     }
                 }
             }
+            // Implementations (S19), the same way.
+            if show_impls && rested && analysis.counts_usages(*editor) {
+                let lines = e.visible_lines();
+                let near = lines.start.saturating_sub(MARGIN)..lines.end + MARGIN;
+                let asked: Vec<String> = v.impl_pending.values().map(|(k, _)| k.clone()).collect();
+                for d in v.decls.iter().filter(|d| d.implementable) {
+                    if analysis.usages_in_flight() >= IN_FLIGHT {
+                        break;
+                    }
+                    let Some(at) = d.name_at else {
+                        continue;
+                    };
+                    if !near.contains(&d.head)
+                        || asked.contains(&d.key)
+                        || v.impls.get(&d.key).is_some_and(|(_, at)| *at == version)
+                    {
+                        continue;
+                    }
+                    match analysis.count_implementations(*editor, at) {
+                        Some(tag) => {
+                            v.impl_pending.insert(tag, (d.key.clone(), version));
+                        }
+                        // Its server can't: none asked again this version.
+                        None => {
+                            v.impls.insert(d.key.clone(), (0, version));
+                        }
+                    }
+                }
+            }
             // The hints, from what's known: only when that changed.
             let built = Built {
                 read: key,
@@ -285,7 +349,7 @@ impl CodeVision {
                 } else {
                     0
                 },
-                shows: (show_usages, show_authors),
+                shows: (show_usages, show_authors, show_impls),
             };
             if v.built == Some(built) {
                 continue;
@@ -317,6 +381,17 @@ impl CodeVision {
                     {
                         parts.push(HintPart {
                             text: usages_label(*n),
+                            icon: None,
+                        });
+                    }
+                    // "N implementations" (S19), when there are some.
+                    if show_impls
+                        && d.implementable
+                        && let Some((n, _)) = v.impls.get(&d.key)
+                        && *n > 0
+                    {
+                        parts.push(HintPart {
+                            text: implementations_label(*n),
                             icon: None,
                         });
                     }
@@ -371,7 +446,11 @@ impl CodeVision {
                 } else if let Some(d) = v.decls.iter().find(|d| d.head == line)
                     && d.name_at.is_some()
                 {
-                    out.push(Click::Usages(*editor, d.name_char));
+                    if p.text.contains("implementation") {
+                        out.push(Click::Implementations(*editor, d.name_char));
+                    } else {
+                        out.push(Click::Usages(*editor, d.name_char));
+                    }
                 }
             }
         }
@@ -407,6 +486,7 @@ fn decls(syntax: &Syntax, primary: WidgetId, e: &EditorView) -> Vec<Decl> {
                 name_char,
                 lines: (sym.head_line, sym.end_line),
                 key,
+                implementable: implementable(sym.kind, sym.parent_kind),
             });
             queue.push_back((Some(sym.start), depth + 1, path));
         }
@@ -476,6 +556,15 @@ mod tests {
         );
         assert_eq!(author(&[Some("Ann")]), Some(("Ann".into(), 0)));
         assert_eq!(author(&[None, None]), None, "all changed since HEAD");
+        // Implementations (S19): of abstract kinds and their members.
+        assert!(implementable("trait_item", None));
+        assert!(implementable("function_signature_item", Some("trait_item")));
+        assert!(implementable("interface_declaration", None));
+        assert!(implementable("abstract_class_declaration", None));
+        assert!(!implementable("struct_item", None));
+        assert!(!implementable("function_item", Some("impl_item")));
+        assert_eq!(implementations_label(1), "1 implementation");
+        assert_eq!(implementations_label(3), "3 implementations");
         assert_eq!(usages_label(0), "no usages");
         assert_eq!(usages_label(1), "1 usage");
         assert_eq!(usages_label(12), "12 usages");

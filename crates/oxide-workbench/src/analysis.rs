@@ -2750,6 +2750,26 @@ impl Analysis {
         Some(tag)
     }
 
+    /// Count the implementations of the symbol at `at` (S19: Code
+    /// Vision's "N implementations"), as [`count_usages`](Self::count_usages)
+    /// counts usages; its answer lands in `usage_results` too.
+    pub fn count_implementations(&mut self, editor: WidgetId, at: (u32, u32)) -> Option<u64> {
+        let doc = self.docs.get(&self.primary(editor))?;
+        let server = &self.servers[doc.server];
+        if !server.quiescent {
+            return None;
+        }
+        let c = server.client.as_ref()?;
+        if !c.supports("implementationProvider") {
+            return None;
+        }
+        let id = c.goto(Goto::Implementation, &doc.uri, at);
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.usages_pending.push((doc.server, id, tag));
+        Some(tag)
+    }
+
     /// Whether `editor`'s server can count usages now (D-481).
     pub fn counts_usages(&self, editor: WidgetId) -> bool {
         self.docs.get(&self.primary(editor)).is_some_and(|d| {

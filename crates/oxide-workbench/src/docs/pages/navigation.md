@@ -21,7 +21,7 @@ When the caret is already on a declaration (the name being defined), the same co
 
 ### ⌘-click and links
 
-Hold ⌘ and move the mouse over code: a name the language server can resolve is underlined like a link, and clicking it goes to its declaration. Words in comments and strings are never underlined.
+Hold ⌘ and move the mouse over code: a name the language server can resolve is underlined like a link, and a small popup under it shows its declaration (its signature, as IntelliJ's ⌘-hover info does); clicking it goes to the declaration. Words in comments and strings are never underlined.
 
 ### Implementations and type declarations
 
@@ -142,7 +142,7 @@ Each symbol has its kind's icon and, where the language has visibility, a padloc
 
 ## The Structure tool window
 
-The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Press Enter or double-click a symbol to go to it.
+The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Symbols changed since the last commit are named in version control's colours: added ones green, ones with changes in them blue. Press Enter or double-click a symbol to go to it.
 
 A tab without structure (a diff, an agent chat, or no tab at all) shows "Nothing to show".
 
@@ -186,9 +186,12 @@ Bookmarks mark lines you want to come back to.
 |---|---|
 | {{action:editor.toggleBookmark}} | Adds a bookmark on the caret's line, or removes the one there |
 | {{action:editor.toggleBookmarkWithMnemonic}} | Adds a bookmark with a mnemonic (a digit or letter) on the caret's line |
+| {{action:editor.editBookmark}} | Gives the caret line's bookmark a description (adding the bookmark first if there's none) |
+| {{action:ide.bookmarkOpenTabs}} | Bookmarks every file open in a tab |
+| {{action:ide.gotoNextBookmark}} and {{action:ide.gotoPreviousBookmark}} | Go to the next (or previous) line bookmark: by file, then line, round from the last to the first |
 | {{action:ide.showBookmarks}} | Lists every bookmark in a popup |
 
-These are in **Navigate ▸ Bookmarks**. A bookmark shows as a ribbon in the gutter and moves with its line as you edit, including when you move lines up or down. The list shows each bookmark's file and line and its line of code; type to search it, and press Enter or double-click to go there. Bookmarks are remembered per project and follow files you move or rename.
+These are in **Navigate ▸ Bookmarks**. A tab's menu has **Bookmark** (the tab's file; **Remove Bookmark** when it has one) and **Bookmark Open Tabs**. A bookmark's description shows in the list before its line of code, and moves with it. With **Restore workspace on branch switch** on, each Git branch keeps its own bookmarks, as it keeps its tabs and breakpoints. A bookmark shows as a ribbon in the gutter and moves with its line as you edit, including when you move lines up or down. The list shows each bookmark's file and line and its line of code; type to search it, and press Enter or double-click to go there. Bookmarks are remembered per project and follow files you move or rename.
 
 ### Mnemonic bookmarks
 

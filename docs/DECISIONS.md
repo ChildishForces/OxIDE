@@ -12193,6 +12193,17 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Show test results in the test runner** (a Cargo configuration option, on): off, tests run as plain `cargo test` without `RUSTC_BOOTSTRAP` or the JSON format, their output in the console. A configuration option rather than a global setting, as the choice belongs to a run.
 - **Checked:** tests for offline mode's environment, `rustup check`'s parsing and the notice's choice (ignored too), `rust-src` added once to a manifest, New Project's buttons while their work runs, the window's toggles' settings, wasm-pack's command and missing manifest, All Tests and the structured output option's two commands.
 
+### D-927 · S19: Structure's VCS colours, bookmarks, ⌘-hover info, Rust's hints, implementation counts and docs.rs
+
+- **What (IntelliJ's and RustRover's):**
+  - **Structure:** a symbol whose lines are all inside an added change is named in the added colour; one with a change (or a deletion) inside, the modified colour; from the editor's change markers, coloured again only when they change.
+  - **Bookmarks:** descriptions (Edit Bookmark Description…, a bookmark made first if the line has none; kept in the workspace as each bookmark's `description`, moved with their lines by index when the editor's bookmarks move, dropped when lines go); Next and Previous Bookmark (line bookmarks by file then line, round from the end); Bookmark Open Tabs and the tab menu's Bookmark; each branch's bookmarks kept with its workspace when Restore workspace on branch switch is on (`state::bookmarks_json`, the workspace's own format). A description can't be emptied through its dialog (it needs some text); removing the bookmark removes it.
+  - **⌘-hover info:** once a ⌘-hovered name resolves, the hover asks for its docs and shows only the declaration (the first code block, else the first paragraph), closed as a mouse hover is.
+  - **Rust's other inlay hints** (Rust page, off or Never at first as rust-analyzer has them): closure return types, elided lifetimes, reborrows and adjustments (`expressionAdjustmentHints`), binding modes, closure captures, enum discriminants, implicit drops.
+  - **Code Vision's "N implementations"** over traits, interfaces, protocols and abstract classes and their members (judged by the grammar's symbol kinds), counted by `textDocument/implementation` beside the usage counts, shown when there are some; a click goes to them. Setting: Show implementations over declarations.
+  - **docs.rs** gutter icons beside `Cargo.toml`'s registry dependencies (a gutter link with the platform's new `GutterTarget::Url` and `GutterLinkIcon::Docs`), at the version asked for, `latest` for a range or none.
+- **Checked:** tests for the colours (added, modified, a deletion inside, untouched), bookmarks (description, its move with an edit, the workspace, next and previous across files, open tabs, the tab menu, branches), the declaration text, the implementable kinds and labels, the hints' server settings, docs.rs links. Not driven live: ⌘-hover against a running language server.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

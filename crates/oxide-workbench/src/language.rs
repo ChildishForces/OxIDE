@@ -841,6 +841,8 @@ pub enum GutterLinkIcon {
     Compare,
     /// A web endpoint (D-914).
     Endpoint,
+    /// Documentation on the web (S19: docs.rs for a dependency).
+    Docs,
 }
 
 /// What a gutter link shows.
@@ -853,6 +855,8 @@ pub enum GutterTarget {
     /// An endpoint (D-914), shown in the Endpoints tool window: its method
     /// and path.
     Endpoint { method: String, path: String },
+    /// A web page, opened in the browser (S19).
+    Url(String),
 }
 
 /// A web endpoint (D-914): a route a framework serves, found in the

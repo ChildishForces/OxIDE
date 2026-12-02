@@ -1403,6 +1403,13 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("Who wrote most of each declaration, from Git's blame, and how many others changed it (\"Ann Lee +2\"). Click it to annotate the file."),
+        SettingDef::bool(
+            "editor.code_vision.implementations",
+            "Show implementations over declarations",
+            "Editor/Inlay Hints",
+            true,
+        )
+        .help("How many implementations a trait, interface or abstract class (or one of their members) has (\"2 implementations\"), as the language server finds them. Click it to go to them."),
         SettingDef::choice(
             "editor.indent.kind",
             "Indent with",

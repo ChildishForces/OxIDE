@@ -199,6 +199,8 @@ pub struct Workspace {
     pub bookmarks: Vec<(PathBuf, usize)>,
     /// Their mnemonics (D-905), (character, file, line).
     pub mnemonics: Vec<(char, PathBuf, usize)>,
+    /// Their descriptions (S19), (file, line, text).
+    pub bookmark_notes: Vec<(PathBuf, usize, String)>,
     /// The Branches popup's favorites, recent branches, options and
     /// expansion (D-318).
     pub branches: Value,
@@ -217,6 +219,54 @@ pub struct Workspace {
     /// The Terminal's sessions (S12): their names, shells and folders,
     /// started again when it next shows.
     pub terminal: Value,
+}
+
+/// Bookmarks as the workspace keeps them: file and line, and the
+/// mnemonic and description of those that have them.
+pub type Bookmarks = (
+    Vec<(PathBuf, usize)>,
+    Vec<(char, PathBuf, usize)>,
+    Vec<(PathBuf, usize, String)>,
+);
+
+/// The bookmarks as JSON (also a branch's, S19).
+pub fn bookmarks_json(
+    bookmarks: &[(PathBuf, usize)],
+    mnemonics: &[(char, PathBuf, usize)],
+    notes: &[(PathBuf, usize, String)],
+) -> Value {
+    bookmarks
+        .iter()
+        .map(|(p, l)| {
+            let mut b = json!({ "path": p.to_string_lossy(), "line": l });
+            if let Some((c, ..)) = mnemonics.iter().find(|(_, q, m)| q == p && m == l) {
+                b["mnemonic"] = json!(c.to_string());
+            }
+            if let Some((.., d)) = notes.iter().find(|(q, m, _)| q == p && m == l) {
+                b["description"] = json!(d);
+            }
+            b
+        })
+        .collect()
+}
+
+/// [`bookmarks_json`]'s bookmarks back.
+pub fn bookmarks_from_json(v: &Value) -> Bookmarks {
+    let mut out: Bookmarks = Default::default();
+    for b in v.as_array().into_iter().flatten() {
+        let (Some(p), Some(l)) = (b["path"].as_str(), b["line"].as_u64()) else {
+            continue;
+        };
+        let (p, l) = (PathBuf::from(p), l as usize);
+        if let Some(c) = b["mnemonic"].as_str().and_then(|m| m.chars().next()) {
+            out.1.push((c, p.clone(), l));
+        }
+        if let Some(d) = b["description"].as_str() {
+            out.2.push((p.clone(), l, d.to_string()));
+        }
+        out.0.push((p, l));
+    }
+    out
 }
 
 impl Workspace {
@@ -245,13 +295,7 @@ impl Workspace {
                 (p.to_string_lossy().into_owned(), json!(f))
             }).collect::<serde_json::Map<_, _>>(),
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
-            "bookmarks": self.bookmarks.iter().map(|(p, l)| {
-                let mut b = json!({ "path": p.to_string_lossy(), "line": l });
-                if let Some((c, ..)) = self.mnemonics.iter().find(|(_, q, m)| q == p && m == l) {
-                    b["mnemonic"] = json!(c.to_string());
-                }
-                b
-            }).collect::<Vec<_>>(),
+            "bookmarks": bookmarks_json(&self.bookmarks, &self.mnemonics, &self.bookmark_notes),
             "branches": self.branches,
             "folders": self.folders,
             "stripes": self.stripes,
@@ -267,6 +311,7 @@ impl Workspace {
         if v["root"].as_str()? != root.to_string_lossy() {
             return None;
         }
+        let marks = bookmarks_from_json(&v["bookmarks"]);
         let tabs = v["tabs"]
             .as_array()?
             .iter()
@@ -330,33 +375,9 @@ impl Workspace {
                         .collect()
                 })
                 .unwrap_or_default(),
-            bookmarks: v["bookmarks"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|b| {
-                            Some((
-                                PathBuf::from(b["path"].as_str()?),
-                                b["line"].as_u64()? as usize,
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            mnemonics: v["bookmarks"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|b| {
-                            Some((
-                                b["mnemonic"].as_str()?.chars().next()?,
-                                PathBuf::from(b["path"].as_str()?),
-                                b["line"].as_u64()? as usize,
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            bookmarks: marks.0,
+            mnemonics: marks.1,
+            bookmark_notes: marks.2,
             view_modes: tw["view_modes"].clone(),
             anchors: tw["anchors"]
                 .as_object()
@@ -526,6 +547,7 @@ mod tests {
                 (PathBuf::from("/p/app/src/main.rs"), 7),
             ],
             mnemonics: vec![('3', PathBuf::from("/p/app/src/main.rs"), 7)],
+            bookmark_notes: vec![(PathBuf::from("/p/app/src/main.rs"), 7, "entry".into())],
             branches: json!({ "recent": ["main"] }),
             folders: Value::Null,
             stripes: Vec::new(),

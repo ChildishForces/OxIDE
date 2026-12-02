@@ -10,7 +10,7 @@
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
 mod cargo_options;
-mod cargo_toml;
+pub(crate) mod cargo_toml;
 mod clippy;
 mod crates_io;
 mod features;
