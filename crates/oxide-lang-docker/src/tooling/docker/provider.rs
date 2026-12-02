@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use oxide_render::Icon;
 use oxide_ui::Waker;
-use oxide_ui::kit::widgets::Dialog;
+use oxide_ui::kit::widgets::{Dialog, Label, TextField, Toggle};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::console::{ConsoleDoc, Kind};
@@ -72,6 +72,24 @@ enum Job {
         key: String,
         args: Vec<String>,
     },
+    /// A running container's folder (`ls -la`).
+    Files {
+        id: String,
+        path: String,
+    },
+    /// A running container's processes (`docker top`).
+    Top {
+        id: String,
+    },
+    /// An image's layers (`docker history`).
+    History {
+        id: String,
+    },
+    /// A container's file copied out, to open (`docker cp`).
+    CopyOut {
+        id: String,
+        path: String,
+    },
 }
 
 /// What comes back.
@@ -81,6 +99,31 @@ enum Out {
     Inspected(String, Inspected),
     /// A line of a container's log (its id; standard error?).
     Log(String, String, bool),
+    Files(String, String, Result<Vec<cli::Entry>, String>),
+    Top(String, Result<Table, String>),
+    History(String, Result<Table, String>),
+    Copied(Result<std::path::PathBuf, String>),
+    /// A pull's output, and its end.
+    PullLine(String, bool),
+    PullDone(String, Result<(), String>),
+}
+
+/// A table's columns and rows.
+type Table = (Vec<String>, Vec<Vec<String>>);
+
+/// A dialog's fields being filled in: Pull Image… or Create Container….
+struct Form {
+    dialog: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    kind: FormKind,
+    values: Vec<Rc<RefCell<String>>>,
+    remove: Rc<Cell<bool>>,
+}
+
+enum FormKind {
+    Pull,
+    /// Create Container… from this image.
+    Create(String),
 }
 
 /// Something waiting for the user's yes.
@@ -114,7 +157,16 @@ pub struct DockerProvider {
     log: Option<Following>,
     requests: Vec<ServiceRequest>,
     confirm: Option<Confirm>,
+    form: Option<Form>,
     stop_events: Arc<AtomicBool>,
+    /// Each container's Files folder, and what's in it.
+    paths: HashMap<String, String>,
+    files: HashMap<String, Result<Vec<cli::Entry>, String>>,
+    tops: HashMap<String, Result<Table, String>>,
+    histories: HashMap<String, Result<Table, String>>,
+    /// Pulls' output (the Images node's Pull tab).
+    pull_log: Rc<RefCell<ConsoleDoc>>,
+    pulled: bool,
 }
 
 impl Default for DockerProvider {
@@ -141,6 +193,13 @@ impl DockerProvider {
             log: None,
             requests: Vec::new(),
             confirm: None,
+            form: None,
+            paths: HashMap::new(),
+            files: HashMap::new(),
+            tops: HashMap::new(),
+            histories: HashMap::new(),
+            pull_log: Rc::default(),
+            pulled: false,
             stop_events: Arc::default(),
         }
     }
@@ -218,6 +277,141 @@ impl DockerProvider {
             id: id.to_string(),
             doc: Rc::default(),
             stop,
+        });
+    }
+
+    /// `docker pull image`, its output in the Images node's Pull tab.
+    fn pull(&mut self, image: &str) {
+        let Some(docker) = self.docker.lock().unwrap().clone() else {
+            return;
+        };
+        self.pulled = true;
+        self.pull_log
+            .borrow_mut()
+            .write(&format!("docker pull {image}\n"), Kind::Command);
+        if self.selected.as_deref() == Some("docker/images") {
+            self.details_dirty = true;
+        }
+        let (out, waker, image) = (self.out_tx.clone(), self.waker.clone(), image.to_string());
+        let stop = self.stop_events.clone();
+        std::thread::Builder::new()
+            .name("docker-pull".into())
+            .spawn(move || {
+                let mut failed = None;
+                let r = docker.stream(&["pull", &image], &stop, |line, err| {
+                    if err {
+                        failed = Some(line.clone());
+                    }
+                    let _ = out.send(Out::PullLine(line, err));
+                    if let Some(w) = &waker {
+                        w.wake();
+                    }
+                    true
+                });
+                let result = match (r, failed) {
+                    (Err(e), _) | (Ok(()), Some(e)) => Err(e),
+                    (Ok(()), None) => Ok(()),
+                };
+                let _ = out.send(Out::PullDone(image, result));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn docker pull");
+    }
+
+    /// Pull Image…: the image's name asked for.
+    fn pull_form(&mut self, tree: &mut WidgetTree) {
+        let value: Rc<RefCell<String>> = Rc::default();
+        let v = value.clone();
+        let (dialog, choice) = Dialog::show_with(
+            tree,
+            "Pull Image",
+            &[
+                "The image to pull, with its tag (latest if none): nginx, postgres:17, ghcr.io/owner/name:tag.",
+            ],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                field(tree, body, "Image", "nginx:latest", &v, true);
+            })),
+            &["Pull", "Cancel"],
+            0,
+            1,
+        );
+        self.form = Some(Form {
+            dialog,
+            choice,
+            kind: FormKind::Pull,
+            values: vec![value],
+            remove: Rc::default(),
+        });
+    }
+
+    /// Create Container…: what `docker run` takes, for `image`.
+    fn create_form(&mut self, tree: &mut WidgetTree, image: &str) {
+        let values: Vec<Rc<RefCell<String>>> = (0..5).map(|_| Rc::default()).collect();
+        let remove: Rc<Cell<bool>> = Rc::default();
+        let (vs, r) = (values.clone(), remove.clone());
+        let (dialog, choice) = Dialog::show_with(
+            tree,
+            "Create Container",
+            &[&format!("A container from {image}, started at once.")],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                field(
+                    tree,
+                    body,
+                    "Name",
+                    "Docker picks one if empty",
+                    &vs[0],
+                    true,
+                );
+                field(
+                    tree,
+                    body,
+                    "Ports",
+                    "8080:80, 127.0.0.1:5432:5432",
+                    &vs[1],
+                    false,
+                );
+                field(
+                    tree,
+                    body,
+                    "Environment variables",
+                    "KEY=value, OTHER=value",
+                    &vs[2],
+                    false,
+                );
+                field(
+                    tree,
+                    body,
+                    "Volume bindings",
+                    "/host/path:/container/path[:ro]",
+                    &vs[3],
+                    false,
+                );
+                field(
+                    tree,
+                    body,
+                    "Command",
+                    "The image's own if empty",
+                    &vs[4],
+                    false,
+                );
+                tree.add_child(
+                    body,
+                    Toggle::new("Delete the container when it stops", false)
+                        .on_change(move |_, on| r.set(on)),
+                );
+            })),
+            &["Run", "Cancel"],
+            0,
+            1,
+        );
+        self.form = Some(Form {
+            dialog,
+            choice,
+            kind: FormKind::Create(image.to_string()),
+            values,
+            remove,
         });
     }
 
@@ -365,6 +559,39 @@ impl DockerProvider {
     }
 }
 
+/// A labelled text field in a dialog's body, its text kept in `value`.
+fn field(
+    tree: &mut WidgetTree,
+    body: WidgetId,
+    label: &str,
+    placeholder: &str,
+    value: &Rc<RefCell<String>>,
+    focus: bool,
+) {
+    tree.add_child(
+        body,
+        Label::new(label)
+            .color(theme::UI_TEXT_SECONDARY)
+            .with_style(oxide_ui::kit::taffy::Style {
+                margin: oxide_ui::kit::taffy::Rect {
+                    top: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+                    ..oxide_ui::kit::taffy::Rect::zero()
+                },
+                ..Default::default()
+            }),
+    );
+    let v = value.clone();
+    let id = tree.add_child(
+        body,
+        TextField::new(placeholder)
+            .width(420.0)
+            .on_change(move |_, text| *v.borrow_mut() = text.to_string()),
+    );
+    if focus {
+        tree.set_focus(Some(id));
+    }
+}
+
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s)
 }
@@ -419,6 +646,60 @@ fn worker(
                         },
                     };
                     let _ = out.send(Out::Inspected(key, i));
+                }
+                Job::Files { id, path } => {
+                    // A trailing slash: a link's folder listed, not the link.
+                    let dir = format!("{}/", path.trim_end_matches('/'));
+                    let r = d
+                        .run(&["exec", &id, "ls", "-la", &dir])
+                        .map(|t| cli::parse_ls(&t))
+                        .map_err(|e| first_line(&e).to_string());
+                    let _ = out.send(Out::Files(id, path, r));
+                }
+                Job::Top { id } => {
+                    let r = d
+                        .run(&["top", &id])
+                        .map(|t| cli::parse_top(&t))
+                        .map_err(|e| first_line(&e).to_string());
+                    let _ = out.send(Out::Top(id, r));
+                }
+                Job::History { id } => {
+                    let r = d
+                        .run(&[
+                            "history",
+                            "--no-trunc",
+                            "--format",
+                            "{{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}",
+                            &id,
+                        ])
+                        .map(|t| {
+                            let rows = t
+                                .lines()
+                                .map(|l| l.splitn(3, '\t').map(str::to_string).collect())
+                                .collect();
+                            (
+                                vec!["Created".into(), "Size".into(), "Created By".into()],
+                                rows,
+                            )
+                        })
+                        .map_err(|e| first_line(&e).to_string());
+                    let _ = out.send(Out::History(id, r));
+                }
+                Job::CopyOut { id, path } => {
+                    let name = path.rsplit('/').next().unwrap_or("file").to_string();
+                    let dir = std::env::temp_dir()
+                        .join("oxide-docker")
+                        .join(cli::short_id(&id));
+                    let dest = dir.join(&name);
+                    let r = std::fs::create_dir_all(&dir)
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| {
+                            let from = format!("{id}:{path}");
+                            d.run(&["cp", &from, &dest.display().to_string()])
+                        })
+                        .map(|_| dest)
+                        .map_err(|e| format!("Can't copy {path} out: {}", first_line(&e)));
+                    let _ = out.send(Out::Copied(r));
                 }
             }
         }
@@ -543,6 +824,18 @@ impl ServiceProvider for DockerProvider {
                     .separator(),
             );
         } else if key.starts_with("i/") {
+            let tagged = !key.contains("<none>");
+            a.push(
+                ServiceAction::new("create", "Create Container…")
+                    .icon(icons::run_run())
+                    .toolbar()
+                    .default_action(),
+            );
+            a.push(
+                ServiceAction::new("pull", "Pull")
+                    .icon(icons::vcs_incoming())
+                    .enabled(tagged),
+            );
             a.push(
                 ServiceAction::new("delete", "Delete…")
                     .icon(icons::general_delete())
@@ -586,14 +879,66 @@ impl ServiceProvider for DockerProvider {
                     .icon(icons::refresh())
                     .toolbar(),
             );
+            let prune = match key {
+                "docker/containers" => "Delete Stopped Containers…",
+                "docker/images" => {
+                    a.push(
+                        ServiceAction::new("pull", "Pull Image…")
+                            .icon(icons::vcs_incoming())
+                            .toolbar(),
+                    );
+                    "Delete Unused Images…"
+                }
+                "docker/networks" => "Delete Unused Networks…",
+                _ => "Delete Unused Volumes…",
+            };
+            a.push(
+                ServiceAction::new("prune", prune)
+                    .icon(icons::general_delete())
+                    .separator(),
+            );
         }
         a
     }
 
     fn perform(&mut self, tree: &mut WidgetTree, key: &str, action: &str) {
         match action {
-            "refresh" => self.send(Job::Refresh),
+            "refresh" => {
+                // A container's processes and files read again too.
+                if let Some(id) = key.strip_prefix("c/") {
+                    self.tops.remove(id);
+                    self.files.remove(id);
+                    self.details_dirty = true;
+                }
+                self.send(Job::Refresh);
+            }
             "settings" => self.requests.push(ServiceRequest::Settings(PAGE.into())),
+            "pull" if key == "docker/images" => self.pull_form(tree),
+            "prune" => {
+                let (title, message, args): (&str, &str, Vec<&str>) = match key {
+                    "docker/containers" => (
+                        "Delete Stopped Containers",
+                        "Delete every stopped container?",
+                        vec!["container", "prune", "-f"],
+                    ),
+                    "docker/images" => (
+                        "Delete Unused Images",
+                        "Delete the images no tag and no container uses (dangling ones)?",
+                        vec!["image", "prune", "-f"],
+                    ),
+                    "docker/networks" => (
+                        "Delete Unused Networks",
+                        "Delete the networks no container uses?",
+                        vec!["network", "prune", "-f"],
+                    ),
+                    _ => (
+                        "Delete Unused Volumes",
+                        "Delete the anonymous volumes no container uses? Their data will be lost.",
+                        vec!["volume", "prune", "-f"],
+                    ),
+                };
+                self.ask(tree, title, message, args, &title.to_lowercase());
+            }
             _ => {}
         }
         if let Some(id) = key.strip_prefix("c/") {
@@ -662,6 +1007,8 @@ impl ServiceProvider for DockerProvider {
                 .and_then(|s| s.images.iter().find(|i| i.id == id && i.label() == label))
                 .map_or(id.to_string(), cli::Image::reference);
             match action {
+                "create" => self.create_form(tree, &reference),
+                "pull" => self.pull(&reference),
                 "copy" => self.requests.push(ServiceRequest::Copy(id.to_string())),
                 "delete" => self.ask(
                     tree,
@@ -705,14 +1052,17 @@ impl ServiceProvider for DockerProvider {
 
     fn details(&mut self, key: &str) -> Vec<ServiceTab> {
         self.selected = Some(key.to_string());
-        let mut tabs = Vec::new();
         let table = |title: &str, columns: &[&str], rows: Vec<Vec<String>>| ServiceTab::Table {
             title: title.into(),
             columns: columns.iter().map(|c| c.to_string()).collect(),
             rows,
         };
+        let text = |title: &str, text: &str| ServiceTab::Text {
+            title: title.into(),
+            text: text.into(),
+        };
         if key == "docker" {
-            let text = match &self.snapshot {
+            let body = match &self.snapshot {
                 None => "Connecting to Docker…".to_string(),
                 Some(Err(e)) => format!("Can't connect to Docker:\n\n{e}"),
                 Some(Ok(s)) => format!(
@@ -730,69 +1080,188 @@ impl ServiceProvider for DockerProvider {
                     s.volumes.len()
                 ),
             };
-            return vec![ServiceTab::Text {
-                title: "Connection".into(),
-                text,
-            }];
+            return vec![text("Connection", &body)];
+        }
+        // The Images node: the pulls' output, once there's been one.
+        if key == "docker/images" {
+            return if self.pulled {
+                vec![ServiceTab::Log {
+                    title: "Pull".into(),
+                    doc: self.pull_log.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
         }
         let inspect = |kind: &str, id: &str| Job::Inspect {
             key: key.to_string(),
             args: vec![kind.to_string(), "inspect".into(), id.to_string()],
         };
-        let job = if let Some(id) = key.strip_prefix("c/") {
-            self.follow(id);
+        let mut jobs = Vec::new();
+        let mut tabs = Vec::new();
+        let inspected = self.inspected.get(key).cloned();
+        if inspected.is_none() {
+            let job = if let Some(id) = key.strip_prefix("c/") {
+                Some(inspect("container", id))
+            } else if let Some(id) = image_id(key) {
+                Some(inspect("image", id))
+            } else if let Some(id) = key.strip_prefix("n/") {
+                Some(inspect("network", id))
+            } else {
+                key.strip_prefix("v/").map(|name| inspect("volume", name))
+            };
+            jobs.extend(job);
+        }
+        let loading = vec![vec!["Loading…".to_string()]];
+        let rows_or = |f: fn(&Inspected) -> Vec<Vec<String>>| {
+            inspected.as_ref().map_or_else(|| loading.clone(), f)
+        };
+        if let Some(id) = key.strip_prefix("c/") {
+            let id = id.to_string();
+            let running = self.container(&id).is_some_and(cli::Container::running);
+            self.follow(&id);
             if let Some(l) = &self.log {
                 tabs.push(ServiceTab::Log {
                     title: "Log".into(),
                     doc: l.doc.clone(),
                 });
             }
-            Some(inspect("container", id))
-        } else if let Some(id) = image_id(key) {
-            Some(inspect("image", id))
-        } else if let Some(id) = key.strip_prefix("n/") {
-            Some(inspect("network", id))
-        } else {
-            key.strip_prefix("v/").map(|name| inspect("volume", name))
-        };
-        match self.inspected.get(key) {
-            Some(i) => {
-                if key.starts_with("c/") {
-                    tabs.push(table(
-                        "Environment Variables",
-                        &["Name", "Value"],
-                        i.env.clone(),
-                    ));
-                    tabs.push(table(
-                        "Port Bindings",
-                        &["Container Port", "Host"],
-                        i.ports.clone(),
-                    ));
-                    tabs.push(table(
-                        "Volume Bindings",
-                        &["Source", "Destination", "Type", "Mode"],
-                        i.mounts.clone(),
-                    ));
+            // Files: the folder's entries, `..` first below the top.
+            let path = self.paths.get(&id).cloned().unwrap_or_else(|| "/".into());
+            tabs.push(if !running {
+                text("Files", "Start the container to see its files.")
+            } else {
+                match self.files.get(&id) {
+                    Some(Ok(entries)) => {
+                        let mut rows = Vec::new();
+                        if path != "/" {
+                            rows.push(vec![
+                                "..".to_string(),
+                                String::new(),
+                                String::new(),
+                                String::new(),
+                            ]);
+                        }
+                        rows.extend(entries.iter().map(|e| {
+                            let name = match &e.link {
+                                Some(t) => format!("{} → {t}", e.name),
+                                None if e.dir => format!("{}/", e.name),
+                                None => e.name.clone(),
+                            };
+                            vec![name, e.size.clone(), e.modified.clone(), e.mode.clone()]
+                        }));
+                        table(
+                            "Files",
+                            &[&format!("Name ({path})"), "Size", "Modified", "Permissions"],
+                            rows,
+                        )
+                    }
+                    Some(Err(e)) => text("Files", &format!("Can't list {path}: {e}")),
+                    None => {
+                        jobs.push(Job::Files {
+                            id: id.clone(),
+                            path: path.clone(),
+                        });
+                        text("Files", "Loading…")
+                    }
                 }
-                if !i.labels.is_empty() || key.starts_with("c/") || key.starts_with("i/") {
-                    tabs.push(table("Labels", &["Name", "Value"], i.labels.clone()));
+            });
+            tabs.push(if !running {
+                text("Processes", "Start the container to see its processes.")
+            } else {
+                match self.tops.get(&id) {
+                    Some(Ok((cols, rows))) => ServiceTab::Table {
+                        title: "Processes".into(),
+                        columns: cols.clone(),
+                        rows: rows.clone(),
+                    },
+                    Some(Err(e)) => text("Processes", e),
+                    None => {
+                        jobs.push(Job::Top { id: id.clone() });
+                        text("Processes", "Loading…")
+                    }
                 }
-                tabs.push(ServiceTab::Text {
-                    title: "Inspection".into(),
-                    text: i.json.clone(),
-                });
-            }
-            None => {
-                tabs.push(ServiceTab::Text {
-                    title: "Inspection".into(),
-                    text: "Loading…".into(),
-                });
-                if let Some(j) = job {
-                    self.send(j);
+            });
+            tabs.push(table(
+                "Environment Variables",
+                &["Name", "Value"],
+                rows_or(|i| i.env.clone()),
+            ));
+            tabs.push(table(
+                "Port Bindings",
+                &["Container Port", "Host"],
+                rows_or(|i| i.ports.clone()),
+            ));
+            tabs.push(table(
+                "Volume Bindings",
+                &["Source", "Destination", "Type", "Mode"],
+                rows_or(|i| i.mounts.clone()),
+            ));
+        }
+        if let Some(id) = image_id(key) {
+            let id = id.to_string();
+            tabs.push(match self.histories.get(&id) {
+                Some(Ok((cols, rows))) => ServiceTab::Table {
+                    title: "Layers".into(),
+                    columns: cols.clone(),
+                    rows: rows.clone(),
+                },
+                Some(Err(e)) => text("Layers", e),
+                None => {
+                    jobs.push(Job::History { id });
+                    text("Layers", "Loading…")
                 }
-            }
+            });
+        }
+        tabs.push(table(
+            "Labels",
+            &["Name", "Value"],
+            rows_or(|i| i.labels.clone()),
+        ));
+        tabs.push(text(
+            "Inspection",
+            inspected.as_ref().map_or("Loading…", |i| i.json.as_str()),
+        ));
+        for j in jobs {
+            self.send(j);
         }
         tabs
+    }
+
+    fn row_chosen(&mut self, _tree: &mut WidgetTree, key: &str, tab: &str, row: usize) {
+        let Some(id) = key.strip_prefix("c/") else {
+            return;
+        };
+        if tab != "Files" {
+            return;
+        }
+        let path = self.paths.get(id).cloned().unwrap_or_else(|| "/".into());
+        let Some(Ok(entries)) = self.files.get(id) else {
+            return;
+        };
+        let up = path != "/";
+        let next = if up && row == 0 {
+            Some(cli::parent(&path))
+        } else {
+            let e = entries.get(row - usize::from(up)).cloned();
+            match e {
+                // A folder, or a link (perhaps to one): into it.
+                Some(e) if e.dir || e.link.is_some() => Some(cli::join(&path, &e.name)),
+                Some(e) => {
+                    self.send(Job::CopyOut {
+                        id: id.to_string(),
+                        path: cli::join(&path, &e.name),
+                    });
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(p) = next {
+            self.paths.insert(id.to_string(), p);
+            self.files.remove(id);
+            self.details_dirty = true;
+        }
     }
 
     fn details_changed(&mut self) -> bool {
@@ -813,6 +1282,8 @@ impl ServiceProvider for DockerProvider {
                                 .any(|o| o.id == c.id && o.status == c.status);
                             if !same {
                                 self.inspected.remove(&format!("c/{}", c.id));
+                                self.tops.remove(&c.id);
+                                self.files.remove(&c.id);
                                 if self.selected.as_deref() == Some(&format!("c/{}", c.id)) {
                                     self.details_dirty = true;
                                 }
@@ -832,6 +1303,45 @@ impl ServiceProvider for DockerProvider {
                     }
                     self.inspected.insert(key, i);
                 }
+                Out::Files(id, path, r) => {
+                    if self.paths.get(&id).map_or("/", String::as_str) == path {
+                        self.files.insert(id.clone(), r);
+                        if self.selected.as_deref() == Some(&format!("c/{id}")) {
+                            self.details_dirty = true;
+                        }
+                    }
+                }
+                Out::Top(id, r) => {
+                    self.tops.insert(id.clone(), r);
+                    if self.selected.as_deref() == Some(&format!("c/{id}")) {
+                        self.details_dirty = true;
+                    }
+                }
+                Out::History(id, r) => {
+                    self.histories.insert(id.clone(), r);
+                    if self
+                        .selected
+                        .as_deref()
+                        .is_some_and(|k| image_id(k) == Some(&id))
+                    {
+                        self.details_dirty = true;
+                    }
+                }
+                Out::Copied(Ok(path)) => self.requests.push(ServiceRequest::Open(path)),
+                Out::Copied(Err(e)) => self.requests.push(ServiceRequest::Notice(e)),
+                Out::PullLine(line, err) => {
+                    let mut doc = self.pull_log.borrow_mut();
+                    let kind = if err { Kind::Err } else { Kind::Out };
+                    doc.write(&line, kind);
+                    doc.write("\n", kind);
+                }
+                Out::PullDone(image, r) => {
+                    self.requests.push(ServiceRequest::Notice(match r {
+                        Ok(()) => format!("Pulled {image}"),
+                        Err(e) => format!("Can't pull {image}: {}", first_line(&e)),
+                    }));
+                    self.send(Job::Refresh);
+                }
                 Out::Log(id, line, err) => {
                     if let Some(l) = &self.log
                         && l.id == id
@@ -841,6 +1351,40 @@ impl ServiceProvider for DockerProvider {
                         doc.write("\n", if err { Kind::Err } else { Kind::Out });
                     }
                 }
+            }
+        }
+        // A dialog's fields filled in.
+        if let Some(f) = self.form.take() {
+            match f.choice.get() {
+                Some(0) => {
+                    tree.close_overlay(f.dialog);
+                    let v = |i: usize| f.values[i].borrow().trim().to_string();
+                    match &f.kind {
+                        FormKind::Pull => {
+                            let image = v(0);
+                            if !image.is_empty() {
+                                self.pull(&image);
+                            }
+                        }
+                        FormKind::Create(image) => {
+                            let spec = cli::RunSpec {
+                                image: image.clone(),
+                                name: v(0),
+                                ports: v(1),
+                                env: v(2),
+                                volumes: v(3),
+                                command: v(4),
+                                remove: f.remove.get(),
+                            };
+                            let args = spec.args();
+                            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                            self.run(&a, &format!("create a container from {image}"));
+                        }
+                    }
+                }
+                Some(_) => tree.close_overlay(f.dialog),
+                None if tree.is_overlay(f.dialog) => self.form = Some(f),
+                None => {}
             }
         }
         // A deletion confirmed.

@@ -47,7 +47,7 @@ Some tool windows only appear when they have something to show: Find once you've
 
 ## Services
 
-The Services tool window ({{action:toolwindow.services}}) lists what your installed tools run or connect to. Each tool that OxIDE works with adds a top node with its own tree; [Docker](doc:profile-docker) is one. The window has two sides:
+The Services tool window ({{action:toolwindow.services}}) lists what your installed tools run or connect to. Each tool that OxIDE works with adds a top node with its own tree. The tool's own page in the documentation says what it shows. The window has two sides:
 
 - **On the left:** the tree, with the selected node's actions on a toolbar above it. Right-click a node for all its actions; double-click runs its main one, if it has one. The tree follows the tools as they change, keeping what you've opened and selected.
 - **On the right:** the selected node's details, as tabs. A tab can be a log that follows its output as it comes, a table (properties, variables, bindings), or text.

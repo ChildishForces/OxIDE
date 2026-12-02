@@ -59,6 +59,9 @@ pub trait TableModel {
 
 pub type SharedModel = Rc<RefCell<dyn TableModel>>;
 
+/// A row chosen in a read-only table: its model row (D-897).
+pub type ActivateCallback = Box<dyn FnMut(&mut EventCx, usize)>;
+
 /// A cell, by the model's row and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellRef {
@@ -133,6 +136,9 @@ pub struct TableView {
     shaped_headers: HashMap<usize, ShapedLine>,
     shaped_scale: f32,
     on_menu: Option<MenuCallback>,
+    /// A row chosen (a double-click or Enter) in a table nobody edits
+    /// (D-897): its model row.
+    on_activate: Option<ActivateCallback>,
     /// Hovered header edge (a resize cursor would go here).
     label: String,
     /// The widths still have to be measured (first draw, new model).
@@ -165,6 +171,7 @@ impl TableView {
             shaped_headers: HashMap::new(),
             shaped_scale: 0.0,
             on_menu: None,
+            on_activate: None,
             label: "Table".into(),
             measure: true,
             bounds: Rect::default(),
@@ -183,6 +190,30 @@ impl TableView {
     pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, (f32, f32), TableSpot) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
+    }
+
+    /// A row chosen in a read-only table (a double-click or Enter, D-897):
+    /// `f` gets the model's row (a file in a list to open).
+    pub fn on_activate(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_activate = Some(Box::new(f));
+        self
+    }
+
+    /// The model row at a view row, for [`on_activate`](Self::on_activate).
+    fn activate(&mut self, cx: &mut EventCx, view_row: usize) -> bool {
+        if self.model.borrow().editable() {
+            return false;
+        }
+        let Some(&row) = self.order.get(view_row) else {
+            return false;
+        };
+        match self.on_activate.as_mut() {
+            Some(f) => {
+                f(cx, row);
+                true
+            }
+            None => false,
+        }
     }
 
     /// [`on_menu`](Self::on_menu) after it's built (the callback needs
@@ -1138,7 +1169,7 @@ impl Widget for TableView {
                         return true;
                     }
                     self.select_in(cx, at, shift);
-                    if *click_count == 2 {
+                    if *click_count == 2 && !self.activate(cx, at.row) {
                         self.begin_edit(cx, None);
                     }
                     self.drag = Some(Drag::Cells);
@@ -1377,7 +1408,8 @@ impl Widget for TableView {
             return true;
         }
         if *a == INSERT_NEWLINE {
-            return self.begin_edit(cx, None);
+            let row = self.cursor.row;
+            return self.activate(cx, row) || self.begin_edit(cx, None);
         }
         if *a == SELECT_ALL {
             self.anchor = At { row: 0, col: 0 };

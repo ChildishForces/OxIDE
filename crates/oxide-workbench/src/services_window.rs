@@ -163,6 +163,11 @@ pub trait ServiceProvider {
     fn perform(&mut self, tree: &mut WidgetTree, key: &str, action: &str);
     /// A node's details, asked when it's selected.
     fn details(&mut self, key: &str) -> Vec<ServiceTab>;
+    /// A table tab's row chosen (a double-click or Enter, D-897): a file
+    /// in a list to open, a folder to go into.
+    fn row_chosen(&mut self, tree: &mut WidgetTree, key: &str, tab: &str, row: usize) {
+        let _ = (tree, key, tab, row);
+    }
     /// The selected node's details changed (a property read): ask again.
     fn details_changed(&mut self) -> bool {
         false
@@ -234,6 +239,8 @@ struct Ui {
     menu_at: Cell<Option<(u32, (f32, f32))>>,
     toolbar_clicked: RefCell<Vec<usize>>,
     tab_clicked: Cell<Option<usize>>,
+    /// A table's row chosen.
+    row_chosen: Cell<Option<usize>>,
 }
 
 /// A tab shown: its widget, and the console it follows (a log).
@@ -502,6 +509,13 @@ impl Services {
             }
             self.show_tab(tree);
         }
+        // A table's row chosen.
+        if let Some(row) = self.ui.row_chosen.take()
+            && let Some((p, key)) = self.selected.clone()
+            && let Some(tab) = self.tabs.get(self.tab).map(|t| t.title().to_string())
+        {
+            self.providers[p].0.row_chosen(tree, &key, &tab, row);
+        }
         // Logs follow their consoles.
         for s in &self.shown {
             if let Some(doc) = &s.doc {
@@ -757,7 +771,11 @@ impl Services {
             }
             ServiceTab::Table { columns, rows, .. } => {
                 let model: SharedModel = Rc::new(RefCell::new(ReadOnly { columns, rows }));
-                let table = tree.add_child(body, TableView::new(model));
+                let u = self.ui.clone();
+                let table = tree.add_child(
+                    body,
+                    TableView::new(model).on_activate(move |_, row| u.row_chosen.set(Some(row))),
+                );
                 Shown {
                     widget: table,
                     doc: None,
@@ -999,6 +1017,9 @@ mod tests {
         fn perform(&mut self, _: &mut WidgetTree, key: &str, action: &str) {
             self.done.borrow_mut().push(format!("{key}:{action}"));
         }
+        fn row_chosen(&mut self, _: &mut WidgetTree, key: &str, tab: &str, row: usize) {
+            self.done.borrow_mut().push(format!("{key}:{tab}:{row}"));
+        }
         fn details(&mut self, key: &str) -> Vec<ServiceTab> {
             vec![
                 ServiceTab::Text {
@@ -1079,6 +1100,10 @@ mod tests {
             tree.get_mut::<TableView>(services.shown[0].widget)
                 .is_some()
         );
+        // A row chosen in it: the provider told which.
+        services.ui.row_chosen.set(Some(0));
+        services.sync(&mut tree, None, &Settings::default());
+        assert_eq!(done.borrow().last().map(String::as_str), Some("a:Labels:0"));
         // Its profile switched off: parked, the window empty.
         let parked = services.remove("fake");
         assert_eq!(parked.len(), 1);

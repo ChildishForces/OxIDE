@@ -11629,6 +11629,30 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - Nobody else's containers were acted on.
 - **Next (S18, D-894):** pull, push, prune, Create Container…, a container's Files and Processes; Compose; Dockerfile, Docker Image and Compose run configurations; registries.
 
+### D-897 · Docker, step 2: containers' files and processes, images, cleaning up (S18)
+
+- **Containers:**
+  - **Files tab:** a running container's folder (`docker exec … ls -la dir/`; GNU and BusyBox parsed: folders first, links with their targets). Double-click or Enter goes into a folder or link, `..` goes up, and a file is copied out (`docker cp`, into the temporary folder) and opened in an editor.
+  - **Processes tab:** `docker top`. Both are read again when the container's status changes, or on Refresh.
+  - **Stable tabs:** a container always has the same tabs ("Loading…" until read), so a chosen tab doesn't move as data comes.
+- **Images:**
+  - a **Layers** tab (`docker history`);
+  - **Create Container…** (also the default action): a dialog for name, ports, environment, volume bindings, command and `--rm`, run as `docker run -d` (`cli::RunSpec`, with shell-quoted words for the command);
+  - **Pull** again;
+  - **Pull Image…** on the Images node, its output streamed into the node's Pull tab, with a notice when done.
+- **Cleaning up:** each group's Delete Stopped Containers…, Delete Unused Images… (dangling), Delete Unused Networks… and Delete Unused Volumes… (anonymous; named ones kept, as `docker volume prune` does without `-a`), each confirmed.
+- **Platform:**
+  - `TableView::on_activate`: a double-click or Enter on a read-only table's row, with the model's row;
+  - `ServiceProvider::row_chosen`.
+- **Checked:**
+  - `cli::tests::top_ls_and_run`, and the platform test's row choice.
+  - **Live, with containers of my own only:**
+    - started `aaa-oxide-test` from the toolbar;
+    - its Files tab listed `/`, and a double-click went into `/bin`;
+    - Pull Image… pulled `busybox:1.37`, with its output in the Pull tab and the notice;
+    - Create Container… made `aaa-oxide-test2` from it;
+    - Delete… (confirmed with Enter) removed it.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

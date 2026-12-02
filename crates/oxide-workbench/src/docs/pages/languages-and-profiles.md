@@ -55,7 +55,7 @@ A change applies at once, without reopening the project:
 
 Settings you made for a profile are kept while it's inactive and come back with it.
 
-Some tooling isn't about the kind of project but about a tool installed on your machine. [Docker](doc:profile-docker) is one example. Such tooling is always on wherever its tool is installed, whatever profiles the project uses. It isn't offered in the picker, and Automatic's label doesn't list it.
+Some tooling isn't about the kind of project but about a tool installed on your machine, such as a container engine. Such tooling is always on wherever its tool is installed, whatever profiles the project uses. It isn't offered in the picker, and Automatic's label doesn't list it.
 
 ## Which folder is the project
 

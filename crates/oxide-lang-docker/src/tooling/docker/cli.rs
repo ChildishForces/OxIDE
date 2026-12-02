@@ -489,6 +489,185 @@ pub fn parse_inspect(text: &str) -> Inspected {
     }
 }
 
+/// `docker top`'s table: its header's columns, and each process (the
+/// last column, the command, keeps its spaces).
+pub fn parse_top(text: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(header) = lines.next() else {
+        return (Vec::new(), Vec::new());
+    };
+    let columns: Vec<String> = header.split_whitespace().map(str::to_string).collect();
+    let n = columns.len();
+    let rows = lines
+        .map(|l| {
+            let mut row: Vec<String> = Vec::with_capacity(n);
+            let mut rest = l.trim_start();
+            while row.len() + 1 < n {
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                row.push(rest[..end].to_string());
+                rest = rest[end..].trim_start();
+            }
+            row.push(rest.to_string());
+            row
+        })
+        .collect();
+    (columns, rows)
+}
+
+/// A file in a container's folder (`ls -la`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    pub size: String,
+    pub modified: String,
+    pub mode: String,
+    /// A link's target.
+    pub link: Option<String>,
+}
+
+/// `ls -la`'s lines (GNU's and BusyBox's): mode, links, owner, group,
+/// size, three parts of a date, then the name (`name -> target` for a
+/// link). `.` and `..` are left out.
+pub fn parse_ls(text: &str) -> Vec<Entry> {
+    let mut out: Vec<Entry> = text
+        .lines()
+        .filter_map(|l| {
+            let mut rest = l.trim_start();
+            let mut parts = Vec::new();
+            for _ in 0..8 {
+                let end = rest.find(char::is_whitespace)?;
+                parts.push(&rest[..end]);
+                rest = rest[end..].trim_start();
+            }
+            let mode = parts[0];
+            if !mode.starts_with(['-', 'd', 'l', 'c', 'b', 'p', 's']) || rest.is_empty() {
+                return None;
+            }
+            let (name, link) = match rest.split_once(" -> ") {
+                Some((n, t)) if mode.starts_with('l') => (n.to_string(), Some(t.to_string())),
+                _ => (rest.to_string(), None),
+            };
+            if name == "." || name == ".." {
+                return None;
+            }
+            Some(Entry {
+                name,
+                dir: mode.starts_with('d'),
+                size: parts[4].to_string(),
+                modified: format!("{} {} {}", parts[5], parts[6], parts[7]),
+                mode: mode.to_string(),
+                link,
+            })
+        })
+        .collect();
+    // Folders first, then by name.
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// `path`'s folder above (`/` stays).
+pub fn parent(path: &str) -> String {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => p[..i].to_string(),
+    }
+}
+
+/// `dir` and `name` joined with one slash.
+pub fn join(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), name)
+}
+
+/// Create Container…'s choices, as `docker run` takes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunSpec {
+    pub image: String,
+    pub name: String,
+    /// `8080:80`, `127.0.0.1:5432:5432`.
+    pub ports: String,
+    /// `KEY=value`, one a line (or comma-separated).
+    pub env: String,
+    /// `/host/path:/container/path[:ro]`, or `volume:/path`.
+    pub volumes: String,
+    /// The command and its arguments (shell quoting).
+    pub command: String,
+    /// Deleted when it stops (`--rm`).
+    pub remove: bool,
+}
+
+/// A field's list: items a line or comma apart, trimmed, blanks dropped.
+pub fn list(text: &str) -> Vec<String> {
+    text.split(['\n', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Words as a shell splits them: spaces apart, `'…'` and `"…"` kept whole,
+/// `\` escaping the next character.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut any = false;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                any = true;
+            }
+            (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                    any = true;
+                }
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+impl RunSpec {
+    /// `docker run -d …` for it.
+    pub fn args(&self) -> Vec<String> {
+        let mut a: Vec<String> = vec!["run".into(), "-d".into()];
+        if !self.name.trim().is_empty() {
+            a.extend(["--name".into(), self.name.trim().to_string()]);
+        }
+        if self.remove {
+            a.push("--rm".into());
+        }
+        for p in list(&self.ports) {
+            a.extend(["-p".into(), p]);
+        }
+        for e in list(&self.env) {
+            a.extend(["-e".into(), e]);
+        }
+        for v in list(&self.volumes) {
+            a.extend(["-v".into(), v]);
+        }
+        a.push(self.image.clone());
+        a.extend(words(&self.command));
+        a
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +731,59 @@ mod tests {
         assert_eq!(i.mounts[1][0], "data");
         assert_eq!(i.labels[0], ["a", "1"]);
         assert!(i.json.contains("\"Env\""));
+    }
+
+    #[test]
+    fn top_ls_and_run() {
+        let (cols, rows) = parse_top(
+            "UID   PID   PPID  C  STIME  TTY  TIME      CMD\nroot  1234  1200  0  16:59  ?    00:00:00  sleep 900\n",
+        );
+        assert_eq!(cols.len(), 8);
+        assert_eq!(rows[0][7], "sleep 900");
+        let ls = parse_ls(
+            "total 8\ndrwxr-xr-x    2 root     root          4096 May 27 16:59 bin\n-rw-r--r--    1 root     root            12 May 27 16:59 my file.txt\nlrwxrwxrwx    1 root     root             7 May 27 16:59 lib64 -> lib\ndrwxr-xr-x    1 root root 4096 May 27 16:59 .\n",
+        );
+        let names: Vec<&str> = ls.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["bin", "lib64", "my file.txt"]);
+        assert!(ls[0].dir);
+        assert_eq!(ls[1].link.as_deref(), Some("lib"));
+        assert_eq!(ls[2].size, "12");
+        assert_eq!(parent("/usr/lib"), "/usr");
+        assert_eq!(parent("/usr"), "/");
+        assert_eq!(join("/", "bin"), "/bin");
+        let spec = RunSpec {
+            image: "alpine:3".into(),
+            name: "web".into(),
+            ports: "8080:80, 127.0.0.1:9000:9000".into(),
+            env: "A=1\nB=two words".into(),
+            volumes: "/src:/app:ro".into(),
+            command: "sh -c 'echo hi; sleep 5'".into(),
+            remove: true,
+        };
+        assert_eq!(
+            spec.args(),
+            [
+                "run",
+                "-d",
+                "--name",
+                "web",
+                "--rm",
+                "-p",
+                "8080:80",
+                "-p",
+                "127.0.0.1:9000:9000",
+                "-e",
+                "A=1",
+                "-e",
+                "B=two words",
+                "-v",
+                "/src:/app:ro",
+                "alpine:3",
+                "sh",
+                "-c",
+                "echo hi; sleep 5"
+            ]
+        );
+        assert_eq!(words(r#"a "b c" d\ e ''"#), ["a", "b c", "d e", ""]);
     }
 }
