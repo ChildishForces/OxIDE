@@ -5243,8 +5243,11 @@ dependencies = [
 name = "oxide-lang-docker"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "oxide-net",
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-containerfile",
