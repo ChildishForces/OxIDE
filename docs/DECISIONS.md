@@ -12233,6 +12233,11 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Tables: Export Table to Clipboard and to File**, as CSV, TSV, Markdown, HTML, JSON or SQL INSERTs (`table_export`, a platform module: formats, not languages). Importing into a database table waits for the database ADR (A4).
 - **Checked:** tests for wrapped line comments, the TOC intentions, conflicting mappings, the URL's extension, JSDoc stubs and fixes, the install notices and `@types` names, the page that loads a script, the loader arguments, terminal folder links and tooltips, the Conflicts dialog's hand-off, tools turned off and routed, the diagnostic zip (contents, redaction, read back) and every extractor. Not driven live: a real agent resolving a conflict, and an outside MCP client in router mode.
 
+### D-930 · No bug-report items in the Help menu yet (user)
+
+- **What:** Help ▸ Submit a Bug Report, Submit Feedback and Contact Support (GAPS.md L220) aren't built: OxIDE has no public tracker or support address for them to go to. Help ▸ Collect Logs and Diagnostic Data (D-929) makes the zip a report would attach.
+- **Revisit:** when OxIDE has a public issue tracker or support channel.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

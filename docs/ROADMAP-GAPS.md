@@ -537,7 +537,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Cleaning caches (Invalidate Caches, Delete Leftover IDE Directories) (§1, L196, also L324; D-922): No action clears the search index, plugin-cache/ or other caches
 - [x] Bulk disable, and starting without third-party plugins (§1, L205; D-922): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
 - [x] Command-line launcher setup (§1, L215; D-922): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
-- [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach
+- [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach. Left for now (user, D-930): no report items until OxIDE has a public tracker; Collect Logs and Diagnostic Data (D-929) makes what a report would attach
 - [x] Cargo offline mode (--offline everywhere) (§1, L226; D-926): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
 - [x] Confirm before exiting the IDE (§1, L230; D-921): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
 - [x] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231; D-921): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
