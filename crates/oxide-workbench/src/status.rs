@@ -32,6 +32,8 @@ pub enum Button {
     Indent,
     /// A profile's choice (D-602), by index.
     Choice(usize),
+    /// A language's choice for the active file (D-906), by index.
+    FileChoice(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]

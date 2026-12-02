@@ -5,9 +5,10 @@
 //!
 //! Its language server (D-329): VS Code's `vscode-json-language-server`
 //! (npm `vscode-langservers-extracted`, run with `npx` when it isn't
-//! installed), validating against JSON Schema: a file's `$schema`, and
-//! SchemaStore's for well-known files, downloaded as needed (Settings ▸
-//! Languages & Frameworks ▸ JSON turns it off). It completes and
+//! installed), validating against JSON Schema: a file's `$schema`, the
+//! project's mappings and SchemaStore's whole catalog (D-906), downloaded
+//! as needed (Settings ▸ Languages & Frameworks ▸ JSON). The status bar
+//! says which schema the file has and chooses another. It completes and
 //! describes keys from the schema too, and formats.
 
 use oxide_workbench::language::{
@@ -16,56 +17,28 @@ use oxide_workbench::language::{
     standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const PAGE: &str = "Languages & Frameworks/JSON";
 
-/// Well-known files and their SchemaStore schemas (the JSON server has no
-/// catalog of its own; a file's `$schema` works for any other).
-const SCHEMAS: &[(&[&str], &str)] = &[
-    (
-        &["package.json"],
-        "https://www.schemastore.org/package.json",
-    ),
-    (
-        &["tsconfig.json", "tsconfig.*.json"],
-        "https://www.schemastore.org/tsconfig.json",
-    ),
-    (
-        &["jsconfig.json", "jsconfig.*.json"],
-        "https://www.schemastore.org/jsconfig.json",
-    ),
-    (
-        &[".eslintrc", ".eslintrc.json"],
-        "https://www.schemastore.org/eslintrc.json",
-    ),
-    (
-        &[".prettierrc", ".prettierrc.json"],
-        "https://www.schemastore.org/prettierrc.json",
-    ),
-    (
-        &[".babelrc", ".babelrc.json", "babel.config.json"],
-        "https://www.schemastore.org/babelrc.json",
-    ),
-    (
-        &["composer.json"],
-        "https://www.schemastore.org/composer.json",
-    ),
-    (
-        &["renovate.json", ".renovaterc", ".renovaterc.json"],
-        "https://www.schemastore.org/renovate.json",
-    ),
-    (&["lerna.json"], "https://www.schemastore.org/lerna.json"),
-    (&["turbo.json"], "https://turbo.build/schema.json"),
-];
+mod schemas;
 
-fn schemas() -> Value {
-    Value::Array(
-        SCHEMAS
-            .iter()
-            .map(|(files, url)| json!({ "fileMatch": files, "url": url }))
-            .collect(),
-    )
+/// The language's settings (Settings ▸ Languages & Frameworks ▸ JSON).
+pub(crate) fn settings() -> Vec<SettingDef> {
+    vec![
+        SettingDef::bool("json.schemas.enabled", "Validate against JSON schemas", PAGE, true)
+            .help("A file's `$schema`, the project's mappings below, and SchemaStore's catalog: checks and completes keys and values, downloading schemas when needed."),
+        SettingDef::bool(schemas::CATALOG, "Use SchemaStore's catalog", PAGE, true)
+            .help("SchemaStore's schemas for some 700 kinds of JSON file (package.json, tsconfig.json, GitHub's and many tools' configuration), by file name. A copy comes with OxIDE and is refreshed from schemastore.org once a week."),
+        SettingDef::list(
+            schemas::MAPPINGS,
+            "JSON schema mappings",
+            PAGE,
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .per_project()
+        .help("A line each: `pattern -> schema`. The pattern is a file's path from the project's folder or a glob (`config/*.json`); the schema a URL, a path from the project's folder, or `none`. They come before SchemaStore's. The status bar's JSON widget adds them for the file you're in."),
+    ]
 }
 
 fn configure(s: &Settings, server: &mut LanguageServer) {
@@ -74,7 +47,7 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
         &mut server.settings,
         &json!({ "json": {
             "validate": { "enable": on },
-            "schemas": if on { schemas() } else { json!([]) },
+            "schemas": if on { schemas::server_schemas(s) } else { json!([]) },
             "schemaDownload": { "enable": on },
         } }),
     );
@@ -96,12 +69,10 @@ impl Language for Json {
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
             // New ▸ in the project view (D-426).
-            new_files: vec![
-                oxide_workbench::language::NewFileType {
-                    title: "JSON File",
-                    extension: "json",
-                },
-            ],
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "JSON File",
+                extension: "json",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["json", "jsonc"],
                 extensions: vec!["json", "jsonc", "ipynb"],
@@ -130,7 +101,7 @@ impl Language for Json {
                     "json": {
                         "validate": { "enable": true },
                         "format": { "enable": true },
-                        "schemas": schemas(),
+                        "schemas": json!([]),
                         "schemaDownload": { "enable": true },
                     },
                     "http": { "proxyStrictSSL": true },
@@ -148,10 +119,13 @@ impl Language for Json {
                 settings_for: None,
                 library_symbols: None,
             }],
-            settings: vec![
-                SettingDef::bool("json.schemas.enabled", "Validate against JSON schemas", PAGE, true)
-                    .help("A file's `$schema`, and SchemaStore's for well-known files (package.json, tsconfig.json…), downloaded when needed. Checks and completes keys and values."),
-            ],
+            settings: settings(),
+            // The status bar's JSON schema widget (D-906).
+            file_status: vec![schemas::file_status()],
+            docs: vec![oxide_workbench::docs::page(
+                "lang-json",
+                include_str!("../docs/json.md"),
+            )],
             server_config: vec![ServerConfig {
                 language: "json",
                 apply: configure,

@@ -5368,7 +5368,9 @@ dependencies = [
 name = "oxide-lang-json"
 version = "0.1.0"
 dependencies = [
+ "oxide-net",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-json",

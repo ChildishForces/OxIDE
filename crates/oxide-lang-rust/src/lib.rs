@@ -243,6 +243,7 @@ impl Language for Rust {
             gutter_links: Vec::new(),
             editor_toolbars: Vec::new(),
             pastes: Vec::new(),
+            file_status: Vec::new(),
             runnables: vec![RunnablesContribution {
                 language: "rust",
                 extensions: vec!["rs"],

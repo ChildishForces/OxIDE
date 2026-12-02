@@ -2458,6 +2458,12 @@ pub struct Workbench {
     status_choices: Vec<profile::StatusChoice>,
     /// The choices' labels and the settings' version they're for (D-729).
     status_labels: Option<(u64, Vec<String>)>,
+    /// Languages' choices for the active file (D-906), their labels for
+    /// (settings version, file), and the one whose popup is open (for
+    /// that file).
+    file_status: Vec<language::FileStatus>,
+    file_status_labels: Option<(u64, PathBuf, Vec<Option<String>>)>,
+    file_choice_open: Option<(usize, PathBuf)>,
     /// What the inspection resolver's scopes were matched for (D-724).
     inspection_scopes_for: Option<(u64, u64, usize, Option<WidgetId>)>,
     /// Each editor's checkboxes: (text version, settings generation),
@@ -4108,6 +4114,9 @@ impl Workbench {
             gutter_toggles: Vec::new(),
             status_choices: Vec::new(),
             status_labels: None,
+            file_status: Vec::new(),
+            file_status_labels: None,
+            file_choice_open: None,
             inspection_scopes_for: None,
             toggle_marks: std::collections::HashMap::new(),
             gutter_links: Vec::new(),
@@ -13799,6 +13808,12 @@ impl Workbench {
         self.pastes = pastes;
     }
 
+    /// Languages' status bar choices for the active file (D-906).
+    pub fn set_file_status(&mut self, file_status: Vec<language::FileStatus>) {
+        self.file_status = file_status;
+        self.file_status_labels = None;
+    }
+
     /// Languages' gutter links (D-802).
     pub fn set_gutter_links(&mut self, links: Vec<language::GutterLinksContribution>) {
         self.gutter_links = links;
@@ -18505,13 +18520,53 @@ impl Workbench {
                     let (rows, at) = (c.choices)(&self.settings);
                     let rows = rows.into_iter().map(|(v, l)| (l, v)).collect();
                     self.choice_open = Some(i);
+                    self.file_choice_open = None;
                     self.choice_popup.show(tree, anchor, rows, at);
+                }
+                continue;
+            }
+            // A language's, for the active file (D-906).
+            if let Button::FileChoice(i) = b {
+                if let (Some(c), Some(path)) = (
+                    self.file_status.get(i),
+                    self.editors.active().map(|d| d.path.clone()),
+                ) {
+                    let (rows, at) = (c.choices)(&self.settings, &path);
+                    self.choice_open = None;
+                    self.file_choice_open = Some((i, path));
+                    // A long list (a catalog's schemas) is searched by typing.
+                    if rows.len() > 20 {
+                        let rows = rows
+                            .into_iter()
+                            .map(|(v, l)| {
+                                (
+                                    oxide_ui::kit::widgets::PopupItem {
+                                        label: l,
+                                        ..Default::default()
+                                    },
+                                    v,
+                                )
+                            })
+                            .collect();
+                        self.choice_popup.show_searchable(
+                            tree,
+                            anchor,
+                            rows,
+                            at,
+                            oxide_ui::kit::Placement::Above,
+                            "Search",
+                            0,
+                        );
+                    } else {
+                        let rows = rows.into_iter().map(|(v, l)| (l, v)).collect();
+                        self.choice_popup.show(tree, anchor, rows, at);
+                    }
                 }
                 continue;
             }
             let Some(f) = format else { continue };
             match b {
-                Button::Choice(_) => {}
+                Button::Choice(_) | Button::FileChoice(_) => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -18569,14 +18624,21 @@ impl Workbench {
         if let Some(i) = self.indents.chosen(tree) {
             change(tree, self, &|f| f.indent = i);
         }
-        if let Some(v) = self.choice_popup.chosen(tree)
-            && let Some(c) = self
+        if let Some(v) = self.choice_popup.chosen(tree) {
+            if let Some(c) = self
                 .choice_open
                 .and_then(|i| self.status_choices.get(i))
                 .cloned()
-        {
-            (c.choose)(&mut self.settings, &v);
-            self.apply_settings(tree);
+            {
+                (c.choose)(&mut self.settings, &v);
+                self.apply_settings(tree);
+            } else if let Some((i, path)) = self.file_choice_open.take()
+                && let Some(c) = self.file_status.get(i).cloned()
+            {
+                (c.choose)(&mut self.settings, &path, &v);
+                self.save_settings();
+                self.apply_settings(tree);
+            }
         }
         if let Some((line, col)) = self.goto_line.take(tree)
             && let Some(d) = self.editors.active()
@@ -24932,6 +24994,31 @@ impl Workbench {
         if let Some((_, labels)) = &self.status_labels {
             for (i, label) in labels.iter().enumerate() {
                 segments.push(Segment::button(label.clone(), Button::Choice(i)));
+            }
+        }
+        // Languages' choices for the active file (D-906): asked again when
+        // the file or the settings change.
+        if !self.file_status.is_empty()
+            && let Some(path) = self.editors.active().map(|d| d.path.clone())
+        {
+            if self
+                .file_status_labels
+                .as_ref()
+                .is_none_or(|(v, p, _)| *v != version || *p != path)
+            {
+                let labels = self
+                    .file_status
+                    .iter()
+                    .map(|f| (f.label)(&self.settings, &path))
+                    .collect();
+                self.file_status_labels = Some((version, path, labels));
+            }
+            if let Some((_, _, labels)) = &self.file_status_labels {
+                for (i, label) in labels.iter().enumerate() {
+                    if let Some(l) = label {
+                        segments.push(Segment::button(l.clone(), Button::FileChoice(i)));
+                    }
+                }
             }
         }
         // The Git branch is the title bar's (D-257); not here too (D-560).

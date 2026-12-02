@@ -162,6 +162,8 @@ pub struct LanguageContributions {
     /// What pasting into its files makes of the clipboard's text (D-804:
     /// a cURL command becomes a request).
     pub pastes: Vec<PasteContribution>,
+    /// Status bar choices for its files (D-906: the JSON schema in use).
+    pub file_status: Vec<FileStatus>,
     /// What implements what, for the gutter's markers (D-482).
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
@@ -1696,6 +1698,26 @@ pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
         .map(|i| i.icon.clone())
 }
 
+/// A status bar choice for the active file (D-906), IntelliJ's status bar
+/// widgets (the JSON schema): shown while its label has something to say.
+#[derive(Clone)]
+pub struct FileStatus {
+    /// What it says for `path`, or `None` to stay out of the status bar
+    /// (another language's file).
+    pub label: FileLabel,
+    /// Its rows for `path`: (value, label), and which is current.
+    pub choices: FileChoices,
+    /// A row chosen for `path`.
+    pub choose: FileChoose,
+}
+
+/// A [`FileStatus`]'s label for a file.
+pub type FileLabel = Rc<dyn Fn(&crate::settings::Settings, &Path) -> Option<String>>;
+/// A [`FileStatus`]'s rows for a file.
+pub type FileChoices = Rc<dyn Fn(&crate::settings::Settings, &Path) -> crate::profile::Choices>;
+/// A [`FileStatus`]'s choice for a file.
+pub type FileChoose = Rc<dyn Fn(&mut crate::settings::Settings, &Path, &str)>;
+
 /// A language server a language provides.
 #[derive(Clone)]
 pub struct LanguageServer {
@@ -2049,6 +2071,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.gutter_links.extend(c.gutter_links);
         all.editor_toolbars.extend(c.editor_toolbars);
         all.pastes.extend(c.pastes);
+        all.file_status.extend(c.file_status);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
         all.inspections.extend(c.inspections);

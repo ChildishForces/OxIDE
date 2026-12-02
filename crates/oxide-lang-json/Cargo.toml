@@ -10,6 +10,9 @@ license.workspace = true
 # folding, outline and comments; its language server (D-329). No profile.
 [dependencies]
 oxide-workbench.workspace = true
+oxide-ui.workspace = true
+# SchemaStore's catalog, refreshed weekly (D-906).
+oxide-net.workspace = true
 oxide-syntax.workspace = true
 serde_json = "1"
 # Its tree-sitter grammar; C, MIT (D-072).

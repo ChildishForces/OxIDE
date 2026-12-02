@@ -832,6 +832,7 @@ fn project_window(
     wb.set_gutter_links(std::mem::take(&mut languages.gutter_links));
     wb.set_editor_toolbars(std::mem::take(&mut languages.editor_toolbars));
     wb.set_pastes(std::mem::take(&mut languages.pastes));
+    wb.set_file_status(std::mem::take(&mut languages.file_status));
     wb.set_keys(std::mem::take(&mut languages.keys));
     wb.set_commands(std::mem::take(&mut languages.commands));
     wb.set_statements(std::mem::take(&mut languages.statements));

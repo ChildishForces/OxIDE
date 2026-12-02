@@ -11827,6 +11827,32 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - after typing K in the picker: the K tag, and the list showing "3 a.txt:2", "a.txt:4" and "K a.txt:6". The 3 and the plain bookmark came back from the previous run's saved state.
   - **Damage:** editor-spike's verifier gained a step giving a bookmark a mnemonic: 0 differing pixels, as every other step.
 
+### D-906 · JSON Schema: SchemaStore's catalog, mappings, the status bar's widget (S16)
+
+- **SchemaStore's whole catalog:**
+  - **Before:** the JSON server was given ten well-known files' schemas.
+  - **Now:** it gets every catalog entry with patterns for JSON files, about 700 of SchemaStore's 1,632.
+  - **The bundled copy:** in `oxide-lang-json/schemastore/` (Apache-2.0, its licence beside it; README), compacted to `[name, url, [patterns]]` and filtered to JSON files' patterns (not YAML's or TOML's), 178 KB.
+  - **The refresh:** once a week, on a thread through `oxide-net`, into the cache folder (`json-schemastore-catalog.json`), after which servers started use it. A new setting, "Use SchemaStore's catalog", turns the catalog alone off.
+- **Mappings** (IntelliJ's JSON Schema Mappings): a project setting `json.schemas.mappings`, `pattern -> schema` a line.
+  - **Patterns:** a path from the project's folder, or a glob (`*`, `**`, `?`).
+  - **Schemas:** a URL, a path from the project's folder (a `file://` URL for the server, resolved with `Settings::root`), or `none`.
+  - **Precedence:** mappings are sent first, and every mapped pattern is added to each catalog entry as a `!pattern` exclusion, so a mapping decides alone. `none` excludes without a schema.
+- **The status bar's widget,** as IntelliJ's: "JSON: package.json" or "No JSON schema" for the active JSON file. It's worked out as the server would: the file's `$schema` (read from its first 4 KB), then a mapping, then the catalog's patterns. Clicking it opens the catalog's schemas in the searchable popup (with "No JSON schema" first); choosing one adds or replaces the file's mapping.
+- **A platform contribution for it:** `LanguageContributions::file_status` (`FileStatus`: a label for a path or none, choices, choose), shown after the profiles' status choices. Labels are asked again only when the active file or the settings change (D-729's rule). More than 20 choices use the searchable popup.
+- **User docs:** a JSON page in the crate (`lang-json`), its first.
+- **Checked:**
+  - **Tests:**
+    - `globs_match_as_the_catalog_means_them`;
+    - `mappings_and_the_catalog_say_which_schema_a_file_has`: the bundled catalog reads; `$schema`, the catalog and "none" are found; the widget maps files; the server's list puts mappings first and excludes them from the catalog's patterns.
+  - **Snapshots** with a scratch `package.json`:
+    - the status bar said "JSON: package.json";
+    - the click opened the list on it;
+    - typing "tsconfig" narrowed it to one;
+    - Enter made the label "JSON: tsconfig.json", the mapping saved in the project's settings.
+  - **The refresh:** the run's cache held a catalog just fetched from schemastore.org.
+  - **Not checked live:** the server's diagnostics against a mapped schema. The server ran (by `npx`), but I didn't type into a file to see its checks.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
