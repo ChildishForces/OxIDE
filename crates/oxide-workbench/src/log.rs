@@ -118,6 +118,31 @@ pub enum CommitOp {
     CreatePatch(Vec<String>),
 }
 
+impl CommitOp {
+    /// A commit it's about (S16: its repository answers for it).
+    pub fn commit(&self) -> Option<&str> {
+        match self {
+            CommitOp::CopyRevision(v)
+            | CommitOp::CherryPick(v)
+            | CommitOp::Revert(v)
+            | CommitOp::Drop(v)
+            | CommitOp::CreatePatch(v) => v.first().map(String::as_str),
+            CommitOp::OpenOnGitHub(id)
+            | CommitOp::Checkout(id)
+            | CommitOp::CompareWithLocal(id)
+            | CommitOp::NewBranch(id)
+            | CommitOp::NewTag(id)
+            | CommitOp::Undo(id)
+            | CommitOp::Reset(id)
+            | CommitOp::InteractiveRebase(id)
+            | CommitOp::EditMessage { id, .. } => Some(id),
+            CommitOp::CompareVersions { new, .. } => Some(new),
+            CommitOp::Squash { ids, .. } => ids.first().map(String::as_str),
+            CommitOp::FixupInto { .. } => None,
+        }
+    }
+}
+
 /// A row of a commit's menu.
 #[derive(Clone, Debug, PartialEq)]
 enum MenuChoice {
@@ -2450,6 +2475,15 @@ impl Log {
             })
             .collect();
         show_details(tree, &h.details, &h.changes, c, &files);
+    }
+
+    /// A History tab's file or folder (S16: its root answers for it).
+    pub fn history_path(&self, id: u32) -> Option<PathBuf> {
+        self.histories
+            .borrow()
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| h.path.clone())
     }
 
     /// Whether the repository has a GitHub remote (S15): the commits'

@@ -1592,6 +1592,36 @@ fn push_for_pr(root: &Path, repo: &github::Repo, branch: &str) -> Result<(), Str
     git(root, &["push", "--set-upstream", remote, branch]).map(|_| ())
 }
 
+/// Every root's conflicted files (S16), another root's shown with its
+/// folder, and what stopped: the first root with conflicts' heading.
+fn conflicts_everywhere(
+    roots: &[PathBuf],
+) -> Result<(String, Vec<oxide_git::merge::Conflicted>), String> {
+    use oxide_git::merge as m;
+    let Some(primary) = roots.first() else {
+        return Err("Not in a Git repository".into());
+    };
+    let mut all = Vec::new();
+    let mut heading = None;
+    for root in roots {
+        let mut found = m::conflicted(root)?;
+        if found.is_empty() {
+            continue;
+        }
+        heading.get_or_insert_with(|| m::heading(root));
+        if root != primary {
+            let prefix = root
+                .strip_prefix(primary)
+                .map_or_else(|_| root.display().to_string(), |r| r.display().to_string());
+            for f in &mut found {
+                f.shown = format!("{prefix}/{}", f.path);
+            }
+        }
+        all.extend(found);
+    }
+    Ok((heading.unwrap_or_else(|| m::heading(primary)), all))
+}
+
 /// Whether git's message says the operation stopped on conflicts.
 fn stopped_on_conflicts(message: &str) -> bool {
     message.contains("CONFLICT")
@@ -2322,6 +2352,9 @@ pub struct Workbench {
     /// The repository's GitHub remote, if it has one (looked up when the
     /// project opens and when its remotes change).
     github_repo: Option<github::Repo>,
+    /// Unregistered Git roots last pointed out (S16), as the project's
+    /// relative paths.
+    unregistered_roots: Vec<String>,
     /// The repository is a shallow clone (S15), as of the last status.
     shallow: bool,
     /// The Pull Requests window (S15), whether it's listed since it last
@@ -2337,6 +2370,10 @@ pub struct Workbench {
     review_dialog: Option<ReviewDialog>,
     /// Git ▸ Manage Remotes… (S15), open.
     remotes_dialog: Option<remotes_dialog::RemotesDialog>,
+    /// The repository of the log's commit being acted on (S16).
+    history_root: Option<PathBuf>,
+    /// The repository being pushed (S16: the current one).
+    push_root: Option<PathBuf>,
     /// Push's Define remote: the remote being added, pushed to once it is.
     push_define: Option<String>,
     /// Patches (D-667): one to save (its text, the name suggested), a
@@ -3986,6 +4023,7 @@ impl Workbench {
             accounts_dialog: None,
             github_repo: None,
             shallow: false,
+            unregistered_roots: Vec::new(),
             pull_requests,
             prs_listed: false,
             pr_dialog: None,
@@ -4005,6 +4043,8 @@ impl Workbench {
             branch_contexts: Default::default(),
             context_branch: None,
             push_define: None,
+            push_root: None,
+            history_root: None,
             save_patch: None,
             shelf_store,
             open_patch: false,
@@ -4883,6 +4923,8 @@ impl Workbench {
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.settings_gen += 1;
         self.sync_env();
+        self.sync_roots();
+        self.sync_repo_nodes(tree);
         self.apply_inspections(tree);
         self.apply_agent_settings();
         // Zoom IDE and the UI font (D-591): everything laid out and
@@ -11125,7 +11167,7 @@ impl Workbench {
             .git
             .repo
             .as_ref()
-            .map(|_| branch_widget::shown(&self.git.branches));
+            .map(|_| branch_widget::shown(self.current_branches()));
         let changed = tree
             .get_mut_quiet::<branch_widget::BranchWidget>(self.branch_widget)
             .is_some_and(|w| w.set(shown));
@@ -18302,6 +18344,7 @@ impl Workbench {
         for done in self.git.poll(self.waker.as_ref()) {
             match done {
                 git::Done::Status(Ok(files), _) => {
+                    self.sync_repo_nodes(tree);
                     // Fetch when the project opens, if asked (D-160).
                     if !self.fetched_on_start {
                         self.fetched_on_start = true;
@@ -18659,6 +18702,11 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(e),
                 },
+                git::Done::Roots(found) => self.roots_found(found),
+                git::Done::RootStatus(..)
+                | git::Done::RootIgnored(..)
+                | git::Done::RootLog(..)
+                | git::Done::RootStageStatus(..) => {}
                 git::Done::Updated(result) => {
                     let conflicts = result
                         .as_ref()
@@ -18912,7 +18960,12 @@ impl Workbench {
                     self.show_file_menu(tree, commit, parent, path, files, at);
                 }
                 log::Request::HistorySelect { history, commit } => {
-                    self.git.spawn(move |root| {
+                    // In the history's own root (S16).
+                    let at = self
+                        .git_log
+                        .history_path(history)
+                        .unwrap_or_else(|| self.root_dir.clone());
+                    self.git.spawn_at(&at, move |root| {
                         let result = oxide_git::cli::commit_files(root, &commit);
                         git::Done::HistoryFiles {
                             id: history,
@@ -19463,9 +19516,22 @@ impl Workbench {
                     // Editors keep unsaved edits; save them first so the
                     // rollback isn't undone by an autosave.
                     self.save_everything(tree);
-                    self.git.run("Rollback", move |root| {
-                        oxide_git::cli::rollback(root, &files).map(|_| String::new())
-                    });
+                    // Each root's files there (S16).
+                    let mut by_root: Vec<(PathBuf, Vec<oxide_git::FileStatus>)> = Vec::new();
+                    for f in files {
+                        let Some(root) = self.git.root_of(&f.path) else {
+                            continue;
+                        };
+                        match by_root.iter_mut().find(|(r, _)| *r == root) {
+                            Some((_, v)) => v.push(f),
+                            None => by_root.push((root, vec![f])),
+                        }
+                    }
+                    for (root, files) in by_root {
+                        self.git.run_at(&root, "Rollback", move |root| {
+                            oxide_git::cli::rollback(root, &files).map(|_| String::new())
+                        });
+                    }
                 }
                 commit::Request::Amend(on) => {
                     let empty = self
@@ -19636,6 +19702,8 @@ impl Workbench {
         after_commit: bool,
     ) {
         self.push_local = local.clone();
+        // The current repository's (S16).
+        self.push_root = self.current_root();
         if self.git.repo.is_none() {
             self.notice = Some("No Git repository".into());
             return;
@@ -19648,7 +19716,11 @@ impl Workbench {
         if !matches!(self.push_flow, Some(PushFlow::Open(_))) {
             self.push_flow = Some(PushFlow::Loading);
         }
-        self.git.spawn(move |root| {
+        let at = self
+            .push_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
+        self.git.spawn_at(&at, move |root| {
             git::Done::PushInfo(
                 push_dialog::load(
                     root,
@@ -19733,7 +19805,11 @@ impl Workbench {
     /// Push in the background; the result comes back as `pushed`.
     fn do_push(&mut self, request: oxide_git::push::PushRequest) {
         self.push_flow = Some(PushFlow::Pushing);
-        self.git.spawn(move |root| {
+        let at = self
+            .push_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
+        self.git.spawn_at(&at, move |root| {
             let r = oxide_git::push::push(root, &request);
             git::Done::Pushed(r, request)
         });
@@ -19820,7 +19896,11 @@ impl Workbench {
     /// Rejected's Merge or Rebase).
     fn update_and_push(&mut self, request: oxide_git::push::PushRequest, rebase: bool) {
         self.push_flow = Some(PushFlow::Pushing);
-        self.git.spawn(move |root| {
+        let at = self
+            .push_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
+        self.git.spawn_at(&at, move |root| {
             let r = oxide_git::push::update_and_push(root, &request, rebase);
             git::Done::Pushed(r, request)
         });
@@ -20005,7 +20085,11 @@ impl Workbench {
                     // The URL tried first (S15, as Manage Remotes), off the
                     // UI thread; then the push dialog for it.
                     self.push_define = Some(n.clone());
-                    self.git.run("Define Remote", move |root| {
+                    let at = self
+                        .push_root
+                        .clone()
+                        .unwrap_or_else(|| self.root_dir.clone());
+                    self.git.run_at(&at, "Define Remote", move |root| {
                         oxide_git::remotes::add(root, &n, &u)
                     });
                 }
@@ -20184,11 +20268,11 @@ impl Workbench {
         let Some(v) = self.blame_views.get(&editor) else {
             return;
         };
-        let Some(rel) = self.repo_rel(&v.path) else {
+        let Some((_, rel)) = self.root_rel(&v.path) else {
             return;
         };
-        let (rev, hidden) = (v.rev.clone(), v.hidden.clone());
-        self.git.spawn(move |root| {
+        let (rev, hidden, at) = (v.rev.clone(), v.hidden.clone(), v.path.clone());
+        self.git.spawn_at(&at, move |root| {
             let result = oxide_git::blame::blame(root, Some(&rev), &rel, &hidden);
             git::Done::BlameView { editor, result }
         });
@@ -20754,6 +20838,11 @@ impl Workbench {
             let f = tree.frame(self.branch_widget);
             tree.invalidate(f);
         }
+        if self.branches_popup.is_none() {
+            return;
+        }
+        // The current repository's (S16).
+        let branches = self.current_branches().clone();
         let Some(p) = self.branches_popup.as_mut() else {
             return;
         };
@@ -20766,7 +20855,6 @@ impl Workbench {
             .status
             .values()
             .any(|k| *k == oxide_git::StatusKind::Conflicted);
-        let branches = self.git.branches.clone();
         let outcomes = p.sync(tree, &branches, &mut self.branch_memory, conflicts);
         for o in outcomes {
             self.branch_outcome(tree, o);
@@ -20799,7 +20887,9 @@ impl Workbench {
         use branches::model::{Act, Op};
         use branches::popup::Outcome;
         use oxide_git::branch_ops as ops;
-        let b = self.git.branches.clone();
+        // In the current repository (S16).
+        let b = self.current_branches().clone();
+        let at = self.current_root().unwrap_or_else(|| self.root_dir.clone());
         let cur = b.current.clone();
         let is_remote = |n: &str| b.refs.iter().any(|r| r.remote && r.name == n);
         match o {
@@ -20833,12 +20923,14 @@ impl Workbench {
                 }
                 Act::Continue(op) => {
                     let title = format!("Continue {}", op.word());
-                    self.git.run(&title, move |root| ops::continue_op(root, op));
+                    self.git
+                        .run_at(&at, &title, move |root| ops::continue_op(root, op));
                 }
-                Act::SkipCommit => self.git.run("Skip Commit", ops::skip_commit),
+                Act::SkipCommit => self.git.run_at(&at, "Skip Commit", ops::skip_commit),
                 Act::Abort(op) => {
                     let title = format!("Abort {}", op.word());
-                    self.git.run(&title, move |root| ops::abort_op(root, op));
+                    self.git
+                        .run_at(&at, &title, move |root| ops::abort_op(root, op));
                 }
                 Act::IncomingOutgoing => self.show_sync_commits(tree),
             },
@@ -20870,7 +20962,8 @@ impl Workbench {
                     self.save_everything(tree);
                     self.branch_memory.push_recent(&onto);
                     self.branch_memory.push_recent(ops::local_name(&name));
-                    self.git.run(
+                    self.git.run_at(
+                        &at,
                         &format!("Checkout {name} and rebase onto {onto}"),
                         move |root| ops::checkout_and_rebase(root, &name, remote, &onto),
                     );
@@ -20880,7 +20973,7 @@ impl Workbench {
                     self.save_everything(tree);
                     let c = cur.unwrap_or_else(|| "HEAD".into());
                     self.git
-                        .run(&format!("Rebase {c} onto {onto}"), move |root| {
+                        .run_at(&at, &format!("Rebase {c} onto {onto}"), move |root| {
                             ops::rebase_onto(root, &onto, remote)
                         });
                 }
@@ -20889,22 +20982,24 @@ impl Workbench {
                     self.save_everything(tree);
                     let c = cur.unwrap_or_else(|| "HEAD".into());
                     self.git
-                        .run(&format!("Merge {from} into {c}"), move |root| {
+                        .run_at(&at, &format!("Merge {from} into {c}"), move |root| {
                             ops::merge(root, &from, remote)
                         });
                 }
                 Op::Pull { name, rebase } => {
                     self.save_everything(tree);
                     let c = cur.unwrap_or_else(|| "HEAD".into());
-                    self.git.run(&format!("{c} \u{2190} {name}"), move |root| {
-                        ops::pull_from(root, &name, rebase)
-                    });
+                    self.git
+                        .run_at(&at, &format!("{c} \u{2190} {name}"), move |root| {
+                            ops::pull_from(root, &name, rebase)
+                        });
                 }
                 Op::Update { current: true, .. } => self.update_current(tree),
                 Op::Update { name, .. } => {
-                    self.git.run(&format!("Update {name}"), move |root| {
-                        ops::update_branch(root, &name)
-                    });
+                    self.git
+                        .run_at(&at, &format!("Update {name}"), move |root| {
+                            ops::update_branch(root, &name)
+                        });
                 }
                 Op::Push(name) if cur.as_deref() == Some(name.as_str()) => {
                     self.perform_action_without_cx(tree, &GIT_PUSH);
@@ -20927,7 +21022,7 @@ impl Workbench {
                     name,
                     remote: false,
                 } => {
-                    self.git.spawn(move |root| {
+                    self.git.spawn_at(&at, move |root| {
                         let result = ops::delete_branch(root, &name);
                         git::Done::Deleted { name, result }
                     });
@@ -20946,14 +21041,15 @@ impl Workbench {
                 }
                 Op::PushTag { tag, remote } => {
                     self.git
-                        .run(&format!("Push {tag} to {remote}"), move |root| {
+                        .run_at(&at, &format!("Push {tag} to {remote}"), move |root| {
                             ops::push_tag(root, &tag, &remote)
                         });
                 }
                 Op::DeleteTag(tag) => {
-                    self.git.run(&format!("Delete tag {tag}"), move |root| {
-                        ops::delete_tag(root, &tag)
-                    });
+                    self.git
+                        .run_at(&at, &format!("Delete tag {tag}"), move |root| {
+                            ops::delete_tag(root, &tag)
+                        });
                 }
                 Op::ShowHistory(name) => {
                     self.git_log.show_branch(tree, &name);
@@ -20971,8 +21067,47 @@ impl Workbench {
 
     /// Check out as asked, off the UI thread; what's in the way comes back
     /// as a question (`checkout_done`).
+    /// Synchronous branch control (S16): a checkout done in the primary
+    /// root done in each other root that has the branch (local, or the
+    /// remote one), its changes kept (Smart Checkout).
+    fn sync_checkout(&mut self, req: &git::CheckoutReq) {
+        if req.detach || !self.settings.bool("git.sync_branches") {
+            return;
+        }
+        let done_in = self.current_root();
+        for root in self.git.roots() {
+            if Some(&root) == done_in.as_ref() {
+                continue;
+            }
+            let Some(b) = self.git.branches_of(&root) else {
+                continue;
+            };
+            let has = if req.remote {
+                b.remote.contains(&req.name)
+            } else {
+                b.local.contains(&req.name)
+            };
+            let local = oxide_git::branch_ops::local_name(&req.name).to_string();
+            if !has || b.current.as_deref() == Some(local.as_str()) {
+                continue;
+            }
+            let (name, remote) = (req.name.clone(), req.remote);
+            let title = format!("Checkout {local}");
+            self.git.run_at(&root, &title, move |root| {
+                oxide_git::branch_ops::smart_checkout(root, &name, remote, false)
+                    .map(|c| format!("{c:?}"))
+            });
+        }
+    }
+
     fn start_checkout(&mut self, req: git::CheckoutReq) {
-        self.git.spawn(move |root| {
+        let at = self.current_root().unwrap_or_else(|| self.root_dir.clone());
+        self.start_checkout_at(&at, req);
+    }
+
+    /// A checkout in `at`'s repository (S16).
+    fn start_checkout_at(&mut self, at: &Path, req: git::CheckoutReq) {
+        self.git.spawn_at(at, move |root| {
             let ops = oxide_git::branch_ops::checkout;
             let result = if req.smart {
                 oxide_git::branch_ops::smart_checkout(root, &req.name, req.remote, req.detach)
@@ -21008,6 +21143,7 @@ impl Workbench {
                 } else {
                     format!("Checked out {to}")
                 });
+                self.sync_checkout(&req);
                 self.git.refresh();
             }
             Ok(Checkout::WouldOverwrite(files)) => {
@@ -21120,7 +21256,17 @@ impl Workbench {
                         } else {
                             format!("Created branch {name}")
                         };
-                        self.git.run(&title, move |root| {
+                        // Every root too (S16), from its own `HEAD`.
+                        let here = self.current_root().unwrap_or_else(|| self.root_dir.clone());
+                        if self.settings.bool("git.sync_branches") {
+                            for root in self.git.roots().into_iter().filter(|r| *r != here) {
+                                let name = name.clone();
+                                self.git.run_at(&root, &title, move |root| {
+                                    ops::new_branch(root, &name, "", checkout, overwrite)
+                                });
+                            }
+                        }
+                        self.git.run_at(&here, &title, move |root| {
                             ops::new_branch(root, &name, &from, checkout, overwrite)
                         });
                     }
@@ -21462,6 +21608,35 @@ impl Workbench {
 
     /// `path` relative to the repository (`None`: it's the root, or
     /// outside), through the real paths.
+    /// The current repository (S16, IntelliJ's): the root of the file
+    /// being edited, else the project's.
+    fn current_root(&self) -> Option<PathBuf> {
+        self.editors
+            .active()
+            .and_then(|d| self.git.root_of(&d.path))
+            .or_else(|| self.git.repo.as_ref().map(|r| r.root().to_path_buf()))
+    }
+
+    /// The current repository's branches (the primary's if it's that).
+    fn current_branches(&self) -> &oxide_git::Branches {
+        self.current_root()
+            .and_then(|r| self.git.branches_of(&r))
+            .unwrap_or(&self.git.branches)
+    }
+
+    /// `path`'s Git root (S16: the deepest one that holds it) and the
+    /// path from there.
+    fn root_rel(&self, path: &Path) -> Option<(PathBuf, String)> {
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let root = self.git.root_of(&canon)?;
+        let rel = canon
+            .strip_prefix(&root)
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+        Some((root, rel))
+    }
+
     fn repo_rel(&self, path: &Path) -> Option<String> {
         let root = self.git.repo.as_ref()?.root().to_path_buf();
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -21528,7 +21703,8 @@ impl Workbench {
     /// Get from Revision (D-660), IntelliJ's Get: the file's text at
     /// `rev` put in place of the local one (its document's, undoably).
     pub(crate) fn get_from_revision(&mut self, path: PathBuf, rev: String) {
-        self.git.spawn(move |root| {
+        let at = path.clone();
+        self.git.spawn_at(&at, move |root| {
             let text = oxide_git::cli::text_at_rev(root, &rev, &path);
             git::Done::GotRevision { path, rev, text }
         });
@@ -21580,12 +21756,13 @@ impl Workbench {
     /// Compare with Revision… (D-660): the file's or folder's commits to
     /// choose from.
     pub(crate) fn compare_with_revision(&mut self, path: PathBuf) {
-        let Some(rel) = self.repo_rel(&path) else {
+        let Some((_, rel)) = self.root_rel(&path) else {
             self.notice = Some("Not in the repository".into());
             return;
         };
         let file = !path.is_dir();
-        self.git.spawn(move |root| {
+        let at = path.clone();
+        self.git.spawn_at(&at, move |root| {
             let result = oxide_git::history::file_history(root, &rel, file).map(|cs| {
                 cs.into_iter()
                     .map(|(c, _)| branches::commits::Item::Commit(c))
@@ -21647,15 +21824,28 @@ impl Workbench {
             GitFileAct::ChooseRevision(path) => self.compare_with_revision(path),
             GitFileAct::ChooseRef(path) => self.compare_with_branch(tree, path),
             GitFileAct::Add(paths) => {
-                let rels: Vec<String> = paths.iter().filter_map(|p| self.repo_rel(p)).collect();
-                self.git.run("Add to Git", move |root| {
-                    let mut args = vec!["add", "--"];
-                    args.extend(rels.iter().map(String::as_str));
-                    oxide_git::cli::git(root, &args).map(|_| String::new())
-                });
+                // Each file in its own root (S16).
+                let mut by_root: Vec<(PathBuf, Vec<String>)> = Vec::new();
+                for p in &paths {
+                    let Some((root, rel)) = self.root_rel(p) else {
+                        continue;
+                    };
+                    match by_root.iter_mut().find(|(r, _)| *r == root) {
+                        Some((_, v)) => v.push(rel),
+                        None => by_root.push((root, vec![rel])),
+                    }
+                }
+                for (root, rels) in by_root {
+                    self.git.run_at(&root, "Add to Git", move |root| {
+                        let mut args = vec!["add", "--"];
+                        args.extend(rels.iter().map(String::as_str));
+                        oxide_git::cli::git(root, &args).map(|_| String::new())
+                    });
+                }
             }
             GitFileAct::Ignore { file, paths } => {
-                let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+                let Some(root) = paths.first().and_then(|p| self.root_rel(p)).map(|(r, _)| r)
+                else {
                     return;
                 };
                 let mut written = Vec::new();
@@ -21816,7 +22006,10 @@ impl Workbench {
         path: PathBuf,
         lines: Option<std::ops::Range<usize>>,
     ) {
-        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+        let Some(root) = self
+            .git
+            .root_of(&path.canonicalize().unwrap_or_else(|_| path.clone()))
+        else {
             self.notice = Some("Not in a Git repository".into());
             return;
         };
@@ -21851,7 +22044,7 @@ impl Workbench {
         let Some(id) = self.git_log.open_history(tree, path.clone(), file, title) else {
             return;
         };
-        self.git.spawn(move |r| {
+        self.git.spawn_at(&root, move |r| {
             let rel = if rel.is_empty() { ".".to_string() } else { rel };
             let result = match lines {
                 Some(l) => oxide_git::history::line_history(r, &rel, l)
@@ -21870,6 +22063,12 @@ impl Workbench {
     fn commit_op(&mut self, tree: &mut WidgetTree, op: log::CommitOp) {
         use branches::dialogs::{NameDialog, NameKind};
         use log::CommitOp;
+        // In the commit's own repository (S16), dialogs it opens too.
+        self.history_root = op.commit().and_then(|id| self.git.commit_root(id));
+        let hr = self
+            .history_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
         match op {
             CommitOp::OpenOnGitHub(id) => match self.github_repo.clone() {
                 Some(r) => {
@@ -21888,14 +22087,17 @@ impl Workbench {
             CommitOp::Checkout(id) => {
                 self.save_everything(tree);
                 let from = self.git.branches.current.clone();
-                self.start_checkout(git::CheckoutReq {
-                    name: id,
-                    remote: false,
-                    detach: true,
-                    smart: false,
-                    force: false,
-                    from,
-                });
+                self.start_checkout_at(
+                    &hr,
+                    git::CheckoutReq {
+                        name: id,
+                        remote: false,
+                        detach: true,
+                        smart: false,
+                        force: false,
+                        from,
+                    },
+                );
             }
             CommitOp::CompareWithLocal(id) => {
                 self.branch_outcome(
@@ -21904,7 +22106,7 @@ impl Workbench {
                 );
             }
             CommitOp::CompareVersions { old, new } => {
-                self.git.spawn(move |root| {
+                self.git.spawn_at(&hr, move |root| {
                     let result = oxide_git::cli::diff_files_between(root, &old, &new).map(|f| {
                         f.into_iter()
                             .map(|(status, path)| branches::commits::Item::File { status, path })
@@ -21938,6 +22140,11 @@ impl Workbench {
     /// The log menu's history operations (D-663), as IntelliJ's: what
     /// rewrites pushed commits, or drops or undoes them, asks first.
     fn history_op(&mut self, tree: &mut WidgetTree, op: log::CommitOp) {
+        // In the commit's repository (S16).
+        let hr = self
+            .history_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
         use log::CommitOp;
         use oxide_git::rewrite;
         let pushed_note = "They've been pushed: pushing again will need a force push.";
@@ -21945,7 +22152,8 @@ impl Workbench {
             CommitOp::CherryPick(ids) => {
                 self.save_everything(tree);
                 let n = ids.len();
-                self.git.run(
+                self.git.run_at(
+                    &hr,
                     &format!("Cherry-picked {n} commit{}", if n == 1 { "" } else { "s" }),
                     move |root| rewrite::cherry_pick(root, &ids),
                 );
@@ -21953,7 +22161,8 @@ impl Workbench {
             CommitOp::Revert(ids) => {
                 self.save_everything(tree);
                 let n = ids.len();
-                self.git.run(
+                self.git.run_at(
+                    &hr,
                     &format!("Reverted {n} commit{}", if n == 1 { "" } else { "s" }),
                     move |root| rewrite::revert(root, &ids),
                 );
@@ -21969,7 +22178,8 @@ impl Workbench {
                         HistoryThen::Undo,
                     );
                 } else {
-                    self.git.run("Undid the last commit", rewrite::undo_commit);
+                    self.git
+                        .run_at(&hr, "Undid the last commit", rewrite::undo_commit);
                 }
             }
             CommitOp::Reset(id) => {
@@ -22039,14 +22249,14 @@ impl Workbench {
                     .last()
                     .map(|i| i[..i.len().min(8)].to_string())
                     .unwrap_or_default();
-                self.git.spawn(move |root| git::Done::PatchText {
+                self.git.spawn_at(&hr, move |root| git::Done::PatchText {
                     result: oxide_git::patch::commits_patch(root, &ids),
                     name: format!("{short}.patch"),
                     clipboard: false,
                 });
             }
             CommitOp::InteractiveRebase(id) => {
-                self.git.spawn(move |root| {
+                self.git.spawn_at(&hr, move |root| {
                     git::Done::RebaseCommits(oxide_git::rewrite::rebase_commits(root, &id))
                 });
             }
@@ -22250,6 +22460,137 @@ impl Workbench {
             .breakpoints
             .load(&c["breakpoints"], &self.root_dir);
         self.notice = Some(format!("Restored the workspace of branch {to}"));
+    }
+
+    /// A Directory Mappings folder as a path: relative to the project, or
+    /// `~/…`.
+    fn root_path(&self, s: &str) -> PathBuf {
+        let t = s.trim();
+        let p = match t.strip_prefix('~').zip(std::env::var_os("HOME")) {
+            Some((rest, home)) => PathBuf::from(home).join(rest.trim_start_matches('/')),
+            None => PathBuf::from(t),
+        };
+        let p = if p.is_absolute() {
+            p
+        } else {
+            self.root_dir.join(p)
+        };
+        p.canonicalize().unwrap_or(p)
+    }
+
+    /// Directory Mappings (S16) given to Git: every repository found (and
+    /// the folders listed), or only the folders listed.
+    /// The Commit window's repository nodes (S16) follow the roots and
+    /// `vcs.group_by_repository`.
+    fn sync_repo_nodes(&mut self, tree: &mut WidgetTree) {
+        let repos = if self.settings.bool("vcs.group_by_repository") {
+            self.git.roots()
+        } else {
+            Vec::new()
+        };
+        self.commit.set_repos(tree, repos);
+    }
+
+    fn sync_roots(&mut self) {
+        let listed: Vec<PathBuf> = self
+            .settings
+            .list("vcs.roots")
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| self.root_path(s))
+            .collect();
+        let detect = self.settings.bool("vcs.detect_roots");
+        let mapping = if detect && listed.is_empty() {
+            None
+        } else if detect {
+            let mut all = self.git.detected().to_vec();
+            for l in listed {
+                if !all.contains(&l) {
+                    all.push(l);
+                }
+            }
+            Some(all)
+        } else {
+            Some(listed)
+        };
+        self.git.set_mapping(mapping);
+    }
+
+    /// Repositories found inside the project (S16): used (Directory
+    /// Mappings), or, when only listed ones are, the others pointed out
+    /// with Add Roots and Ignore, as IntelliJ's "unregistered VCS root".
+    fn roots_found(&mut self, found: Vec<PathBuf>) {
+        self.sync_roots();
+        if self.settings.bool("vcs.detect_roots") {
+            return;
+        }
+        let ignored: Vec<PathBuf> = self
+            .settings
+            .list("vcs.ignored_roots")
+            .iter()
+            .map(|s| self.root_path(s))
+            .collect();
+        let roots = self.git.roots();
+        let new: Vec<PathBuf> = found
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .filter(|p| !roots.contains(p) && !ignored.contains(p))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let names: Vec<String> = new
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&self.root_dir)
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        let text = format!(
+            "Unregistered Git root{} found\n{}",
+            if new.len() == 1 { "" } else { "s" },
+            names.join(", ")
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.notifications.post(
+            &text,
+            now,
+            "roots",
+            vec!["Add Roots".into(), "Ignore".into(), "Configure…".into()],
+        );
+        self.notice = Some(text);
+        self.unregistered_roots = names;
+    }
+
+    /// The unregistered roots' notification's links (S16): Add Roots,
+    /// Ignore, Configure….
+    fn roots_link(&mut self, tree: &mut WidgetTree, link: usize) {
+        if link == 2 {
+            self.settings_dialog.show(tree, &self.settings, true);
+            self.settings_dialog
+                .select_page(tree, "Version Control/Directory Mappings");
+            return;
+        }
+        let names = std::mem::take(&mut self.unregistered_roots);
+        let key = if link == 0 {
+            "vcs.roots"
+        } else {
+            "vcs.ignored_roots"
+        };
+        let mut list = self.settings.list(key);
+        for n in names {
+            if !list.contains(&n) {
+                list.push(n);
+            }
+        }
+        let v = serde_json::json!(list);
+        self.settings.set(key, Some(v), settings::Scope::Project);
+        self.save_settings();
+        self.sync_roots();
     }
 
     /// GitHub's accounts saved (every project's), when this window keeps
@@ -23173,9 +23514,9 @@ impl Workbench {
     /// The Conflicts dialog (S15): the files in conflict read, then shown
     /// (or "No conflicts to resolve").
     fn open_conflicts(&mut self) {
-        self.git.spawn(|root| git::Done::Conflicts {
-            result: oxide_git::merge::conflicted(root)
-                .map(|c| (oxide_git::merge::heading(root), c)),
+        let roots = self.git.roots();
+        self.git.spawn(move |_| git::Done::Conflicts {
+            result: conflicts_everywhere(&roots),
             open: true,
             note: None,
         });
@@ -23262,8 +23603,9 @@ impl Workbench {
         if asks.is_empty() {
             return;
         }
-        let relist = |root: &Path, note: Option<String>| git::Done::Conflicts {
-            result: m::conflicted(root).map(|c| (m::heading(root), c)),
+        let roots = self.git.roots();
+        let relist = move |note: Option<String>| git::Done::Conflicts {
+            result: conflicts_everywhere(&roots),
             open: false,
             note,
         };
@@ -23271,7 +23613,8 @@ impl Workbench {
             match ask {
                 ConflictsAsk::Accept(files, yours) => {
                     self.save_everything(tree);
-                    self.git.spawn(move |root| {
+                    let relist = relist.clone();
+                    self.git.spawn(move |_| {
                         let mut errors = Vec::new();
                         for f in &files {
                             let side = if yours { f.ours } else { f.theirs };
@@ -23280,28 +23623,30 @@ impl Workbench {
                                 (_, true) => Resolution::Ours,
                                 (_, false) => Resolution::Theirs,
                             };
-                            if let Err(e) = m::resolve(root, &root.join(&f.path), how) {
-                                errors.push(format!("{}: {}", f.path, first_line(&e)));
+                            if let Err(e) = m::resolve(&f.root, &f.root.join(&f.path), how) {
+                                errors.push(format!("{}: {}", f.shown, first_line(&e)));
                             }
                         }
                         let note = (!errors.is_empty())
                             .then(|| format!("Can't resolve {}", errors.join("; ")));
-                        relist(root, note)
+                        relist(note)
                     });
                 }
                 ConflictsAsk::Merge(f) => {
                     self.conflicts_dialog = None;
                     self.conflicts_return = true;
-                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
-                        self.show_merge(tree, &root.join(&f.path));
-                    }
+                    self.show_merge(tree, &f.root.join(&f.path));
                 }
                 ConflictsAsk::ResolveSimple => {
                     self.save_everything(tree);
-                    self.git.spawn(move |root| {
+                    let (relist, roots) = (relist.clone(), self.git.roots());
+                    self.git.spawn(move |_| {
                         let mut n = 0;
-                        for f in m::conflicted(root).unwrap_or_default() {
-                            let path = root.join(&f.path);
+                        let all = conflicts_everywhere(&roots)
+                            .map(|(_, c)| c)
+                            .unwrap_or_default();
+                        for f in all {
+                            let (root, path) = (&f.root, f.root.join(&f.path));
                             let Ok(m::Conflict::Text(sides)) = m::conflict(root, &path) else {
                                 continue;
                             };
@@ -23317,7 +23662,7 @@ impl Workbench {
                             1 => "Resolved 1 file's conflicts".to_string(),
                             n => format!("Resolved {n} files' conflicts"),
                         };
-                        relist(root, Some(note))
+                        relist(Some(note))
                     });
                 }
                 ConflictsAsk::Close => {
@@ -23384,8 +23729,46 @@ impl Workbench {
             .then(|| self.shelf_store.clone())
             .flatten();
         self.save_everything(tree);
-        self.git
-            .spawn(move |root| git::Done::Updated(update_project(root, method, store.as_deref())));
+        // Every root (S16), one after another; what arrived in each, and
+        // the first error, said together.
+        let roots = self.git.roots();
+        self.git.spawn(move |primary| {
+            let mut all = oxide_git::branch_ops::Updated::default();
+            let mut errors = Vec::new();
+            for root in &roots {
+                match update_project(root, method, store.as_deref()) {
+                    Ok(u) => {
+                        let prefix = root
+                            .strip_prefix(primary)
+                            .ok()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map(|p| format!("{}/", p.display()))
+                            .unwrap_or_default();
+                        if all.branch.is_empty() {
+                            all.branch = u.branch.clone();
+                        }
+                        all.commits.extend(u.commits);
+                        all.files.extend(
+                            u.files
+                                .into_iter()
+                                .map(|(k, f)| (k, format!("{prefix}{f}"))),
+                        );
+                        all.submodules |= u.submodules;
+                    }
+                    Err(e) if roots.len() > 1 => {
+                        let name = root
+                            .file_name()
+                            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                        errors.push(format!("{name}: {}", e.lines().next().unwrap_or("")));
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            git::Done::Updated(match errors.first() {
+                Some(_) if all.commits.is_empty() => Err(errors.join("; ")),
+                _ => Ok(all),
+            })
+        });
     }
 
     /// Update Project's result: "All files are up to date", or a
@@ -23428,6 +23811,11 @@ impl Workbench {
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
+            // Unregistered Git roots (S16).
+            if key == "roots" {
+                self.roots_link(tree, link);
+                continue;
+            }
             // A deleted branch's (S15).
             if key.starts_with("deleted:") {
                 let title = self
@@ -23484,7 +23872,8 @@ impl Workbench {
     /// What Pull…, Merge… or Rebase… start with (S15): the branches, the
     /// remotes and theirs, and the current branch's upstream chosen.
     fn op_setup(&self, kind: git_op_dialog::OpKind) -> git_op_dialog::OpSetup {
-        let b = &self.git.branches;
+        // The current repository's (S16).
+        let b = self.current_branches();
         let current = b.current.clone().unwrap_or_else(|| "HEAD".into());
         let upstream = b.current_ref().and_then(|r| r.upstream.clone());
         let remote_branches: Vec<String> = b
@@ -23578,11 +23967,12 @@ impl Workbench {
         use git_op_dialog::OpKind;
         use oxide_git::branch_ops as ops;
         let cur = self
-            .git
-            .branches
+            .current_branches()
             .current
             .clone()
             .unwrap_or_else(|| "HEAD".into());
+        // In the current repository (S16).
+        let at = self.current_root().unwrap_or_else(|| self.root_dir.clone());
         match r.kind {
             OpKind::Pull => {
                 if r.target.is_empty() {
@@ -23590,7 +23980,7 @@ impl Workbench {
                     return;
                 }
                 let title = format!("Pull {}/{} into {cur}", r.remote, r.target);
-                self.git.run(&title, move |root| {
+                self.git.run_at(&at, &title, move |root| {
                     ops::pull_with(root, &r.remote, &r.target, &r.flags)
                 });
             }
@@ -23601,14 +23991,14 @@ impl Workbench {
                 }
                 self.branch_memory.push_recent(&r.target);
                 let title = format!("Merge {} into {cur}", r.target);
-                self.git.run(&title, move |root| {
+                self.git.run_at(&at, &title, move |root| {
                     ops::merge_with(root, &r.target, &r.flags, r.message.as_deref())
                 });
             }
             OpKind::Rebase if r.interactive => {
                 let upstream = r.target.clone();
                 self.rebase_onto = r.onto.clone();
-                self.git.spawn(move |root| {
+                self.git.spawn_at(&at, move |root| {
                     git::Done::RebaseCommits(oxide_git::rewrite::commits_after(root, &upstream))
                 });
             }
@@ -23625,7 +24015,7 @@ impl Workbench {
                 } else {
                     format!("Rebase {what} onto {to}")
                 };
-                self.git.run(&title, move |root| {
+                self.git.run_at(&at, &title, move |root| {
                     ops::rebase_with(
                         root,
                         upstream.as_deref(),
@@ -23923,6 +24313,11 @@ impl Workbench {
     /// the operation, off the UI thread.
     fn run_history_dialog(&mut self, tree: &mut WidgetTree) {
         use oxide_git::rewrite;
+        // The repository of the commit it's for (S16).
+        let hr = self
+            .history_root
+            .clone()
+            .unwrap_or_else(|| self.root_dir.clone());
         let Some(d) = self.history_dialog.as_mut() else {
             return;
         };
@@ -23936,15 +24331,17 @@ impl Workbench {
                 self.save_everything(tree);
                 match edit {
                     HistoryEdit::Reword(id) => {
-                        self.git.run("Edited the commit message", move |root| {
-                            rewrite::reword(root, &id, &message)
-                        })
+                        self.git
+                            .run_at(&hr, "Edited the commit message", move |root| {
+                                rewrite::reword(root, &id, &message)
+                            })
                     }
                     HistoryEdit::Squash(ids) => {
                         let n = ids.len();
-                        self.git.run(&format!("Squashed {n} commits"), move |root| {
-                            rewrite::squash(root, &ids, &message)
-                        });
+                        self.git
+                            .run_at(&hr, &format!("Squashed {n} commits"), move |root| {
+                                rewrite::squash(root, &ids, &message)
+                            });
                     }
                 }
             }
@@ -23957,7 +24354,7 @@ impl Workbench {
                         let (base, onto) = (r.base.clone(), r.onto.clone());
                         self.history_dialog = None;
                         self.save_everything(tree);
-                        self.git.run("Rebased", move |root| {
+                        self.git.run_at(&hr, "Rebased", move |root| {
                             rewrite::rewrite_onto(root, onto.as_deref(), base.as_deref(), &steps)
                         });
                     }
@@ -23971,9 +24368,10 @@ impl Workbench {
                 let Some(mode) = answer else { return };
                 self.save_everything(tree);
                 let short = id[..id.len().min(8)].to_string();
-                self.git.run(&format!("Reset to {short}"), move |root| {
-                    rewrite::reset(root, &id, mode)
-                });
+                self.git
+                    .run_at(&hr, &format!("Reset to {short}"), move |root| {
+                        rewrite::reset(root, &id, mode)
+                    });
             }
             HistoryDialog::Ask(overlay, choice, _) => {
                 let Some(c) = choice.take() else {
@@ -23992,21 +24390,24 @@ impl Workbench {
                 }
                 match then {
                     HistoryThen::Undo => {
-                        self.git.run("Undid the last commit", rewrite::undo_commit);
+                        self.git
+                            .run_at(&hr, "Undid the last commit", rewrite::undo_commit);
                     }
                     HistoryThen::Drop(ids) => {
                         self.save_everything(tree);
                         let n = ids.len();
-                        self.git.run(
+                        self.git.run_at(
+                            &hr,
                             &format!("Dropped {n} commit{}", if n == 1 { "" } else { "s" }),
                             move |root| rewrite::drop(root, &ids),
                         );
                     }
                     HistoryThen::DropChanges(commit, files) => {
                         self.save_everything(tree);
-                        self.git.run("Dropped the selected changes", move |root| {
-                            rewrite::drop_changes(root, &commit, &files)
-                        });
+                        self.git
+                            .run_at(&hr, "Dropped the selected changes", move |root| {
+                                rewrite::drop_changes(root, &commit, &files)
+                            });
                     }
                     HistoryThen::Message(title, message, edit) => {
                         self.history_message(tree, &title, &message, edit);
@@ -24928,9 +25329,11 @@ impl Workbench {
         if (*action == STAGE_ALL || *action == STAGE_ALL_TRACKED) && self.staging_on() {
             let tracked = *action == STAGE_ALL_TRACKED;
             self.save_everything(tree);
-            self.git.run("Stage All", move |root| {
-                oxide_git::stage::stage_all(root, tracked)
-            });
+            for root in self.git.roots() {
+                self.git.run_at(&root, "Stage All", move |root| {
+                    oxide_git::stage::stage_all(root, tracked)
+                });
+            }
             return true;
         }
         // A commit diff's lines in or out (D-653).
@@ -25587,7 +25990,10 @@ impl Workbench {
             let anchor = tree.frame(self.branch_widget);
             self.show_branches(tree, anchor);
         } else if *action == GIT_FETCH {
-            self.git.run("Fetch", oxide_git::cli::fetch);
+            // Every root (S16).
+            for root in self.git.roots() {
+                self.git.run_at(&root, "Fetch", oxide_git::cli::fetch);
+            }
         } else if *action == GIT_PULL || *action == GIT_MERGE || *action == GIT_REBASE {
             let kind = if *action == GIT_PULL {
                 git_op_dialog::OpKind::Pull
@@ -29208,6 +29614,177 @@ mod tests {
         assert!(asked("- New thing"));
         assert!(!g(&up, &["branch", "--list", "new"]).is_empty(), "pushed");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Several Git roots (S16): a repository inside the project found and
+    /// read with it (its changes in the one status), a commit of both
+    /// roots' files made in each, and with detection off, the repository
+    /// pointed out until it's added.
+    #[test]
+    fn several_git_roots() {
+        let dir = std::env::temp_dir().join(format!("oxide-roots-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("libs/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        for d in [&dir, &lib] {
+            g(d, &["init", "-q", "-b", "main"]);
+            g(d, &["config", "user.email", "t@t"]);
+            g(d, &["config", "user.name", "T"]);
+        }
+        std::fs::write(dir.join(".gitignore"), "libs/\n*.log\n").unwrap();
+        std::fs::write(dir.join("x.log"), "").unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        g(&dir, &["add", "."]);
+        g(&dir, &["commit", "-qm", "app"]);
+        std::fs::write(lib.join("l.txt"), "l\n").unwrap();
+        g(&lib, &["add", "."]);
+        g(&lib, &["commit", "-qm", "lib"]);
+        std::fs::write(dir.join("a.txt"), "a2\n").unwrap();
+        std::fs::write(lib.join("l.txt"), "l2\n").unwrap();
+        let (dir, lib) = (dir.canonicalize().unwrap(), lib.canonicalize().unwrap());
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        let (a, l) = (dir.join("a.txt"), lib.join("l.txt"));
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.git.status.contains_key(&a) && wb.git.status.contains_key(&l)
+        });
+        assert_eq!(wb.git.roots(), [dir.clone(), lib.clone()]);
+        assert_eq!(wb.git.root_of(&l), Some(lib.clone()));
+        // The Commit window: a node per repository (Group By ▸
+        // Repository), off with the setting.
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            wb.commit.repos_for_tests(&mut tree),
+            [(name.clone(), 1), ("lib".to_string(), 1)]
+        );
+        wb.settings.set(
+            "vcs.group_by_repository",
+            Some(serde_json::json!(false)),
+            settings::Scope::Project,
+        );
+        wb.sync_repo_nodes(&mut tree);
+        assert!(wb.commit.repos_for_tests(&mut tree).is_empty());
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Changes".to_string(), 2)]
+        );
+        wb.settings.set(
+            "vcs.group_by_repository",
+            Some(serde_json::json!(true)),
+            settings::Scope::Project,
+        );
+        wb.sync_repo_nodes(&mut tree);
+        // The project ignores `libs/`, but the root in it isn't ignored.
+        let log = dir.join("x.log");
+        wait(&mut wb, &mut tree, &|wb| wb.git.ignored.contains(&log));
+        assert!(!wb.git.ignored.iter().any(|p| lib.starts_with(p)));
+        // One commit, both roots' files: each committed in its own.
+        wb.do_commit(
+            &mut tree,
+            commit_checks::CommitRequest {
+                files: vec![a.clone(), l.clone()],
+                message: "Both".into(),
+                amend: false,
+                push: false,
+                parts: Vec::new(),
+                stage: None,
+            },
+        );
+        let subject = |d: &Path| oxide_git::cli::git(d, &["log", "-1", "--format=%s"]).unwrap();
+        wait(&mut wb, &mut tree, &|_| {
+            subject(&dir) == "Both" && subject(&lib) == "Both"
+        });
+        wait(&mut wb, &mut tree, &|wb| wb.git.status.is_empty());
+        // The log: both roots' commits, each in its own repository.
+        let lib_head = oxide_git::cli::git(&lib, &["rev-parse", "HEAD"]).unwrap();
+        wb.git.log();
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.git.commit_root(&lib_head) == Some(lib.clone())
+        });
+        // The staging area: both indexes read, each file staged in its
+        // own repository, and a staged commit landing in both.
+        wb.settings.set(
+            "git.staging_area",
+            Some(serde_json::json!(true)),
+            settings::Scope::Project,
+        );
+        wb.sync_staging(&mut tree);
+        std::fs::write(&a, "a3\n").unwrap();
+        std::fs::write(&l, "l3\n").unwrap();
+        wb.git.refresh();
+        wait(&mut wb, &mut tree, &|wb| {
+            [&a, &l]
+                .iter()
+                .all(|p| wb.stage_entries.iter().any(|e| &&e.path == p))
+        });
+        wb.stage_files(vec![a.clone(), l.clone()], true);
+        wait(&mut wb, &mut tree, &|wb| {
+            [&a, &l].iter().all(|p| {
+                wb.stage_entries
+                    .iter()
+                    .any(|e| &&e.path == p && e.staged.is_some())
+            })
+        });
+        let staged = wb.staged_files();
+        wb.do_commit(
+            &mut tree,
+            commit_checks::CommitRequest {
+                files: staged,
+                message: "Staged".into(),
+                amend: false,
+                push: false,
+                parts: Vec::new(),
+                stage: Some(false),
+            },
+        );
+        wait(&mut wb, &mut tree, &|_| {
+            subject(&dir) == "Staged" && subject(&lib) == "Staged"
+        });
+        // Detection off: only the project's repository, the other pointed
+        // out; Add Roots brings it back.
+        wb.settings.set(
+            "vcs.detect_roots",
+            Some(serde_json::json!(false)),
+            settings::Scope::Project,
+        );
+        wb.sync_roots();
+        assert_eq!(wb.git.roots(), std::slice::from_ref(&dir));
+        wb.roots_found(vec![lib.clone()]);
+        let n = wb.notifications.store.borrow().items[0].clone();
+        assert_eq!(
+            (n.title.as_str(), n.body.as_str()),
+            ("Unregistered Git root found", "libs/lib")
+        );
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push(("roots".into(), 0));
+        wb.run_notification_links(&mut tree);
+        assert_eq!(wb.settings.list("vcs.roots"), ["libs/lib"]);
+        assert_eq!(wb.git.roots(), [dir.clone(), lib.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reviewing a pull request (S15) against a mock of GitHub's API:

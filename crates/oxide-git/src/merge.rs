@@ -120,6 +120,10 @@ pub fn mark_resolved(root: &Path, path: &Path) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflicted {
     pub path: String,
+    /// Its repository (S16: several roots), and the path as shown (the
+    /// root's folder first, for another root than the project's).
+    pub root: std::path::PathBuf,
+    pub shown: String,
     pub ours: &'static str,
     pub theirs: &'static str,
 }
@@ -142,6 +146,8 @@ pub fn conflicted(root: &Path) -> Result<Vec<Conflicted>, String> {
             let unmerged = matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
             unmerged.then(|| Conflicted {
                 path: path.to_string(),
+                root: root.to_path_buf(),
+                shown: path.to_string(),
                 ours: word(x),
                 theirs: word(y),
             })
@@ -543,6 +549,8 @@ mod tests {
             conflicted(&dir).unwrap(),
             [Conflicted {
                 path: "f.txt".into(),
+                root: dir.clone(),
+                shown: "f.txt".into(),
                 ours: "Modified",
                 theirs: "Deleted"
             }]

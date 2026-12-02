@@ -396,7 +396,7 @@ Done: D-869 to D-878.
 - [x] Clone from a hosting service, shallow clone, unshallow (§4 Repository setup and cloning; Medium) (D-889)
 - [x] Add to .gitignore / .git/info/exclude (§4 Repository setup and cloning; Medium) (D-881)
 - [x] Manage Remotes / Define remote (§4 Repository setup and cloning; Medium) (D-882)
-- [ ] Several Git roots in one project / Directory Mappings (§4 Repository setup and cloning; Medium)
+- [x] Several Git roots in one project / Directory Mappings (§4 Repository setup and cloning; Medium) (D-891)
 - [x] Pull dialog with options (§4 Fetch, pull and Update Project; Medium) (D-883)
 - [x] Update Project dialog (§4 Fetch, pull and Update Project; Medium) (D-884)
 - [x] Update Info tab (§4 Fetch, pull and Update Project; Medium) (D-884)

@@ -1314,6 +1314,47 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .per_project(),
+        // Directory Mappings (S16), IntelliJ's Version Control page.
+        SettingDef::bool(
+            "vcs.detect_roots",
+            "Use every Git repository found inside the project",
+            "Version Control/Directory Mappings",
+            true,
+        )
+        .help("The repositories in the project's folders (libraries, submodules, side projects) are version-controlled with it: their changes in the Commit window, their files' colours and markers. Off, only the project's repository and the folders below are, and a repository found besides them is pointed out.")
+        .per_project(),
+        SettingDef::bool(
+            "git.sync_branches",
+            "Execute branch operations on all roots",
+            "Version Control/Directory Mappings",
+            true,
+        )
+        .help("With several repositories: checking out a branch checks it out in every repository that has it, and a new branch is made in each, as IntelliJ's synchronous branch control.")
+        .per_project(),
+        SettingDef::bool(
+            "vcs.group_by_repository",
+            "Group changes by repository",
+            "Version Control/Directory Mappings",
+            true,
+        )
+        .help("With several repositories: the Commit window shows each group's files under a node per repository, as IntelliJ's Group By ▸ Repository.")
+        .per_project(),
+        SettingDef::list(
+            "vcs.roots",
+            "Other repository roots",
+            "Version Control/Directory Mappings",
+            oxide_ui::kit::widgets::ListItems::Folders,
+        )
+        .help("Folders that are Git repositories of their own, version-controlled with the project. A path may be relative to the project (`libs/parser`).")
+        .per_project(),
+        SettingDef::list(
+            "vcs.ignored_roots",
+            "Repositories not to point out",
+            "Version Control/Directory Mappings",
+            oxide_ui::kit::widgets::ListItems::Folders,
+        )
+        .help("Repositories found in the project that you chose to leave out (Ignore, in the notification).")
+        .per_project(),
         SettingDef::text(
             "git.worktree_setup",
             "New worktree setup command",

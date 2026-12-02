@@ -147,20 +147,34 @@ impl Workbench {
     /// Stage or unstage files (the rows' + and −).
     pub(crate) fn stage_files(&mut self, paths: Vec<PathBuf>, stage: bool) {
         // What's staged is what's on disk.
+        // Each repository's files in it (S16).
         let title = if stage { "Stage" } else { "Unstage" };
-        self.git.run(title, move |root| {
-            if stage {
-                oxide_git::stage::stage(root, &paths)
-            } else {
-                oxide_git::stage::unstage(root, &paths)
+        let mut by_root: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for p in paths {
+            let Some(root) = self.git.root_of(&p) else {
+                continue;
+            };
+            match by_root.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, v)) => v.push(p),
+                None => by_root.push((root, vec![p])),
             }
-        });
+        }
+        for (root, paths) in by_root {
+            self.git.run_at(&root, title, move |root| {
+                if stage {
+                    oxide_git::stage::stage(root, &paths)
+                } else {
+                    oxide_git::stage::unstage(root, &paths)
+                }
+            });
+        }
     }
 
     /// A staged or unstaged file's diff: its texts read off the UI
     /// thread, then the tab.
     pub(crate) fn stage_diff(&mut self, path: PathBuf, staged: bool, refresh: bool) {
-        self.git.spawn(move |root| {
+        let at = path.clone();
+        self.git.spawn_at(&at, move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
             let writes = index_writes();
             let seq = writes.get(&path).copied().unwrap_or(0);
@@ -255,7 +269,8 @@ impl Workbench {
             tree.get_mut_quiet::<EditorView>(e)
                 .map(|v| (v.buffer.text(), v.buffer.format()))
         });
-        self.git.run("Stage Changes", move |root| {
+        let at = path.clone();
+        self.git.run_at(&at, "Stage Changes", move |root| {
             let (now, format) = match text {
                 Some(t) => t,
                 None => oxide_text::read_text(&path)
@@ -270,7 +285,8 @@ impl Workbench {
     /// Unstage the staged change at `index_lines` (its lines in the
     /// index): the index gets `HEAD`'s lines back for it.
     pub(crate) fn unstage_change(&mut self, path: PathBuf, index_lines: std::ops::Range<usize>) {
-        self.git.run("Unstage Changes", move |root| {
+        let at = path.clone();
+        self.git.run_at(&at, "Unstage Changes", move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path).unwrap_or_default();
             let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
             let text = unstaged_without(&head, &index, index_lines);
@@ -318,7 +334,8 @@ impl Workbench {
             tree.get_mut_quiet::<EditorView>(e)
                 .map(|v| (v.buffer.text(), v.buffer.format()))
         });
-        self.git.run("Stage Lines", move |root| {
+        let at = path.clone();
+        self.git.run_at(&at, "Stage Lines", move |root| {
             let (now, format) = match text {
                 Some(t) => t,
                 None => oxide_text::read_text(&path)
@@ -334,7 +351,8 @@ impl Workbench {
     /// Unstage Lines (D-656): what's staged on lines `rows` of the index
     /// put back as `HEAD` has it.
     pub(crate) fn unstage_lines(&mut self, path: PathBuf, rows: std::ops::Range<usize>) {
-        self.git.run("Unstage Lines", move |root| {
+        let at = path.clone();
+        self.git.run_at(&at, "Unstage Lines", move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path).unwrap_or_default();
             let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
             let sel = partial::lines_except(&head, &index, rows);
@@ -427,7 +445,8 @@ impl Workbench {
             self.select_tab(tree, c);
             return;
         }
-        self.git.spawn(move |root| {
+        let at = path.clone();
+        self.git.spawn_at(&at, move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
             // Read between writes, knowing which it follows.
             let writes = index_writes();
@@ -596,7 +615,8 @@ impl Workbench {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.index_written.insert(path.clone(), seq);
-        self.git.run("Save Staged", move |root| {
+        let at = path.clone();
+        self.git.run_at(&at, "Save Staged", move |root| {
             let mut done = index_writes();
             if done.get(&path).is_some_and(|d| *d > seq) {
                 return Ok(String::new());

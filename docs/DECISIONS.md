@@ -11530,6 +11530,30 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Not built:** comments over several lines (a selection's range) and IntelliJ's other reactions; the unified diff view shows no threads (side by side does).
 - **Checked:** `pr_review::tests::hints_and_thread_text` and `pull_request_review` against a mock of the API (GraphQL and REST) with a local repository carrying `refs/pull/7/head`: the review's files, the file's diff (its new text and the thread's hint on line 1), a viewed mark, a kept comment sent with Approve, a reply, a resolve, a reaction, and a suggestion applied on the branch. Not seen live: it needs a GitHub account and a real pull request.
 
+### D-891 · Several Git roots in one project, Directory Mappings (S16)
+
+- **What:** IntelliJ's multi-root version control. `oxide_git::roots::detect` finds the repositories inside the project (it skips hidden folders and build output: `node_modules`, `target`, `build`, `dist`, `out`, `Pods`, `venv`, `__pycache__`, `DerivedData`; depth 6, 20,000 folders at most) on a thread when the project opens. Settings ▸ Version Control ▸ Directory Mappings (per project): **Use every Git repository found inside the project** (`vcs.detect_roots`, on), **Other repository roots** (`vcs.roots`), **Repositories not to point out** (`vcs.ignored_roots`), **Execute branch operations on all roots** (`git.sync_branches`, on, IntelliJ's synchronous branch control) and **Group changes by repository** (`vcs.group_by_repository`, on). With detection off, a found repository that isn't listed gets IntelliJ's "Unregistered Git root found" notification: Add Roots, Ignore, Configure….
+- **Design:** inside `Git`, so most of the workbench is unchanged. Each other root has its own reader thread, which answers with `RootStatus`, `RootIgnored`, `RootLog` and `RootStageStatus`. `Git::poll` keeps those per root and passes them on merged, as one `Status`, `Ignored`, `Log` and `StageStatus`. In the merged log, another root's commits come newest first among the rest, its name before their messages and refs, and `commit_root` says whose a commit is. Work on a path is routed to `root_of(path)`, the deepest root holding it: reads go to that root's reader, and writes go through `run_at` / `spawn_at`, grouped by root where there are several files (commit, rollback, add, stage, unstage). A root that another repository ignores, or a folder holding one, isn't counted as ignored.
+- **Per action:**
+  - **Commit:** each root's files are committed in that root with the same message. With the staging area, each root's index is committed there. Commit and Push also pushes the other roots; the primary's push is the Push dialog's.
+  - **Fetch and Update Project:** run in every root. Update Info merges what each root got, with another root's paths prefixed by its folder.
+  - **Conflicts:** the Conflicts dialog lists every root's conflicted files, each with its folder.
+  - **Branches:** the branch widget, the Branches popup, Pull, Merge, Rebase and Push use the current root (the active editor's file's, else the project's). A checkout (Smart Checkout included) is repeated in each other root that has the branch, and New Branch makes the branch in each.
+  - **A log commit's actions:** run in its root.
+  - **Per-file actions:** Blame, history, Compare with Revision and Get from Revision run in the file's root.
+  - **The Commit window:** a node per repository under each group (`Row::Repo`), with a tick box and a fold of its own, and files' folders shown from their root, as IntelliJ's Group By ▸ Repository. IntelliJ shows these nodes by default in a multi-root project, so they're on by default here, and the setting turns them off.
+- **Not built:** IntelliJ's other VCSs in the mappings (OxIDE has only Git), and a per-root choice of branch in the Branches popup (IntelliJ's per-repository submenus when branch control isn't synchronous). Without sync, the popup acts on the current root. Both need more than this stage's scope: the first needs a VCS other than Git, the second a decision on the popup's design.
+- **Checked:** `roots::tests` (detection) and the workbench's `several_git_roots` on two real repositories, the project's ignoring the folder that holds the other. The checks cover:
+  - the roots and `root_of`;
+  - the nested root not counted as ignored;
+  - the Commit window's repository nodes, and the setting turning them off;
+  - one commit landing in both repositories;
+  - the log's commit attributed to its root;
+  - the staging area: both indexes read, each file staged in its own repository, and a staged commit in both;
+  - detection off: the notification, and Add Roots bringing the root back.
+  
+  Seen in a snapshot: a scratch project with a repository in `libs/parser` shows Changes ▸ oxide-roots-snap (main.rs) and parser (lib.rs), and Unversioned Files ▸ parser (notes.txt).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

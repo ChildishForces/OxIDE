@@ -78,6 +78,18 @@ enum Job {
 /// What comes back.
 pub enum Done {
     Status(Result<Vec<FileStatus>, String>, Branches),
+    /// Another root's status and branches (S16), merged by `poll` into a
+    /// `Status` before the workbench sees it.
+    RootStatus(PathBuf, Result<Vec<FileStatus>, String>, Branches),
+    /// Another root's ignored files (S16), merged into `Ignored`.
+    RootIgnored(PathBuf, Vec<PathBuf>),
+    /// The repositories found inside the project (S16).
+    Roots(Vec<PathBuf>),
+    /// Another root's log (S16), merged by `poll` into a `Log`.
+    RootLog(
+        PathBuf,
+        Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>,
+    ),
     Diff {
         editor: WidgetId,
         version: u64,
@@ -101,6 +113,9 @@ pub enum Done {
     Ignored(Vec<PathBuf>),
     /// The staging area's state (D-655).
     StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
+    /// Another root's staging area (S16), merged into one
+    /// [`StageStatus`](Self::StageStatus) by [`Git::poll`].
+    RootStageStatus(PathBuf, Result<Vec<oxide_git::stage::StageEntry>, String>),
     /// A file's texts for the three-way view (D-656).
     ThreeWayTexts {
         path: PathBuf,
@@ -438,6 +453,23 @@ pub struct Git {
     /// Safe Mode (D-750): version control is off, as IntelliJ's: no
     /// repository is read (its config may name programs git runs).
     held: bool,
+    /// Several Git roots (S16, IntelliJ's Directory Mappings): the
+    /// project's other repositories and their readers; each root's files,
+    /// ignored files and branches as last read (merged into `status` and
+    /// `ignored`); those found inside the project; and the mapping set
+    /// (`None`: every one found).
+    pub others: Vec<Repo>,
+    other_jobs: Vec<(PathBuf, Sender<Job>)>,
+    root_files: HashMap<PathBuf, Vec<FileStatus>>,
+    root_ignored: HashMap<PathBuf, Vec<PathBuf>>,
+    root_stage: HashMap<PathBuf, Vec<oxide_git::stage::StageEntry>>,
+    root_branches: HashMap<PathBuf, Branches>,
+    detected: Vec<PathBuf>,
+    mapping: Option<Vec<PathBuf>>,
+    /// Each root's log as last read, and which root each commit is in
+    /// (S16: the merged log's commits act in their own repository).
+    root_logs: HashMap<PathBuf, (Vec<oxide_git::Commit>, Vec<oxide_git::Ref>)>,
+    commit_roots: HashMap<String, PathBuf>,
 }
 
 impl Git {
@@ -460,6 +492,16 @@ impl Git {
             staging: Default::default(),
             ignored: Vec::new(),
             held: false,
+            others: Vec::new(),
+            other_jobs: Vec::new(),
+            root_files: HashMap::new(),
+            root_ignored: HashMap::new(),
+            root_stage: HashMap::new(),
+            root_branches: HashMap::new(),
+            detected: Vec::new(),
+            mapping: None,
+            root_logs: HashMap::new(),
+            commit_roots: HashMap::new(),
         }
     }
 
@@ -469,6 +511,8 @@ impl Git {
         self.held = on;
         if on {
             self.repo = None;
+            self.others.clear();
+            self.other_jobs.clear();
             return;
         }
         self.refresh();
@@ -489,18 +533,41 @@ impl Git {
         });
     }
 
-    /// Start the reader thread (on the first frame, with the waker).
+    /// Start the reader thread (on the first frame, with the waker), and
+    /// look for the project's other repositories (S16 multi-root).
     fn start(&mut self, waker: &Waker) {
         self.waker = Some(waker.clone());
         if self.jobs.is_some() {
             return;
         }
+        self.start_readers();
+    }
+
+    /// The primary's reader, then the search for other roots.
+    fn start_readers(&mut self) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        self.jobs = Some(self.reader(repo, None, self.waker.clone()));
+        self.detect_roots();
+        self.refresh();
+    }
+
+    /// Tests: the readers started without a window to wake.
+    #[cfg(test)]
+    pub fn start_for_tests(&mut self) {
+        if self.jobs.is_none() {
+            self.start_readers();
+        }
+    }
+
+    /// A repository's reader thread: status, markers, texts, blame, log.
+    /// `other`: another root's (its status and ignored files said as its
+    /// own; the staging area and log are the primary's).
+    fn reader(&self, repo: Repo, other: Option<PathBuf>, waker: Option<Waker>) -> Sender<Job> {
         let (tx, rx) = channel::<Job>();
         let done = self.done_tx.clone();
-        let w = waker.clone();
+        let w = waker;
         let staging = self.staging.clone();
         std::thread::Builder::new()
             .name("git-reader".into())
@@ -550,28 +617,35 @@ impl Git {
                         }
                         let st = repo.status();
                         let br = repo.branches().unwrap_or_default();
-                        if done.send(Done::Status(st, br)).is_err() {
+                        let said = match &other {
+                            None => Done::Status(st, br),
+                            Some(r) => Done::RootStatus(r.clone(), st, br),
+                        };
+                        if done.send(said).is_err() {
                             return;
                         }
                         // The staging area's state (D-655); the index may
                         // have changed: its texts read again.
                         indexes.clear();
-                        if staging.load(std::sync::atomic::Ordering::Relaxed)
-                            && done
-                                .send(Done::StageStatus(oxide_git::stage::status(repo.root())))
-                                .is_err()
-                        {
-                            return;
+                        if staging.load(std::sync::atomic::Ordering::Relaxed) {
+                            let st = oxide_git::stage::status(repo.root());
+                            let said = match &other {
+                                None => Done::StageStatus(st),
+                                Some(r) => Done::RootStageStatus(r.clone(), st),
+                            };
+                            if done.send(said).is_err() {
+                                return;
+                            }
                         }
                         // The ignored files (S15): about 40 ms with
                         // OxIDE's own `target`, git listing an ignored
                         // folder once, without looking inside.
-                        if done
-                            .send(Done::Ignored(
-                                oxide_git::ignore::ignored(repo.root()).unwrap_or_default(),
-                            ))
-                            .is_err()
-                        {
+                        let ignored = oxide_git::ignore::ignored(repo.root()).unwrap_or_default();
+                        let said = match &other {
+                            None => Done::Ignored(ignored),
+                            Some(r) => Done::RootIgnored(r.clone(), ignored),
+                        };
+                        if done.send(said).is_err() {
                             return;
                         }
                     }
@@ -579,7 +653,11 @@ impl Git {
                         let l = repo
                             .log(LOG_LIMIT, true)
                             .and_then(|c| Ok((c, repo.refs()?)));
-                        if done.send(Done::Log(l)).is_err() {
+                        let said = match &other {
+                            None => Done::Log(l),
+                            Some(r) => Done::RootLog(r.clone(), l),
+                        };
+                        if done.send(said).is_err() {
                             return;
                         }
                     }
@@ -704,12 +782,165 @@ impl Git {
                             return;
                         }
                     }
-                    w.wake();
+                    if let Some(w) = &w {
+                        w.wake();
+                    }
                 }
             })
             .expect("spawn git-reader");
-        self.jobs = Some(tx);
-        self.refresh();
+        tx
+    }
+
+    /// Look for the project's other repositories off the UI thread
+    /// (S16): they come back as [`Done::Roots`].
+    fn detect_roots(&mut self) {
+        let (project, done, waker) = (
+            self.project.clone(),
+            self.done_tx.clone(),
+            self.waker.clone(),
+        );
+        std::thread::Builder::new()
+            .name("git-roots".into())
+            .spawn(move || {
+                let _ = done.send(Done::Roots(oxide_git::roots::detect(&project)));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-roots");
+    }
+
+    /// Directory Mappings (S16): the roots to use besides the primary
+    /// (`None`: every repository found inside the project). Readers start
+    /// for new ones; gone ones are forgotten.
+    pub fn set_mapping(&mut self, mapping: Option<Vec<PathBuf>>) {
+        if self.mapping == mapping {
+            return;
+        }
+        self.mapping = mapping;
+        self.apply_roots();
+    }
+
+    /// The other roots as the mapping (or what was found) says.
+    fn apply_roots(&mut self) {
+        let primary = self.repo.as_ref().map(|r| r.root().to_path_buf());
+        let wanted: Vec<PathBuf> = self
+            .mapping
+            .clone()
+            .unwrap_or_else(|| self.detected.clone())
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .filter(|p| Some(p) != primary.as_ref())
+            .collect();
+        let before = self.others.len();
+        self.others.retain(|r| wanted.iter().any(|w| w == r.root()));
+        self.other_jobs.retain(|(root, _)| wanted.contains(root));
+        self.root_files
+            .retain(|r, _| Some(r) == primary.as_ref() || wanted.contains(r));
+        self.root_ignored
+            .retain(|r, _| Some(r) == primary.as_ref() || wanted.contains(r));
+        self.root_stage
+            .retain(|r, _| Some(r) == primary.as_ref() || wanted.contains(r));
+        self.root_branches.retain(|r, _| wanted.contains(r));
+        let mut added = self.others.len() != before;
+        for w in wanted {
+            if self.others.iter().any(|r| r.root() == w) {
+                continue;
+            }
+            let Some(repo) = Repo::discover(&w).filter(|r| r.root() == w) else {
+                continue;
+            };
+            if self.jobs.is_some() {
+                let tx = self.reader(repo.clone(), Some(w.clone()), self.waker.clone());
+                self.other_jobs.push((w.clone(), tx));
+            }
+            self.others.push(repo);
+            added = true;
+        }
+        if added {
+            self.refresh();
+        }
+    }
+
+    /// Every root: the primary first, then the others.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.repo
+            .iter()
+            .chain(self.others.iter())
+            .map(|r| r.root().to_path_buf())
+            .collect()
+    }
+
+    /// The repositories found inside the project (S16), mapped or not.
+    pub fn detected(&self) -> &[PathBuf] {
+        &self.detected
+    }
+
+    /// The root `path` is in: the deepest that holds it.
+    pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
+        self.roots()
+            .into_iter()
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+    }
+
+    /// The reader for `path`'s root.
+    fn sender_for(&self, path: &Path) -> Option<&Sender<Job>> {
+        let root = self.root_of(path)?;
+        if self.repo.as_ref().is_some_and(|r| r.root() == root) {
+            return self.jobs.as_ref();
+        }
+        self.other_jobs
+            .iter()
+            .find(|(r, _)| *r == root)
+            .map(|(_, tx)| tx)
+    }
+
+    /// Each root's branches (S16): the primary's, then the others'.
+    pub fn branches_of(&self, root: &Path) -> Option<&Branches> {
+        if self.repo.as_ref().is_some_and(|r| r.root() == root) {
+            return Some(&self.branches);
+        }
+        self.root_branches.get(root)
+    }
+
+    /// Every root's status, merged: the primary's files first.
+    fn combined_status(&self) -> Vec<FileStatus> {
+        let mut out = Vec::new();
+        for r in self.roots() {
+            if let Some(f) = self.root_files.get(&r) {
+                out.extend(f.iter().cloned());
+            }
+        }
+        out
+    }
+
+    /// Every root's staging area, merged: the primary's first.
+    fn combined_stage(&self) -> Vec<oxide_git::stage::StageEntry> {
+        let mut out = Vec::new();
+        for r in self.roots() {
+            if let Some(e) = self.root_stage.get(&r) {
+                out.extend(e.iter().cloned());
+            }
+        }
+        out
+    }
+
+    /// Every root's ignored files; a root (or a folder holding one) that
+    /// another repository ignores isn't (its own files are shown).
+    fn combined_ignored(&self) -> Vec<PathBuf> {
+        let roots = self.roots();
+        let mut out = Vec::new();
+        for r in &roots {
+            if let Some(f) = self.root_ignored.get(r) {
+                out.extend(
+                    f.iter()
+                        .filter(|p| !roots.iter().any(|o| o != r && o.starts_with(p)))
+                        .cloned(),
+                );
+            }
+        }
+        out
     }
 
     /// Ask for status again (and re-diff every editor: `HEAD` may have
@@ -733,15 +964,17 @@ impl Git {
             let _ = tx.send(Job::Status);
             self.asked.clear();
         }
+        for (_, tx) in &self.other_jobs {
+            let _ = tx.send(Job::Status);
+        }
     }
 
     /// Ask for `editor`'s markers if its text changed since last asked.
     pub fn diff(&mut self, editor: WidgetId, path: &Path, version: u64, text: &ropey::Rope) {
-        let Some(repo) = &self.repo else { return };
-        if !path.starts_with(repo.root()) || self.asked.get(&editor) == Some(&version) {
+        if self.asked.get(&editor) == Some(&version) {
             return;
         }
-        if let Some(tx) = &self.jobs {
+        if let Some(tx) = self.sender_for(path).cloned() {
             self.asked.insert(editor, version);
             let _ = tx.send(Job::Diff {
                 editor,
@@ -755,7 +988,7 @@ impl Git {
     /// Ask for `path`'s text at `HEAD` (or `rev`); it comes back as
     /// [`Done::Text`].
     pub fn text(&mut self, path: &Path, rev: Option<String>) {
-        if let Some(tx) = &self.jobs {
+        if let Some(tx) = self.sender_for(path) {
             let _ = tx.send(Job::Text {
                 path: path.to_path_buf(),
                 rev,
@@ -763,11 +996,59 @@ impl Git {
         }
     }
 
-    /// Ask for the log (every branch, up to [`LOG_LIMIT`] commits).
+    /// Ask for the log (every branch, up to [`LOG_LIMIT`] commits), every
+    /// root's (S16).
     pub fn log(&mut self) {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::Log);
         }
+        for (_, tx) in &self.other_jobs {
+            let _ = tx.send(Job::Log);
+        }
+    }
+
+    /// The repository a commit of the log is in (S16).
+    pub fn commit_root(&self, id: &str) -> Option<PathBuf> {
+        self.commit_roots
+            .get(id)
+            .cloned()
+            .or_else(|| self.repo.as_ref().map(|r| r.root().to_path_buf()))
+    }
+
+    /// Every root's log merged (S16): newest first; another root's
+    /// commits marked with its folder's name (`[lib] …`), its refs too.
+    fn combined_log(&mut self) -> Option<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>)> {
+        let roots = self.roots();
+        let primary = roots.first()?.clone();
+        let (mut commits, mut refs) = self.root_logs.get(&primary)?.clone();
+        self.commit_roots.clear();
+        for c in &commits {
+            self.commit_roots.insert(c.id.clone(), primary.clone());
+        }
+        for root in roots.iter().skip(1) {
+            let Some((cs, rs)) = self.root_logs.get(root) else {
+                continue;
+            };
+            let name = root.file_name().map_or_else(
+                || root.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            for c in cs {
+                self.commit_roots.insert(c.id.clone(), root.clone());
+                let mut c = c.clone();
+                c.summary = format!("[{name}] {}", c.summary);
+                commits.push(c);
+            }
+            for r in rs {
+                let mut r = r.clone();
+                r.name = format!("{name}: {}", r.name);
+                refs.push(r);
+            }
+        }
+        if roots.len() > 1 {
+            commits.sort_by_key(|c| std::cmp::Reverse(c.time));
+        }
+        Some((commits, refs))
     }
 
     /// Search the whole history (D-312), off the UI thread.
@@ -779,7 +1060,15 @@ impl Git {
 
     /// Ask for a commit's files.
     pub fn commit_files(&mut self, id: &str) {
-        if let Some(tx) = &self.jobs {
+        let tx = match self.commit_root(id) {
+            Some(r) if self.repo.as_ref().is_none_or(|p| p.root() != r) => self
+                .other_jobs
+                .iter()
+                .find(|(x, _)| *x == r)
+                .map(|(_, t)| t),
+            _ => self.jobs.as_ref(),
+        };
+        if let Some(tx) = tx {
             let _ = tx.send(Job::CommitFiles(id.to_string()));
         }
     }
@@ -795,7 +1084,7 @@ impl Git {
     /// Ask for `path`'s blame. False if it couldn't be asked yet (the
     /// reader not started: the repository still opening, D-488).
     pub fn blame(&mut self, path: &Path) -> bool {
-        match &self.jobs {
+        match self.sender_for(path) {
             Some(tx) => tx.send(Job::Blame(path.to_path_buf())).is_ok(),
             None => false,
         }
@@ -803,7 +1092,7 @@ impl Git {
 
     /// Ask for `path` at `old` and `new` (commit ids).
     pub fn pair(&mut self, path: &Path, old: Option<String>, new: &str) {
-        if let Some(tx) = &self.jobs {
+        if let Some(tx) = self.sender_for(path) {
             let _ = tx.send(Job::Pair {
                 path: path.to_path_buf(),
                 old,
@@ -853,6 +1142,37 @@ impl Git {
             .expect("spawn git-op");
     }
 
+    /// [`run`](Self::run) in `path`'s root (S16: a file in another
+    /// repository is that repository's business).
+    pub fn run_at(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some(root) = self.root_of(path) else {
+            return;
+        };
+        self.run_in(root, title, op);
+    }
+
+    /// [`spawn`](Self::spawn) in `path`'s root (S16).
+    pub fn spawn_at(&mut self, path: &Path, f: impl FnOnce(&Path) -> Done + Send + 'static) {
+        let Some(root) = self.root_of(path) else {
+            return;
+        };
+        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
+        std::thread::Builder::new()
+            .name("git-root-op".into())
+            .spawn(move || {
+                let _ = done.send(f(&root));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-root-op");
+    }
+
     /// Run `f` in the repository off the UI thread; what it returns comes
     /// back from `poll` (D-319).
     pub fn spawn(&mut self, f: impl FnOnce(&Path) -> Done + Send + 'static) {
@@ -887,8 +1207,9 @@ impl Git {
     /// Ask for a conflicted file's three versions (D-308), off the UI
     /// thread (three `git show`s).
     pub fn merge_sides(&mut self, path: &Path) {
-        let Some(repo) = &self.repo else { return };
-        let root = repo.root().to_path_buf();
+        let Some(root) = self.root_of(path) else {
+            return;
+        };
         let (done, waker, path) = (self.done_tx.clone(), self.waker.clone(), path.to_path_buf());
         std::thread::Builder::new()
             .name("git-merge".into())
@@ -907,7 +1228,80 @@ impl Git {
         if let Some(w) = waker {
             self.start(w);
         }
-        let done: Vec<Done> = self.done.try_iter().collect();
+        let raw: Vec<Done> = self.done.try_iter().collect();
+        // Each root's status and ignored files kept, and said merged
+        // (S16): the workbench sees one status, one list of ignored files.
+        let mut done: Vec<Done> = Vec::with_capacity(raw.len());
+        for d in raw {
+            let primary = self.repo.as_ref().map(|r| r.root().to_path_buf());
+            match d {
+                Done::Status(Ok(files), branches) => {
+                    if let Some(p) = primary {
+                        self.root_files.insert(p, files);
+                    }
+                    done.push(Done::Status(Ok(self.combined_status()), branches));
+                }
+                Done::RootStatus(root, Ok(files), branches) => {
+                    if self.others.iter().any(|r| r.root() == root) {
+                        self.root_files.insert(root.clone(), files);
+                        self.root_branches.insert(root, branches);
+                        done.push(Done::Status(
+                            Ok(self.combined_status()),
+                            self.branches.clone(),
+                        ));
+                    }
+                }
+                Done::RootStatus(_, Err(_), _) => {}
+                Done::StageStatus(Ok(entries)) => {
+                    if let Some(p) = primary {
+                        self.root_stage.insert(p, entries);
+                    }
+                    done.push(Done::StageStatus(Ok(self.combined_stage())));
+                }
+                Done::RootStageStatus(root, Ok(entries)) => {
+                    if self.others.iter().any(|r| r.root() == root) {
+                        self.root_stage.insert(root, entries);
+                        done.push(Done::StageStatus(Ok(self.combined_stage())));
+                    }
+                }
+                Done::RootStageStatus(_, Err(_)) => {}
+                Done::Ignored(paths) => {
+                    if let Some(p) = primary {
+                        self.root_ignored.insert(p, paths);
+                    }
+                    done.push(Done::Ignored(self.combined_ignored()));
+                }
+                Done::RootIgnored(root, paths) => {
+                    if self.others.iter().any(|r| r.root() == root) {
+                        self.root_ignored.insert(root, paths);
+                        done.push(Done::Ignored(self.combined_ignored()));
+                    }
+                }
+                Done::Log(Ok(log)) => {
+                    if let Some(p) = primary {
+                        self.root_logs.insert(p, log);
+                    }
+                    if let Some(all) = self.combined_log() {
+                        done.push(Done::Log(Ok(all)));
+                    }
+                }
+                Done::RootLog(root, Ok(log)) => {
+                    if self.others.iter().any(|r| r.root() == root) {
+                        self.root_logs.insert(root, log);
+                        if let Some(all) = self.combined_log() {
+                            done.push(Done::Log(Ok(all)));
+                        }
+                    }
+                }
+                Done::RootLog(_, Err(_)) => {}
+                Done::Roots(found) => {
+                    self.detected = found.clone();
+                    self.apply_roots();
+                    done.push(Done::Roots(found));
+                }
+                d => done.push(d),
+            }
+        }
         for d in &done {
             match d {
                 Done::Status(Ok(files), branches) => {

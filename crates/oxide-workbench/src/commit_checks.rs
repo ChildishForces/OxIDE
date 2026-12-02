@@ -883,6 +883,46 @@ impl Workbench {
             }
         }
         let (files, message, parts, stage) = (req.files, req.message, req.parts, req.stage);
+        // Several Git roots (S16): each root's files committed there, with
+        // the same message (and, Commit and Push, the other roots pushed
+        // after; the primary's push is the Push dialog's).
+        let primary = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
+        let mut by_root: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for f in &files {
+            let root = self.git.root_of(f).or(primary.clone());
+            let Some(root) = root else { continue };
+            match by_root.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, v)) => v.push(f.clone()),
+                None => by_root.push((root, vec![f.clone()])),
+            }
+        }
+        // With the staging area, each root's index is committed there.
+        if by_root.iter().any(|(r, _)| Some(r) != primary.as_ref()) {
+            let push = title == "Commit and Push";
+            for (root, files) in by_root {
+                let is_primary = Some(&root) == primary.as_ref();
+                let (message, options) = (message.clone(), options.clone());
+                let parts: Vec<_> = parts
+                    .iter()
+                    .filter(|(p, _)| files.contains(p))
+                    .cloned()
+                    .collect();
+                self.git.run_at(&root, title, move |root| {
+                    let out = if let Some(all) = stage {
+                        oxide_git::stage::commit_staged(root, &message, &options, all)?
+                    } else if parts.is_empty() {
+                        oxide_git::cli::commit_with(root, &files, &message, &options)?
+                    } else {
+                        commit_partly(root, &files, &parts, &message, &options)?
+                    };
+                    if push && !is_primary {
+                        oxide_git::cli::push(root)?;
+                    }
+                    Ok(out.lines().next().unwrap_or("").to_string())
+                });
+            }
+            return;
+        }
         self.git.run(title, move |root| {
             let out = if let Some(all) = stage {
                 oxide_git::stage::commit_staged(root, &message, &options, all)?

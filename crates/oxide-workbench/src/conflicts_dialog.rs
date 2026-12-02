@@ -46,10 +46,10 @@ pub struct ConflictsDialog {
 
 fn row(f: &Conflicted, ticked: bool) -> StyledRow {
     let detail = format!("    Yours: {}  \u{b7}  Theirs: {}", f.ours, f.theirs);
-    let text = format!("{}{detail}", f.path);
+    let text = format!("{}{detail}", f.shown);
     StyledRow {
         spans: vec![(
-            f.path.len()..text.len(),
+            f.shown.len()..text.len(),
             oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
         )],
         text,
@@ -236,7 +236,7 @@ impl ConflictsDialog {
             .borrow()
             .files
             .iter()
-            .map(|f| f.path.clone())
+            .map(|f| f.shown.clone())
             .collect()
     }
 }

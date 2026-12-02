@@ -39,6 +39,21 @@ Tick **Shallow clone** to fetch only the last commit, which is quicker for a rep
 
 **File ▸ New Project…** has a **Create Git repository** option (on by default) that runs `git init` in the new project.
 
+## Several repositories in one project
+
+A project can hold more than one Git repository: a library cloned into a folder, a submodule, a side project. OxIDE finds them when the project opens (it looks through the project's folders, skipping hidden ones and build output such as `target` and `node_modules`) and version-controls each one with the project, as IntelliJ's Directory Mappings do:
+
+- **Files** get their status colours, change markers, blame and history from their own repository, and diffs compare with it.
+- **The Commit tool window** lists every repository's changes, each group's files under a node per repository. One commit commits each repository's files in that repository, with the same message; with **Commit and Push**, the other repositories are pushed too. The staging area works the same way: each file is staged in its own repository, and a commit commits each repository's staged changes.
+- **The log** shows every repository's commits, newest first, with another repository's name before its commits' messages and refs. A commit's menu acts in its own repository.
+- **Fetch** and **Update Project** ({{action:git.updateProject}}) run in every repository; the Update Info tab lists what changed in each.
+- **Branches:** the branch widget and the Branches popup show the repository of the file you're editing (the project's when it's in none). Checking out a branch checks it out in every repository that has it, and **New Branch** makes it in each, unless you turn off **Execute branch operations on all roots**. Pull, merge, rebase and push act on the current repository.
+- **Conflicts** from any repository are listed in the Conflicts dialog, each with its repository's folder.
+
+**Settings ▸ Version Control ▸ Directory Mappings** decides which repositories take part. Turn off **Use every Git repository found inside the project** to use only the project's own, plus the folders you list under **Other repository roots**. A repository OxIDE finds that isn't used is pointed out in a notification: **Add Roots** lists it, **Ignore** stops pointing it out, and **Configure…** opens the page. **Group changes by repository** turns the Commit window's repository nodes on or off.
+
+A repository that the project's repository ignores (a library folder listed in `.gitignore`) still shows its own changes.
+
 ## The Commit tool window
 
 The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the Project view. It lists your changed files in two groups:

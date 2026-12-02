@@ -26,6 +26,7 @@ pub mod push;
 pub mod refs;
 pub mod remotes;
 pub mod rewrite;
+pub mod roots;
 pub mod shelf;
 pub mod stage;
 pub mod stash;
