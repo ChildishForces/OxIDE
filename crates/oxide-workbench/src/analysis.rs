@@ -816,6 +816,10 @@ pub struct Analysis {
     /// Optimize Imports' code actions in flight (D-593): server, id,
     /// editor, version, and the action's title (else the standard kind).
     imports_pending: Option<(usize, RequestId, WidgetId, u64, Option<&'static str>)>,
+    /// A Fix All asked of a companion (D-910), and its answer: the
+    /// actions, for that editor and version (none if the text moved on).
+    fix_pending: Option<(usize, RequestId, WidgetId, u64)>,
+    pub fix_result: Option<(WidgetId, Vec<CodeAction>)>,
     /// Its answer: the editor and the action that optimizes its imports,
     /// if the server offered one.
     pub imports_result: Option<(WidgetId, Option<CodeAction>)>,
@@ -941,6 +945,8 @@ impl Analysis {
             template_formatting: None,
             template_format_result: None,
             imports_pending: None,
+            fix_pending: None,
+            fix_result: None,
             imports_result: None,
             request_pending: None,
             request_result: None,
@@ -1114,6 +1120,16 @@ impl Analysis {
         }
         let companion = self.specs[spec].companion.is_some();
         if companion && self.missing_companions.contains(&(spec, root.clone())) {
+            return None;
+        }
+        // Only where the project uses it (D-910: a linter's package or
+        // configuration); asked once per folder.
+        if let Some(wanted) = self.specs[spec].wanted
+            && !wanted(&root)
+        {
+            if companion {
+                self.missing_companions.insert((spec, root));
+            }
             return None;
         }
         let s = &self.specs[spec];
@@ -2233,23 +2249,98 @@ impl Analysis {
 
     /// Reformat Code (D-124): the selection if there is one, else the
     /// whole document. False if no server has it.
-    pub fn format(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
-        let Some(doc) = self.docs.get(&self.primary(editor)) else {
-            return false;
-        };
-        // The main server, or a companion that formats when it can't
-        // (D-519: Ruff beside a type checker).
-        let servers = &self.servers;
-        let formats = |d: &&Doc| {
-            servers[d.server]
+    /// Who formats `doc`: a running companion whose spec says it formats
+    /// (D-910), else the main server, else another companion, each only if
+    /// it offers formatting.
+    fn formatter_of<'a>(&self, doc: &'a Doc) -> Option<&'a Doc> {
+        let offers = |d: &&Doc| {
+            self.servers[d.server]
                 .client
                 .as_ref()
                 .is_some_and(|c| c.supports("documentFormattingProvider"))
         };
-        let doc = std::iter::once(doc)
+        let formatting_companion = |d: &&Doc| {
+            self.specs
+                .get(self.servers[d.server].spec)
+                .and_then(|s| s.companion)
+                .is_some_and(|c| c.formats)
+        };
+        doc.companions
+            .iter()
+            .filter(formatting_companion)
+            .find(offers)
+            .or_else(|| std::iter::once(doc).chain(&doc.companions).find(offers))
+    }
+
+    /// The Fix Alls `editor`'s companions offer (D-910): each server and
+    /// its kind; on save, only those whose setting asks for it; `only` a
+    /// kind's.
+    pub fn fix_kinds(
+        &self,
+        editor: WidgetId,
+        on_save: bool,
+        only: Option<&str>,
+        settings: &crate::settings::Settings,
+    ) -> Vec<(usize, &'static str)> {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return Vec::new();
+        };
+        doc.companions
+            .iter()
+            .filter(|d| self.servers[d.server].client.is_some())
+            .filter_map(|d| {
+                let fix = self
+                    .specs
+                    .get(self.servers[d.server].spec)?
+                    .companion?
+                    .fix_all?;
+                let asked = match only {
+                    Some(k) => fix.kind == k,
+                    None => !on_save || settings.bool(fix.on_save),
+                };
+                asked.then_some((d.server, fix.kind))
+            })
+            .collect()
+    }
+
+    /// Ask server `server` for `editor`'s code actions of `kind` over the
+    /// whole file (D-910). The answer lands in `fix_result`.
+    pub fn ask_fix(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        server: usize,
+        kind: &str,
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(d) = std::iter::once(doc)
             .chain(&doc.companions)
-            .find(formats)
-            .unwrap_or(doc);
+            .find(|d| d.server == server)
+        else {
+            return false;
+        };
+        let Some(c) = self.servers.get(server).and_then(|s| s.client.as_ref()) else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let end = e.buffer.utf16_position(e.buffer.len_chars());
+        let id = c.code_actions_only(&d.uri, ((0, 0), end), &[kind]);
+        self.fix_pending = Some((server, id, editor, e.buffer.version()));
+        true
+    }
+
+    pub fn format(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        // A companion that formats in its place (D-910: Biome, oxfmt), the
+        // main server, or a companion that formats when it can't (D-519:
+        // Ruff beside a type checker).
+        let doc = self.formatter_of(doc).unwrap_or(doc);
         let Some(c) = &self.servers[doc.server].client else {
             return false;
         };
@@ -2318,14 +2409,7 @@ impl Analysis {
         let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
-        let servers = &self.servers;
-        let formats = |d: &&Doc| {
-            servers[d.server]
-                .client
-                .as_ref()
-                .is_some_and(|c| c.supports("documentFormattingProvider"))
-        };
-        let Some(doc) = std::iter::once(doc).chain(&doc.companions).find(formats) else {
+        let Some(doc) = self.formatter_of(doc) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -3471,6 +3555,27 @@ impl Analysis {
                 }
             }
             LspEvent::CodeActions { id, actions }
+                if self.fix_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                let (_, _, editor, version) = self.fix_pending.take().expect("there");
+                let current = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version() == version);
+                let actions = if current {
+                    actions
+                        .into_iter()
+                        .filter(|a| a.disabled.is_none())
+                        .map(|mut a| {
+                            a.server = s;
+                            a
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.fix_result = Some((editor, actions));
+            }
+            LspEvent::CodeActions { id, actions }
                 if self.imports_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
             {
                 let (_, _, editor, version, title) = self.imports_pending.take().expect("there");
@@ -3673,6 +3778,13 @@ impl Analysis {
                     .is_some_and(|f| (f.0, f.1) == (s, id)) =>
             {
                 self.template_formatting = None;
+            }
+            LspEvent::RequestFailed { id, .. }
+                if self.fix_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                if let Some((_, _, editor, _)) = self.fix_pending.take() {
+                    self.fix_result = Some((editor, Vec::new()));
+                }
             }
             LspEvent::RequestFailed { id, .. }
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id))

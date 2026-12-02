@@ -441,6 +441,7 @@ impl PluginLanguage {
             companion: None,
             settings_for: None,
             library_symbols: None,
+            wanted: None,
         }
     }
 }

@@ -11899,6 +11899,42 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Snapshots** of the same file before and after: after, `Red = 0`, `Green = 1` and `area(width: 3, height: 4)`.
   - **Not checked live:** TypeScript 7's server, which isn't installed here (the hint keys are VS Code's, which it follows).
 
+### D-910 · ESLint, oxlint, Biome and oxfmt (S16, Chris added the last three)
+
+- **What:** each of the four runs as its own language server, a companion of TypeScript's, wherever the project uses it:
+  - **ESLint:** VS Code's ESLint server (`vscode-langservers-extracted` by npx, as D-329's JSON and HTML), running the project's own `eslint`. It starts where `eslint` is installed and configured (`eslint.config.*`, `.eslintrc*`, or `eslintConfig`). It's given VS Code's extension's settings, the folder, and `useFlatConfig` where there's a flat config.
+  - **oxlint:** the project's `oxlint --lsp` (1.29 and later).
+  - **Biome:** the project's `biome lsp-proxy`.
+  - **oxfmt:** the project's `oxfmt --lsp`.
+  - **Where from:** none is installed by OxIDE (D-370's rule). The last three come from `node_modules/.bin` in the folder or up to three above it.
+- **What each does:**
+  - **Linters** (ESLint, oxlint, Biome): problems as you type, their quick fixes in ⌥Enter (companions' actions join, D-519), and Fix ESLint / oxlint / Biome Problems (their `source.fixAll.*` kind). Fixes on save are a setting each, off by default as IntelliJ's "Run eslint --fix on save".
+  - **Formatters** (Biome, oxfmt): Reformat Code and format on save go to them instead of TypeScript's server, Biome first when both run.
+- **Settings:** Languages & Frameworks ▸ JavaScript ▸ Code Quality Tools turns each tool off (`ServerConfig` makes `wanted` say no), and holds the three fix-on-save switches.
+- **Platform additions,** generic:
+  - `LanguageServer::wanted`: start it for a folder or not, asked once per folder.
+  - `Companion::formats`, and `Companion::fix_all` (`FixAll`: kind and setting); `Companion::plain` for the old kind.
+  - `LspClient::code_actions_only` (LSP's `only`).
+  - Format runs begin with the Fix Alls (`RunStep::FixNext` and `Fix`): each companion asked in turn over the whole file, its actions' edits applied, or their commands run (oxlint's apply through `workspace/applyEdit`). Save All starts a run when a dirty file has a fix to do.
+  - `CommandRun::Fix(kind)`: one kind's fixes, unsaved.
+- **Not done** (IntelliJ's ESLint page has them):
+  - manual configuration (a package path, a config file, extra options, a rules folder);
+  - a "Run for files" glob;
+  - working directories by hand (the server's `location` mode decides);
+  - overriding rules' severities;
+  - importing code style from the ESLint configuration;
+  - JavaScript Standard Style;
+  - Biome's JSON and CSS files (it runs for JavaScript and TypeScript here).
+  - Prettier is its own roadmap item.
+- **Checked live,** on a scratch project with eslint 9.39.1 (flat config), oxlint 1.96.0, oxfmt 0.81.0 and Biome 2.6.9 from npm:
+  - all four servers started (their `initialize` answers in the LSP trace);
+  - the Problems window listed ESLint's "Unexpected var" and "'y' is never reassigned", Biome's `useConst`, and in a file with `debugger;` both oxlint's and Biome's;
+  - Fix ESLint Problems made `var` and `let` into `const`;
+  - Reformat Code indented with a tab, Biome's default, not TypeScript's spaces;
+  - with the three fix-on-save settings on, Save All sent `source.fixAll.eslint`, `.oxc` and `.biome` and the saved file had `const`.
+  - **Not checked:** Fix oxlint Problems applying a fix (its default rules' fixes for this file are suggestions, not safe fixes); oxfmt formatting alone (Biome was ahead of it).
+  - **Test:** `linters_start_where_the_project_uses_them` (each tool's trigger, ESLint needing configuration, flat config, a tool turned off).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

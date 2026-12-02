@@ -988,6 +988,9 @@ pub enum CommandRun {
     /// The file shown in the web browser through the built-in web server
     /// (D-907: Open in Browser), saved first.
     Browse,
+    /// A code action kind's fixes applied (D-910: Fix ESLint Problems,
+    /// `source.fixAll.eslint`), from the servers that offer it.
+    Fix(&'static str),
 }
 
 /// One of a language's editor commands (D-675).
@@ -1814,6 +1817,10 @@ pub struct LanguageServer {
     /// unless asked (rust-analyzer's `searchScope`). `None`: asked as
     /// usual, and whatever it gives outside the project is shown.
     pub library_symbols: Option<serde_json::Value>,
+    /// Whether to start it for a project's folder at all (D-910: a linter
+    /// or formatter only where the project uses it, by its package or
+    /// configuration). `None`: always.
+    pub wanted: Option<fn(&Path) -> bool>,
 }
 
 /// What a companion server ([`LanguageServer::companion`]) is asked for.
@@ -1826,6 +1833,31 @@ pub struct Companion {
     /// Its problems are shown with the main server's (a linter's); off for
     /// one that would repeat them.
     pub diagnostics: bool,
+    /// It formats the files, in the main server's place (D-910: Biome,
+    /// oxfmt): Reformat and format on save ask it first.
+    pub formats: bool,
+    /// Its Fix All (D-910: ESLint's, oxlint's, Biome's): asked on save
+    /// when its setting is on, and by its Fix … Problems command.
+    pub fix_all: Option<FixAll>,
+}
+
+impl Companion {
+    /// A companion that only lints or types (D-519).
+    pub const fn plain(diagnostics: bool) -> Self {
+        Self {
+            diagnostics,
+            formats: false,
+            fix_all: None,
+        }
+    }
+}
+
+/// A companion's Fix All (D-910): the code action kind asked for
+/// (`source.fixAll.eslint`), and the setting that asks for it on save.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FixAll {
+    pub kind: &'static str,
+    pub on_save: &'static str,
 }
 
 /// Who asks to run a language server, and what the answer is kept by
@@ -2334,6 +2366,7 @@ mod tests {
             companion: None,
             settings_for: None,
             library_symbols: None,
+            wanted: None,
         }];
         tune_servers(
             &mut s,

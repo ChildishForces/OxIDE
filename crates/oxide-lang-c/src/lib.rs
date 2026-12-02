@@ -155,6 +155,7 @@ impl Language for CFamily {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             comments: vec![CommentContribution {
                 extensions: all,

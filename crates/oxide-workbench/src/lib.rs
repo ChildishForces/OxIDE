@@ -1278,10 +1278,19 @@ struct FormatRun {
     save: bool,
     /// Say what happened (a command), else quiet (saving).
     tell: bool,
+    /// Linters' Fix Alls first (D-910): on save, those whose settings ask;
+    /// `Some(kind)`, that kind's only (Fix … Problems).
+    fixes: bool,
+    fix_only: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunStep {
+    /// The next Fix All to ask for (D-910), on the next frame (once an
+    /// edit made has reached the servers).
+    FixNext,
+    /// A Fix All asked for.
+    Fix,
     /// The imports action asked for.
     Imports,
     /// Its edit asked for (resolve).
@@ -1307,6 +1316,18 @@ impl FormatRun {
             selection: false,
             save: true,
             tell: false,
+            fixes: true,
+            fix_only: None,
+        }
+    }
+
+    /// Fix … Problems (D-910): `kind`'s fixes, unsaved.
+    fn fixing(kind: &'static str) -> Self {
+        Self {
+            save: false,
+            tell: true,
+            fix_only: Some(kind),
+            ..Self::saving(false, false)
         }
     }
 
@@ -1316,6 +1337,7 @@ impl FormatRun {
             save: false,
             tell: true,
             selection,
+            fixes: false,
             ..Self::saving(reformat, imports)
         }
     }
@@ -2045,6 +2067,11 @@ pub struct Workbench {
     /// Imports added on the fly and for pasted code (D-601).
     auto_import: auto_import::AutoImport,
     /// Select Imports to Add, open (D-606): its editor and the offers.
+    /// The Fix Alls still to ask for a file in a format run (D-910).
+    fix_queue: (
+        Option<WidgetId>,
+        std::collections::VecDeque<(usize, &'static str)>,
+    ),
     /// Import Settings (D-903), while open.
     settings_import: Option<settings_import::ImportSettingsDialog>,
     import_dialog: Option<(
@@ -3921,6 +3948,7 @@ impl Workbench {
             auto_import: auto_import::AutoImport::default(),
             import_dialog: None,
             settings_import: None,
+            fix_queue: (None, Default::default()),
             signatures: Vec::new(),
             sig_flow: None,
             push_flow: None,
@@ -4753,6 +4781,28 @@ impl Workbench {
     ) -> Option<(WidgetId, RunStep, std::time::Instant)> {
         let now = std::time::Instant::now();
         let path = self.path_of(editor);
+        // Linters' Fix Alls, one server at a time (D-910).
+        let mut step = step;
+        if step == RunStep::FixNext {
+            if run.fixes || run.fix_only.is_some() {
+                if self.fix_queue.0 != Some(editor) {
+                    let kinds =
+                        self.analysis
+                            .fix_kinds(editor, run.save, run.fix_only, &self.settings);
+                    if kinds.is_empty() && run.fix_only.is_some() && run.tell {
+                        self.notice = Some("No linter for this file offers its fixes".into());
+                    }
+                    self.fix_queue = (Some(editor), kinds.into());
+                }
+                while let Some((server, kind)) = self.fix_queue.1.pop_front() {
+                    if self.analysis.ask_fix(tree, editor, server, kind) {
+                        return Some((editor, RunStep::Fix, now));
+                    }
+                }
+            }
+            self.fix_queue = (None, Default::default());
+            step = RunStep::Imports;
+        }
         if step == RunStep::Imports && run.imports {
             let title = path
                 .as_deref()
@@ -4793,11 +4843,46 @@ impl Workbench {
                 let Some(e) = run.queue.pop_front() else {
                     break;
                 };
-                run.step = self.run_step(tree, &run, e, RunStep::Imports);
+                run.step = self.run_step(tree, &run, e, RunStep::FixNext);
                 continue;
             };
             let late = now >= since + RUN_WAIT;
             match step {
+                RunStep::Fix => {
+                    let got = self.analysis.fix_result.take_if(|(e, _)| *e == editor);
+                    match got {
+                        Some((_, actions)) => {
+                            let mut fixed = false;
+                            for a in &actions {
+                                if let Some(edit) = &a.edit {
+                                    self.apply_edit(tree, edit);
+                                    fixed = true;
+                                }
+                                // A command (oxlint's) edits through the
+                                // server's workspace/applyEdit.
+                                fixed |= self.analysis.run_command(a);
+                            }
+                            if run.tell && run.fix_only.is_some() {
+                                self.notice = Some(if fixed {
+                                    "Problems fixed".into()
+                                } else {
+                                    "Nothing to fix".into()
+                                });
+                            }
+                            run.step = Some((editor, RunStep::FixNext, now));
+                        }
+                        None if late => {
+                            run.step = self.run_step(tree, &run, editor, RunStep::FixNext);
+                            continue;
+                        }
+                        None => {}
+                    }
+                    break;
+                }
+                RunStep::FixNext => {
+                    run.step = self.run_step(tree, &run, editor, RunStep::FixNext);
+                    break;
+                }
                 RunStep::Imports => {
                     let got = self.analysis.imports_result.take_if(|(e, _)| *e == editor);
                     match got {
@@ -26634,7 +26719,15 @@ impl Workbench {
                     then_save: Some((reformat, imports)),
                 };
                 self.start_inspection(tree, req);
-            } else if reformat || imports {
+            } else if reformat
+                || imports
+                // Linters' fixes on save (D-910), where a file has one.
+                || self.primaries().0.into_iter().any(|(e, _)| {
+                    tree.get_mut_quiet::<EditorView>(e)
+                        .is_some_and(|v| v.is_dirty())
+                        && !self.analysis.fix_kinds(e, true, None, &self.settings).is_empty()
+                })
+            {
                 let (docs, _) = self.primaries();
                 let dirty: Vec<WidgetId> = docs
                     .into_iter()

@@ -23,6 +23,7 @@ pub mod tooling;
 
 pub mod inlay;
 mod intentions;
+mod linters;
 pub mod packages;
 mod rewrites;
 pub mod run;
@@ -251,6 +252,7 @@ impl Language for TypeScript {
                     companion: None,
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
                 LanguageServer {
                     // TypeScript 6 beside 7 (D-519): its refactorings and fixes
@@ -284,11 +286,18 @@ impl Language for TypeScript {
                     root_for: server::beside_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
-                    companion: Some(Companion { diagnostics: false }),
+                    companion: Some(Companion::plain(false)),
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
-            ],
+            ]
+            .into_iter()
+            // ESLint, oxlint, Biome and oxfmt where the project uses them
+            // (D-910).
+            .chain(linters::servers(all.clone()))
+            .collect(),
+            commands: vec![linters::commands(all.clone())],
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]
                 .into_iter()
                 .map(|grammar| SymbolIcons {
@@ -362,6 +371,7 @@ impl Language for TypeScript {
             // The package manager that fetches servers and agents (D-408).
             settings: std::iter::once(packages::setting())
                 .chain(inlay::settings())
+                .chain(linters::settings())
                 .collect(),
             server_config: vec![
                 oxide_workbench::language::ServerConfig {
@@ -372,6 +382,11 @@ impl Language for TypeScript {
                 oxide_workbench::language::ServerConfig {
                     language: "typescript",
                     apply: inlay::configure,
+                },
+                // Linters turned off (D-910).
+                oxide_workbench::language::ServerConfig {
+                    language: "typescript",
+                    apply: linters::configure,
                 },
             ],
             fetcher: Some(packages::fetch),

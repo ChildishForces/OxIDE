@@ -163,6 +163,7 @@ impl Language for Web {
                     companion: None,
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
                 // Vue's 2, standalone (`hybridMode: false`): 3 only works
                 // beside a TypeScript server running Vue's plugin, with the
@@ -193,6 +194,7 @@ impl Language for Web {
                     companion: None,
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
                 LanguageServer {
                     language_id: "astro",
@@ -220,6 +222,7 @@ impl Language for Web {
                     companion: None,
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
             ],
             comments: vec![CommentContribution {

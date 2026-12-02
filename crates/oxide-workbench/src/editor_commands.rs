@@ -1112,6 +1112,11 @@ impl crate::Workbench {
                 }
                 return;
             }
+            CommandRun::Fix(kind) => {
+                drop(cx);
+                self.start_format_run(tree, vec![editor], crate::FormatRun::fixing(kind));
+                return;
+            }
             CommandRun::Browse => {
                 drop(cx);
                 self.open_in_browser(tree, editor, &path);

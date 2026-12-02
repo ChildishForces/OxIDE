@@ -211,6 +211,7 @@ impl Language for Java {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             server_config: vec![ServerConfig {
                 language: "java",

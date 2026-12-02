@@ -116,6 +116,7 @@ impl Language for Python {
                     // The project's interpreter, so pyright finds its packages (D-523).
                     settings_for: Some(pyright_settings),
                     library_symbols: None,
+                    wanted: None,
                 },
                 LanguageServer {
                     // Ruff beside pyright (D-519): lint problems with their
@@ -145,9 +146,10 @@ impl Language for Python {
                     root_for: repository_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
-                    companion: Some(Companion { diagnostics: true }),
+                    companion: Some(Companion::plain(true)),
                     settings_for: None,
                     library_symbols: None,
+                    wanted: None,
                 },
             ],
             comments: vec![CommentContribution {

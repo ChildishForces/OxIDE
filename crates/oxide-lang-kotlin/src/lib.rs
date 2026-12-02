@@ -140,6 +140,7 @@ impl Language for Kotlin {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             // Run by Java's build tools' types (`jvm`).
             runnables: vec![RunnablesContribution {

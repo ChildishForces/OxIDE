@@ -99,6 +99,7 @@ impl Language for Yaml {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             settings: vec![
                 SettingDef::bool("yaml.schema_store", "Use SchemaStore's schemas", PAGE, true)

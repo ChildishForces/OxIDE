@@ -327,6 +327,7 @@ impl Language for CSharp {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

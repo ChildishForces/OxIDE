@@ -162,6 +162,23 @@ The server's hints show in the code: by default, parameter names before literal 
 
 **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns them all off, as it does for every language.
 
+## Linters and formatters: ESLint, oxlint, Biome, oxfmt
+
+Where your project uses them, OxIDE runs them beside the TypeScript server, through their own language servers. Nothing is installed for you: each is your project's own copy, from `node_modules`.
+
+| Tool | When it runs | What it does |
+|---|---|---|
+| ESLint | `eslint` installed and configured (`eslint.config.*`, `.eslintrc*` or `eslintConfig` in package.json) | Problems as you type, its quick fixes ({{action:editor.showIntentionActions}}), **Fix ESLint Problems** |
+| oxlint | `oxlint` installed (1.29 or later) | Problems as you type, its quick fixes, **Fix oxlint Problems** |
+| Biome | `@biomejs/biome` installed | Problems, quick fixes, **Fix Biome Problems**, and it formats |
+| oxfmt | `oxfmt` installed | It formats |
+
+ESLint's server is VS Code's, fetched with `npx` the first time (as the JSON and HTML servers are); it runs your project's ESLint, with its configuration. The Fix … Problems commands are in the editor's context menu and in {{action:ide.findAction}}.
+
+**Formatting:** where Biome or oxfmt runs, {{action:editor.reformatCode}} and formatting on save use it instead of the TypeScript server; with both, Biome.
+
+**On save:** **Settings ▸ Languages & Frameworks ▸ JavaScript ▸ Code Quality Tools** has, for each linter, a switch to apply its fixes when you save ({{action:file.saveAll}}), before formatting. The same page turns each tool off. Installing a tool while the project is open takes effect after **Restart Language Servers**.
+
 ## Run configuration types
 
 The language adds three run configuration types. Create and edit them in {{action:run.editConfigurations}}; see [Run configurations](doc:run-configurations) for the dialog. Every type has a **Runtime** field (Project default, Automatic, Node, Bun or Deno) and a **Working directory** (the project root when empty).

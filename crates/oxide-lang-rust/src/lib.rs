@@ -239,6 +239,7 @@ impl Language for Rust {
                 library_symbols: Some(serde_json::json!({
                     "searchScope": "workspaceAndDependencies"
                 })),
+                wanted: None,
             }],
             gutter_links: Vec::new(),
             editor_toolbars: Vec::new(),

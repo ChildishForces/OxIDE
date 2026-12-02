@@ -100,6 +100,7 @@ impl Language for Bash {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             // By name, and scripts without an extension by their `#!`.
             file_types: vec![

@@ -118,6 +118,7 @@ impl Language for Json {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             settings: settings(),
             // The status bar's JSON schema widget (D-906).

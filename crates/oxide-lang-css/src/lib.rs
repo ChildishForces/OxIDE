@@ -148,6 +148,7 @@ impl Language for Css {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             settings: vec![
                 SettingDef::bool("css.validate", "Validate style sheets", PAGE, true)

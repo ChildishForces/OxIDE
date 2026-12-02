@@ -1690,6 +1690,28 @@ impl LspClient {
         id
     }
 
+    /// Code actions of the kinds `only` (LSP's filter: `source.fixAll`
+    /// takes `source.fixAll.eslint` too) over `range`, with no problems
+    /// given: a linter's Fix All (D-910). Answered as
+    /// [`LspEvent::CodeActions`].
+    pub fn code_actions_only(
+        &self,
+        uri: &str,
+        range: ((u32, u32), (u32, u32)),
+        only: &[&str],
+    ) -> RequestId {
+        let id = self.next_id(Pending::CodeActions);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": { "start": position_json(range.0), "end": position_json(range.1) },
+                "context": { "diagnostics": [], "only": only, "triggerKind": 1 },
+            },
+        }));
+        id
+    }
+
     /// What can be renamed at `at`. Answered as
     /// [`LspEvent::PrepareRename`] (or `RequestFailed` with the server's
     /// reason).

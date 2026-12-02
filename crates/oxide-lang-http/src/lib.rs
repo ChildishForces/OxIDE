@@ -96,6 +96,7 @@ impl Language for Http {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             runnables: vec![RunnablesContribution {
                 language: "http",

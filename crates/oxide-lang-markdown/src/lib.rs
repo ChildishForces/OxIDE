@@ -116,6 +116,7 @@ impl Language for Markdown {
                 companion: None,
                 settings_for: None,
                 library_symbols: None,
+                wanted: None,
             }],
             // Prose (D-583): brackets and code spans' backticks, no `"`.
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
