@@ -103,7 +103,8 @@ impl MenuBar {
                         Sys(SystemItem::HideOthers),
                         Sys(SystemItem::ShowAll),
                         Sep,
-                        Sys(SystemItem::Quit),
+                        // Our own, so a window can ask first (S19).
+                        A(QUIT),
                     ],
                 )
                 .with_role(MenuRole::App),

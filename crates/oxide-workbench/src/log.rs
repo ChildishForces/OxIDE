@@ -175,7 +175,9 @@ const DATE_W: f32 = 130.0;
 /// (`Commit::when`).
 pub fn relative_when(c: &Commit, now: i64) -> String {
     let ago = now - c.time;
-    if (0..60).contains(&ago) {
+    if !oxide_git::pretty_dates() {
+        c.when(now)
+    } else if (0..60).contains(&ago) {
         "Moments ago".into()
     } else if (60..3600).contains(&ago) {
         let m = ago / 60;

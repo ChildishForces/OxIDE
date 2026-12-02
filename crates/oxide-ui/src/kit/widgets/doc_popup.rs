@@ -1828,6 +1828,19 @@ pub fn show_with(
     )
 }
 
+/// The documentation popups' text size, in points more (or fewer) than
+/// the UI's (S19: Settings ▸ Editor ▸ General ▸ Documentation font size).
+static FONT_DELTA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Set the popups' text size step (popups shown from then on).
+pub fn set_font_delta(points: i32) {
+    FONT_DELTA.store(points.clamp(-4, 12), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn font_delta() -> f32 {
+    FONT_DELTA.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
 impl DocPopup {
     pub fn new(markdown: &str, styler: Option<&CodeStyler>) -> Self {
         Self {
@@ -2150,7 +2163,7 @@ impl DocPopup {
             self.sizes.clear();
         }
         let mut prepared = std::mem::take(&mut self.prepared);
-        let prose = ui_style(theme::UI_FONT_SIZE);
+        let prose = ui_style(theme::UI_FONT_SIZE + font_delta());
         // Headings: a size up in popups and chat; by level in a document.
         let headings: [TextStyle; 6] = std::array::from_fn(|i| {
             let up = if self.document {
@@ -2158,11 +2171,11 @@ impl DocPopup {
             } else {
                 1.0
             };
-            ui_style(theme::UI_FONT_SIZE + up)
+            ui_style(theme::UI_FONT_SIZE + up + font_delta())
         });
         let mono = TextStyle {
             family: theme::MONO_FONT.into(),
-            size: theme::UI_FONT_SIZE - 0.5,
+            size: theme::UI_FONT_SIZE - 0.5 + font_delta(),
             line_height: 1.35,
             cell_grid: false,
             weight: 400.0,

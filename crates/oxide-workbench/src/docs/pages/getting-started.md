@@ -88,7 +88,7 @@ Choose **File ▸ New Project…** ({{action:ide.newProject}}), or **New Project
 
 - **Template:** **Empty project** (an empty folder) or one of the templates your languages offer, with a description of what it makes.
 - **Name:** the project's folder name.
-- **Location:** the folder it goes in. **Choose…** picks one. It starts beside your most recent project, or in your home folder.
+- **Location:** the folder it goes in. **Choose…** picks one. It starts in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Default project directory** if you set one, else beside your most recent project, or in your home folder.
 - **Create Git repository:** on by default.
 
 Under the fields the dialog says which folder it will create, or what's wrong (a folder that already exists must be empty). Click **Create**. From a project window, the new project opens in a new window.
@@ -147,7 +147,10 @@ You don't need to save. As in IntelliJ, OxIDE saves modified files for you:
 
 - when you close a file's tab;
 - when you switch to another app (the window loses focus);
-- when you quit.
+- when you quit;
+- after the IDE is idle for a while, if you turn on **Save files if the IDE is idle**.
+
+Both of the first and the last are **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Autosave**. Quitting asks first (**Confirm before exiting the IDE**, in the same place).
 
 To save everything now, choose **File ▸ Save All** ({{action:file.saveAll}}). Nothing asks to be saved and nothing is lost when you quit. Files outside the project that open read-only (library sources, for example) are never saved.
 

@@ -419,6 +419,14 @@ impl Anchor {
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
 
+/// `rust` as `Rust` (a language id in a menu).
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
 /// A path's components from it up to the root, as Open In ▸ File Path
 /// lists them (S19): `main.rs`, `src`, `app`, …, `/`.
 fn path_components(path: &Path) -> Vec<String> {
@@ -809,6 +817,10 @@ enum SelectedAct {
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
+    /// The sticky lines' menu (S19): Settings at them, or off (for a
+    /// language, or everywhere).
+    StickyConfigure,
+    StickyDisable(Option<String>),
     Action(Action),
     /// An editor toolbar's choice (D-803): the file, the option, and
     /// the toolbar's item it's for.
@@ -1903,6 +1915,13 @@ pub struct Workbench {
     recent_files_edited: bool,
     /// The Context Info popup (S19).
     context_info: Option<WidgetId>,
+    /// Confirm Exit's or a closed running tab's question (S19), and Quit
+    /// agreed to (the next frame quits).
+    sweep_ask: Option<SweepAsk>,
+    exit_now: bool,
+    /// Save when idle (S19): the active editor's text version as last
+    /// seen, and when it last changed.
+    idle_seen: Option<(WidgetId, u64, std::time::Instant)>,
     /// Find Action's ⌥⏎ (S19): the action to record a shortcut for once
     /// the Keymap page shows.
     assign_shortcut: Option<Action>,
@@ -2984,6 +3003,22 @@ impl PushMemory {
     }
 }
 
+/// S19's questions: Confirm Exit, and a Run tab closed while its program
+/// runs.
+enum AskKind {
+    Exit,
+    CloseRunning(WidgetId),
+}
+
+/// One of S19's questions while it's open: its dialog, the button
+/// chosen, its "Do not ask again", and what it's about.
+struct SweepAsk {
+    overlay: WidgetId,
+    choice: Rc<std::cell::Cell<Option<usize>>>,
+    dont_ask: Rc<std::cell::Cell<bool>>,
+    kind: AskKind,
+}
+
 /// The "Process 'X' Is Running" question while it's open (D-642).
 struct RerunAsk {
     overlay: WidgetId,
@@ -3986,6 +4021,9 @@ impl Workbench {
             recent_files_open: false,
             recent_files_edited: false,
             context_info: None,
+            sweep_ask: None,
+            exit_now: false,
+            idle_seen: None,
             assign_shortcut: None,
             screen_readers_was: None,
             services,
@@ -5268,6 +5306,25 @@ impl Workbench {
             tree.set_needs_layout();
             tree.invalidate_all();
         }
+        // S19's editor settings: Parameter Info, intentions, the
+        // documentation popups' text (hover's delay goes to the editors in
+        // `sync_minimap`).
+        analysis::set_completion_case(&self.settings.text(settings::COMPLETION_CASE));
+        self.run.on_close_running = self.settings.text(settings::ON_CLOSE_RUNNING);
+        diff::set_context_lines(self.settings.int(settings::DIFF_CONTEXT).max(0) as usize);
+        oxide_git::set_date_format(
+            &self.settings.text(settings::DATE_PATTERN),
+            &self.settings.text(settings::TIME_PATTERN),
+            self.settings.bool(settings::PRETTY_DATES),
+        );
+        self.params.auto = self.settings.bool(settings::PARAM_INFO_AUTO);
+        self.params.delay = std::time::Duration::from_millis(
+            self.settings.int(settings::PARAM_INFO_DELAY).max(0) as u64,
+        );
+        self.intentions.preview_off = !self.settings.bool(settings::INTENTION_PREVIEW);
+        oxide_ui::kit::widgets::doc_popup::set_font_delta(
+            self.settings.text(settings::DOC_FONT).parse().unwrap_or(0),
+        );
         // Screen reader support (D-916): no hover tooltips; turned on
         // since the last time (not at startup), sounds for the events.
         let readers = self.settings.bool(sounds::SCREEN_READERS);
@@ -6514,6 +6571,13 @@ impl Workbench {
             if let Some(at) = at {
                 self.show_editor_menu(tree, &path, at);
             }
+            // Its sticky lines' menu (S19).
+            let at = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.take_sticky_menu());
+            if let Some(at) = at {
+                self.show_sticky_menu(tree, editor, at);
+            }
         }
         if let Some((menu, chosen, acts)) = self.ctx_menu.take() {
             match chosen.get() {
@@ -7516,6 +7580,34 @@ impl Workbench {
             } => self.open_on_github(Some(path), lines, commit),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
+            }
+            CtxAct::StickyConfigure => {
+                self.settings_dialog.show(tree, &self.settings, true);
+                self.settings_dialog.select_page(tree, "Editor/General");
+            }
+            CtxAct::StickyDisable(lang) => {
+                match lang {
+                    Some(l) => {
+                        let mut off = self.settings.list(settings::STICKY_OFF_FOR);
+                        if !off.contains(&l) {
+                            off.push(l);
+                        }
+                        self.settings.set(
+                            settings::STICKY_OFF_FOR,
+                            Some(serde_json::json!(off)),
+                            settings::Scope::Global,
+                        );
+                    }
+                    None => {
+                        self.settings.set(
+                            "editor.sticky_lines",
+                            Some(serde_json::Value::Bool(false)),
+                            settings::Scope::Global,
+                        );
+                    }
+                }
+                self.save_settings();
+                self.apply_settings(tree);
             }
             CtxAct::ToolbarChoice(path, option, item) => {
                 self.toolbar_choose(tree, &path, &option, item);
@@ -12622,10 +12714,15 @@ impl Workbench {
         let fix_here = active
             .as_ref()
             .is_some_and(|(e, _)| self.failed_at_caret(tree, *e).is_some());
+        // The bulb unless turned off (S19).
+        let bulb_on = self.settings.bool(settings::INTENTION_BULB);
         self.bulb.sync(
             tree,
             &mut self.analysis,
-            active.as_ref().map(|(e, p)| (*e, p.as_path())),
+            active
+                .as_ref()
+                .filter(|_| bulb_on)
+                .map(|(e, p)| (*e, p.as_path())),
             &self.intention_finders,
             self.intentions.is_open(),
             fix_here,
@@ -18810,6 +18907,34 @@ impl Workbench {
                 .select_page(tree, settings_dialog::KEYMAP_PAGE);
             return Some(true);
         }
+        // Quick Documentation in the intention list (S19): its preview on
+        // or off, kept.
+        if *action == actions::QUICK_DOCUMENTATION && self.intentions.is_open() {
+            let on = self.intentions.preview_off;
+            self.settings.set(
+                settings::INTENTION_PREVIEW,
+                Some(serde_json::Value::from(on)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.intentions.preview_off = !on;
+            return Some(true);
+        }
+        // Quit (⌘Q): asked first if the setting says so (Confirm Exit).
+        if *action == actions::QUIT {
+            if self.settings.bool(settings::CONFIRM_EXIT) {
+                self.show_sweep_ask(
+                    tree,
+                    "Confirm Exit",
+                    &["Are you sure you want to exit OxIDE?"],
+                    &["Exit", "Cancel"],
+                    AskKind::Exit,
+                );
+            } else {
+                self.exit_now = true;
+            }
+            return Some(true);
+        }
         if *action == JUMP_TO_LAST_TOOL_WINDOW {
             let a = self.last_tool_window.clone()?;
             self.show_tool_window(tree, &a, true);
@@ -18839,6 +18964,204 @@ impl Workbench {
             return Some(true);
         }
         None
+    }
+
+    /// The tab limit (S19, IntelliJ's): past it, the tabs shown least
+    /// recently close, unpinned and unmodified ones only, never the
+    /// selected one.
+    fn enforce_tab_limit(&mut self, tree: &mut WidgetTree, limit: usize) {
+        while self.editors.docs.len() > limit {
+            let selected = self.editors.selected;
+            let rank = |p: &Path| {
+                self.recent_files
+                    .iter()
+                    .position(|r| r == p)
+                    .unwrap_or(usize::MAX)
+            };
+            let victim = self
+                .editors
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(i, d)| {
+                    Some(*i) != selected
+                        && !d.pinned
+                        && tree
+                            .get_mut_quiet::<EditorView>(d.editor)
+                            .is_none_or(|e| !e.buffer.is_modified())
+                })
+                .max_by_key(|(_, d)| rank(&d.path))
+                .map(|(i, _)| i);
+            let Some(i) = victim else {
+                return;
+            };
+            self.editors.close(tree, i);
+        }
+    }
+
+    /// Save files if the IDE is idle (S19, IntelliJ's Autosave): the
+    /// active editor's text unchanged for the setting's seconds, edited
+    /// files are saved once. A frame is asked for at that moment.
+    fn save_when_idle(&mut self, tree: &mut WidgetTree) {
+        if !self.settings.bool(settings::AUTOSAVE_IDLE) {
+            self.idle_seen = None;
+            return;
+        }
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            return;
+        };
+        let Some(version) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.version())
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let wait = std::time::Duration::from_secs(
+            self.settings.int(settings::AUTOSAVE_IDLE_SECS).max(1) as u64,
+        );
+        match self.idle_seen {
+            Some((e, v, since)) if e == editor && v == version => {
+                if now.duration_since(since) >= wait {
+                    let modified = self.all_docs().iter().any(|(ed, _)| {
+                        tree.get_mut_quiet::<EditorView>(*ed)
+                            .is_some_and(|x| x.buffer.is_modified())
+                    });
+                    if modified {
+                        self.save_all(tree);
+                    }
+                    // Not again until the next change.
+                    self.idle_seen = Some((e, v, now + std::time::Duration::from_secs(1 << 30)));
+                }
+            }
+            _ => {
+                self.idle_seen = Some((editor, version, now));
+                tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), now + wait);
+            }
+        }
+    }
+
+    /// The sticky lines' menu (S19, IntelliJ's): Configure, Disable for
+    /// the file's language, Disable.
+    fn show_sticky_menu(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let lang = self
+            .analysis
+            .language_of(editor)
+            .or_else(|| self.syntax.grammar_name(editor))
+            .map(str::to_string);
+        let mut acts = vec![CtxAct::StickyConfigure];
+        let mut entries: Vec<MenuEntry> = vec![
+            MenuRow::new("Configure Sticky Lines…", 0).into(),
+            MenuEntry::Separator,
+        ];
+        if let Some(l) = lang {
+            let title = format!("Disable for {}", title_case(&l));
+            acts.push(CtxAct::StickyDisable(Some(l)));
+            entries.push(MenuRow::new(&title, acts.len() - 1).into());
+        }
+        acts.push(CtxAct::StickyDisable(None));
+        entries.push(MenuRow::new("Disable", acts.len() - 1).into());
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// Show one of S19's questions (Cancel is the last button), with "Do
+    /// not ask again".
+    fn show_sweep_ask(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        lines: &[&str],
+        buttons: &[&str],
+        kind: AskKind,
+    ) {
+        if let Some(a) = self.sweep_ask.take() {
+            tree.close_overlay(a.overlay);
+        }
+        let dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
+        let d = dont_ask.clone();
+        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+            tree.add_child(
+                body,
+                oxide_ui::kit::widgets::Toggle::new("Do not ask again", false)
+                    .on_change(move |_, on| d.set(on)),
+            );
+        });
+        let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+            tree,
+            title,
+            lines,
+            Some(content),
+            buttons,
+            0,
+            buttons.len() - 1,
+        );
+        self.sweep_ask = Some(SweepAsk {
+            overlay,
+            choice,
+            dont_ask,
+            kind,
+        });
+    }
+
+    /// Each frame: Run tabs closed while running asked about, and the
+    /// answers to S19's questions acted on.
+    fn poll_sweep_asks(&mut self, tree: &mut WidgetTree) {
+        if self.sweep_ask.is_none()
+            && let Some((view, name)) = self.run.take_close_asks().into_iter().next()
+        {
+            let line = format!("Do you want to terminate the process \u{2018}{name}\u{2019}?");
+            self.show_sweep_ask(
+                tree,
+                &format!("Process \u{2018}{name}\u{2019} Is Running"),
+                &[&line],
+                &["Terminate", "Disconnect", "Cancel"],
+                AskKind::CloseRunning(view),
+            );
+        }
+        let Some(c) = self.sweep_ask.as_ref().and_then(|a| a.choice.get()) else {
+            return;
+        };
+        let a = self.sweep_ask.take().expect("asked");
+        tree.close_overlay(a.overlay);
+        match a.kind {
+            AskKind::Exit => {
+                if c == 0 {
+                    if a.dont_ask.get() {
+                        self.settings.set(
+                            settings::CONFIRM_EXIT,
+                            Some(serde_json::Value::Bool(false)),
+                            settings::Scope::Global,
+                        );
+                        self.save_settings();
+                    }
+                    self.exit_now = true;
+                }
+            }
+            AskKind::CloseRunning(view) => {
+                let terminate = match c {
+                    0 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                };
+                if a.dont_ask.get()
+                    && let Some(t) = terminate
+                {
+                    self.settings.set(
+                        settings::ON_CLOSE_RUNNING,
+                        Some(serde_json::Value::from(if t {
+                            "terminate"
+                        } else {
+                            "disconnect"
+                        })),
+                        settings::Scope::Global,
+                    );
+                    self.save_settings();
+                    self.apply_settings(tree);
+                }
+                self.run.answer_close(view, terminate);
+            }
+        }
     }
 
     /// Where a popup opened from the keyboard goes: under the caret of the
@@ -20731,7 +21054,11 @@ impl Workbench {
                 past.push((d.container, forward));
             }
         }
-        // F7 past the last change: the next file (D-661).
+        // F7 past the last change: the next file (D-661), unless turned off
+        // (S19).
+        if !self.settings.bool(settings::DIFF_NEXT_FILE) {
+            past.clear();
+        }
         for (c, forward) in past {
             self.diff_file_step(tree, c, forward);
         }
@@ -26275,6 +26602,14 @@ impl Workbench {
             0
         };
         let blink = self.settings.bool("editor.caret_blink");
+        let sticky_off = self.settings.list(settings::STICKY_OFF_FOR);
+        // Quick documentation on hover (S19): its delay, or never.
+        let hover =
+            self.settings.bool(settings::HOVER_DOCS).then(|| {
+                std::time::Duration::from_millis(
+                    self.settings.int(settings::HOVER_DELAY).max(50) as u64
+                )
+            });
         self.apply_font_zoom();
         let look = self.look.clone();
         let (font, line) = look.size(self.font_zoom.get());
@@ -26290,6 +26625,24 @@ impl Workbench {
             .chain(self.merges.iter().flat_map(|m| m.panes()))
             .chain(self.threeways.iter().flat_map(|t| t.panes()))
             .collect();
+        // The consoles' font (S19): the editor's, or their own.
+        let console = if self.settings.bool(settings::CONSOLE_FONT_OWN) {
+            let own = self.settings.text(settings::CONSOLE_FONT_FAMILY);
+            let family = if own.trim().is_empty() {
+                self.look.family.clone()
+            } else {
+                format!("{own}, {}", self.look.family)
+            };
+            (
+                family,
+                self.look.ligatures,
+                self.settings.int(settings::CONSOLE_FONT_SIZE) as f32,
+                self.settings.int(settings::CONSOLE_LINE_HEIGHT) as f32,
+            )
+        } else {
+            (self.look.family.clone(), self.look.ligatures, font, line)
+        };
+        run::apply_console_font(tree, console);
         for editor in panes {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && (e.set_behaviour(0, blink) | e.set_font(font, line) | apply(e))
@@ -26306,6 +26659,20 @@ impl Workbench {
             {
                 e.set_minimap(self.minimap);
             }
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.set_hover_delay(hover);
+            }
+            // Not for the languages turned off (S19).
+            let sticky = if self
+                .analysis
+                .language_of(editor)
+                .or_else(|| self.syntax.grammar_name(editor))
+                .is_some_and(|l| sticky_off.iter().any(|o| o == l))
+            {
+                0
+            } else {
+                sticky
+            };
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && (e.set_behaviour(sticky, blink) | e.set_font(font, line) | apply(e))
             {
@@ -28681,6 +29048,10 @@ impl WindowDelegate for Workbench {
         // A notice lasts until the next action.
         self.notice = None;
         let handled = self.perform_action_without_cx(tree, action);
+        // Quit without asking (S19).
+        if std::mem::take(&mut self.exit_now) {
+            cx.exit();
+        }
         // A window asked for, closed or restarted: handed to the host when
         // next drawn, so draw (ADR 0022).
         if !self.windows_asked.is_empty()
@@ -29045,6 +29416,16 @@ impl WindowDelegate for Workbench {
         }
         // The tool window last focused (S19), learned when the focus moves.
         self.track_tool_focus(tree);
+        // S19's questions, and Quit once agreed to.
+        self.poll_sweep_asks(tree);
+        self.save_when_idle(tree);
+        let limit = self.settings.int(settings::TAB_LIMIT).max(0) as usize;
+        if limit > 0 && self.editors.docs.len() > limit {
+            self.enforce_tab_limit(tree, limit);
+        }
+        if std::mem::take(&mut self.exit_now) {
+            cx.exit();
+        }
         // The bars' keyboard focus (D-915): what its ring heard.
         if self.bar_focus.bar().is_some() {
             self.sync_bar_focus(tree);
@@ -29668,7 +30049,10 @@ impl WindowDelegate for Workbench {
             self.reload_external_tools();
         }
         if !focused {
-            self.save_all(tree);
+            // Unless turned off (S19's Autosave settings).
+            if self.settings.bool(settings::AUTOSAVE_ON_DEACTIVATE) {
+                self.save_all(tree);
+            }
             // Tell the servers now (the next frame may be a while).
             self.analysis.send_saves(tree);
             self.save_state(tree);
@@ -39334,6 +39718,95 @@ mod tests {
         ] {
             assert!(acts.contains(&CtxAct::Action(act.clone())), "{act}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S19's settings at work: the tab limit closes the tab shown least
+    /// recently; Quit asks (Exit, not again), then doesn't; the sticky
+    /// lines' menu turns them off; editor settings reach Parameter Info,
+    /// intentions and completion; files save when idle.
+    #[test]
+    fn system_and_editor_settings_take_effect() {
+        let (mut tree, mut wb, dir) = bench();
+        let global = settings::Scope::Global;
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(n)).unwrap();
+        }
+        wb.recent_files = ["c.txt", "b.txt", "a.txt"]
+            .iter()
+            .map(|n| dir.join(n))
+            .collect();
+        wb.enforce_tab_limit(&mut tree, 2);
+        let open: Vec<PathBuf> = wb.editors.docs.iter().map(|d| d.path.clone()).collect();
+        assert_eq!(
+            open,
+            [dir.join("b.txt"), dir.join("c.txt")],
+            "a.txt, seen longest ago"
+        );
+        // Quit asks; Exit, and not again.
+        wb.perform_action_without_cx(&mut tree, &actions::QUIT);
+        assert!(wb.sweep_ask.is_some() && !wb.exit_now);
+        let a = wb.sweep_ask.as_ref().unwrap();
+        a.dont_ask.set(true);
+        a.choice.set(Some(0));
+        wb.poll_sweep_asks(&mut tree);
+        assert!(wb.exit_now);
+        assert!(!wb.settings.bool(settings::CONFIRM_EXIT));
+        wb.exit_now = false;
+        wb.perform_action_without_cx(&mut tree, &actions::QUIT);
+        assert!(wb.exit_now && wb.sweep_ask.is_none(), "no question now");
+        wb.exit_now = false;
+        // The sticky lines' menu: Disable.
+        let editor = wb.editors.docs[0].editor;
+        wb.show_sticky_menu(&mut tree, editor, (10.0, 10.0));
+        let acts = wb.ctx_menu.as_ref().unwrap().2.clone();
+        assert_eq!(acts.first(), Some(&CtxAct::StickyConfigure));
+        wb.run_ctx_act(&mut tree, acts.last().unwrap().clone());
+        assert!(!wb.settings.bool("editor.sticky_lines"));
+        // Editor settings reach what they're for.
+        wb.settings.set(
+            settings::PARAM_INFO_AUTO,
+            Some(serde_json::json!(false)),
+            global,
+        );
+        wb.settings.set(
+            settings::PARAM_INFO_DELAY,
+            Some(serde_json::json!(300)),
+            global,
+        );
+        wb.settings.set(
+            settings::INTENTION_PREVIEW,
+            Some(serde_json::json!(false)),
+            global,
+        );
+        wb.apply_settings(&mut tree);
+        assert!(!wb.params.auto);
+        assert_eq!(wb.params.delay, std::time::Duration::from_millis(300));
+        assert!(wb.intentions.preview_off);
+        // Save when idle: an edit saved once the text has rested.
+        wb.settings.set(
+            settings::AUTOSAVE_IDLE,
+            Some(serde_json::json!(true)),
+            global,
+        );
+        let editor = wb.editors.active().unwrap().editor;
+        let path = wb.editors.active().unwrap().path.clone();
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .insert("x");
+        wb.save_when_idle(&mut tree);
+        let (e, v, _) = wb.idle_seen.unwrap();
+        wb.idle_seen = Some((
+            e,
+            v,
+            std::time::Instant::now() - std::time::Duration::from_secs(60),
+        ));
+        wb.save_when_idle(&mut tree);
+        assert!(
+            std::fs::read_to_string(&path).unwrap().starts_with('x'),
+            "saved"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -466,14 +466,14 @@ The diff opens in a tab, the old version on the left (read-only) and yours on th
 | {{action:editor.nextTab}} / {{action:editor.previousTab}} | In a diff of one of several files, goes to the next or previous file |
 | {{action:diff.jumpToSource}} | Opens the file at the caret's line |
 
-A diff opened from a list of files moves through that list. The lists are a commit's changes in the log or a History tab, a comparison's files, and the Commit window's changes. The next file's diff takes the current one's place. {{action:diff.next}} past the last change goes on to the next file, and {{action:diff.previous}} before the first goes back to the previous one. At the first or last file, those keys switch tabs as usual.
+A diff opened from a list of files moves through that list. The lists are a commit's changes in the log or a History tab, a comparison's files, and the Commit window's changes. The next file's diff takes the current one's place. {{action:diff.next}} past the last change goes on to the next file, and {{action:diff.previous}} before the first goes back to the previous one (turn this off with **Go to the next file after reaching the last change** in **Settings ▸ Tools ▸ Diff & Merge**). At the first or last file, those keys switch tabs as usual.
 
 The toolbar shows where you are ("2 of 4 differences") and has these options:
 
 - **Side-by-side viewer** or **Unified viewer** (one pane, each change's old lines then its new ones);
 - whitespace: **Do not ignore**, **Trim whitespaces** or **Ignore whitespaces**;
 - highlighting: **Highlight words**, **Highlight characters** or **Highlight lines**;
-- **Collapse unchanged**: long unchanged stretches fold to one row ("⋯ 23 unchanged lines"), with four lines of context round each change. Click a row to open it.
+- **Collapse unchanged**: long unchanged stretches fold to one row ("⋯ 23 unchanged lines"), with four lines of context round each change (**Settings ▸ Tools ▸ Diff & Merge ▸ Context lines**). Click a row to open it.
 
 On an editable right side, click » in the divider beside a change to put it back as it was (one undo step).
 

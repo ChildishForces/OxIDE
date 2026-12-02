@@ -76,6 +76,10 @@ Compact mode is IntelliJ's compact density: a lower title bar, smaller tool wind
 
 Turn it on or off with **View ▸ Appearance ▸ Compact Mode** ({{action:ide.toggleCompactMode}}) or **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Compact mode**. It's off by default and switches live.
 
+## Dates and times
+
+Dates in the Git log, History, Local History and elsewhere show as `Today 14:02`, `Yesterday 09:30`, then `22/11/2026`; recent commits as `5 minutes ago`. **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Date Formats** sets your own **Date format** and **Time format** (Java's letters: `yyyy-MM-dd`, `MMM d, yyyy`, `HH:mm:ss`, `h:mm a`), and **Use pretty formatting** off shows the date and time always.
+
 ## The editor font
 
 In **Settings ▸ Editor ▸ Font**:
@@ -88,7 +92,7 @@ In **Settings ▸ Editor ▸ Font**:
 | **Font size** | 13 | 8 to 32. |
 | **Line height (px)** | 20 | 12 to 48. Keep it at least a little more than the font size. |
 
-They apply to every editor, diff views included.
+They apply to every editor, diff views included, and to the Run, Debug, Build and Services consoles unless **Use a console font instead of the editor's** (Console, on the same page) gives those their own font, size and line height. The Terminal has its own (see [Terminal](doc:terminal)).
 
 ### Zooming the editor font
 

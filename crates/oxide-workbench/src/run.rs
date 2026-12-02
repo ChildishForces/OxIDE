@@ -513,6 +513,14 @@ pub struct Run {
     find_requests: Rc<RefCell<Vec<FindRequest>>>,
     find_text: String,
     requests: Rc<RefCell<Vec<TabRequest>>>,
+    /// Closing a tab whose program runs (S19's setting): `terminate`,
+    /// `disconnect` or `ask`; tabs waiting for the answer (their views);
+    /// answers given (a view and whether to terminate; `None`: keep the
+    /// tab); and programs left running without their tabs.
+    pub on_close_running: String,
+    close_asks: Vec<WidgetId>,
+    close_answers: Vec<(WidgetId, Option<bool>)>,
+    disconnected: Vec<Program>,
     handle: Rc<RefCell<Option<WorkbenchHandle>>>,
     tabs: Vec<RunTab>,
     selected: Option<usize>,
@@ -1102,6 +1110,25 @@ impl Run {
         out
     }
 
+    /// Tabs closed while their programs run, waiting to be asked about
+    /// (S19): each one's view and its configuration's name.
+    pub fn take_close_asks(&mut self) -> Vec<(WidgetId, String)> {
+        std::mem::take(&mut self.close_asks)
+            .into_iter()
+            .filter_map(|v| {
+                let t = self.tabs.iter().find(|t| t.view == v)?;
+                Some((v, t.config.name.clone()))
+            })
+            .collect()
+    }
+
+    /// The answer for a tab asked about: terminate its program, leave it
+    /// running (`Some(false)`), or keep the tab (`None`). Done on the next
+    /// `sync`.
+    pub fn answer_close(&mut self, view: WidgetId, terminate: Option<bool>) {
+        self.close_answers.push((view, terminate));
+    }
+
     /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
     pub fn stop(&self, tree: &mut WidgetTree) -> bool {
         let order = self.selected.into_iter().chain(0..self.tabs.len());
@@ -1280,12 +1307,41 @@ impl Run {
                 }
             }
         }
-        let requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
+        let mut requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
+        // Answers to "close a running tab?" (S19): closed as chosen.
+        let mut forced: Vec<(WidgetId, &'static str)> = Vec::new();
+        for (view, terminate) in std::mem::take(&mut self.close_answers) {
+            if let (Some(t), Some(i)) = (terminate, self.tabs.iter().position(|t| t.view == view)) {
+                forced.push((view, if t { "terminate" } else { "disconnect" }));
+                // Before any other close this frame, while `i` is right.
+                requests.insert(0, TabRequest::Close(i));
+            }
+        }
         for r in requests {
             match r {
                 TabRequest::Select(i) => self.select(tree, bar, i),
                 TabRequest::Close(i) if i < self.tabs.len() => {
-                    let t = self.tabs.remove(i);
+                    // Still running (S19): as the setting says.
+                    let view = self.tabs[i].view;
+                    let running = !self.tabs[i].exited;
+                    let how = match forced.iter().find(|(v, _)| *v == view) {
+                        Some((_, h)) => *h,
+                        None if running => self.on_close_running.as_str(),
+                        None => "terminate",
+                    };
+                    if how == "ask" {
+                        let v = self.tabs[i].view;
+                        if !self.close_asks.contains(&v) {
+                            self.close_asks.push(v);
+                        }
+                        continue;
+                    }
+                    let mut t = self.tabs.remove(i);
+                    if how == "disconnect"
+                        && let Some(p) = t.program.take()
+                    {
+                        self.disconnected.push(p);
+                    }
                     tree.remove(t.view);
                     let next = match self.selected {
                         Some(s) if s > i => Some(s - 1),
@@ -2099,6 +2155,33 @@ fn find(tree: &mut WidgetTree, t: &mut RunTab, text: &str, older: bool) {
     tree.invalidate(f);
 }
 
+thread_local! {
+    /// Every console's editor (S19), to give it the console font; and the
+    /// font: (family, ligatures, size, line height).
+    static CONSOLES: RefCell<Vec<WidgetId>> = const { RefCell::new(Vec::new()) };
+    static CONSOLE_FONT: RefCell<Option<(String, bool, f32, f32)>> = const { RefCell::new(None) };
+}
+
+/// The consoles' font (S19): the editor's, or Console Font's. Applied to
+/// every console now and to new ones; cheap when nothing changed.
+pub fn apply_console_font(tree: &mut WidgetTree, font: (String, bool, f32, f32)) {
+    CONSOLE_FONT.with(|f| *f.borrow_mut() = Some(font.clone()));
+    let ids: Vec<WidgetId> = CONSOLES.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|id| tree.contains(*id));
+        c.clone()
+    });
+    for id in ids {
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(id)
+            && (e.set_typeface(&font.0, font.1) | e.set_font(font.2, font.3))
+        {
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+}
+
 /// A console's read-only editor over `styles`' document.
 pub(crate) fn console_editor(
     tree: &mut WidgetTree,
@@ -2111,7 +2194,13 @@ pub(crate) fn console_editor(
         .no_scroll_past_end();
     e.set_minimap(false);
     e.set_line_styles(styles);
-    tree.add_child(parent, e)
+    if let Some((family, lig, size, line)) = CONSOLE_FONT.with(|f| f.borrow().clone()) {
+        e.set_typeface(&family, lig);
+        e.set_font(size, line);
+    }
+    let id = tree.add_child(parent, e);
+    CONSOLES.with(|c| c.borrow_mut().push(id));
+    id
 }
 
 fn fill(dir: FlexDirection) -> Style {
@@ -2702,6 +2791,46 @@ mod tests {
         run.finish_for_tests("Echo", 0);
         assert_eq!(run.tool_exit_code("Echo"), Some(Some(0)));
         assert_eq!(run.exit_code("Echo"), Some(Some(3)));
+    }
+
+    /// Closing a running tab (S19): asked about (kept until answered;
+    /// Cancel keeps it, Disconnect closes it leaving the program), as
+    /// the setting says; an ended one closes at once.
+    #[test]
+    fn closing_a_running_tab_follows_the_setting() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let bar = tree.add_child(root, Panel::new(Style::default()));
+        let deck = tree.add_child(root, Panel::new(Style::default()));
+        let mut run = Run::default();
+        run.ids.set(Some((bar, deck)));
+        let config = RunConfig {
+            name: "Server".into(),
+            program: "server".into(),
+            ..Default::default()
+        };
+        run.push_tab_for_tests(&mut tree, config.clone(), None);
+        run.push_tab_for_tests(&mut tree, config, None);
+        run.on_close_running = "ask".into();
+        run.requests.borrow_mut().push(TabRequest::Close(0));
+        run.sync(&mut tree, None);
+        assert_eq!(run.tabs.len(), 2, "kept while asked");
+        let asks = run.take_close_asks();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].1, "Server");
+        run.answer_close(asks[0].0, None);
+        run.sync(&mut tree, None);
+        assert_eq!(run.tabs.len(), 2, "Cancel");
+        run.answer_close(asks[0].0, Some(false));
+        run.sync(&mut tree, None);
+        assert_eq!(run.tabs.len(), 1, "Disconnect");
+        // Terminate as the setting: no question.
+        run.on_close_running = "terminate".into();
+        run.requests.borrow_mut().push(TabRequest::Close(0));
+        run.sync(&mut tree, None);
+        assert!(run.tabs.is_empty());
+        assert!(run.take_close_asks().is_empty());
     }
 
     /// Rerun Automatically (D-625): a change on disk (not Git's own

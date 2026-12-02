@@ -12111,6 +12111,27 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Moved to S23:** assigning a shortcut to an intention (L570). Most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action. That's medium-sized work, not small.
 - **Checked:** test `tool_window_keys_and_navigation_popups` (F12 learned and jumping back; stretching ±20 px and maximizing and restoring; Context Info closed by the next action; Select In's four rows; VCS Operations outside a repository; Quick Switch Scheme's menu; Recent Files' second press; ⌥⏎'s request opening Settings); snapshots of Quick Switch Scheme and its Keymap ▸ with the eleven keymaps.
 
+### D-921 · S19: editor and system settings
+
+- **What (IntelliJ's settings, with its defaults):**
+  - **Editor ▸ General:**
+    - **Documentation:** quick documentation on mouse move (on/off) and its delay (500 ms); the documentation popups' font size (Small to Larger: a step added to the UI size in `doc_popup`, for popups shown from then on).
+    - **Parameter Info:** shown automatically or only on ⌘P, after a delay (0 ms, as before; a delayed one waits with `invalidate_at` and opens if still wanted).
+    - **Intentions:** Show intention bulb, and Show intention preview (Quick Documentation in the list toggles it and remembers).
+    - **Code Completion ▸ Match case:** None, First letter only (IntelliJ's default, now OxIDE's: the first letter typed must appear in the suggestion as typed, so `st` offers `str` but not `String`, and fuzzy matches such as `try_from` for `from` stay) or All letters (each typed letter, in order, as typed).
+    - **Sticky lines:** off for chosen languages (by the server's language id, else the grammar's), with a right-click menu on them (Configure, Disable for the language, Disable).
+    - **Editor Tabs ▸ Tab limit:** 10, as IntelliJ's; past it the tab seen least recently closes, never a pinned, edited or selected one; 0 for none.
+  - **System Settings:**
+    - **Confirm before exiting the IDE:** on. ⌘Q is now an `app.quit` action in place of AppKit's Quit item, so a window can ask; a window that doesn't take it quits. Quitting from the Dock still quits without asking.
+    - **Default project directory.**
+    - **Autosave:** Save files when switching to another application (on) and Save files if the IDE is idle (off, 15 s; one frame asked for at the deadline, the active editor's version watched).
+    - **Process:** closing a Run tab while its program runs: Terminate, Disconnect (the program kept, without its tab) or Ask (the default; with Do not ask again).
+    - **Date Formats:** date and time patterns (Java's letters, in `oxide-git` where every date is made) and pretty formatting (Today, Yesterday, minutes ago).
+  - **Editor ▸ Font ▸ Console:** the consoles (Run, Debug, Build, Services) now follow the editor's font, which they didn't before (they kept the built-in one), or a console font of their own.
+  - **Tools ▸ Diff & Merge:** Context lines (4) and Go to the next file after reaching the last change (on).
+- **Not done:** Diff & Merge's "highlight modified lines in gutter" (L249), whose behaviour the gap doesn't pin down; closing a debug session's tab still stops the debugger (the setting is the Run window's).
+- **Checked:** tests `system_and_editor_settings_take_effect` (tab limit, Confirm Exit with Do not ask again, the sticky menu's Disable, settings reaching Parameter Info and intentions, an idle save), `closing_a_running_tab_follows_the_setting` (Ask keeps it until answered: Cancel, Disconnect; Terminate without asking), `date_patterns_as_java_writes_them`, and the completion tests with First letter only.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

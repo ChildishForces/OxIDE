@@ -110,9 +110,9 @@ Some files open wrapped: those matching **Settings ▸ Editor ▸ General ▸ So
 
 ## Sticky lines
 
-As you scroll into a block, its first line sticks to the top of the editor, one line for each level you're inside, so you can see where you are. When the block ends, its header scrolls away with it. Click a sticky line to go to it.
+As you scroll into a block, its first line sticks to the top of the editor, one line for each level you're inside, so you can see where you are. When the block ends, its header scrolls away with it. Click a sticky line to go to it. Right-click them for **Configure Sticky Lines…**, **Disable for** the file's language, or **Disable**.
 
-Which blocks get headers depends on the language (functions, types, loops and the like). Turn sticky lines off, or change how many can stack (up to 10; 5 by default), in **Settings ▸ Editor ▸ General ▸ Sticky Lines**.
+Which blocks get headers depends on the language (functions, types, loops and the like). Turn sticky lines off, or change how many can stack (up to 10; 5 by default), in **Settings ▸ Editor ▸ General ▸ Sticky Lines**, where **Not for these languages** lists the languages turned off.
 
 ## The minimap
 
@@ -170,7 +170,7 @@ New files, and files whose indent can't be detected, use **Settings ▸ Editor �
 
 ## Editor tabs
 
-Each open file is a tab. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
+Each open file is a tab. Past **Settings ▸ Editor ▸ General ▸ Editor Tabs ▸ Tab limit** (10, as IntelliJ's; 0 for none), the tab you looked at least recently closes as another opens; pinned tabs and ones with unsaved edits stay. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
 
 - **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
 - **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab. {{action:ide.reopenClosedTab}} opens the last tab you closed again, with the caret where it was; press it again for the one before.

@@ -530,7 +530,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Jump to the last tool window (F12) (§1, L161, also L473; D-920): No such action (only toolwindow.* toggles, hideActive, hideAll); JumpToLastWindow appears only in the ported keymap XMLs
 - [x] VCS Operations popup (⌃V) (§1, L163, also L652; D-920): No quick-list action; Vcs.QuickListPopupAction appears only in the ported keymap XMLs
 - [x] Quick Switch Scheme (⌃`) (§1, L168, also L474; D-920): No such popup; the gear's Theme ▸ and Keymap ▸ menus remain the only quick switch
-- [ ] A separate console font (§1, L174): Terminal has its own font, size and line height (terminal.md:154); the Run/Debug console still follows the editor font, no console.font setting
+- [x] A separate console font (§1, L174; D-921): Terminal has its own font, size and line height (terminal.md:154); the Run/Debug console still follows the editor font, no console.font setting
 - [ ] Double-modifier shortcuts that can be changed or turned off (§1, L185): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
 - [ ] Conflict warnings, including with system shortcuts (§1, L186): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
 - [ ] File colours by scope (§1, L191, also L293): File Colors by scope tint the Project view and editor tabs (D-736, scopes.md:63-67); search results (Search Everywhere, Recent Files, Find) aren't tinted
@@ -539,13 +539,13 @@ Low gaps placed here by S19 (D-918):
 - [ ] Command-line launcher setup (§1, L215): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
 - [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach
 - [ ] Cargo offline mode (--offline everywhere) (§1, L226): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
-- [ ] Confirm before exiting the IDE (§1, L230): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
-- [ ] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
-- [ ] Default project directory (§1, L232): New Project starts beside the latest project or home; no default-directory setting
+- [x] Confirm before exiting the IDE (§1, L230; D-921): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
+- [x] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231; D-921): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
+- [x] Default project directory (§1, L232; D-921): New Project starts beside the latest project or home; no default-directory setting
 - [ ] Password storage (Keychain / KeePass) (§1, L238): GitHub tokens are kept in the system keychain via keyring (D-880, github.rs:76); no Passwords settings page or choice of store (KeePass, don't save)
-- [ ] Date format override and "pretty" relative dates (§1, L239): No date-format setting; relative "ago" times are fixed (agents.rs:4546)
+- [x] Date format override and "pretty" relative dates (§1, L239; D-921): No date-format setting; relative "ago" times are fixed (agents.rs:4546)
 - [ ] Web browsers and preview (§1, L245): Open in Browser through a built-in web server is done (D-907, D-908 browser-only preview); no default-browser choice and no reload on save/change
-- [ ] Diff & Merge settings (§1, L249): Tools ▸ Diff & Merge has Automatically apply non-conflicting changes (settings.rs:1222); context lines still fixed at four, no "go to next file after last change" or merge-gutter highlighting options
+- [x] Diff & Merge settings (§1, L249; D-921): Tools ▸ Diff & Merge has Automatically apply non-conflicting changes (settings.rs:1222); context lines still fixed at four, no "go to next file after last change" or merge-gutter highlighting options
 - [ ] Startup Tasks (§1, L252): No run configurations launched on project open (D-750: "OxIDE has no startup tasks a project can carry")
 
 *§2*
@@ -582,9 +582,9 @@ Low gaps placed here by S19 (D-918):
 - [x] Split a string literal on Enter (§3, L453; D-919): No string-splitting Enter handler found; Enter only breaks the line
 - [ ] Toggle a file read-only / writable (§3, L456): Library files open read-only and the status bar says so (editor.md "Read-only files"); no lock toggle or Make Writable
 - [x] Recursive and level folding (§3, L461; D-919): Collapse/Expand/Collapse All/Expand All/Fold Selection/Custom Folding exist (editor.md "Code folding", D-590); no Expand/Collapse Recursively, Expand All to level 1–5, or Expand/Collapse Doc Comments
-- [ ] Tab limit and closing policy (§3, L468): No tab limit setting or automatic closing (no match in settings.rs)
-- [ ] Smart Keys and completion-popup settings (§3, L488): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
-- [ ] Sticky lines: per-language disable and a right-click menu (§3, L498): Only global on/off and max count (editor.sticky_lines, editor.sticky_lines_max); no per-language disable, context menu or own colour keys
+- [x] Tab limit and closing policy (§3, L468; D-921): No tab limit setting or automatic closing (no match in settings.rs)
+- [x] Smart Keys and completion-popup settings (§3, L488; D-921): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
+- [x] Sticky lines: per-language disable and a right-click menu (§3, L498; D-921): Only global on/off and max count (editor.sticky_lines, editor.sticky_lines_max); no per-language disable, context menu or own colour keys
 - [x] Skip an occurrence and Select All Occurrences from the find bar (§3, L501; D-919): Add Next, Unselect and Select All Occurrences exist (editor.md "Multiple carets"); no skip (F3 after ⌃G) and no find-bar Select All
 - [x] Recent Files: show edited only (§3, L511; D-920): Recent Files exists (search-everywhere.md "Recent Files"); pressing ⌘E again doesn't filter to edited files
 - [x] Context Info (§3, L516; D-920): Sticky lines and breadcrumbs show the enclosing declaration; no ⌃⇧Q Context Info popup
@@ -596,18 +596,18 @@ Low gaps placed here by S19 (D-918):
 - [ ] Bookmark files, folders and tabs (§3, L532): Files and folders can be bookmarked from the Project view (D-733); no Bookmark Open Tabs or tab bookmarks
 - [ ] Bookmark descriptions and Next/Previous Bookmark (§3, L533): No bookmark descriptions or Next/Previous Bookmark actions (only mnemonics and numbered go-tos, D-905)
 - [ ] Bookmarks per VCS branch (§3, L534): Restore workspace on branch switch keeps files, run config and breakpoints (D-886, git.md:335), not bookmarks
-- [ ] Hover documentation settings (§3, L540): No setting to turn hover docs off, set the delay or popup font size (none in settings.rs)
+- [x] Hover documentation settings (§3, L540; D-921): No setting to turn hover docs off, set the delay or popup font size (none in settings.rs)
 - [ ] Quick Definition (§3, L542): Quick Definition popup exists (completion.md:65, S4); ⌘-hover still only underlines the link with no definition/info popup
 - [ ] More Rust inlay hints (§3, L544): Only type, parameter-name and chain hints are configurable (profile-rust.md "Inlay hints"); no reborrow/adjustment, lifetime elision, binding-mode or closure hints
 - [ ] Code vision: implementations count (§3, L545): Usages and authors over declarations (D-481); no "N implementations" lens (code_vision.rs has no implementation count)
-- [ ] Parameter Info delay setting (§3, L546): No Parameter Info setting
+- [x] Parameter Info delay setting (§3, L546; D-921): No Parameter Info setting
 - [x] Copy tooltip text (§3, L547; D-920): No ⌥-click to copy a tooltip
-- [ ] Toggle the intention preview and hide the bulb (§3, L571): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
+- [x] Toggle the intention preview and hide the bulb (§3, L571; D-921): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
 - [x] Auto-Indent Lines (§3, L577; D-919): No Auto-Indent Lines action (⌃⌥I)
 - [ ] Exclude from formatting (§3, L579): No "Do not format" globs or formatter:off markers
 - [ ] Share templates (§3, L595): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
 - [ ] docs.rs gutter icon on dependencies (§3, L604): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon
-- [ ] Autosave settings (§3, L612): Saves on tab close, app switch and quit always (D-076); no settings and no idle save
+- [x] Autosave settings (§3, L612; D-921): Saves on tab close, app switch and quit always (D-076); no settings and no idle save
 - [ ] Labels and automatic labels (§3, L617): Put Label exists (local-history.md "Labels", D-815–817); no automatic labels for tests, runs or commits (D-817 "Not done")
 - [ ] Revert Selected and Later Changes, search by content, Create Patch (§3, L619): Revert of a change and every later one exists in folder history (local-history.md:53); searching revisions by content and Create Patch from Local History are not done (DECISIONS.md:11080)
 

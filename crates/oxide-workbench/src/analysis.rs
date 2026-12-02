@@ -88,6 +88,39 @@ fn files_under(path: &Path) -> Vec<PathBuf> {
 /// chars): matched fuzzily, prefix matches first, then the server's own
 /// order; at most 200. Returns them and the row to select (the server's
 /// preselected item, else the first).
+/// Completion's Match case (S19, IntelliJ's Code Completion setting):
+/// 0 none, 1 the first letter (IntelliJ's default), 2 all letters.
+static COMPLETION_CASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Set completion's Match case from its setting's value (`none`,
+/// `first`, `all`).
+pub fn set_completion_case(mode: &str) {
+    let m = match mode {
+        "none" => 0,
+        "all" => 2,
+        _ => 1,
+    };
+    COMPLETION_CASE.store(m, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `candidate` matches what was `typed` in case as the setting
+/// asks: its first letter as typed, or every typed letter in order.
+fn case_matches(candidate: &str, typed: &str) -> bool {
+    match COMPLETION_CASE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => true,
+        // The first letter typed appears in the candidate as typed
+        // (`st` doesn't offer `String`; `from` still offers `try_from`).
+        1 => typed
+            .chars()
+            .next()
+            .is_none_or(|t| !t.is_alphabetic() || candidate.contains(t)),
+        _ => {
+            let mut rest = candidate.chars();
+            typed.chars().all(|t| rest.any(|c| c == t))
+        }
+    }
+}
+
 fn completion_entries(
     buffer: &oxide_text::Buffer,
     items: Vec<oxide_lsp::CompletionItem>,
@@ -110,6 +143,9 @@ fn completion_entries(
                 return Some(((false, true), i));
             }
             fuzzy_match(&i.filter_text, prefix)?;
+            if !case_matches(&i.filter_text, prefix) {
+                return None;
+            }
             let exact = i.filter_text == prefix;
             Some(((exact, i.filter_text.to_lowercase().starts_with(&lower)), i))
         })

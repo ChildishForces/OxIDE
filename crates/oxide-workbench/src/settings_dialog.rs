@@ -2758,8 +2758,12 @@ mod tests {
             [
                 "Appearance",
                 "Sticky Lines",
-                "Mouse Control",
+                "Documentation",
+                "Parameter Info",
+                "Code Completion",
                 "Editor Tabs",
+                "Intentions",
+                "Mouse Control",
                 "Auto Import",
                 "Highlight on Caret Movement",
                 "On Save",

@@ -159,6 +159,8 @@ With focus in the Run window, what you type goes to the program's input. It's ec
 
 When the program ends, the console prints "Process finished with exit code N" (if the program was killed by a signal, the code is 128 plus the signal, so Control-C gives 130). The tab stays, so you can read the output. Running the same configuration again reuses its tab and stops the old program if it's still running. Started anew (from a ▶, Run…, Run Anything or the Project tree) while it runs, OxIDE first asks **Process '…' Is Running**: **Stop and Rerun**, or **Cancel**; tick **Do not show this dialog in the future** to stop asking, or turn the question off and on in **Settings ▸ Advanced Settings ▸ Run/Debug ▸ Confirm rerun with process termination**. A **Rerun** (the title bar's, the Run window's) doesn't ask. None of this applies when the configuration has **Allow multiple instances** turned on in Edit Configurations (`allow_parallel` in `.oxide/run.toml`): then a run while one is under way gets a tab of its own, and only a tab whose run has ended is reused. Quitting OxIDE stops every program it started.
 
+Closing a Run tab whose program still runs asks **Process '…' Is Running**: **Terminate** stops it, **Disconnect** closes the tab and leaves it running, **Cancel** keeps the tab. **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Process** answers for you instead (Terminate, Disconnect or Ask), as does **Do not ask again**.
+
 You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸ Appearance & Behavior ▸ Sounds** (**Run finished**, **Run failed**).
 
 ## Stop and Rerun

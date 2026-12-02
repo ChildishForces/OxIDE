@@ -640,6 +640,9 @@ pub struct EditorView {
     /// Blocks for sticky headers (D-141), and the headers last drawn:
     /// (line, top relative to the view).
     scopes: Option<std::rc::Rc<dyn Scopes>>,
+    /// How long the mouse rests on a word before its docs are asked for
+    /// (S19's setting); `None`: never.
+    hover_delay: Option<std::time::Duration>,
     sticky_drawn: Vec<(usize, f32)>,
     /// Gutter icons by line (run markers, D-142), and clicks on them not
     /// yet taken by the owner.
@@ -652,6 +655,8 @@ pub struct EditorView {
     /// A right-click in the text, for the owner's context menu (D-244):
     /// where (window px).
     context_menu: Option<(f32, f32)>,
+    /// A right-click on a sticky line since the last call (S19): its menu.
+    sticky_menu: Option<(f32, f32)>,
     /// Lines changed against version control (D-152), and the ones
     /// clicked (by index) for the owner.
     changes: Vec<ChangeMarker>,
@@ -2555,10 +2560,12 @@ impl EditorView {
             mini_grab: None,
             mini_hover: false,
             scopes: None,
+            hover_delay: Some(HOVER_DELAY),
             markers: Vec::new(),
             marker_clicks: Vec::new(),
             icons_w: 0.0,
             context_menu: None,
+            sticky_menu: None,
             changes: Vec::new(),
             coverage: HashMap::new(),
             change_clicks: Vec::new(),
@@ -3826,6 +3833,11 @@ impl EditorView {
         self.context_menu.take()
     }
 
+    /// A right-click on a sticky line since the last call (S19).
+    pub fn take_sticky_menu(&mut self) -> Option<(f32, f32)> {
+        self.sticky_menu.take()
+    }
+
     /// The annotated lines clicked since the last call.
     pub fn take_annotation_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.annotation_clicks)
@@ -4107,6 +4119,11 @@ impl EditorView {
     /// Sticky lines at most (0 turns them off) and caret blinking, from
     /// settings (D-160). Returns whether anything changed (repaint the
     /// editor then).
+    /// Quick documentation on hover (S19): after `delay`, or never.
+    pub fn set_hover_delay(&mut self, delay: Option<std::time::Duration>) {
+        self.hover_delay = delay;
+    }
+
     pub fn set_behaviour(&mut self, sticky_max: usize, caret_blink: bool) -> bool {
         if (self.sticky_max, self.caret_blink) == (sticky_max, caret_blink) {
             return false;
@@ -5031,7 +5048,8 @@ impl EditorView {
     /// (D-128).
     pub fn hover_request(&mut self, now: Instant) -> Option<usize> {
         let (word, since) = self.hover_word.clone()?;
-        if now.duration_since(since) < HOVER_DELAY
+        let delay = self.hover_delay?;
+        if now.duration_since(since) < delay
             || self.dragging
             || self.hover.is_some()
             || self.mouse.is_none()
@@ -7684,6 +7702,15 @@ impl Widget for EditorView {
                 }
                 true
             }
+            // A right-click on a sticky line: their menu (S19).
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Right,
+                ..
+            } if self.sticky_at(*pos).is_some() => {
+                self.sticky_menu = Some(*pos);
+                true
+            }
             Event::MouseDown {
                 pos, click_count, ..
             } if self.sticky_at(*pos).is_some() => {
@@ -7865,7 +7892,8 @@ impl Widget for EditorView {
                     if let Some(w) = &word {
                         // Wake (repainting one cell) when the rest is long
                         // enough to ask.
-                        cx.set_needs_display_in_at(self.char_rect(w.start), now + HOVER_DELAY);
+                        let delay = self.hover_delay.unwrap_or(HOVER_DELAY);
+                        cx.set_needs_display_in_at(self.char_rect(w.start), now + delay);
                     }
                     self.hover_word = word.map(|w| (w, now));
                 }

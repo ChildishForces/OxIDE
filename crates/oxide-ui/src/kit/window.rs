@@ -573,7 +573,15 @@ impl<D: WindowDelegate> KitWindow<D> {
             }
             _ => false,
         };
-        handled || self.delegate.perform_action(&mut self.tree, cx, action)
+        if handled || self.delegate.perform_action(&mut self.tree, cx, action) {
+            return true;
+        }
+        // Quit, where the window doesn't ask first (S19).
+        if *action == super::actions::QUIT {
+            cx.exit();
+            return true;
+        }
+        false
     }
 
     /// Would anything handle `action` right now? (Menu item enabled state.)
@@ -586,6 +594,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                     | "debug.flashRepaints"
                     | "ide.findAction"
                     | "window.zoom"
+                    | "app.quit"
             )
             || self.delegate.validate_action(action)
     }

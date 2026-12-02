@@ -102,6 +102,9 @@ struct List {
 #[derive(Default)]
 pub struct Intentions {
     list: Option<List>,
+    /// Whether the selected row's preview shows (S19: ⌃J or F1 in the
+    /// list toggles it; kept as a setting).
+    pub preview_off: bool,
 }
 
 fn is_fix(a: &CodeAction) -> bool {
@@ -485,6 +488,13 @@ impl Intentions {
         let Some(l) = self.list.as_mut() else {
             return;
         };
+        if self.preview_off {
+            if let Some(p) = l.preview.take() {
+                tree.close_overlay(p);
+            }
+            l.previewed = None;
+            return;
+        }
         // A row that has stayed selected long enough: ask now.
         if let Some((row, since)) = l.settling
             && since.elapsed() >= SETTLE

@@ -48,7 +48,17 @@ const STRIPE_MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_MOD
 const STRIPE_DELETED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_DELETED;
 const DIVIDER: f32 = 30.0;
 /// Lines of context kept round each change when unchanged ones collapse.
-const CONTEXT: usize = 4;
+/// Lines kept around each change when unchanged ones collapse (S19's
+/// setting, IntelliJ's "Context lines"; 4 by default).
+static CONTEXT_LINES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(4);
+
+pub fn set_context_lines(n: usize) {
+    CONTEXT_LINES.store(n.min(50), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn context() -> usize {
+    CONTEXT_LINES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn tint(kind: LineChangeKind) -> Token {
     match kind {
@@ -841,7 +851,7 @@ pub fn changes(old: &str, new: &str, ws: Whitespace) -> Vec<LineChange> {
 }
 
 /// The unchanged stretches between `changes` worth collapsing: each as
-/// (old lines, new lines) to fold, `CONTEXT` lines kept next to each
+/// (old lines, new lines) to fold, `context()` lines kept next to each
 /// change, at least two lines folded.
 fn foldable(
     changes: &[LineChange],
@@ -851,8 +861,8 @@ fn foldable(
     let mut out = Vec::new();
     let (mut o, mut n) = (0usize, 0usize);
     let mut push = |o0: usize, o1: usize, n0: usize, first: bool, last: bool| {
-        let lead = if first { 0 } else { CONTEXT };
-        let tail = if last { 0 } else { CONTEXT };
+        let lead = if first { 0 } else { context() };
+        let tail = if last { 0 } else { context() };
         if o1 >= o0 + lead + tail + 2 {
             let len = o1 - o0 - lead - tail;
             out.push((o0 + lead..o0 + lead + len, n0 + lead..n0 + lead + len));
@@ -2114,8 +2124,8 @@ impl DiffTab {
                     (Some(_), Some(s)) => {
                         let first = s == 0;
                         let last = i == lines.len();
-                        let lead = if first { 0 } else { CONTEXT };
-                        let tail = if last { 0 } else { CONTEXT };
+                        let lead = if first { 0 } else { context() };
+                        let tail = if last { 0 } else { context() };
                         if i >= s + lead + tail + 2 {
                             out.push(s + lead..i - tail);
                         }

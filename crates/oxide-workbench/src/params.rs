@@ -15,7 +15,6 @@ use oxide_ui::kit::{Placement, WidgetId, WidgetTree};
 
 use crate::analysis::Analysis;
 
-#[derive(Default)]
 pub struct ParamInfo {
     /// The popup, its editor, and what it shows.
     open: Option<(WidgetId, WidgetId, String)>,
@@ -29,6 +28,27 @@ pub struct ParamInfo {
     after_completion: Option<WidgetId>,
     /// (editor, version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
+    /// Settings (S19): whether typing `(` or `,` opens it, and after how
+    /// long; a typed trigger waiting out the delay (its editor, the
+    /// character, when it's due).
+    pub auto: bool,
+    pub delay: std::time::Duration,
+    pending: Option<(WidgetId, char, std::time::Instant)>,
+}
+
+impl Default for ParamInfo {
+    fn default() -> Self {
+        Self {
+            open: None,
+            anchor: Rect::default(),
+            explicit: None,
+            after_completion: None,
+            last: None,
+            auto: true,
+            delay: std::time::Duration::ZERO,
+            pending: None,
+        }
+    }
 }
 
 /// The signatures as Markdown: each one in code, the current parameter
@@ -114,11 +134,32 @@ impl ParamInfo {
             let changed = last.is_some_and(|l| l != state);
             // Typed `(` or `,` since the last look: anywhere in what was
             // typed, since a fast typist's `(0` arrives in one frame.
-            let trigger = last
+            let mut trigger = last
                 .filter(|&(le, lv, lc)| {
                     le == editor && lv != state.1 && lc < state.2 && e.buffer.typed()
                 })
                 .and_then(|(.., from)| typed_trigger(&e.buffer.rope(), from, state.2));
+            // The settings (S19): not on typing; or after a delay.
+            if self.open.is_none() && trigger.is_some() {
+                if !self.auto {
+                    trigger = None;
+                } else if !self.delay.is_zero() {
+                    let due = std::time::Instant::now() + self.delay;
+                    self.pending = trigger.map(|c| (editor, c, due));
+                    let r = e.char_rect(state.2);
+                    tree.invalidate_at(r, due);
+                    return None;
+                }
+            }
+            if trigger.is_none()
+                && let Some((pe, c, due)) = self.pending
+                && std::time::Instant::now() >= due
+            {
+                self.pending = None;
+                if pe == editor {
+                    trigger = Some(c);
+                }
+            }
             if explicit == Some(editor)
                 || completed == Some(editor)
                 || (changed && self.open.is_some())

@@ -282,6 +282,9 @@ pub mod actions {
     /// EditorMoveToPageTop/Bottom (and with selection), Editor{Forward,
     /// Backward}Paragraph (and with selection).
     pub const TRANSPOSE: Action = Action::new("editor.transpose");
+    /// Quit (⌘Q, S19): an action, so a window can ask first (Confirm
+    /// Exit); one that doesn't take it quits at once.
+    pub const QUIT: Action = Action::new("app.quit");
     pub const SORT_LINES: Action = Action::new("editor.sortLines");
     pub const REVERSE_LINES: Action = Action::new("editor.reverseLines");
     pub const AUTO_INDENT_LINES: Action = Action::new("editor.autoIndentLines");
@@ -784,6 +787,7 @@ impl Keymap {
             ("shift+cmd+pageup", CARET_TO_PAGE_TOP_SEL),
             ("shift+cmd+pagedown", CARET_TO_PAGE_BOTTOM_SEL),
             ("ctrl+l", SCROLL_TO_CENTER),
+            ("cmd+q", QUIT),
             ("ctrl+alt+i", AUTO_INDENT_LINES),
             ("cmd+alt+=", EXPAND_RECURSIVELY),
             ("cmd+alt+-", COLLAPSE_RECURSIVELY),
@@ -1115,6 +1119,7 @@ impl ActionRegistry {
             (MOVE_ELEMENT_RIGHT, "Move Element Right"),
             (PASTE_PLAIN, "Paste as Plain Text"),
             (TRANSPOSE, "Transpose"),
+            (QUIT, "Quit OxIDE"),
             (SORT_LINES, "Sort Lines"),
             (REVERSE_LINES, "Reverse Lines"),
             (AUTO_INDENT_LINES, "Auto-Indent Lines"),

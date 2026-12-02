@@ -762,6 +762,16 @@ pub fn project_env(settings: &Settings) -> Vec<(String, String)> {
     crate::run_configs::parse_env(&settings.text(PROJECT_ENV))
 }
 
+/// A global setting's value as the settings file has it (for what runs
+/// without a project's settings: the welcome screen).
+pub fn global_text(key: &str) -> String {
+    let mut s = Settings::new(platform());
+    if let Some(dir) = crate::state::data_dir() {
+        s.load(&dir.join("settings.toml"));
+    }
+    s.text(key)
+}
+
 pub fn reopen_last_project() -> bool {
     let mut s = Settings::new(platform());
     if let Some(dir) = crate::state::data_dir() {
@@ -807,6 +817,34 @@ fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
 }
 
 /// The platform's own settings (D-160).
+/// S19's editor settings.
+pub const HOVER_DOCS: &str = "editor.hover.docs";
+pub const HOVER_DELAY: &str = "editor.hover.delay";
+pub const DOC_FONT: &str = "editor.doc.font_size";
+pub const PARAM_INFO_AUTO: &str = "editor.parameter_info.auto";
+pub const PARAM_INFO_DELAY: &str = "editor.parameter_info.delay";
+pub const INTENTION_BULB: &str = "editor.intention_bulb";
+pub const COMPLETION_CASE: &str = "editor.completion.case";
+/// System Settings (S19).
+pub const DEFAULT_PROJECT_DIR: &str = "system.default_project_dir";
+pub const CONFIRM_EXIT: &str = "system.confirm_exit";
+pub const ON_CLOSE_RUNNING: &str = "run.on_close_running";
+pub const AUTOSAVE_ON_DEACTIVATE: &str = "system.save_on_deactivate";
+pub const AUTOSAVE_IDLE: &str = "system.save_when_idle";
+pub const AUTOSAVE_IDLE_SECS: &str = "system.save_when_idle_secs";
+pub const TAB_LIMIT: &str = "editor.tabs.limit";
+pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
+pub const CONSOLE_FONT_OWN: &str = "console.font.own";
+pub const DIFF_CONTEXT: &str = "diff.context_lines";
+pub const DIFF_NEXT_FILE: &str = "diff.next_file_after_last";
+pub const CONSOLE_FONT_FAMILY: &str = "console.font.family";
+pub const CONSOLE_FONT_SIZE: &str = "console.font.size";
+pub const CONSOLE_LINE_HEIGHT: &str = "console.font.line_height";
+pub const DATE_PATTERN: &str = "appearance.date.pattern";
+pub const TIME_PATTERN: &str = "appearance.time.pattern";
+pub const PRETTY_DATES: &str = "appearance.date.pretty";
+pub const INTENTION_PREVIEW: &str = "editor.intention_preview";
+
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
         // The predefined keymap (D-902), chosen on the Keymap page.
@@ -935,6 +973,73 @@ pub fn platform() -> Vec<SettingDef> {
             "ask",
         )
         .help("Where a project opened from a project's window opens. This window closes the project that's open there (saved) and opens the new one in its place."),
+        // S19: IntelliJ's System Settings and Date Formats.
+        SettingDef::bool(CONFIRM_EXIT, "Confirm before exiting the IDE", "Appearance & Behavior/System Settings", true)
+            .help("Quitting asks first."),
+        SettingDef::text(
+            DEFAULT_PROJECT_DIR,
+            "Default project directory",
+            "Appearance & Behavior/System Settings",
+            "",
+        )
+        .help("Where New Project and Clone Repository put a project unless you choose another place. Empty: beside your most recent project."),
+        SettingDef::bool(
+            AUTOSAVE_ON_DEACTIVATE,
+            "Save files when switching to a different application",
+            "Appearance & Behavior/System Settings",
+            true,
+        )
+        .section("Autosave")
+        .help("Edited files are saved as OxIDE's window goes to the background. They're also saved when you close their tab and when you quit."),
+        SettingDef::bool(
+            AUTOSAVE_IDLE,
+            "Save files if the IDE is idle",
+            "Appearance & Behavior/System Settings",
+            false,
+        )
+        .section("Autosave"),
+        SettingDef::int(
+            AUTOSAVE_IDLE_SECS,
+            "Idle for (seconds)",
+            "Appearance & Behavior/System Settings",
+            15,
+            1,
+            3600,
+        )
+        .section("Autosave"),
+        SettingDef::choice(
+            ON_CLOSE_RUNNING,
+            "When closing a tab with a running process",
+            "Appearance & Behavior/System Settings",
+            &[("terminate", "Terminate"), ("disconnect", "Disconnect"), ("ask", "Ask")],
+            "ask",
+        )
+        .section("Process")
+        .help("Closing a Run or Debug tab whose program still runs: stop it, leave it running without its tab, or ask."),
+        SettingDef::text(
+            DATE_PATTERN,
+            "Date format",
+            "Appearance & Behavior/System Settings",
+            "",
+        )
+        .section("Date Formats")
+        .help("Overrides the dates shown (the log, history, notifications): `dd/MM/yyyy`, `yyyy-MM-dd`, `MMM d, yyyy`. Empty: `dd/MM/yyyy`."),
+        SettingDef::text(
+            TIME_PATTERN,
+            "Time format",
+            "Appearance & Behavior/System Settings",
+            "",
+        )
+        .section("Date Formats")
+        .help("`HH:mm`, `HH:mm:ss`, `h:mm a`. Empty: `HH:mm`."),
+        SettingDef::bool(
+            PRETTY_DATES,
+            "Use pretty formatting",
+            "Appearance & Behavior/System Settings",
+            true,
+        )
+        .section("Date Formats")
+        .help("`Today 14:02`, `Yesterday 09:30` and `3 minutes ago` rather than the date."),
         // Editor.
         SettingDef::choice_with(
             "editor.font.family",
@@ -959,6 +1064,29 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Joins character pairs such as -> and != into one symbol, where the font has them."),
         SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
+        // The Run, Build and Services consoles' own font (S19, IntelliJ's
+        // Console Font).
+        SettingDef::bool(
+            CONSOLE_FONT_OWN,
+            "Use a console font instead of the editor's",
+            "Editor/Font",
+            false,
+        )
+        .section("Console")
+        .help("The Run, Debug, Build and Services consoles; the Terminal has its own (Tools ▸ Terminal)."),
+        SettingDef::choice_with(CONSOLE_FONT_FAMILY, "Console font", "Editor/Font", font_choices, "")
+            .section("Console"),
+        SettingDef::int(CONSOLE_FONT_SIZE, "Console font size", "Editor/Font", 13, 6, 72)
+            .section("Console"),
+        SettingDef::int(
+            CONSOLE_LINE_HEIGHT,
+            "Console line height",
+            "Editor/Font",
+            18,
+            8,
+            96,
+        )
+        .section("Console"),
         SettingDef::int(
             "editor.font.line_height",
             "Line height (px)",
@@ -984,7 +1112,74 @@ pub fn platform() -> Vec<SettingDef> {
             1,
             10,
         ),
+        SettingDef::list(
+            STICKY_OFF_FOR,
+            "Not for these languages",
+            "Editor/General",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .section("Sticky Lines")
+        .help("Languages (their ids: `rust`, `markdown`) whose files show no sticky lines. Right-click the sticky lines for Disable for this language."),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        // Documentation, Parameter Info and intentions (S19), IntelliJ's
+        // Editor ▸ General ▸ Code Editing, Appearance and Code Completion.
+        SettingDef::bool(
+            HOVER_DOCS,
+            "Show quick documentation on mouse move",
+            "Editor/General",
+            true,
+        )
+        .section("Documentation")
+        .help("Resting the mouse on a name shows its documentation."),
+        SettingDef::int(HOVER_DELAY, "Delay (ms)", "Editor/General", 500, 100, 5000)
+            .section("Documentation"),
+        SettingDef::choice(
+            DOC_FONT,
+            "Documentation font size",
+            "Editor/General",
+            &[("-1", "Small"), ("0", "Normal"), ("2", "Large"), ("4", "Larger")],
+            "0",
+        )
+        .section("Documentation")
+        .help("Hover, Quick Documentation and Parameter Info popups, shown from then on."),
+        SettingDef::bool(
+            PARAM_INFO_AUTO,
+            "Show parameter info popup automatically",
+            "Editor/General",
+            true,
+        )
+        .section("Parameter Info")
+        .help("Typing `(` or `,` in a call shows its parameters. Off: only Parameter Info (⌘P)."),
+        SettingDef::int(PARAM_INFO_DELAY, "Delay (ms)", "Editor/General", 0, 0, 5000)
+            .section("Parameter Info"),
+        SettingDef::choice(
+            COMPLETION_CASE,
+            "Match case",
+            "Editor/General",
+            &[("none", "None"), ("first", "First letter only"), ("all", "All letters")],
+            "first",
+        )
+        .section("Code Completion")
+        .help("Whether what you type must match suggestions' case: `st` offers `String` with None, not with First letter only."),
+        SettingDef::int(TAB_LIMIT, "Tab limit", "Editor/General", 10, 0, 100)
+            .section("Editor Tabs")
+            .help("Past this many tabs in a group, the ones you looked at least recently close (not pinned or edited ones). 0: no limit."),
+        SettingDef::bool(
+            INTENTION_BULB,
+            "Show intention bulb",
+            "Editor/General",
+            true,
+        )
+        .section("Intentions")
+        .help("The bulb on the caret's line when there are context actions or fixes. They're still there with Show Context Actions (⌥⏎)."),
+        SettingDef::bool(
+            INTENTION_PREVIEW,
+            "Show intention preview",
+            "Editor/General",
+            true,
+        )
+        .section("Intentions")
+        .help("A preview of the selected action's change beside the list; Quick Documentation in the list turns it on or off."),
         // What the editor shows besides text (D-589), IntelliJ's Editor ▸
         // General ▸ Appearance.
         SettingDef::bool("editor.line_numbers", "Show line numbers", "Editor/General", true),
@@ -1225,6 +1420,16 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("The merge tool takes every change that doesn't conflict as it opens, leaving only the conflicts."),
+        // S19: IntelliJ's other Diff & Merge settings.
+        SettingDef::int(DIFF_CONTEXT, "Context lines", "Tools/Diff & Merge", 4, 0, 50)
+            .help("How many unchanged lines stay around each change when Collapse Unchanged Fragments hides the rest."),
+        SettingDef::bool(
+            DIFF_NEXT_FILE,
+            "Go to the next file after reaching the last change",
+            "Tools/Diff & Merge",
+            true,
+        )
+        .help("In a diff of one of several files (a commit's, a comparison's), Next Difference past the last change opens the next file's."),
         // Actions on Save (D-593), IntelliJ's Tools ▸ Actions on Save:
         // on an explicit save (⌘S), per project.
         SettingDef::bool(

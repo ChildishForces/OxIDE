@@ -12,6 +12,7 @@ OxIDE asks the file's language server for completions, signatures and documentat
 Completion suggests what you might type next: names in scope, members, keywords and snippets.
 
 - **As you type:** the list opens by itself when you type part of a name, or a `.` or `::` after one. To open it only on demand, turn off **Settings ▸ Editor ▸ Smart Keys ▸ Show suggestions as you type**; typing still narrows a list you've opened.
+- **Case:** by default, the first letter you type must match a suggestion's case (`st` offers `str`, not `String`), as IntelliJ's. **Settings ▸ Editor ▸ General ▸ Code Completion ▸ Match case** makes it None (any case) or All letters.
 - **On demand:** {{action:editor.completeCode}} (**Code** menu) opens it at the caret.
 
 In the list:
@@ -46,6 +47,7 @@ Parameter Info shows the signature of the call you're in, with the parameter the
 - **It opens** when you type `(` or `,` in a call, when you accept a completion that inserts a call, or when you press {{action:editor.parameterInfo}} (**View** menu).
 - **It follows the caret:** as you type each argument, the bold moves to the next parameter. The popup stays where it opened.
 - **It closes** when the caret leaves the call, on Escape, on a click elsewhere, or when you switch tabs.
+- **Settings ▸ Editor ▸ General ▸ Parameter Info:** turn off **Show parameter info popup automatically** to have it only on {{action:editor.parameterInfo}}, or give it a **Delay** after you type `(` or `,`.
 
 If there's no call at the caret, the status bar says "No parameters to show".
 
@@ -60,7 +62,7 @@ In Settings ▸ Editor ▸ General ▸ Auto Import, **Add unambiguous imports on
 
 ## Hover and Quick Documentation
 
-- **Hover:** rest the mouse on a name for half a second to see its documentation in a popup under it. Moving to the popup is safe: it stays open while the mouse is over it, and closes a moment after the mouse leaves both the name and the popup.
+- **Hover:** rest the mouse on a name for half a second to see its documentation in a popup under it. **Settings ▸ Editor ▸ General ▸ Documentation** turns this off, sets the delay, and sets the documentation popups' **font size** (Small, Normal, Large, Larger). Moving to the popup is safe: it stays open while the mouse is over it, and closes a moment after the mouse leaves both the name and the popup.
 - **Quick Documentation:** {{action:editor.quickDocumentation}} (**View** menu) shows the documentation for the name at the caret, without the mouse. If there's none, the status bar says "No documentation found".
 - **Quick Definition:** {{action:editor.quickDefinition}} (**View** menu) shows the source of the declaration of the name at the caret in a popup, with the file it's in, without leaving the file you're in.
 - **Type Info:** {{action:editor.expressionTypeInfo}} (**View** menu) shows the type of the expression at the caret, or of the selected expression, in a small popup.

@@ -17,9 +17,17 @@ use oxide_ui::{Cx, Waker, hstack, vstack};
 
 use crate::language::ProjectTemplate;
 
-/// Where new projects and clones go by default: beside the most recent
-/// project, else the home folder.
+/// Where new projects and clones go by default: the folder set in
+/// Settings ▸ System Settings (S19), else beside the most recent project,
+/// else the home folder.
 pub fn default_location() -> PathBuf {
+    let set = crate::settings::global_text(crate::settings::DEFAULT_PROJECT_DIR);
+    if !set.trim().is_empty() {
+        let p = expand(&set);
+        if p.is_dir() {
+            return p;
+        }
+    }
     crate::state::recent()
         .iter()
         .filter(|p| p.is_dir())
