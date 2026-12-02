@@ -889,6 +889,80 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
 /// The Cargo configuration type (ADR 0010), RustRover's: a Cargo command
 /// line and a working directory. The ▶ makes one for a runnable; Debug
 /// derives the build and the launch from the same command line.
+/// RustRover's wasm-pack configuration (S19): `wasm-pack <command>`
+/// (build, test, pack or publish) with its arguments, in a folder.
+pub fn wasm_pack_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    ConfigType {
+        id: "wasm-pack",
+        name: "wasm-pack",
+        icon,
+        fields: vec![
+            ConfigField {
+                key: "command",
+                title: "Command",
+                kind: FieldKind::Choice(vec![
+                    ("build", "build"),
+                    ("test", "test"),
+                    ("pack", "pack"),
+                    ("publish", "publish"),
+                ]),
+                default: "build",
+                placeholder: "",
+                help: "",
+            },
+            ConfigField {
+                key: "args",
+                title: "Arguments",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "--target web",
+                help: "",
+            },
+            ConfigField {
+                key: CWD,
+                title: "Working directory",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "Project root",
+                help: "The crate's folder (its Cargo.toml).",
+            },
+        ],
+        command: Box::new(wasm_pack_run),
+        debug: None,
+        runnables: None,
+        upgrade: None,
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        destination: None,
+        build: None,
+        coverage: None,
+    }
+}
+
+/// A wasm-pack configuration's command.
+fn wasm_pack_run(root: &Path, v: &Values) -> Result<RunConfig, String> {
+    let command = v.get("command").map_or("build", |c| c.trim());
+    if command.is_empty() {
+        return Err("No wasm-pack command".into());
+    }
+    let cwd = folder(root, v.get(CWD));
+    if !cwd.join("Cargo.toml").is_file() {
+        return Err(format!("{} has no Cargo.toml", cwd.display()));
+    }
+    let mut args = vec![command.to_string()];
+    args.extend(split_args(v.get("args").map_or("", String::as_str)));
+    Ok(RunConfig {
+        name: format!("wasm-pack {command}"),
+        program: "wasm-pack".into(),
+        args,
+        cwd,
+        env: Vec::new(),
+        ..Default::default()
+    })
+}
+
 pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
     ConfigType {
         id: "cargo",
@@ -979,6 +1053,15 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 placeholder: "",
                 help: "",
             },
+            // S19: RustRover's test tool window, or plain output.
+            ConfigField {
+                key: STRUCTURED_TESTS,
+                title: "Show test results in the test runner",
+                kind: FieldKind::Toggle,
+                default: "true",
+                placeholder: "",
+                help: "Tests report to the test runner through libtest's JSON output (stable Rust accepts it with RUSTC_BOOTSTRAP=1, as RustRover sets). Off, they run as plain cargo test, their output in the console.",
+            },
             ConfigField {
                 key: REDIRECT_INPUT,
                 title: "Redirect input from",
@@ -1007,7 +1090,10 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         )),
         // The workspace's binaries and test suites (D-175).
         detect: Some(detect),
-        tests: Some(|v| runs_tests(&cargo_command(v).1).then_some(libtest as TestFormat)),
+        tests: Some(|v| {
+            (runs_tests(&cargo_command(v).1) && structured_tests(v))
+                .then_some(libtest as TestFormat)
+        }),
         for_tests: Some(for_tests),
         test_id: Some(test_name),
         // The first version kept Cargo's arguments in `command`.
@@ -1033,8 +1119,10 @@ fn cargo_run(root: &Path, v: &Values) -> Result<RunConfig, String> {
     // Tests report to the test runner as RustRover's do (D-185),
     // through nextest when it's the project's runner (D-626).
     let mut env = Vec::new();
-    let nextest = runs_tests(&args) && nextest_for(root) && !args.iter().any(|a| a == "--doc");
-    if runs_tests(&args) && !nextest {
+    let structured = structured_tests(v);
+    let nextest =
+        structured && runs_tests(&args) && nextest_for(root) && !args.iter().any(|a| a == "--doc");
+    if structured && runs_tests(&args) && !nextest {
         with_json_tests(&mut args);
         env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
     }
@@ -1303,8 +1391,15 @@ fn detected(metadata: &serde_json::Value) -> Vec<(String, Values)> {
             config(join_args(&["test".into(), "-p".into(), pkg.into()])),
         ));
     }
-    // Tests by package name, as RustRover lists them.
+    // Tests by package name, as RustRover lists them, after all of the
+    // workspace's (S19: RustRover's "Run all tests" configuration).
     tests.sort_by(|a, b| a.0.cmp(&b.0));
+    if !tests.is_empty() {
+        runs.push((
+            "All Tests".to_string(),
+            config(join_args(&["test".into(), "--workspace".into()])),
+        ));
+    }
     runs.extend(tests);
     runs
 }
@@ -1393,6 +1488,8 @@ const REQUIRED_FEATURES: &str = "required_features";
 const EMULATE_TERMINAL: &str = "emulate_terminal";
 const WITH_SUDO: &str = "with_sudo";
 const REDIRECT_INPUT: &str = "redirect_input";
+/// Tests through the test runner (S19).
+const STRUCTURED_TESTS: &str = "structured_tests";
 
 /// A workspace member as the last sync found it (D-638): its name, folder
 /// and targets (kind, name, required features).
@@ -1598,6 +1695,12 @@ fn with_sudo(
 
 /// `RUST_BACKTRACE`'s value for the Backtrace option (RustRover's: Short
 /// by default).
+/// Tests report to the test runner (S19: the option, on unless turned
+/// off).
+fn structured_tests(values: &Values) -> bool {
+    values.get(STRUCTURED_TESTS).is_none_or(|v| v != "false")
+}
+
 fn backtrace(values: &Values) -> &'static str {
     match values.get(BACKTRACE).map(String::as_str) {
         Some("full") => "full",
@@ -2733,13 +2836,56 @@ mod tests {
             [
                 "cargo run app",
                 "cargo run tool",
+                "All Tests",
                 "cargo test app",
                 "cargo test core"
             ]
         );
         assert_eq!(found[1].1["args"], "run -p app --bin tool");
-        assert_eq!(found[3].1["args"], "test -p core");
+        assert_eq!(found[2].1["args"], "test --workspace");
+        assert_eq!(found[4].1["args"], "test -p core");
+        // Structured test output (S19): on by default; off, plain tests.
+        let mut v = found[2].1.clone();
+        let root = Path::new("/w");
+        let on = cargo_run(root, &v).unwrap();
+        assert!(
+            on.args.iter().any(|a| a == "json")
+                && on.env.iter().any(|(k, _)| k == "RUSTC_BOOTSTRAP")
+        );
+        v.insert(STRUCTURED_TESTS.into(), "false".into());
+        let off = cargo_run(root, &v).unwrap();
+        assert!(!off.args.iter().any(|a| a == "json"));
+        assert!(!off.env.iter().any(|(k, _)| k == "RUSTC_BOOTSTRAP"));
         assert_eq!(found[0].1[CWD], "", "the project root");
+    }
+
+    /// wasm-pack's configuration (S19): its command, arguments and folder;
+    /// a folder without a Cargo.toml can't run.
+    #[test]
+    fn wasm_pack_runs_in_its_crate() {
+        let dir = std::env::temp_dir().join(format!("oxide-wasm-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        let mut v = Values::from([
+            ("command".to_string(), "build".to_string()),
+            ("args".to_string(), "--target web --release".to_string()),
+            (CWD.to_string(), "web".to_string()),
+        ]);
+        assert!(
+            wasm_pack_run(&dir, &v)
+                .unwrap_err()
+                .contains("no Cargo.toml")
+        );
+        std::fs::write(dir.join("web/Cargo.toml"), "[package]\nname = \"w\"\n").unwrap();
+        let c = wasm_pack_run(&dir, &v).unwrap();
+        assert_eq!(
+            (c.program.as_str(), c.args.join(" ")),
+            ("wasm-pack", "build --target web --release".to_string())
+        );
+        assert_eq!(c.cwd, dir.join("web"));
+        v.insert("command".into(), "test".into());
+        assert_eq!(wasm_pack_run(&dir, &v).unwrap().name, "wasm-pack test");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// cargo-nextest as the test runner (D-626): `nextest run` with the

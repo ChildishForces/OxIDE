@@ -11,6 +11,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A Swift package with an executable target.",
             files: executable,
             details: None,
+            actions: Vec::new(),
         },
         ProjectTemplate {
             group: "Swift",
@@ -18,6 +19,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A Swift package with a library target and Swift Testing tests.",
             files: library,
             details: None,
+            actions: Vec::new(),
         },
     ]
 }

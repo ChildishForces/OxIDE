@@ -397,10 +397,17 @@ impl Language for Rust {
             }],
             // Its run configuration templates (D-174): Cargo, which the
             // ▶ on mains and tests makes.
-            config_types: vec![run::config_type(Some(
-                oxide_render::Icon::from_svg(include_bytes!("../icons/cargo.svg"))
-                    .expect("our own SVG"),
-            ))],
+            config_types: vec![
+                run::config_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/cargo.svg"))
+                        .expect("our own SVG"),
+                )),
+                // RustRover's wasm-pack (S19).
+                run::wasm_pack_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/targetLib.svg"))
+                        .expect("our own SVG"),
+                )),
+            ],
         }
     }
 }

@@ -13,6 +13,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A package with src/main.rs.",
             files: binary,
             details,
+            actions: crate::tooling::rust::toolchain::new_project_actions(),
         },
         ProjectTemplate {
             group: "Rust",
@@ -20,6 +21,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A package with src/lib.rs and a test.",
             files: library,
             details,
+            actions: crate::tooling::rust::toolchain::new_project_actions(),
         },
         // RustRover's cargo-generate templates (D-755), written as they
         // write them: intellij-rust's procmacro quickstart and
@@ -30,6 +32,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A proc-macro crate with a derive macro, using syn and quote.",
             files: proc_macro,
             details,
+            actions: crate::tooling::rust::toolchain::new_project_actions(),
         },
         ProjectTemplate {
             group: "Rust",
@@ -37,6 +40,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A library for wasm-pack, with wasm-bindgen and a browser test.",
             files: wasm_lib,
             details,
+            actions: crate::tooling::rust::toolchain::new_project_actions(),
         },
     ]
 }

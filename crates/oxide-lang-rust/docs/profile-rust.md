@@ -177,6 +177,8 @@ The whole tree expands while you filter. When you clear the filter, the packages
 | **Execute Cargo Command** | Opens Run Anything with `cargo ` typed: pick one of Cargo's commands or the workspace's targets, or type any Cargo command line and press Enter (see below) |
 | **Reformat Cargo Project with Rustfmt** | Runs `cargo fmt` (see [Formatting with rustfmt](doc:profile-rust#formatting-with-rustfmt)) |
 | **Run External Linter** | Runs the external linter (`cargo clippy --workspace --all-targets`, or `cargo check`, with the profile chosen and the External Linters page's arguments, channel and environment) now, its warnings and errors in the Build window's Build Output tab, each under its file, as a build's are |
+| **Toggle Offline Mode** | Turns Cargo's offline mode on or off (see [Rust and Cargo settings](#rust-and-cargo-settings)); the status bar says which |
+| **Toggle External Linter on the Fly** | Turns **Run external linter on the fly** on or off (see [Clippy on save](#clippy-on-save-the-external-linter)) |
 | **Expand All** ({{keys:tree.expandAll}}) | Expands every node |
 | **Collapse All** ({{keys:tree.collapseAll}}) | Collapses every node |
 
@@ -284,6 +286,7 @@ The [Terminal](doc:terminal#command-completion)'s command completion knows `carg
 | **Use all features in tests** | off | Adds `--all-features` to `test` and `bench` commands |
 | **Emulate terminal in output console** | off | Runs the program on a pseudo-terminal and shows it in a terminal emulator in its Run tab, so programs that draw on the terminal (progress bars, colours that need a terminal, full-screen programs) work. What you type goes straight to the program. Tests always run in the console, so their results can be read |
 | **Run with root privileges** | off | Runs the program as root: Cargo builds it as you, then runs it through macOS's password prompt (Linux: `pkexec`). For a command other than `run` (`install`, say), Cargo itself runs as root. Tests don't (as in RustRover). macOS shows the program's output when it ends. On Windows it's **Run with Administrator privileges**, not available yet |
+| **Show test results in the test runner** | on | Tests report to the [test runner](#tests-and-the-test-runner) through libtest's JSON output. Off, `cargo test` runs as it is (no `RUSTC_BOOTSTRAP`), its output in the console |
 | **Redirect input from** | none | A file the program reads as its standard input (relative paths are in the working directory), instead of what you type in the Run window |
 
 Like every run configuration, a Cargo configuration can also set environment variables and can be stored as a project file. See [Run configurations](doc:run-configurations) and the [run configuration types reference](doc:reference-run-types).
@@ -308,13 +311,18 @@ Cargo reports in JSON (`--message-format=json-diagnostic-rendered-ansi`), so the
 When a project opens, and each time you open the Run/Debug Configurations dialog, OxIDE suggests configurations from your workspace:
 
 - **cargo run *bin*** for each binary of each workspace member (`run -p P --bin B`);
+- **All Tests**: every member's tests (`test --workspace`);
 - **cargo test *package*** for each member (`test -p P`), sorted by package name.
 
 Detected configurations are listed first and aren't saved. If you edit one, it becomes your own saved configuration.
 
 ## Tests and the test runner
 
-When a Cargo configuration's arguments start with `test` (or `t`), its results go to the [test runner](doc:tests) in the Run tool window. You get a tree of modules and tests that shows each test passing, failing or being ignored, along with its time and its own output. To make this work, OxIDE asks libtest for its JSON output, the way RustRover does, and sets `RUSTC_BOOTSTRAP=1` so that stable toolchains accept the option. If your arguments already choose a `--format`, OxIDE leaves them as they are and reads the plain `test name ... ok` lines instead.
+When a Cargo configuration's arguments start with `test` (or `t`), its results go to the [test runner](doc:tests) in the Run tool window. You get a tree of modules and tests that shows each test passing, failing or being ignored, along with its time and its own output. To make this work, OxIDE asks libtest for its JSON output, the way RustRover does, and sets `RUSTC_BOOTSTRAP=1` so that stable toolchains accept the option. If your arguments already choose a `--format`, OxIDE leaves them as they are and reads the plain `test name ... ok` lines instead. To run tests without `RUSTC_BOOTSTRAP`, turn off the configuration's **Show test results in the test runner**: they then run as plain `cargo test`, their output in the console.
+
+### wasm-pack
+
+The **wasm-pack** configuration type runs `wasm-pack` in a crate's folder, as RustRover's: **Command** (`build`, `test`, `pack` or `publish`), **Arguments** (such as `--target web`) and **Working directory** (the crate's folder, which needs a `Cargo.toml`). Install wasm-pack first (`cargo install wasm-pack`).
 
 When you run or debug some of a configuration's tests from the test runner, OxIDE runs exactly those tests, by their full module paths.
 
@@ -368,7 +376,7 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build
 | **Procedural Macro** | a `proc-macro = true` crate using `syn`, `quote` and `proc-macro2`, with a `#[derive(HelloMacro)]`, as RustRover's proc-macro template |
 | **WebAssembly Lib** | a `cdylib` crate for wasm-pack: `wasm-bindgen`, a `greet` function, the panic hook (`src/utils.rs`) and a browser test (`tests/web.rs`), as the wasm-pack template |
 
-Under the template, the dialog shows the toolchain it'll use, where it is, and whether the standard library's sources are installed.
+Under the template, the dialog shows the toolchain it'll use, where it is, and whether the standard library's sources are installed. Without a toolchain, **Install Rustup** installs rustup and the stable toolchain there and then; without the standard library's sources, **Download via Rustup** installs them. The line says what's under way, and the toolchain shows once it's done (or why it failed).
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 
@@ -392,6 +400,14 @@ The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, o
 - **Install Rustup** downloads rustup from rustup.rs and installs the stable toolchain; **Download via Rustup** installs the standard library's sources (`rustup component add rust-src`). Each runs in the Build window's **Toolchain** tab, and the page shows the new toolchain once it's done.
 
 A Rust file's editor says so when there's no toolchain (**Set up toolchain** opens the page) or the standard library's sources are missing (**Download via Rustup**).
+
+### Toolchain updates
+
+Once each time OxIDE starts, it runs `rustup check` (which asks rustup's servers) and, when the project's toolchain has a newer release, says so over Rust files: "A newer Rust toolchain is available: stable 1.98.0 → 1.100.1". **Update** runs `rustup update` for it in the Build window's Toolchain tab; **Ignore** hides it until a newer release still. Turn the check off with **Check for toolchain updates** on the page; it doesn't run in offline mode.
+
+### Ferrocene
+
+A project with a `criticalup.toml` uses the [Ferrocene](https://ferrocene.dev) toolchain CriticalUp installed for it, as in RustRover: `criticalup which rustc` says where it is, the page shows its version and location, and Cargo and rustc are Ferrocene's for everything run for the project (its folder first on `PATH`). Install it with `criticalup install` first. When the standard library's sources aren't installed, the editor offers **Add rust-src to criticalup.toml**: it adds `rust-src` to the manifest's packages and runs `criticalup install` in the Build window.
 
 ## Formatting with rustfmt
 
@@ -449,6 +465,8 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Additional arguments**, **Channel**, **Environment variables** (per project) | none, Default, none |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Run external linter on the fly** (per project) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Offline mode** (per project): Cargo uses only what's downloaded already; syncs, builds, runs and rust-analyzer run with `CARGO_NET_OFFLINE=true`, as `--offline` does. The Cargo window's **Toggle Offline Mode** switches it | off |
+| Languages & Frameworks ▸ Rust | **Check for toolchain updates** (see [Toolchain updates](#toolchain-updates)) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Features** (per project) | none: the default features |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Without default features** (per project) | off |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Target** (per project) | this machine's |

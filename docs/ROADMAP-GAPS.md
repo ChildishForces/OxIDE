@@ -538,7 +538,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Bulk disable, and starting without third-party plugins (§1, L205; D-922): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
 - [x] Command-line launcher setup (§1, L215; D-922): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
 - [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach
-- [ ] Cargo offline mode (--offline everywhere) (§1, L226): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
+- [x] Cargo offline mode (--offline everywhere) (§1, L226; D-926): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
 - [x] Confirm before exiting the IDE (§1, L230; D-921): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
 - [x] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231; D-921): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
 - [x] Default project directory (§1, L232; D-921): New Project starts beside the latest project or home; no default-directory setting
@@ -550,14 +550,14 @@ Low gaps placed here by S19 (D-918):
 
 *§2*
 
-- [ ] Toolchain update notification (§2, L277): No check for a newer stable/beta and no `rustup update` offer; D-754 lists it as not built (the only `rustup update` mention is Terminal completion)
-- [ ] Ferrocene toolchain (§2, L279): No mention of Ferrocene/CriticalUp anywhere; would need criticalup.toml detection and adding rust-src to it
-- [ ] Toolchain fields in the New Project wizard (§2, L286): New Project shows toolchain version, location and stdlib status (D-755 `ProjectTemplate::details`); no Install Rustup / Download via Rustup inside the wizard (only in Settings ▸ Rust ▸ Toolchain, D-754)
+- [x] Toolchain update notification (§2, L277; D-926): No check for a newer stable/beta and no `rustup update` offer; D-754 lists it as not built (the only `rustup update` mention is Terminal completion)
+- [x] Ferrocene toolchain (§2, L279; D-926): No mention of Ferrocene/CriticalUp anywhere; would need criticalup.toml detection and adding rust-src to it
+- [x] Toolchain fields in the New Project wizard (§2, L286; D-926): New Project shows toolchain version, location and stdlib status (D-755 `ProjectTemplate::details`); no Install Rustup / Download via Rustup inside the wizard (only in Settings ▸ Rust ▸ Toolchain, D-754)
 - [x] Copy Path variants (§2, L297, also L449; D-925): Still Absolute Path, Path From Project Root and File Name only (project-view.md:141); no From Source/Repository Root, GitHub URL copy (Open on GitHub exists, D-887) or Copy Reference with line
-- [ ] Rustfmt / external linter toggles in the Cargo window (§2, L312): The window now has Reformat Cargo Project and Run External Linter buttons (D-619, profile-rust.md:178); no toggles there for the on-the-fly external linter (it's in Settings ▸ Rust ▸ External Linters)
+- [x] Rustfmt / external linter toggles in the Cargo window (§2, L312; D-926): The window now has Reformat Cargo Project and Run External Linter buttons (D-619, profile-rust.md:178); no toggles there for the on-the-fly external linter (it's in Settings ▸ Rust ▸ External Linters)
 - [x] Configuration folders (§2, L335; D-925): Edit Configurations groups by type only (run-configurations.md "Edit Configurations")
 - [x] Temporary configurations limit; error mark on broken configurations (§2, L337; D-925): Limit still fixed (`TEMPORARY_LIMIT = 5`, run_configs.rs:413) and no error mark on an invalid configuration's icon; Command line explains why it can't run
-- [ ] Wasm-pack configuration type (§2, L343): No wasm-pack run configuration type (only the WebAssembly Lib template, D-755)
+- [x] Wasm-pack configuration type (§2, L343; D-926): No wasm-pack run configuration type (only the WebAssembly Lib template, D-755)
 - [x] Non-suspending breakpoints with hit message and stack-trace logging (§2, L360; D-924): Log points with `{expr}` messages exist (debugger.md "Conditions, hit counts and log messages"); no "Breakpoint hit" message option, no stack-trace logging, no Shift-click quick logging breakpoint
 - [x] Remove once hit (§2, L361; D-924): No user-facing temporary breakpoint option (only Run to Cursor's internal one)
 - [x] Dependent breakpoints (§2, L362; D-924): No "Disable until hitting the following breakpoint"
@@ -569,11 +569,11 @@ Low gaps placed here by S19 (D-918):
 - [x] Run to Cursor by clicking a line number (§2, L385; D-924): Clicking a number toggles a breakpoint; no click-to-run-to-line option
 - [x] Debugger behaviour settings (§2, L394; D-924): Only the stop sound (debugger.md); no show/focus-on-breakpoint, hide on termination, centre execution point or remove-breakpoint mode settings
 - [x] Show integers as hex (§2, L399; D-924): No hex display option for Variables (DAP `format.hex` not used)
-- [ ] Run all tests configuration created on open (§2, L411): Detected configs are per-member `cargo test <pkg>` (run.rs:1258); an "All Tests" (`cargo test`) exists only from the project folder's right-click (run.rs:1997), not as a detected `--workspace` configuration
+- [x] Run all tests configuration created on open (§2, L411; D-926): Detected configs are per-member `cargo test <pkg>` (run.rs:1258); an "All Tests" (`cargo test`) exists only from the project folder's right-click (run.rs:1997), not as a detected `--workspace` configuration
 - [x] Stop gracefully vs terminate (§2, L414; D-925): Stop sends ⌃C/SIGINT only (run.rs:1106, `interrupt`); no second-press or separate Terminate (kill) while running
 - [x] Sorting test results (§2, L419; D-925): No sorting in the test runner (tests.md toggles: Show Passed/Ignored, Expand/Collapse, gear)
 - [x] Test Runner settings (§2, L420; D-925): Gear now has Set Auto-Test Delay (D-634) and failures are opened; Track Running Test, inline statistics toggle, scroll options, open source at exception, single-click navigate, select first failed are missing (DECISIONS.md:9321 lists them as not built)
-- [ ] Option to disable structured test output (§2, L423): `RUSTC_BOOTSTRAP=1` always set for test JSON (run.rs:1039); only passing your own `--format` avoids it, no setting
+- [x] Option to disable structured test output (§2, L423; D-926): `RUSTC_BOOTSTRAP=1` always set for test JSON (run.rs:1039); only passing your own `--format` avoids it, no setting
 
 *§3*
 

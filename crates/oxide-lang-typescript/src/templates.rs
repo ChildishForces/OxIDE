@@ -12,6 +12,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A package with src/index.ts and a tsconfig.json; Node 23.6 or later runs it as it is.",
             files: typescript,
             details: None,
+            actions: Vec::new(),
         },
         ProjectTemplate {
             group: "JavaScript",
@@ -19,6 +20,7 @@ pub fn all() -> Vec<ProjectTemplate> {
             description: "A package with src/index.js, as an ES module.",
             files: javascript,
             details: None,
+            actions: Vec::new(),
         },
     ]
 }

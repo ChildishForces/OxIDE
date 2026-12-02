@@ -360,6 +360,19 @@ pub struct ProjectTemplate {
     /// Lines New Project shows under it (D-755: RustRover's toolchain and
     /// standard library), once found; `wake` is called when they are.
     pub details: Option<TemplateDetails>,
+    /// Buttons under the lines while they apply (S19: RustRover's Install
+    /// Rustup and Download via Rustup in New Project).
+    pub actions: Vec<TemplateAction>,
+}
+
+/// A New Project button (S19): its title, whether it shows now (never
+/// waits), and what it does (on a thread of its own; `wake` when the
+/// lines change).
+#[derive(Clone, Copy)]
+pub struct TemplateAction {
+    pub title: &'static str,
+    pub shown: fn() -> bool,
+    pub run: fn(wake: std::sync::Arc<dyn Fn() + Send + Sync>),
 }
 
 /// Works out a template's lines (see [`ProjectTemplate::details`]): never

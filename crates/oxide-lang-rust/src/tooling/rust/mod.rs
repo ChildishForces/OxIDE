@@ -56,6 +56,10 @@ pub const EXECUTE: Action = Action::new("cargo.executeCommand");
 /// The Cargo window's Run External Linter (D-619): Clippy in the Build
 /// window.
 pub const LINT: Action = Action::new("cargo.runExternalLinter");
+/// The Cargo window's toggles (S19, intellij-rust's): offline mode, and
+/// the external linter on the fly.
+pub const TOGGLE_OFFLINE: Action = Action::new("cargo.toggleOffline");
+pub const TOGGLE_LINT_ON_FLY: Action = Action::new("cargo.toggleExternalLinter");
 
 pub struct RustProfile;
 
@@ -186,6 +190,15 @@ impl LanguageProfile for RustProfile {
                 )
                 .help("Installs the standard library's sources for the toolchain (`rustup component add rust-src`).")
                 .section("Toolchain"),
+                // RustRover's toolchain update notification (S19).
+                SettingDef::bool(
+                    toolchain::CHECK_UPDATES,
+                    "Check for toolchain updates",
+                    crate::PAGE,
+                    true,
+                )
+                .help("Once each time OxIDE starts, `rustup check` asks rustup's servers whether the project's toolchain has a newer release; if it has, a notification over Rust files offers to update it.")
+                .section("Toolchain"),
                 // Commit Options' Run rustfmt (D-652), intellij-rust's
                 // `RsVcsConfiguration.rustFmt`: off to start.
                 SettingDef::bool(
@@ -203,6 +216,10 @@ impl LanguageProfile for RustProfile {
                     PAGE,
                     true,
                 ),
+                // RustRover's Offline mode (S19).
+                SettingDef::bool(toolchain::OFFLINE, "Offline mode", PAGE, false)
+                    .help("Cargo uses only what's downloaded already: syncing, builds, runs and rust-analyzer run with CARGO_NET_OFFLINE=true, as --offline does.")
+                    .per_project(),
                 // What rust-analyzer analyses (D-599): RustRover's feature
                 // toggles and target switcher, as settings.
                 SettingDef::text("cargo.features", "Features", PAGE, "")
@@ -304,6 +321,17 @@ impl LanguageProfile for RustProfile {
                             title: "Run External Linter".into(),
                             action: LINT,
                         },
+                        // intellij-rust's toggles (S19).
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::lock().clone(),
+                            title: "Toggle Offline Mode".into(),
+                            action: TOGGLE_OFFLINE,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::rerun_automatically().clone(),
+                            title: "Toggle External Linter on the Fly".into(),
+                            action: TOGGLE_LINT_ON_FLY,
+                        },
                         oxide_workbench::ToolControl {
                             icon: oxide_ui::icons::general_expand_all().clone(),
                             title: "Expand All  ⌘=".into(),
@@ -334,6 +362,12 @@ impl LanguageProfile for RustProfile {
                 (SYNC, "Sync Cargo Project".into(), None),
                 (EXECUTE, "Execute Cargo Command".into(), None),
                 (LINT, "Run External Linter".into(), None),
+                (TOGGLE_OFFLINE, "Toggle Offline Mode".into(), None),
+                (
+                    TOGGLE_LINT_ON_FLY,
+                    "Toggle External Linter on the Fly".into(),
+                    None,
+                ),
                 (ATTACH, "Attach Cargo Project".into(), None),
                 (DETACH, "Detach Cargo Project".into(), None),
                 (
@@ -344,6 +378,21 @@ impl LanguageProfile for RustProfile {
                 (
                     toolchain::DOWNLOAD_STDLIB,
                     "Download Standard Library via Rustup".into(),
+                    None,
+                ),
+                (
+                    toolchain::UPDATE_TOOLCHAIN,
+                    "Update Rust Toolchain".into(),
+                    None,
+                ),
+                (
+                    toolchain::IGNORE_UPDATE,
+                    "Ignore This Toolchain Update".into(),
+                    None,
+                ),
+                (
+                    toolchain::ADD_RUST_SRC,
+                    "Add rust-src to criticalup.toml".into(),
                     None,
                 ),
                 (fmt::FMT, "Reformat Cargo Project with Rustfmt".into(), None),
@@ -835,6 +884,10 @@ fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServe
 struct CargoSync {
     /// Sync again when a manifest changes (settings).
     sync_on_change: bool,
+    /// Offline mode and the linter on the fly, as set (S19: the window's
+    /// toggles switch them).
+    offline: bool,
+    lint_on_fly: bool,
     root: PathBuf,
     /// The Cargo window's state (D-290).
     view: Rc<window::View>,
@@ -867,9 +920,25 @@ struct CargoSync {
 }
 
 impl CargoSync {
+    /// The window's toggles (S19): the settings switched (and saved).
+    fn toggle(&mut self, action: &Action) -> bool {
+        let (key, on, what) = if *action == TOGGLE_OFFLINE {
+            (toolchain::OFFLINE, !self.offline, "Offline mode")
+        } else if *action == TOGGLE_LINT_ON_FLY {
+            (LINT_ON_FLY, !self.lint_on_fly, "External linter on the fly")
+        } else {
+            return false;
+        };
+        self.settings_out.push((key, serde_json::Value::Bool(on)));
+        self.status = Some(format!("{what} {}", if on { "on" } else { "off" }));
+        true
+    }
+
     fn new(root: PathBuf, view: Rc<window::View>) -> Self {
         Self {
             sync_on_change: true,
+            offline: false,
+            lint_on_fly: true,
             root,
             view,
             rx: None,
@@ -1185,6 +1254,8 @@ fn project_notice(
 /// `;`.
 pub const ATTACHED: &str = "cargo.attached";
 pub const DETACHED: &str = "cargo.detached";
+/// The external linter on the fly's setting (D-619's page).
+pub const LINT_ON_FLY: &str = "cargo.check_on_save";
 /// The Cargo window's + and −, and a manifest's Attach Cargo Project.
 pub const ATTACH: Action = Action::new("cargo.attachProject");
 pub const DETACH: Action = Action::new("cargo.detachProject");
@@ -1402,6 +1473,8 @@ impl BackgroundTask for CargoSync {
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
+        self.offline = settings.bool(toolchain::OFFLINE);
+        self.lint_on_fly = settings.bool(LINT_ON_FLY);
         // The toolchain chosen (D-754), then the project's variables.
         let mut env = toolchain::run_env(settings);
         env.extend(oxide_workbench::settings::project_env(settings));
@@ -1437,6 +1510,9 @@ impl BackgroundTask for CargoSync {
     }
 
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
+        if self.toggle(action) {
+            return true;
+        }
         if *action == SYNC {
             self.spawn(waker.clone());
             return true;
@@ -1646,6 +1722,17 @@ mod tests {
         );
         assert_eq!(project_name(&root, &gen_manifest), "tools/gen");
         let mut sync = CargoSync::new(root.clone(), Rc::default());
+        // The window's toggles (S19): the settings switched.
+        assert!(sync.toggle(&TOGGLE_OFFLINE));
+        assert!(sync.toggle(&TOGGLE_LINT_ON_FLY));
+        assert_eq!(
+            sync.settings_out,
+            vec![
+                (toolchain::OFFLINE, serde_json::json!(true)),
+                (LINT_ON_FLY, serde_json::json!(false))
+            ]
+        );
+        sync.settings_out.clear();
         sync.projects = cargo_projects(&root, "", "");
         sync.attach(&gen_manifest);
         assert_eq!(

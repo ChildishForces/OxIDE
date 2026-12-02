@@ -12180,6 +12180,19 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Test Runner Settings:** Sort Alphabetically, Sort by Duration (slowest first, a group by its tests' total), Track Running Test, Show Inline Statistics, Scroll to Stack Trace (the node console at the failure message's first line), Open Source at Exception (Go to Source to the failure's place), Navigate with Single Click, Select First Failed Test When Finished. Settings, under Build ▸ Testing too; the menu switches them.
 - **Checked:** tests `copy_path_from_roots_and_references`, `the_tree_groups_by_type_closes_groups_and_names_are_tidied` (folders, the error mark), the temporary limit in `temporary_configurations…`'s test, `a_second_stop_kills_what_ignores_the_first` (a shell ignoring ⌃C, killed by the second), `rows_sort_and_running_and_failed_tests_are_found`.
 
+### D-926 · S19: Rust's toolchain, Cargo's offline mode and run configurations
+
+- **What (RustRover's), all in `oxide-lang-rust`:**
+  - **Offline mode** (Rust ▸ Cargo, per project; and the Cargo window's Toggle Offline Mode): `CARGO_NET_OFFLINE=true` in the profile's `run_env`, which D-754's mechanism puts under syncs, builds, runs, debugging and rust-analyzer. The environment variable is Cargo's own equivalent of `--offline` for every command, so no command line changes.
+  - **Toolchain update notification:** `rustup check` once a run (on a thread, when a Rust file's notices are first asked, the setting on and not offline), parsed (`… - update available: 1.98.0 (…) -> 1.100.1 (…)`, the format checked on this machine); a notice for the project's active toolchain offers Update (`rustup update <toolchain>` in the Build window's Toolchain tab) and Ignore (until a newer release). `rustup check` contacts rustup's servers, as RustRover's check does; it sends nothing of the user's.
+  - **Ferrocene:** a `criticalup.toml` in the project makes the toolchain `criticalup which rustc`'s (version, sysroot, rust-src) and puts its folder first on `PATH` for the project's runs; a missing `rust-src` offers "Add rust-src to criticalup.toml" (`toml_edit`, keeping the manifest's layout) then `criticalup install`. Not checked live: CriticalUp isn't installed here; the manifest format and commands follow RustRover's Ferrocene page and Ferrous Systems' training material.
+  - **New Project:** `ProjectTemplate::actions` (the platform's: buttons a template shows while they apply, each running its own work, as New Project runs without a project or profile); Rust's are Install Rustup and Download via Rustup, run there with the details line saying what's under way and how it went.
+  - **The Cargo window's toggles:** Toggle Offline Mode and Toggle External Linter on the Fly (intellij-rust's), through the profile's `take_settings`.
+  - **wasm-pack** configuration type: `wasm-pack <build|test|pack|publish> <arguments>` in a crate's folder.
+  - **All Tests** detected configuration (`cargo test --workspace`) before the per-package ones.
+  - **Show test results in the test runner** (a Cargo configuration option, on): off, tests run as plain `cargo test` without `RUSTC_BOOTSTRAP` or the JSON format, their output in the console. A configuration option rather than a global setting, as the choice belongs to a run.
+- **Checked:** tests for offline mode's environment, `rustup check`'s parsing and the notice's choice (ignored too), `rust-src` added once to a manifest, New Project's buttons while their work runs, the window's toggles' settings, wasm-pack's command and missing manifest, All Tests and the structured output option's two commands.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

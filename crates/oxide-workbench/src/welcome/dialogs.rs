@@ -114,6 +114,8 @@ struct NewHandles {
     git: Option<State<bool>>,
     /// The template's lines (D-755), once found: `label\tvalue` each.
     details: Option<State<String>>,
+    /// A template's button pressed (S19): its index in its actions.
+    pressed: Rc<Cell<Option<usize>>>,
 }
 
 #[derive(Clone)]
@@ -206,12 +208,27 @@ impl Component for NewForm {
         let dir = new_folder(&location.get(), &name.get());
         let problem = name_error(&name.get()).or_else(|| folder_error(&dir));
         let chooser = self.chooser.clone();
+        // Its buttons that apply now (S19: Install Rustup…).
+        let pressed = self.handles.borrow().pressed.clone();
+        let buttons: Vec<oxide_ui::kit::view::AnyView> = self
+            .template(&template.get())
+            .map(|t| t.actions.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, a)| (a.shown)())
+            .map(|(i, a)| {
+                let p = pressed.clone();
+                button(a.title).on_click(move || p.set(Some(i))).boxed()
+            })
+            .collect();
         vstack![
             label("Template:").size(12.0).secondary(),
             picker(options, template).width(392.0),
             label(description).size(12.0).secondary(),
             // Its toolchain (D-755), as RustRover's New Project shows it.
             details_view(details.get()),
+            oxide_ui::kit::view::hstack(buttons).spacing(8.0),
             label("Name:").size(12.0).secondary(),
             text_field("", name).width(392.0),
             label("Location:").size(12.0).secondary(),
@@ -254,6 +271,7 @@ impl NewProjectDialog {
             description: "An empty folder.",
             files: |_| Vec::new(),
             details: None,
+            actions: Vec::new(),
         }];
         all.extend(templates);
         let templates = Rc::new(all);
@@ -327,6 +345,19 @@ impl NewProjectDialog {
             });
             if details.get() != text {
                 details.set(text);
+            }
+            // A button pressed (S19): its work started.
+            let action = self.handles.borrow().pressed.take().and_then(|i| {
+                template
+                    .get()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|t| self.templates.get(t))
+                    .and_then(|t| t.actions.get(i).copied())
+            });
+            if let Some(a) = action {
+                let w = cx.waker();
+                (a.run)(std::sync::Arc::new(move || w.wake()));
             }
         }
         let dir = new_folder(&location.get(), &name.get());
@@ -690,6 +721,7 @@ mod tests {
             description: "",
             files: |name| vec![("src/main.txt".into(), format!("hello {name}"))],
             details: None,
+            actions: Vec::new(),
         };
         assert_eq!(folder_error(&dir), None);
         create(&dir, &t, " demo ", true).unwrap();
