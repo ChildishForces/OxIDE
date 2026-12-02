@@ -83,6 +83,12 @@ A stripe with no buttons is hidden. While OxIDE's window is in the background, t
 - **Press a tool window's shortcut** (see the table above). If the window is hidden, or shown but not focused, the shortcut shows it and puts the keyboard focus in it. If it's already shown and focused, the shortcut hides it and returns focus to the editor. This is IntelliJ's behaviour, so the same key takes you in and out.
 - **Hide the focused tool window** with {{action:toolwindow.hideActive}}, or with the header's Hide button (—).
 - **Hide every tool window** at once with {{action:toolwindow.hideAll}}, to give the editor the whole window.
+- **Go back to the last tool window** you were in with {{action:ide.jumpToLastWindow}}: from the editor, it shows that tool window and puts the focus in it.
+
+**Window ▸ Active Tool Window** works on the tool window that has the focus:
+
+- {{action:ide.resizeToolWindowLeft}}, {{action:ide.resizeToolWindowRight}}, {{action:ide.resizeToolWindowUp}} and {{action:ide.resizeToolWindowDown}} stretch it 20 px at a time: a side window by its inner edge with ← and →, a bottom window by its top edge with ↑ and ↓. Across its column or row (↑ and ↓ for a side window, ← and → for a bottom one), they move the line it shares with the other window there.
+- {{action:ide.maximizeToolWindow}} makes it as large as the window allows; again, back to its size.
 
 Each place shows one tool window at a time: showing another window in the same place replaces the one there. Tool windows slide in and out as they open and close.
 

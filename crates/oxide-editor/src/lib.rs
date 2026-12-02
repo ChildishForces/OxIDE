@@ -2483,6 +2483,27 @@ impl EditorView {
     }
 
     /// The lines shown as sticky headers now (D-141), outermost first.
+    /// Where the caret was last drawn (window px), for a popup opened
+    /// from the keyboard (S19).
+    pub fn caret_window_rect(&self) -> Option<Rect> {
+        (self.caret_rect.w > 0.0 || self.caret_rect.h > 0.0).then_some(self.caret_rect)
+    }
+
+    /// Context Info's lines (S19): the first lines of the blocks around
+    /// the caret that are scrolled out of view above, outermost first.
+    pub fn context_lines(&self) -> Vec<usize> {
+        let Some(scopes) = &self.scopes else {
+            return Vec::new();
+        };
+        let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        scopes
+            .scopes_at(&self.buffer.rope(), line)
+            .into_iter()
+            .map(|(first, _)| first)
+            .filter(|&first| (self.row_of(first) as f32) * self.line_h < self.scroll_y)
+            .collect()
+    }
+
     pub fn sticky_lines(&self) -> Vec<usize> {
         self.sticky().into_iter().map(|(l, _)| l).collect()
     }

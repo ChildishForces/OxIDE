@@ -647,6 +647,31 @@ impl KeymapPage {
         }
     }
 
+    /// Record a shortcut for `action` (S19: Find Action's ⌥⏎): the list
+    /// filtered to it by its title, it selected, and recording started.
+    /// False if the page doesn't list it.
+    pub fn assign(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        let Some(title) = tree.get_mut_quiet::<KeymapList>(self.list).and_then(|l| {
+            l.data
+                .actions
+                .iter()
+                .find(|(a, _)| a == action)
+                .map(|(_, t)| t.clone())
+        }) else {
+            return false;
+        };
+        if let Some(f) = tree.get_mut::<TextField>(self.search) {
+            f.set_text(&title);
+        }
+        if let Some(l) = tree.get_mut::<KeymapList>(self.list) {
+            l.query = title;
+            l.refilter();
+            l.selected = l.rows.iter().position(|&i| l.data.actions[i].0 == *action);
+        }
+        self.requests.borrow_mut().push("add");
+        true
+    }
+
     /// Each frame: the search, the buttons, and the note.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
         let q = tree

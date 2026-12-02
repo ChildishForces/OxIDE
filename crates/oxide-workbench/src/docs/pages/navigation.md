@@ -166,6 +166,14 @@ The left side of the status bar shows where you are: the project, the folders an
 
 To hide breadcrumbs, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
 
+## Select In
+
+{{action:ide.selectIn}} (**Navigate ▸ Select In…**) shows the file you're editing in another place: **Project View** (selected in the tree), **Structure**, **Finder** (the file manager on other systems) or **Terminal** (a new session in its folder). Press the number or click one.
+
+## Context Info
+
+When the declarations around the caret have scrolled out of view, {{action:editor.contextInfo}} (**View ▸ Context Info**) shows their first lines (the function, the `impl`, the class), with their line numbers, in a small popup at the top of the editor. Any key or click closes it.
+
 ## Select the opened file in the Project view
 
 To find the file you're editing in the project tree, click **Select Opened File** (the target icon) in the Project tool window's header, or run {{action:project.selectOpenedFile}} from [Find Action](doc:search-everywhere#find-action). The tree opens the file's folders and selects it. See [The Project view](doc:project-view).

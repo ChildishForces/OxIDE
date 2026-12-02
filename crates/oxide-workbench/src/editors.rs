@@ -458,6 +458,9 @@ pub enum TabMenu {
     SplitDown,
     SplitMoveDown,
     Reveal,
+    /// Open In ▸ File Path (S19): the file (0) or the folder that many
+    /// levels up, in the file manager.
+    RevealAncestor(u8),
     LocalHistory,
     LocalHistoryRevert,
 }

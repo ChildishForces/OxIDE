@@ -75,6 +75,8 @@ With nothing typed, the Files and All tabs list your open editors as **Recent Fi
 
 {{action:ide.findAction}} opens the Actions tab. Type part of a command's title to find any command OxIDE has, including ones with no shortcut and ones not in any menu, such as tool windows and profile actions. Choosing one runs it. This is also the easiest way to discover a command's shortcut: it's shown at the right of each result.
 
+To give a command a shortcut, select it and press **⌥⏎** instead of Enter: Settings opens on the [Keymap](doc:keymap) page with the command found and waiting for the keys you press.
+
 ## Recent Files
 
 {{action:ide.recentFiles}} (also **View ▸ Recent Files**) opens a list of the files you've looked at lately, most recent first, followed by any other open tabs. The file you were in before the current one is selected, so pressing the shortcut and then Enter flips back to the previous file.
@@ -82,6 +84,7 @@ With nothing typed, the Files and All tabs list your open editors as **Recent Fi
 - Each row shows the file's icon, its name and its folder.
 - Type to search the list, then press Enter or double-click to open a file.
 - The list is remembered per project and follows files you move or rename.
+- Press the shortcut again while the list is open to show only the files you've edited (**Recently Edited Files**); again, all of them.
 
 ## Go to a line and column
 

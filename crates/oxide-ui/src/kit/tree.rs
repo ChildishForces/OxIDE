@@ -1884,6 +1884,15 @@ impl WidgetTree {
     }
 
     pub fn mouse_down(&mut self, pos: (f32, f32), button: MouseButton, click_count: u8) -> bool {
+        // ⌥-click while a tooltip shows: its text copied, the click taken
+        // (IntelliJ's Copy tooltip text, S19).
+        if self.modifiers.alt_key()
+            && let Some((_, _, text)) = &self.tooltip_shown
+        {
+            crate::clipboard::set(text);
+            self.hide_tooltip();
+            return true;
+        }
         self.hide_tooltip();
         self.hide_expansion();
         // Clicking outside a dismissable overlay closes it (and the click

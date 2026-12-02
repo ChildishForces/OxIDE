@@ -928,6 +928,17 @@ impl Widget for SearchPopup {
             self.set_tab(cx, (self.tab + 1) % self.tabs.len());
         } else if *a == actions::INSERT_BACKTAB {
             self.set_tab(cx, (self.tab + self.tabs.len() - 1) % self.tabs.len());
+        } else if *a == actions::INSERT_NEWLINE && cx.modifiers().alt_key() {
+            // ⌥⏎ on an action (S19, IntelliJ's): record a shortcut for it.
+            if let Some(Row::Item(s, i)) = self.selected.and_then(|r| self.rows.get(r)).copied()
+                && let Some(action) = self.sections[s].items[i].action.clone()
+            {
+                self.outbox.borrow_mut().push(SearchEvent::Closed);
+                self.close(cx);
+                cx.dispatch_action(Action(
+                    format!("ide.assignShortcut:{}", action.as_str()).into(),
+                ));
+            }
         } else if *a == actions::INSERT_NEWLINE {
             self.accept(cx);
         } else if *a == actions::CANCEL {

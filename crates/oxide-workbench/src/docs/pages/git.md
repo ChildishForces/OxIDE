@@ -25,6 +25,10 @@ Most commands are in the **Git** menu:
 | {{action:git.push}} | Opens the Push dialog for the current branch |
 | {{action:git.init}} | Makes the project folder a Git repository |
 
+## The VCS Operations popup
+
+{{action:ide.vcsOperations}} opens a numbered list of the Git commands that apply now: committing, pushing, updating, pulling and fetching; branches, merging and rebasing; history, annotations and comparing; stashes and patches. Press a number or choose one. Without a repository, it offers to create one.
+
 ## Without a repository
 
 If your project isn't in a Git repository, the Commit and Git tool windows say so and offer **Create Git Repository…**, which runs `git init` in the project folder (also {{action:git.init}} in the Git menu). As soon as a repository exists, however it was made, everything switches on: file colours, change markers, the windows and the branch widget.

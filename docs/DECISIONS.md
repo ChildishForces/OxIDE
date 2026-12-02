@@ -12090,6 +12090,27 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Keymaps:** the new actions' IntelliJ ids added to `intellij-ids.tsv` and the predefined keymaps generated again (57 bindings across the 11).
 - **Checked:** tests `transpose_sort_paragraphs_words_and_indent` (oxide-text), `levels_recursion_centre_and_page_edges` (oxide-editor), the find bar's Select All in `typing_selects_the_first_match_and_steps_wrap`, and `enter_in_a_string_continues_it` (raw strings, comments, char literals, escapes and lifetimes left alone); editor-spike `--verify-partial` 0 differing pixels.
 
+### D-920 · S19: tool windows from the keyboard, and navigation popups
+
+- **What (IntelliJ's, macOS keys):**
+  - **Tool windows:**
+    - Jump to Last Tool Window (F12), following the tool window that last had the focus (learned when the focus moves).
+    - Window ▸ Active Tool Window: Stretch to Left, Right, Top and Bottom (⌃⌥ with an arrow). These move the focused window's inner edge 20 px, or, across its column or row, the line it shares with its neighbour.
+    - Maximize Tool Window (⇧⌘'), which toggles back to the size before.
+  - **Popups:**
+    - VCS Operations (⌃V): a numbered list of the Git commands that validate now; Create Git Repository… outside one.
+    - Quick Switch Scheme (⌃`): the gear's menu at the window's middle. The gear's Keymap ▸ now lists the predefined keymaps (D-902) and switches between them, rather than only "macOS".
+    - Select In (⌥F1): Project View, Structure, Finder and Terminal.
+    - Context Info (⌃⇧Q): the first lines of the blocks around the caret that are scrolled out of view, from the language's scopes, in a popup closed by the next action or click.
+  - **Navigation:**
+    - Recent Files pressed again shows the edited files only, from the navigation history's edits.
+    - Open In ▸ File Path ▸ (the file and each folder above it, revealed when chosen) in the tab, Project view and editor menus.
+  - **Shortcuts and tooltips:**
+    - Find Action's ⌥⏎ opens Settings ▸ Keymap with the action found and a shortcut being recorded.
+    - ⌥-click while a tooltip shows copies its text.
+- **Moved to S23:** assigning a shortcut to an intention (L570). Most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action. That's medium-sized work, not small.
+- **Checked:** test `tool_window_keys_and_navigation_popups` (F12 learned and jumping back; stretching ±20 px and maximizing and restoring; Context Info closed by the next action; Select In's four rows; VCS Operations outside a repository; Quick Switch Scheme's menu; Recent Files' second press; ⌥⏎'s request opening Settings); snapshots of Quick Switch Scheme and its Keymap ▸ with the eleven keymaps.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

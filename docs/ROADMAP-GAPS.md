@@ -525,11 +525,11 @@ Low gaps placed here by S19 (D-918):
 - [ ] Inspections widget and per-file highlighting level (§1, L97, also L562): The editor-corner problems widget with counts and a level cycling All/Errors/Off exists (D-590); missing IntelliJ's level popup (click only cycles) and a per-file level remembered across sessions (D-590 "Not done")
 - [ ] Run a file or module from the Project view (§1, L103): Run/Debug a file's program and its tests from the tree menu are done (D-620, project-view.md:153-154); Run with Coverage is not in the tree's menu (coverage.md lists only the run widget and gutter)
 - [ ] Restore Default Settings (§1, L118): No action backs up settings.toml and restarts with defaults; only per-page Restore Defaults (inspections, live templates, themes)
-- [ ] Resize tool windows from the keyboard (§1, L128): No stretch/resize tool window actions in the action list; tool-windows.md describes mouse dragging only
-- [ ] Assign a shortcut from Find Action (⌥⏎ on a result) (§1, L140): Find Action only shows shortcuts (search-everywhere.md:74); adding one happens only on the Keymap page
-- [ ] Jump to the last tool window (F12) (§1, L161, also L473): No such action (only toolwindow.* toggles, hideActive, hideAll); JumpToLastWindow appears only in the ported keymap XMLs
-- [ ] VCS Operations popup (⌃V) (§1, L163, also L652): No quick-list action; Vcs.QuickListPopupAction appears only in the ported keymap XMLs
-- [ ] Quick Switch Scheme (⌃`) (§1, L168, also L474): No such popup; the gear's Theme ▸ and Keymap ▸ menus remain the only quick switch
+- [x] Resize tool windows from the keyboard (§1, L128; D-920): No stretch/resize tool window actions in the action list; tool-windows.md describes mouse dragging only
+- [x] Assign a shortcut from Find Action (⌥⏎ on a result) (§1, L140; D-920): Find Action only shows shortcuts (search-everywhere.md:74); adding one happens only on the Keymap page
+- [x] Jump to the last tool window (F12) (§1, L161, also L473; D-920): No such action (only toolwindow.* toggles, hideActive, hideAll); JumpToLastWindow appears only in the ported keymap XMLs
+- [x] VCS Operations popup (⌃V) (§1, L163, also L652; D-920): No quick-list action; Vcs.QuickListPopupAction appears only in the ported keymap XMLs
+- [x] Quick Switch Scheme (⌃`) (§1, L168, also L474; D-920): No such popup; the gear's Theme ▸ and Keymap ▸ menus remain the only quick switch
 - [ ] A separate console font (§1, L174): Terminal has its own font, size and line height (terminal.md:154); the Run/Debug console still follows the editor font, no console.font setting
 - [ ] Double-modifier shortcuts that can be changed or turned off (§1, L185): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
 - [ ] Conflict warnings, including with system shortcuts (§1, L186): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
@@ -586,12 +586,12 @@ Low gaps placed here by S19 (D-918):
 - [ ] Smart Keys and completion-popup settings (§3, L488): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
 - [ ] Sticky lines: per-language disable and a right-click menu (§3, L498): Only global on/off and max count (editor.sticky_lines, editor.sticky_lines_max); no per-language disable, context menu or own colour keys
 - [x] Skip an occurrence and Select All Occurrences from the find bar (§3, L501; D-919): Add Next, Unselect and Select All Occurrences exist (editor.md "Multiple carets"); no skip (F3 after ⌃G) and no find-bar Select All
-- [ ] Recent Files: show edited only (§3, L511): Recent Files exists (search-everywhere.md "Recent Files"); pressing ⌘E again doesn't filter to edited files
-- [ ] Context Info (§3, L516): Sticky lines and breadcrumbs show the enclosing declaration; no ⌃⇧Q Context Info popup
+- [x] Recent Files: show edited only (§3, L511; D-920): Recent Files exists (search-everywhere.md "Recent Files"); pressing ⌘E again doesn't filter to edited files
+- [x] Context Info (§3, L516; D-920): Sticky lines and breadcrumbs show the enclosing declaration; no ⌃⇧Q Context Info popup
 - [x] Scroll caret to centre, caret to page top/bottom, move by paragraph (§3, L517; D-919): None of these actions exist in oxide-ui's action list (only Page Up/Down)
 - [x] Next Occurrence of the Word at Caret (§3, L518; D-919): No find-word-at-caret action; Find Next still needs the find bar's query
-- [ ] Select In popup (§3, L519): Select Opened File and Open In ▸ Finder/Terminal exist separately; no ⌥F1 Select In popup
-- [ ] Navigation bar with keyboard focus and Open In ▸ File Path (§3, L520): Keyboard focus to the status-bar breadcrumbs now exists (Focus Status Bar, D-915); Open In has no File Path popup (lib.rs:6590 lists file manager and Terminal only)
+- [x] Select In popup (§3, L519; D-920): Select Opened File and Open In ▸ Finder/Terminal exist separately; no ⌥F1 Select In popup
+- [x] Navigation bar with keyboard focus and Open In ▸ File Path (§3, L520; D-920): Keyboard focus to the status-bar breadcrumbs now exists (Focus Status Bar, D-915); Open In has no File Path popup (lib.rs:6590 lists file manager and Terminal only)
 - [ ] VCS status colours in Structure (§3, L527): No VCS colouring of Structure items
 - [ ] Bookmark files, folders and tabs (§3, L532): Files and folders can be bookmarked from the Project view (D-733); no Bookmark Open Tabs or tab bookmarks
 - [ ] Bookmark descriptions and Next/Previous Bookmark (§3, L533): No bookmark descriptions or Next/Previous Bookmark actions (only mnemonics and numbered go-tos, D-905)
@@ -601,8 +601,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] More Rust inlay hints (§3, L544): Only type, parameter-name and chain hints are configurable (profile-rust.md "Inlay hints"); no reborrow/adjustment, lifetime elision, binding-mode or closure hints
 - [ ] Code vision: implementations count (§3, L545): Usages and authors over declarations (D-481); no "N implementations" lens (code_vision.rs has no implementation count)
 - [ ] Parameter Info delay setting (§3, L546): No Parameter Info setting
-- [ ] Copy tooltip text (§3, L547): No ⌥-click to copy a tooltip
-- [ ] Assign a shortcut to an intention (§3, L570): Not offered from the ⌥⏎ list
+- [x] Copy tooltip text (§3, L547; D-920): No ⌥-click to copy a tooltip
 - [ ] Toggle the intention preview and hide the bulb (§3, L571): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
 - [x] Auto-Indent Lines (§3, L577; D-919): No Auto-Indent Lines action (⌃⌥I)
 - [ ] Exclude from formatting (§3, L579): No "Do not format" globs or formatter:off markers
@@ -775,6 +774,7 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** the medium and large Low gaps of §3 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
+- [ ] Assign a shortcut to an intention (§3, L570, medium; moved from S19, D-920): most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action of its own
 - [ ] CamelHumps caret movement and double-click selection (§3, L454, medium): Camel humps are used only by the fuzzy matcher (oxide-ui/src/fuzzy.rs); word moves and double-click have no hump mode or setting
 - [ ] Drag and drop text (§3, L455, medium): No drag-to-move/copy of a selection in the editor; dragging always starts a new selection
 - [ ] Show hidden (special) characters (§3, L457, medium): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)

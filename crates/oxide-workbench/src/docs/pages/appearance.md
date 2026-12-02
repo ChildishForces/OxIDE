@@ -16,7 +16,7 @@ OxIDE has two built-in themes:
 
 To switch, either:
 
-- click the gear at the right of the title bar and choose a theme under **Theme ▸** (the one in use is checked), or
+- click the gear at the right of the title bar and choose a theme under **Theme ▸** (the one in use is checked), or press {{action:ide.quickSwitchScheme}} (**View ▸ Quick Switch Scheme**) for the same menu from the keyboard, which also switches the [keymap](doc:keymap) and the view mode, or
 - open **Settings ▸ Appearance & Behavior ▸ Appearance** and choose a **Theme** ({{action:ide.settings}}).
 
 The whole IDE changes live: every window, syntax colours, the terminal and the run console.

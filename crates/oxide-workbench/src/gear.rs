@@ -17,8 +17,9 @@ pub const SETTINGS: usize = 0;
 pub const APPEARANCE: usize = 1;
 pub const CONFIGURE_KEYMAP: usize = 2;
 pub const FULL_SCREEN: usize = 3;
-/// The one keymap there is: chosen already.
-pub const KEYMAP_MACOS: usize = 5;
+/// The keymaps (S19): this plus their index in
+/// `keymap_page::preset_names` (0: the built-in one).
+pub const KEYMAP_PRESET: usize = 50;
 /// The themes (D-339): this plus their index in `themes::all()`.
 pub const THEME: usize = 100;
 

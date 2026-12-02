@@ -177,7 +177,7 @@ Each open file is a tab. The selected tab shows its close button; on any other, 
 - **Pinning:** **Pin Tab** ({{action:editor.pinTab}}, also in the tab menu and **Window ▸ Editor Tabs**) keeps a tab at the left, with the other pinned ones. Its × becomes a pin; click the pin to unpin it. **Close Other Tabs**, **Close Unmodified Tabs** and closing to the left or right leave pinned tabs open; **Close All but Pinned** closes the rest.
 - **The preview tab:** with **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, a file clicked once in the Project view opens in a preview tab, its name in italics. The next file you preview replaces it, until you edit it, pin it or open it with a double-click. Space in the Project view previews the selected file whether the setting is on or not, keeping the focus in the tree.
 - **Reordering:** drag a tab along the tab bar. Drag it onto another editor group to move it there.
-- **The tab menu:** right-click a tab for **Pin Tab** (or **Unpin Tab**), **Close**, **Close Other Tabs**, **Close All Tabs**, **Close All but Pinned**, **Close Unmodified Tabs**, **Close Tabs to the Left** and **Close Tabs to the Right**; **Copy Path/Reference… ▸** (**Absolute Path**, **Path From Project Root**, **File Name**); the split commands; **Open In ▸ Finder**; and **Local History ▸**.
+- **The tab menu:** right-click a tab for **Pin Tab** (or **Unpin Tab**), **Close**, **Close Other Tabs**, **Close All Tabs**, **Close All but Pinned**, **Close Unmodified Tabs**, **Close Tabs to the Left** and **Close Tabs to the Right**; **Copy Path/Reference… ▸** (**Absolute Path**, **Path From Project Root**, **File Name**); the split commands; **Open In ▸ Finder** and **Open In ▸ File Path ▸** (the file and each folder above it, to show one in the Finder); and **Local History ▸**.
 
 ## Splitting the editor
 
@@ -197,6 +197,7 @@ The tabs in each group are remembered with the project; the arrangement of split
 - The pointer is an I-beam over the text, an arrow over the gutter, the scrollbar and sticky lines, and a pointing hand over a gutter icon (such as a run marker) or a link.
 - **⌘-click** a name to go to its declaration. Holding ⌘ over a name underlines it as a link once OxIDE knows it leads somewhere. See [Navigation](doc:navigation).
 - **Resting the mouse** on a name shows its documentation, and on a problem shows its message. See [Hover and Quick Documentation](doc:completion#hover-and-quick-documentation).
+- **⌥-click while a tooltip shows** (on a button, a gutter icon, anything with one) copies the tooltip's text to the clipboard.
 - **Right-click** moves the caret (unless you click inside the selection) and opens the editor's menu: Show Context Actions, the clipboard, Find Usages, **Refactor ▸**, **Folding ▸**, **Go To ▸**, the run markers' Run and Debug, Reformat Code, Copy Path/Reference, **Open In ▸**, **Local History ▸** and **Git ▸**.
 - **The scrollbar:** drag its thumb, or click the track to jump there. When lines are wider than the editor, a horizontal scrollbar shows at the bottom while you scroll sideways or move the mouse near it. The thumb doesn't show while the whole file fits. **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show scrollbars** hides the scrollbars' thumbs; the marks for problems stay.
 

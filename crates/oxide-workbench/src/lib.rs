@@ -313,6 +313,23 @@ pub mod workbench_actions {
     pub const CLOSE_PROJECT: Action = Action::new("ide.closeProject");
     /// Tools ▸ Open REPL and Send Selection to REPL (D-913).
     pub const OPEN_REPL: Action = Action::new("ide.openRepl");
+    /// S19: IntelliJ's JumpToLastWindow, ResizeToolWindowLeft/Right/Up/
+    /// Down (Stretch to…), MaximizeToolWindow, Vcs.QuickListPopupAction,
+    /// QuickChangeScheme, EditorContextInfo and SelectIn.
+    pub const JUMP_TO_LAST_TOOL_WINDOW: Action = Action::new("ide.jumpToLastWindow");
+    pub const STRETCH_TOOL_WINDOW: [Action; 4] = [
+        Action::new("ide.resizeToolWindowLeft"),
+        Action::new("ide.resizeToolWindowRight"),
+        Action::new("ide.resizeToolWindowUp"),
+        Action::new("ide.resizeToolWindowDown"),
+    ];
+    pub const MAXIMIZE_TOOL_WINDOW: Action = Action::new("ide.maximizeToolWindow");
+    pub const VCS_OPERATIONS: Action = Action::new("ide.vcsOperations");
+    pub const QUICK_SWITCH_SCHEME: Action = Action::new("ide.quickSwitchScheme");
+    pub const CONTEXT_INFO: Action = Action::new("editor.contextInfo");
+    pub const SELECT_IN: Action = Action::new("ide.selectIn");
+    /// Find Action's ⌥⏎ on an action (S19): `ide.assignShortcut:<id>`.
+    pub const ASSIGN_SHORTCUT_PREFIX: &str = "ide.assignShortcut:";
     pub const SEND_TO_REPL: Action = Action::new("ide.sendToRepl");
     /// File ▸ Manage IDE Settings ▸ Import Settings… (D-903).
     pub const IMPORT_SETTINGS: Action = Action::new("ide.importSettings");
@@ -401,6 +418,20 @@ impl Anchor {
 /// column and the bottom row; the first area's split shows the place, the
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// A path's components from it up to the root, as Open In ▸ File Path
+/// lists them (S19): `main.rs`, `src`, `app`, …, `/`.
+fn path_components(path: &Path) -> Vec<String> {
+    path.ancestors()
+        .map(|p| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .filter(|n| !n.is_empty())
+        .collect()
+}
 
 /// The pair `a` is in, and whether it's the pair's second.
 fn pair_of(a: usize) -> (usize, bool) {
@@ -1862,6 +1893,19 @@ pub struct Workbench {
     floating: Vec<Floating>,
     float_grab: Option<(f32, f32)>,
     focus_seen: Option<WidgetId>,
+    /// The tool window last focused (S19: F12 goes back to it), the focus
+    /// it was learned from, and a maximized one's place and size before.
+    last_tool_window: Option<Action>,
+    tool_focus_seen: Option<WidgetId>,
+    maximized_tool: Option<(usize, f32)>,
+    /// Recent Files shows only edited files (⌘E pressed again, S19).
+    recent_files_open: bool,
+    recent_files_edited: bool,
+    /// The Context Info popup (S19).
+    context_info: Option<WidgetId>,
+    /// Find Action's ⌥⏎ (S19): the action to record a shortcut for once
+    /// the Keymap page shows.
+    assign_shortcut: Option<Action>,
     /// Whether a running screen reader was looked for (D-916: once), and
     /// whether its support was on as last applied.
     screen_reader_checked: bool,
@@ -2980,6 +3024,33 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+w", CLOSE_TAB, "Close Tab"),
         // IntelliJ's Execute Selection in Console key (D-913).
         ("alt+shift+e", SEND_TO_REPL, "Send Selection to REPL"),
+        // S19: IntelliJ macOS's.
+        ("f12", JUMP_TO_LAST_TOOL_WINDOW, "Jump to Last Tool Window"),
+        (
+            "ctrl+alt+left",
+            STRETCH_TOOL_WINDOW[0].clone(),
+            "Stretch to Left",
+        ),
+        (
+            "ctrl+alt+right",
+            STRETCH_TOOL_WINDOW[1].clone(),
+            "Stretch to Right",
+        ),
+        (
+            "ctrl+alt+up",
+            STRETCH_TOOL_WINDOW[2].clone(),
+            "Stretch to Top",
+        ),
+        (
+            "ctrl+alt+down",
+            STRETCH_TOOL_WINDOW[3].clone(),
+            "Stretch to Bottom",
+        ),
+        ("cmd+shift+'", MAXIMIZE_TOOL_WINDOW, "Maximize Tool Window"),
+        ("ctrl+v", VCS_OPERATIONS, "VCS Operations Popup…"),
+        ("ctrl+`", QUICK_SWITCH_SCHEME, "Quick Switch Scheme…"),
+        ("ctrl+shift+q", CONTEXT_INFO, "Context Info"),
+        ("alt+f1", SELECT_IN, "Select In…"),
         // IntelliJ's keys for the main toolbar's and the status bar's
         // widgets (D-915).
         (
@@ -3909,6 +3980,13 @@ impl Workbench {
             float_grab: None,
             focus_seen: None,
             screen_reader_checked: false,
+            last_tool_window: None,
+            tool_focus_seen: None,
+            maximized_tool: None,
+            recent_files_open: false,
+            recent_files_edited: false,
+            context_info: None,
+            assign_shortcut: None,
             screen_readers_was: None,
             services,
             status_segments: Vec::new(),
@@ -4619,6 +4697,12 @@ impl Workbench {
         if let Some(p) = &mut self.keymap_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
+            // Find Action's ⌥⏎ (S19): the action found and recording.
+            if let Some(a) = self.assign_shortcut.take()
+                && !p.assign(t, &a)
+            {
+                self.notice = Some(format!("{a} has no place on the Keymap page"));
+            }
             p.sync(t);
         }
         if let Some(p) = &mut self.live_templates_page
@@ -6601,9 +6685,17 @@ impl Workbench {
             acts.push(act);
             MenuRow::new(title, acts.len() - 1)
         };
+        // File Path (S19): the file or folder and each folder above it.
+        let file_path: Vec<oxide_ui::kit::widgets::MenuEntry> = path
+            .ancestors()
+            .zip(path_components(path))
+            .take(32)
+            .map(|(p, name)| row(&name, CtxAct::Reveal(p.to_path_buf())).into())
+            .collect();
         let mut rows = vec![
             row(editors::FILE_MANAGER, CtxAct::Reveal(path.to_path_buf())).into(),
             row("Terminal", CtxAct::Terminal(dir)).into(),
+            MenuRow::submenu("File Path", file_path).into(),
         ];
         if let Some(lines) = github {
             rows.push(
@@ -8305,6 +8397,40 @@ impl Workbench {
     /// Recent Files (⌘E, D-251): the files shown lately, the previous one
     /// selected (Enter goes back to it).
     fn show_recent_files(&mut self, tree: &mut WidgetTree) {
+        // Pressed again while it's open: only the files edited (S19,
+        // IntelliJ's "Show edited only"), from the edit history.
+        let again = self.list_popup.is_some() && self.recent_files_open;
+        let edited_only = again && !self.recent_files_edited;
+        if edited_only {
+            let mut files: Vec<PathBuf> = Vec::new();
+            for p in self.nav.recent_places(true) {
+                if !files.contains(&p.path) && p.path.is_file() {
+                    files.push(p.path);
+                }
+            }
+            if files.is_empty() {
+                self.notice = Some("No files edited yet".into());
+                return;
+            }
+            let rows = files
+                .iter()
+                .map(|p| list_popup::Row {
+                    name: p
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                    detail: p
+                        .parent()
+                        .map(|d| d.strip_prefix(&self.root_dir).unwrap_or(d))
+                        .map_or_else(String::new, |d| d.display().to_string()),
+                    icon: Some(self.file_icon(p)),
+                })
+                .collect();
+            let targets = files.iter().map(|p| (p.clone(), None)).collect();
+            self.show_list(tree, "Recently Edited Files", rows, 0, targets);
+            self.recent_files_open = true;
+            self.recent_files_edited = true;
+            return;
+        }
         // Open tabs not yet shown count too, after those that were.
         for (_, p) in self.all_docs() {
             if !self.recent_files.contains(&p) {
@@ -8335,6 +8461,8 @@ impl Workbench {
             .map(|p| (p.clone(), None))
             .collect();
         self.show_list(tree, "Recent Files", rows, 1, targets);
+        self.recent_files_open = true;
+        self.recent_files_edited = false;
     }
 
     /// Show All Bookmarks (⌘F3, D-251): each bookmark's file, line and
@@ -8412,6 +8540,9 @@ impl Workbench {
         if let Some((p, _)) = self.list_popup.take() {
             p.close(tree);
         }
+        // Whoever shows it says again which list it is.
+        self.recent_files_open = false;
+        self.recent_locations_open = false;
         let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
         let popup = list_popup::ListPopup::show(tree, title, rows, selected, width);
         self.list_popup = Some((popup, targets));
@@ -8630,11 +8761,13 @@ impl Workbench {
             Err(()) => {
                 self.list_popup = None;
                 self.recent_locations_open = false;
+                self.recent_files_open = false;
             }
             Ok(Some(i)) => {
                 let target = targets.get(i).cloned();
                 self.list_popup = None;
                 self.recent_locations_open = false;
+                self.recent_files_open = false;
                 // A bookmarked folder (D-733): selected in the tree.
                 if let Some((path, _)) = target.as_ref().filter(|(p, _)| p.is_dir()) {
                     self.reveal_in_project(tree, path);
@@ -9030,7 +9163,15 @@ impl Workbench {
             row("Split Down", TabMenu::SplitDown).icon(oxide_ui::icons::split_down()),
             row("Split and Move Down", TabMenu::SplitMoveDown),
         ];
-        let open_in = vec![row(editors::FILE_MANAGER, TabMenu::Reveal).into()];
+        let mut open_in = vec![row(editors::FILE_MANAGER, TabMenu::Reveal).into()];
+        // File Path (S19): the file and each folder above it.
+        let file_path: Vec<MenuEntry> = path_components(&path)
+            .into_iter()
+            .take(32)
+            .enumerate()
+            .map(|(n, name)| row(&name, TabMenu::RevealAncestor(n as u8)).into())
+            .collect();
+        open_in.push(MenuRow::submenu("File Path", file_path).into());
         let history = vec![
             row("Show History", TabMenu::LocalHistory).into(),
             row("Revert to Revision…", TabMenu::LocalHistoryRevert).into(),
@@ -9126,6 +9267,11 @@ impl Workbench {
             }
             TabMenu::Reveal => {
                 oxide_ui::reveal_in_file_manager(path);
+            }
+            TabMenu::RevealAncestor(n) => {
+                if let Some(p) = path.ancestors().nth(n as usize) {
+                    oxide_ui::reveal_in_file_manager(p);
+                }
             }
             TabMenu::LocalHistory | TabMenu::LocalHistoryRevert => {
                 self.editors.select(tree, i);
@@ -18387,6 +18533,86 @@ impl Workbench {
                     m.items.insert(at, MenuItem::Action(GOTO_LINE));
                 }
             }
+            // S19's: each after an item already there, once.
+            {
+                let place = |bar: &mut oxide_ui::kit::MenuBar,
+                             title: &str,
+                             after: &dyn Fn(&MenuItem) -> bool,
+                             items: Vec<MenuItem>| {
+                    let Some(m) = bar.menus.iter_mut().find(|m| m.title == title) else {
+                        return;
+                    };
+                    let first = items.iter().find_map(|i| match i {
+                        MenuItem::Action(a) => Some(a.clone()),
+                        _ => None,
+                    });
+                    if first.is_some_and(|f| {
+                        m.items
+                            .iter()
+                            .any(|i| matches!(i, MenuItem::Action(a) if *a == f))
+                    }) {
+                        return;
+                    }
+                    let at = m
+                        .items
+                        .iter()
+                        .position(after)
+                        .map_or(m.items.len(), |i| i + 1);
+                    for (k, i) in items.into_iter().enumerate() {
+                        m.items.insert(at + k, i);
+                    }
+                };
+                place(
+                    bar,
+                    "View",
+                    &|i| matches!(i, MenuItem::Submenu(s) if s.title == "Appearance"),
+                    vec![MenuItem::Action(QUICK_SWITCH_SCHEME)],
+                );
+                place(
+                    bar,
+                    "View",
+                    &|i| matches!(i, MenuItem::Action(a) if *a == actions::ERROR_DESCRIPTION),
+                    vec![MenuItem::Action(CONTEXT_INFO)],
+                );
+                place(
+                    bar,
+                    "Navigate",
+                    &|i| matches!(i, MenuItem::Action(a) if *a == GOTO_LINE),
+                    vec![MenuItem::Action(SELECT_IN)],
+                );
+                place(
+                    bar,
+                    "Git",
+                    &|_| false,
+                    vec![MenuItem::Action(VCS_OPERATIONS)],
+                );
+                if !bar.menus.iter().any(|m| {
+                    m.items.iter().any(
+                        |i| matches!(i, MenuItem::Submenu(s) if s.title == "Active Tool Window"),
+                    )
+                }) && let Some(m) = bar.menus.iter_mut().find(|m| m.title == "Window")
+                {
+                    let at = m
+                        .items
+                        .iter()
+                        .position(|i| matches!(i, MenuItem::Submenu(s) if s.title == "Editor Tabs"))
+                        .map_or(m.items.len(), |i| i + 1);
+                    let mut items = vec![
+                        MenuItem::Action(JUMP_TO_LAST_TOOL_WINDOW),
+                        MenuItem::Separator,
+                        MenuItem::Action(MAXIMIZE_TOOL_WINDOW),
+                    ];
+                    items.extend(
+                        STRETCH_TOOL_WINDOW
+                            .iter()
+                            .map(|a| MenuItem::Action(a.clone())),
+                    );
+                    m.items.insert(
+                        at,
+                        MenuItem::Submenu(oxide_ui::kit::Menu::new("Active Tool Window", items)),
+                    );
+                }
+            }
             // Languages' server requests, in View after Type Info (D-595).
             if let Some(m) = bar.menus.iter_mut().find(|m| m.title == "View") {
                 let mut at = m
@@ -18454,6 +18680,317 @@ impl Workbench {
             let f = tree.frame(button);
             tree.invalidate(f);
         }
+    }
+
+    /// The tool window last focused (S19, for F12): learned when the
+    /// focus moves.
+    fn track_tool_focus(&mut self, tree: &WidgetTree) {
+        if tree.focused() != self.tool_focus_seen {
+            self.tool_focus_seen = tree.focused();
+            if let Some(a) = self.tool_window_with_focus(tree) {
+                self.last_tool_window = Some(a);
+            }
+        }
+    }
+
+    /// The tool window holding the focus (docked or floating), if any.
+    fn tool_window_with_focus(&self, tree: &WidgetTree) -> Option<Action> {
+        let f = tree.focused()?;
+        if let Some(fl) = self
+            .floating
+            .iter()
+            .find(|fl| tree.is_descendant_or_self(f, fl.overlay))
+        {
+            return Some(fl.action.clone());
+        }
+        self.areas.iter().find_map(|area| {
+            let w = area.shown?;
+            let (a, content, _) = &area.windows[w];
+            tree.is_descendant_or_self(f, *content).then(|| a.clone())
+        })
+    }
+
+    /// The docked area holding the focus.
+    fn area_with_focus(&self, tree: &WidgetTree) -> Option<usize> {
+        let f = tree.focused()?;
+        (0..self.areas.len()).find(|&a| {
+            self.areas[a]
+                .shown
+                .is_some_and(|w| tree.is_descendant_or_self(f, self.areas[a].windows[w].1))
+        })
+    }
+
+    /// Stretch the focused tool window (S19, IntelliJ's ⌃⌥ and an arrow):
+    /// its edge toward the editors moves 20 px that way; across its own
+    /// column or row, the line it shares with the other window there.
+    fn stretch_tool_window(&mut self, tree: &mut WidgetTree, dir: usize) -> bool {
+        use oxide_ui::kit::widgets::{pane_size, set_pane_size};
+        const STEP: f32 = 20.0;
+        let Some(a) = self.area_with_focus(tree) else {
+            self.notice = Some("No tool window has the focus".into());
+            return true;
+        };
+        let (p, second) = pair_of(a);
+        let place = self.areas[PAIRS[p].0].split;
+        // (left, right, up, down) as a change of the place's size, and of
+        // the second window's share.
+        let (grow, share) = match (p, dir) {
+            (0, 0) => (-STEP, 0.0),
+            (0, 1) => (STEP, 0.0),
+            (1, 0) => (STEP, 0.0),
+            (1, 1) => (-STEP, 0.0),
+            (2, 2) => (STEP, 0.0),
+            (2, 3) => (-STEP, 0.0),
+            // Across a column: up gives the lower window more.
+            (0 | 1, 2) => (0.0, STEP),
+            (0 | 1, 3) => (0.0, -STEP),
+            // Across the bottom row: left gives the right window more.
+            (2, 0) => (0.0, STEP),
+            (2, 1) => (0.0, -STEP),
+            _ => (0.0, 0.0),
+        };
+        if grow != 0.0
+            && let Some(now) = pane_size(tree, place)
+        {
+            self.maximized_tool = None;
+            set_pane_size(tree, place, (now + grow).max(60.0));
+        } else if share != 0.0 {
+            let f = tree.frame(place);
+            let room = if p == 2 { f.w } else { f.h };
+            if room > 0.0 {
+                let d = if second { share } else { -share } / room;
+                let d = if second { d } else { -d };
+                self.pair_fraction[p] = (self.pair_fraction[p] + d).clamp(0.05, 0.95);
+                self.pair_set[p] = None;
+                self.sync_pairs(tree);
+            }
+        }
+        tree.set_needs_layout();
+        true
+    }
+
+    /// Maximize Tool Window (S19, ⇧⌘'): the focused one's place as large
+    /// as the window allows; again, back to its size.
+    fn maximize_tool_window(&mut self, tree: &mut WidgetTree) -> bool {
+        use oxide_ui::kit::widgets::{pane_size, set_pane_size};
+        let Some(a) = self.area_with_focus(tree) else {
+            self.notice = Some("No tool window has the focus".into());
+            return true;
+        };
+        let (p, _) = pair_of(a);
+        let place = self.areas[PAIRS[p].0].split;
+        if let Some((q, old)) = self.maximized_tool.take()
+            && q == p
+        {
+            set_pane_size(tree, place, old);
+        } else if let Some(now) = pane_size(tree, place) {
+            let window = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+            let most = if p == 2 {
+                window.h - 160.0
+            } else {
+                window.w - 260.0
+            };
+            self.maximized_tool = Some((p, now));
+            set_pane_size(tree, place, most.max(now));
+        }
+        tree.set_needs_layout();
+        true
+    }
+
+    /// S19's workbench actions. `None`: not one of them.
+    fn sweep_action(&mut self, tree: &mut WidgetTree, action: &Action) -> Option<bool> {
+        // Any action closes Context Info.
+        if let Some(o) = self.context_info.take() {
+            tree.close_overlay(o);
+        }
+        if let Some(id) = action.as_str().strip_prefix(ASSIGN_SHORTCUT_PREFIX) {
+            self.assign_shortcut = Some(Action(id.to_string().into()));
+            self.settings_dialog.show(tree, &self.settings, true);
+            self.settings_dialog
+                .select_page(tree, settings_dialog::KEYMAP_PAGE);
+            return Some(true);
+        }
+        if *action == JUMP_TO_LAST_TOOL_WINDOW {
+            let a = self.last_tool_window.clone()?;
+            self.show_tool_window(tree, &a, true);
+            return Some(true);
+        }
+        if let Some(dir) = STRETCH_TOOL_WINDOW.iter().position(|a| a == action) {
+            return Some(self.stretch_tool_window(tree, dir));
+        }
+        if *action == MAXIMIZE_TOOL_WINDOW {
+            return Some(self.maximize_tool_window(tree));
+        }
+        if *action == QUICK_SWITCH_SCHEME {
+            let w = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+            self.show_gear_menu(tree, (w.x + w.w / 2.0 - 110.0, w.y + w.h / 4.0));
+            return Some(true);
+        }
+        if *action == VCS_OPERATIONS {
+            self.show_vcs_operations(tree);
+            return Some(true);
+        }
+        if *action == SELECT_IN {
+            self.show_select_in(tree);
+            return Some(true);
+        }
+        if *action == CONTEXT_INFO {
+            self.show_context_info(tree);
+            return Some(true);
+        }
+        None
+    }
+
+    /// Where a popup opened from the keyboard goes: under the caret of the
+    /// focused editor, else near the window's top middle.
+    fn popup_point(&self, tree: &mut WidgetTree) -> (f32, f32) {
+        if let Some(e) = self.focused_editor(tree)
+            && let Some(r) = tree
+                .get_mut_quiet::<EditorView>(e)
+                .and_then(|e| e.caret_window_rect())
+        {
+            return (r.x, r.y + r.h + 4.0);
+        }
+        let w = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+        (w.x + w.w / 2.0 - 120.0, w.y + w.h / 4.0)
+    }
+
+    /// The VCS Operations popup (S19, ⌃V): Git's commands that apply
+    /// now, numbered as IntelliJ's quick list.
+    fn show_vcs_operations(&mut self, tree: &mut WidgetTree) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        if self.git.repo.is_none() {
+            let entries = vec![MenuRow::new("Create Git Repository…", 0).into()];
+            let at = self.popup_point(tree);
+            self.show_ctx_menu(tree, entries, vec![CtxAct::Action(GIT_INIT)], at);
+            return;
+        }
+        let groups: [&[Action]; 4] = [
+            &[
+                GIT_COMMIT,
+                GIT_PUSH,
+                GIT_UPDATE_PROJECT,
+                GIT_PULL,
+                GIT_FETCH,
+            ],
+            &[GIT_BRANCHES, GIT_MERGE, GIT_REBASE],
+            &[
+                GIT_SHOW_HISTORY,
+                GIT_ANNOTATE,
+                GIT_SHOW_DIFF,
+                GIT_COMPARE_REVISION,
+                GIT_COMPARE_BRANCH,
+            ],
+            &[GIT_STASH, GIT_UNSTASH, GIT_CREATE_PATCH, GIT_APPLY_PATCH],
+        ];
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        let mut acts = Vec::new();
+        let titles = self.action_titles();
+        let mut n = 0;
+        for g in groups {
+            let rows: Vec<&Action> = g.iter().filter(|a| self.validate_action(a)).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            for a in rows {
+                n += 1;
+                let title = titles
+                    .iter()
+                    .find(|(x, _)| x == a)
+                    .map_or_else(|| a.as_str().to_string(), |(_, t)| t.clone());
+                let label = if n <= 9 {
+                    format!("{n}. {title}")
+                } else {
+                    title
+                };
+                acts.push(CtxAct::Action(a.clone()));
+                entries.push(MenuRow::new(&label, acts.len() - 1).into());
+            }
+        }
+        let at = self.popup_point(tree);
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// Every registered action's title (for popups that list actions).
+    fn action_titles(&self) -> Vec<(Action, String)> {
+        self.keymap_data
+            .as_ref()
+            .map(|d| d.actions.clone())
+            .unwrap_or_default()
+    }
+
+    /// Select In (S19, ⌥F1): the active file in the Project view, the
+    /// Structure window, Finder, or the Terminal at its folder.
+    fn show_select_in(&mut self, tree: &mut WidgetTree) {
+        use oxide_ui::kit::widgets::MenuRow;
+        let Some(path) = self.editors.active().map(|d| d.path.clone()) else {
+            return;
+        };
+        let dir = path
+            .parent()
+            .map_or_else(|| self.root_dir.clone(), Path::to_path_buf);
+        let rows = [
+            ("1. Project View", CtxAct::Action(SELECT_OPENED_FILE)),
+            (
+                "2. Structure",
+                CtxAct::Action(Action(format!("toolwindow.{}", "structure").into())),
+            ),
+            (
+                if cfg!(target_os = "macos") {
+                    "3. Finder"
+                } else {
+                    "3. File Manager"
+                },
+                CtxAct::Reveal(path),
+            ),
+            ("4. Terminal", CtxAct::Terminal(dir)),
+        ];
+        let mut acts = Vec::new();
+        let entries = rows
+            .into_iter()
+            .map(|(t, a)| {
+                acts.push(a);
+                MenuRow::new(t, acts.len() - 1).into()
+            })
+            .collect();
+        let at = self.popup_point(tree);
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// Context Info (S19, ⌃⇧Q): the lines that open the declarations
+    /// around the caret, scrolled out of view, in a popup over the
+    /// editor's top; any action or click closes it.
+    fn show_context_info(&mut self, tree: &mut WidgetTree) {
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let lines = e.context_lines();
+        let text: Vec<String> = lines
+            .iter()
+            .map(|&l| format!("{:>4}  {}", l + 1, e.buffer.line(l).trim_end()))
+            .collect();
+        let text = if text.is_empty() {
+            "The caret's declarations are all in view".to_string()
+        } else {
+            text.join("\n")
+        };
+        let f = tree.frame(editor);
+        let o = tree.show_overlay(
+            oxide_ui::kit::widgets::Tooltip::new(text),
+            oxide_render::Rect::new(f.x + 40.0, f.y + 4.0, 1.0, 1.0),
+            oxide_ui::kit::OverlayOptions {
+                placement: oxide_ui::kit::Placement::At,
+                dismiss_on_outside_click: true,
+                ..Default::default()
+            },
+        );
+        self.context_info = Some(o);
     }
 
     /// Whether tool window `w` of area `a` shows: in its place, or
@@ -21886,7 +22423,6 @@ impl Workbench {
     /// The title bar's gear (D-327): its menu under it, OpenIDEA's (with
     /// what OxIDE has), and what's chosen done.
     fn run_gear(&mut self, tree: &mut WidgetTree) {
-        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
         let open = self
             .gear_menu
             .as_ref()
@@ -21911,6 +22447,17 @@ impl Workbench {
                     if let Some(w) = tree.native_window() {
                         let on = w.fullscreen().is_none();
                         w.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                    }
+                }
+                c if (gear::KEYMAP_PRESET..gear::THEME).contains(&c) => {
+                    if let Some((id, _)) =
+                        keymap_page::preset_names(None).get(c - gear::KEYMAP_PRESET)
+                    {
+                        let v = (!id.is_empty()).then(|| serde_json::Value::from(id.clone()));
+                        self.settings
+                            .set(keymap_page::PRESET_SETTING, v, settings::Scope::Global);
+                        self.save_settings();
+                        self.run_settings(tree);
                     }
                 }
                 c if c >= gear::THEME => {
@@ -21945,6 +22492,17 @@ impl Workbench {
             tree.close_overlay(o);
             return;
         }
+        // Under it, its right edge with the gear's (kept in the window).
+        self.show_gear_menu(tree, (r.x + r.w - 220.0, r.y + r.h + 4.0));
+    }
+
+    /// The gear's menu at `at` (D-327); also Quick Switch Scheme's (⌃`,
+    /// S19): Settings…, Theme ▸, Keymap ▸ and View Mode ▸.
+    fn show_gear_menu(&mut self, tree: &mut WidgetTree, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        if let Some((o, _)) = self.gear_menu.take() {
+            tree.close_overlay(o);
+        }
         let checked = || oxide_ui::icons::actions_checked();
         // Every theme, the one in use checked (D-339).
         let mut theme_rows: Vec<MenuEntry> = themes::all()
@@ -21961,21 +22519,28 @@ impl Workbench {
             .collect();
         theme_rows.push(MenuEntry::Separator);
         theme_rows.push(MenuRow::new("Appearance…", gear::APPEARANCE).into());
+        // The keymaps (D-902, S19): the built-in one and the presets, the
+        // one in use checked.
+        let current = self.settings.text(keymap_page::PRESET_SETTING);
+        let mut keymap_rows: Vec<MenuEntry> = keymap_page::preset_names(None)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, name))| {
+                let row = MenuRow::new(&name, gear::KEYMAP_PRESET + i);
+                if id == current {
+                    row.icon(checked()).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
+        keymap_rows.push(MenuEntry::Separator);
+        keymap_rows.push(MenuRow::new("Configure Keymap…", gear::CONFIGURE_KEYMAP).into());
         let entries = vec![
             MenuEntry::from(MenuRow::new("Settings…", gear::SETTINGS).keys("⌘,")),
             MenuEntry::Separator,
             MenuRow::submenu("Theme", theme_rows).into(),
-            MenuRow::submenu(
-                "Keymap",
-                vec![
-                    MenuRow::new("macOS", gear::KEYMAP_MACOS)
-                        .icon(checked())
-                        .into(),
-                    MenuEntry::Separator,
-                    MenuRow::new("Configure Keymap…", gear::CONFIGURE_KEYMAP).into(),
-                ],
-            )
-            .into(),
+            MenuRow::submenu("Keymap", keymap_rows).into(),
             MenuRow::submenu(
                 "View Mode",
                 vec![
@@ -21987,13 +22552,7 @@ impl Workbench {
             .into(),
         ];
         let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
-        // Under it, its right edge with the gear's (kept in the window).
-        let o = ContextMenu::show(
-            tree,
-            entries,
-            (r.x + r.w - 220.0, r.y + r.h + 4.0),
-            chosen.clone(),
-        );
+        let o = ContextMenu::show(tree, entries, at, chosen.clone());
         self.gear_menu = Some((o, chosen));
         if let Some(g) = tree.get_mut::<gear::Gear>(self.gear) {
             g.open = true;
@@ -26677,6 +27236,10 @@ impl Workbench {
             self.close_asked = true;
             return true;
         }
+        // S19's workbench actions.
+        if let Some(done) = self.sweep_action(tree, action) {
+            return done;
+        }
         // The bars' widgets from the keyboard (D-915).
         if *action == bar_focus::FOCUS_TITLE_BAR || *action == bar_focus::FOCUS_STATUS_BAR {
             let bar = if *action == bar_focus::FOCUS_TITLE_BAR {
@@ -28312,6 +28875,13 @@ impl WindowDelegate for Workbench {
             || (*action == OPEN_REPL && !self.repls.is_empty())
             || *action == bar_focus::FOCUS_TITLE_BAR
             || *action == bar_focus::FOCUS_STATUS_BAR
+            || (*action == JUMP_TO_LAST_TOOL_WINDOW && self.last_tool_window.is_some())
+            || *action == VCS_OPERATIONS
+            || *action == QUICK_SWITCH_SCHEME
+            || *action == SELECT_IN
+            || STRETCH_TOOL_WINDOW.contains(action)
+            || *action == MAXIMIZE_TOOL_WINDOW
+            || (*action == CONTEXT_INFO && self.editors.active().is_some())
             || actions::GOTO_BOOKMARK.iter().enumerate().any(|(n, a)| {
                 a == action
                     && self
@@ -28473,6 +29043,8 @@ impl WindowDelegate for Workbench {
         if !self.floating.is_empty() || !self.view_modes.is_empty() {
             self.sync_floating(tree);
         }
+        // The tool window last focused (S19), learned when the focus moves.
+        self.track_tool_focus(tree);
         // The bars' keyboard focus (D-915): what its ring heard.
         if self.bar_focus.bar().is_some() {
             self.sync_bar_focus(tree);
@@ -38762,6 +39334,74 @@ mod tests {
         ] {
             assert!(acts.contains(&CtxAct::Action(act.clone())), "{act}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S19's navigation: F12 back to the last tool window; stretching
+    /// and maximizing the focused one; Context Info, VCS Operations,
+    /// Select In and Quick Switch Scheme's popups; Recent Files' edited
+    /// only; Find Action's ⌥⏎ asking for the Keymap page.
+    #[test]
+    fn tool_window_keys_and_navigation_popups() {
+        use oxide_ui::kit::widgets::pane_size;
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let problems = Action::new("toolwindow.problems");
+        assert!(!wb.validate_action(&JUMP_TO_LAST_TOOL_WINDOW), "none yet");
+        wb.show_tool_window(&mut tree, &problems, true);
+        wb.track_tool_focus(&tree);
+        assert_eq!(wb.last_tool_window, Some(problems.clone()));
+        // Stretched up and down by 20 px; maximized, and back.
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let place = wb.areas[PAIRS[2].0].split;
+        let h0 = pane_size(&mut tree, place).unwrap();
+        wb.perform_action_without_cx(&mut tree, &STRETCH_TOOL_WINDOW[2]);
+        assert_eq!(pane_size(&mut tree, place), Some(h0 + 20.0));
+        wb.perform_action_without_cx(&mut tree, &STRETCH_TOOL_WINDOW[3]);
+        assert_eq!(pane_size(&mut tree, place), Some(h0));
+        wb.perform_action_without_cx(&mut tree, &MAXIMIZE_TOOL_WINDOW);
+        assert!(pane_size(&mut tree, place).unwrap() > h0 + 200.0);
+        wb.perform_action_without_cx(&mut tree, &MAXIMIZE_TOOL_WINDOW);
+        assert_eq!(pane_size(&mut tree, place), Some(h0), "restored");
+        // F12 from the editor: back in Problems.
+        tree.set_focus(Some(editor));
+        wb.track_tool_focus(&tree);
+        assert!(wb.validate_action(&JUMP_TO_LAST_TOOL_WINDOW));
+        wb.perform_action_without_cx(&mut tree, &JUMP_TO_LAST_TOOL_WINDOW);
+        let (a, w) = wb.find_tool_window(&problems).unwrap();
+        let content = wb.areas[a].windows[w].1;
+        assert!(tree.is_descendant_or_self(tree.focused().unwrap(), content));
+        // Context Info: a popup, closed by the next action.
+        tree.set_focus(Some(editor));
+        wb.perform_action_without_cx(&mut tree, &CONTEXT_INFO);
+        let info = wb.context_info.unwrap();
+        assert!(tree.is_overlay(info));
+        wb.perform_action_without_cx(&mut tree, &SELECT_IN);
+        assert!(!tree.contains(info), "closed");
+        // Select In: Project View, Structure, Finder, Terminal.
+        let acts = wb.ctx_menu.as_ref().unwrap().2.clone();
+        assert_eq!(acts.len(), 4);
+        assert_eq!(acts[0], CtxAct::Action(SELECT_OPENED_FILE));
+        // VCS Operations outside a repository: Create Git Repository….
+        wb.perform_action_without_cx(&mut tree, &VCS_OPERATIONS);
+        assert_eq!(wb.ctx_menu.as_ref().unwrap().2, [CtxAct::Action(GIT_INIT)]);
+        // Quick Switch Scheme: the gear's menu.
+        wb.perform_action_without_cx(&mut tree, &QUICK_SWITCH_SCHEME);
+        assert!(wb.gear_menu.is_some());
+        // Recent Files twice: edited only (none yet).
+        wb.perform_action_without_cx(&mut tree, &actions::RECENT_FILES);
+        assert!(wb.recent_files_open && !wb.recent_files_edited);
+        wb.perform_action_without_cx(&mut tree, &actions::RECENT_FILES);
+        assert_eq!(wb.notice.as_deref(), Some("No files edited yet"));
+        // ⌥⏎ in Find Action: Settings on the Keymap page, to record.
+        wb.perform_action_without_cx(
+            &mut tree,
+            &Action(format!("{ASSIGN_SHORTCUT_PREFIX}editor.transpose").into()),
+        );
+        assert_eq!(wb.assign_shortcut, Some(Action::new("editor.transpose")));
+        assert!(wb.settings_dialog.draft().is_some(), "Settings open");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
