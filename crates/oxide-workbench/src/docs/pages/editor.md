@@ -17,6 +17,8 @@ The editor is where you read and change files. Its keys and behaviour follow Int
 - **New lines:** {{action:editor.startNewLine}} starts a new line below the caret's, wherever the caret is on its line, and {{action:editor.startNewLineBefore}} one above it; both indent it. In a plain text box (a commit message), {{keys:editor.startNewLine}} is an ordinary new line.
 - **Complete Current Statement:** {{action:editor.completeStatement}} closes the brackets the line leaves open and ends the statement (with `;` in languages that use one), putting the caret at its end. A statement starting with a word that takes a block (`if`, `fn`, `for`…) gets its braces, the caret inside them. On a line that's complete already, it starts a new line.
 - **Clipboard:** {{action:cut}}, {{action:copy}} and {{action:paste}}. Copy with nothing selected copies the line; pasting that goes in above the caret's line, as a whole line. Several lines pasted in code move to the caret line's indent, keeping their own indents relative to each other. **Edit ▸ Paste Special** has {{action:editor.pasteFromHistory}}, which lists what you've copied in editors (newest first) to paste one, and {{action:editor.pasteSimple}}, which pastes the text exactly as it is.
+- **Moving by page and paragraph:** {{action:editor.moveToPageTop}} and {{action:editor.moveToPageBottom}} put the caret on the first or last line in view, keeping its column; {{action:editor.moveToPageTopWithSelection}} and {{action:editor.moveToPageBottomWithSelection}} select as they go. **Move Caret to Next Paragraph** and **Previous Paragraph** go to the blank line after or before the paragraph the caret is in (with selection too); they have no keys until you give them some on the [Keymap](doc:keymap) page.
+- **Scrolling to the caret:** {{action:editor.scrollToCenter}} scrolls so the caret's line is in the middle of the editor.
 - **Going to a line:** {{action:editor.gotoLine}} (**Navigate ▸ Line/Column…**) asks for `line` or `line:column`. {{action:ide.back}} takes you back afterwards.
 
 ## Selecting text
@@ -40,6 +42,7 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | Select the word at the caret, then each next occurrence | {{action:editor.selectNextOccurrence}} |
 | Unselect the newest occurrence | {{action:editor.unselectPreviousOccurrence}} |
 | Select every occurrence | {{action:editor.selectAllOccurrences}} |
+| Skip this occurrence and select the next one instead | {{action:editor.findNext}}, after selecting occurrences |
 | Put a caret at the end of each selected line | {{action:editor.addCaretsToLineEnds}} |
 | Add a caret above or below | {{action:editor.cloneCaretAbove}}, {{action:editor.cloneCaretBelow}}, or tap ⌥, then hold it and press ↑ or ↓ |
 | Turn column selection on or off | {{action:editor.toggleColumnMode}} |
@@ -61,6 +64,9 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | {{action:editor.joinLines}} | joins the selected lines, or the caret's line with the next: the line break and indent become one space, and a comment marker on the joined line goes when the line before is a comment too |
 | **Fill Paragraph** (Edit menu) | in a comment, joins the comment's paragraph at the caret (the lines around it with the same indent and the same marker, so `///` and `//` stay apart, up to blank lines) and wraps it again at the right margin; in a plain-text file, the paragraph. Code is never filled. A language may fill its own way (its page says so) |
 | {{action:editor.toggleCase}} | makes the selection (or the word at the caret) upper case, or lower case if it has no lower-case letters |
+| **Sort Lines** / **Reverse Lines** (Edit menu) | sorts the selected lines, or reverses their order; with nothing selected, the whole file's. One undo step |
+| **Transpose** (Edit menu) | swaps the characters either side of the caret and moves past them; at the end of a line, its last two |
+| {{action:editor.autoIndentLines}} | indents the selected lines (or the caret's) by the brackets the line above leaves open, a level less for a line starting with a closing bracket, as Enter would; {{action:editor.reformatCode}} is the language-aware way |
 | {{action:editor.moveElementLeft}} / {{action:editor.moveElementRight}} | swaps the element at the caret in a comma-separated list (an argument, a parameter, an array's item) with the one before or after it; the caret goes with it |
 
 Duplicate, Delete, Join and Toggle Case are in the **Edit** menu; Move Line and Move Statement in the **Code** menu.
@@ -82,6 +88,11 @@ Folding hides a block so you see the code around it. The commands are in **Code 
 | {{action:editor.expandRegion}} | unfolds the fold on the caret's line |
 | {{action:editor.collapseAllRegions}} | folds every block in the file |
 | {{action:editor.expandAllRegions}} | unfolds everything |
+| {{action:editor.collapseRegionRecursively}} | folds the block at the caret and every block inside it |
+| {{action:editor.expandRegionRecursively}} | unfolds the block at the caret and everything inside it |
+| **Expand to Level ▸ 1 to 5** | in the block at the caret, opens that many levels and folds the ones deeper |
+| **Expand All to Level ▸ 1 to 5** | the same for the whole file: at level 1 the top-level blocks (a module's functions, a class) are open and everything inside them folded |
+| **Expand Doc Comments** / **Collapse Doc Comments** | unfolds or folds every doc comment in the file |
 | {{action:editor.collapseSelection}} | folds the selected lines under the first of them |
 | {{action:editor.gotoCustomRegion}} | lists the file's custom regions, to go to one |
 

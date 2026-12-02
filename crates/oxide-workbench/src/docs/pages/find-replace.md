@@ -13,6 +13,8 @@ Press {{action:editor.find}} (**Edit ▸ Find…**). The find bar opens at the t
 
 - **Search as you type:** every match in the file is highlighted, and the first one from the caret is selected. The bar shows which match you're on and how many there are, such as `3/12`.
 - **Next and previous:** Enter or {{action:editor.findNext}} goes to the next match; ⇧Enter or {{action:editor.findPrevious}} to the previous. Both wrap round the ends of the file.
+- **Select every match:** {{action:editor.selectAllOccurrences}} in the bar selects all the matches in the editor, with a caret at each, and moves the focus there to edit them at once.
+- **Without the bar:** {{action:editor.findWordAtCaret}} (**Edit ▸ Next Occurrence of the Word at Caret**) selects the next place the selected text, or the word at the caret, appears, whole words only and wrapping round. It has no key until you give it one.
 - **Close:** Escape or the bar's ×. The highlights go with it.
 
 The bar searches again whenever the text changes, so the matches stay right while you edit.

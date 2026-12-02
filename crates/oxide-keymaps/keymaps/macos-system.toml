@@ -37,6 +37,7 @@ name = "macOS System Shortcuts"
 "editor.quickDocumentation" = ["cmd+i", "f1"]
 "editor.showUsages" = ["ctrl+alt+u", "alt+cmd+f7"]
 "editor.toggleBookmark" = ["ctrl+shift+k", "f3"]
+"editor.transpose" = ["ctrl+t"]
 "ide.back" = ["cmd+["]
 "ide.fileStructure" = ["shift+cmd+7", "cmd+f12"]
 "ide.findAction" = ["shift+cmd+p", "shift+cmd+a"]

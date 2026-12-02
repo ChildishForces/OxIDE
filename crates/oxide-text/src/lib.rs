@@ -2584,6 +2584,269 @@ impl Buffer {
         };
     }
 
+    /// Transpose (IntelliJ's): swap the characters either side of each
+    /// caret and move past them; at a line's end, its last two (S19).
+    pub fn transpose(&mut self) {
+        self.each_caret(|b, _| b.transpose_one());
+    }
+
+    fn transpose_one(&mut self) {
+        self.catch_up();
+        if self.read_only() || !self.sel.is_empty() {
+            return;
+        }
+        let at = self.sel.head;
+        let (line, col) = self.char_to_line_col(at);
+        let len = self.line_len(line);
+        if col == 0 || len < 2 {
+            return;
+        }
+        let (from, caret) = if col >= len {
+            (at - 2, at)
+        } else {
+            (at - 1, at + 1)
+        };
+        let pair: String = {
+            let two: Vec<char> = self.rope().slice(from..from + 2).chars().collect();
+            two.into_iter().rev().collect()
+        };
+        self.replace(from..from + 2, &pair, EditKind::Other);
+        self.sel = Selection::caret(caret);
+    }
+
+    /// The lines Sort Lines and Reverse Lines work on: the selection's,
+    /// else the whole text's (less a last empty line). Whether there was
+    /// a selection.
+    fn lines_to_order(&self) -> (usize, usize, bool) {
+        if !self.sel.is_empty() {
+            let (a, b) = self.sel_lines();
+            return (a, b, true);
+        }
+        let mut last = self.line_count().saturating_sub(1);
+        if self.is_end_line(last) {
+            last -= 1;
+        }
+        (0, last, false)
+    }
+
+    /// Sort Lines, or Reverse Lines (`reverse`; IntelliJ's, S19): the
+    /// selection's lines, else the whole text's, as one step. The
+    /// selection stays on them.
+    pub fn order_lines(&mut self, reverse: bool) {
+        self.catch_up();
+        if self.read_only() || self.has_extra_carets() {
+            return;
+        }
+        let (first, last, selected) = self.lines_to_order();
+        if last <= first {
+            return;
+        }
+        let mut lines: Vec<String> = (first..=last).map(|l| self.line(l)).collect();
+        if reverse {
+            lines.reverse();
+        } else {
+            lines.sort();
+        }
+        let before: Vec<String> = (first..=last).map(|l| self.line(l)).collect();
+        if lines == before {
+            return;
+        }
+        let start = self.rope().line_to_char(first);
+        let end =
+            start + lines.iter().map(|l| l.chars().count()).sum::<usize>() + (lines.len() - 1);
+        let sel = if selected {
+            Selection {
+                anchor: start,
+                head: end,
+            }
+        } else {
+            self.sel
+        };
+        self.replace_lines(first, last, &lines, sel);
+    }
+
+    /// Move Caret to Next or Previous Paragraph (IntelliJ's, S19): to the
+    /// blank line after (or before) the paragraph the caret is in or
+    /// next to; the text's end or start if there's none. `extend` keeps
+    /// the anchor (with Selection).
+    pub fn paragraph_move(&mut self, forward: bool, extend: bool) {
+        self.catch_up();
+        let blank = |b: &Self, l: usize| b.line(l).trim().is_empty();
+        let n = self.line_count();
+        let mut l = self.char_to_line_col(self.sel.head).0;
+        let to = if forward {
+            while l + 1 < n && blank(self, l + 1) {
+                l += 1;
+            }
+            l += 1;
+            while l < n && !blank(self, l) {
+                l += 1;
+            }
+            if l >= n {
+                self.len_chars()
+            } else {
+                self.rope().line_to_char(l)
+            }
+        } else {
+            while l > 0 && blank(self, l - 1) {
+                l -= 1;
+            }
+            let mut k = l;
+            while k > 0 && !blank(self, k - 1) {
+                k -= 1;
+            }
+            if k == 0 {
+                0
+            } else {
+                self.rope().line_to_char(k - 1)
+            }
+        };
+        let anchor = if extend { self.sel.anchor } else { to };
+        self.sel = Selection { anchor, head: to };
+        self.goal_col = None;
+        self.break_group = true;
+    }
+
+    /// Next Occurrence of the Word at Caret (IntelliJ's, S19): the next
+    /// match of the selection's text, else of the word at the caret
+    /// (whole words), wrapping round, selected. False if there's none.
+    pub fn find_word_at_caret(&mut self) -> bool {
+        self.catch_up();
+        let r = if self.sel.is_empty() {
+            let (a, b) = self.word_bounds(self.sel.head);
+            if a == b {
+                return false;
+            }
+            a..b
+        } else {
+            self.sel.range()
+        };
+        let found = self.occurrences(r.clone());
+        let Some(m) = found
+            .iter()
+            .find(|m| m.start >= r.end)
+            .or_else(|| found.iter().find(|m| **m != r))
+            .cloned()
+        else {
+            return false;
+        };
+        self.clear_extra_carets();
+        self.sel = Selection {
+            anchor: m.start,
+            head: m.end,
+        };
+        self.break_group = true;
+        true
+    }
+
+    /// Find Next after Add Next Occurrence (IntelliJ's skip, S19): the
+    /// newest occurrence moves on to the next one not yet selected. False
+    /// without extra carets or a next one.
+    pub fn skip_occurrence(&mut self) -> bool {
+        self.catch_up();
+        if self.extra.is_empty() || self.sel.is_empty() {
+            return false;
+        }
+        let r = self.sel.range();
+        let taken: Vec<Range<usize>> = self.extra.iter().map(|(s, _)| s.range()).collect();
+        let found = self.occurrences(r.clone());
+        let Some(m) = found
+            .iter()
+            .filter(|m| m.start >= r.end)
+            .chain(found.iter().filter(|m| m.start < r.start))
+            .find(|m| !taken.contains(m))
+            .cloned()
+        else {
+            return false;
+        };
+        self.sel = Selection {
+            anchor: m.start,
+            head: m.end,
+        };
+        self.break_group = true;
+        true
+    }
+
+    /// Auto-Indent Lines (IntelliJ's ⌃⌥I, S19): each of the selection's
+    /// lines (or the caret's) indented by the brackets the line above
+    /// leaves open, one level less for a line starting with a closer, as
+    /// Enter indents. Blank lines are left. One step.
+    pub fn auto_indent_lines(&mut self) {
+        self.catch_up();
+        if self.read_only() || self.has_extra_carets() {
+            return;
+        }
+        let (first, last) = self.sel_lines();
+        let brackets = self.brackets();
+        let indent = self.format().indent;
+        let cols = |s: &str| -> usize {
+            s.chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .map(|c| if c == '\t' { indent.width } else { 1 })
+                .sum()
+        };
+        let make = |n: usize| -> String {
+            if indent.tabs {
+                "\t".repeat(n / indent.width.max(1)) + &" ".repeat(n % indent.width.max(1))
+            } else {
+                " ".repeat(n)
+            }
+        };
+        // The line above the first that has text.
+        let mut prev: Option<String> = (0..first)
+            .rev()
+            .map(|l| self.line(l))
+            .find(|t| !t.trim().is_empty());
+        let mut out = Vec::new();
+        for l in first..=last {
+            let text = self.line(l);
+            let body = text.trim_start_matches([' ', '\t']);
+            if body.is_empty() {
+                out.push(text);
+                continue;
+            }
+            let mut want = match &prev {
+                Some(p) => {
+                    let open = !smart::unclosed(p, &brackets).is_empty();
+                    cols(p) + if open { indent.width } else { 0 }
+                }
+                None => 0,
+            };
+            if body
+                .chars()
+                .next()
+                .is_some_and(|c| brackets.iter().any(|(_, close)| *close == c))
+            {
+                want = want.saturating_sub(indent.width);
+            }
+            let line = format!("{}{body}", make(want));
+            prev = Some(line.clone());
+            out.push(line);
+        }
+        let before: Vec<String> = (first..=last).map(|l| self.line(l)).collect();
+        if out == before {
+            return;
+        }
+        // The caret keeps its place in its line's text.
+        let (cl, cc) = self.char_to_line_col(self.sel.head);
+        let lead = |t: &str| t.chars().count() - t.trim_start_matches([' ', '\t']).chars().count();
+        let had = !self.sel.is_empty();
+        self.replace_lines(first, last, &out, Selection::caret(0));
+        let start = self.rope().line_to_char(first);
+        if had {
+            let end_line = last;
+            let end = self.rope().line_to_char(end_line) + self.line_len(end_line);
+            self.sel = Selection {
+                anchor: start,
+                head: end,
+            };
+        } else if (first..=last).contains(&cl) {
+            let (now, was) = (lead(&out[cl - first]), lead(&before[cl - first]));
+            let col = if cc >= was { cc - was + now } else { now };
+            self.sel = Selection::caret(self.line_col_to_char(cl, col.min(self.line_len(cl))));
+        }
+    }
+
     /// Comment the selection's lines (or the caret's) with `token`, or
     /// uncomment them if every non-blank one is commented (IntelliJ's
     /// Comment with Line Comment, ⌘/; D-251). The token goes at the
@@ -2795,6 +3058,71 @@ fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usi
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn transpose_sort_paragraphs_words_and_indent() {
+        use super::*;
+        // Transpose: around the caret, then at a line's end.
+        let mut b = Buffer::new("abc\n");
+        b.set_caret(1, false);
+        b.transpose();
+        assert_eq!(b.text(), "bac\n");
+        assert_eq!(b.caret(), 2);
+        b.set_caret(3, false);
+        b.transpose();
+        assert_eq!(b.text(), "bca\n");
+        // Sort and reverse: the whole text without a selection.
+        let mut b = Buffer::new("pear\napple\nfig\n");
+        b.order_lines(false);
+        assert_eq!(b.text(), "apple\nfig\npear\n");
+        b.order_lines(true);
+        assert_eq!(b.text(), "pear\nfig\napple\n");
+        // A selection's lines only, selected after.
+        let mut b = Buffer::new("z\nc\nb\na\n");
+        b.set_selections(&[Selection { anchor: 2, head: 5 }]);
+        b.order_lines(false);
+        assert_eq!(b.text(), "z\nb\nc\na\n");
+        assert_eq!(b.sel.range(), 2..5);
+        // Paragraphs.
+        let mut b = Buffer::new("a\nb\n\nc\nd\n\ne\n");
+        b.paragraph_move(true, false);
+        assert_eq!(b.char_to_line_col(b.caret()).0, 2);
+        b.paragraph_move(true, false);
+        assert_eq!(b.char_to_line_col(b.caret()).0, 5);
+        b.paragraph_move(false, true);
+        assert_eq!(b.char_to_line_col(b.caret()).0, 2);
+        assert_eq!(b.char_to_line_col(b.sel.anchor).0, 5, "extended");
+        // The word at the caret, then wrapping.
+        let mut b = Buffer::new("foo bar foo foobar foo");
+        b.set_caret(1, false);
+        assert!(b.find_word_at_caret());
+        assert_eq!(b.sel.range(), 8..11);
+        assert!(b.find_word_at_caret());
+        assert_eq!(b.sel.range(), 19..22, "whole words: not foobar");
+        assert!(b.find_word_at_caret());
+        assert_eq!(b.sel.range(), 0..3, "wrapped");
+        // Skip: after Add Next Occurrence, the newest moves on.
+        let mut b = Buffer::new("x a x a x a");
+        b.set_caret(2, false);
+        b.add_next_occurrence();
+        b.add_next_occurrence();
+        assert_eq!(b.sel.range(), 6..7);
+        assert!(b.skip_occurrence());
+        assert_eq!(b.sel.range(), 10..11);
+        assert_eq!(b.selections().len(), 2);
+        // Auto-indent by brackets.
+        let mut b = Buffer::new("fn f() {\nlet a = 1;\n    if x {\n  y();\n      }\n}\n");
+        b.set_selections(&[Selection {
+            anchor: 0,
+            head: b.len_chars(),
+        }]);
+        b.auto_indent_lines();
+        assert_eq!(
+            b.text(),
+            "fn f() {\n    let a = 1;\n    if x {\n        y();\n    }\n}\n"
+        );
+    }
+
     /// Tab, Enter after `{` and Backspace follow the file's indent
     /// (D-146).
     #[test]

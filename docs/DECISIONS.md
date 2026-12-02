@@ -12078,6 +12078,18 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **The reviewers' calls were spot-checked** (Transpose, scroll caret to centre, Jump to Last Tool Window, Quick Switch Scheme, Invalidate Caches, Confirm Exit, Copy Stack and hex values were all indeed missing). Each item is re-checked when it's built.
 - **Revisit** S21 to S26's order once S19 is done.
 
+### D-919 · S19: editing, caret and folding actions
+
+- **What (IntelliJ's, with their macOS keys):**
+  - **Edit menu:** Sort Lines and Reverse Lines (the selection's lines, else the file's; one undo step), Transpose (the characters around the caret; a line's last two at its end), and Next Occurrence of the Word at Caret (the selection or word at the caret, whole words, wrapping). These have no default keys on macOS, as in IntelliJ.
+  - **Code:** Auto-Indent Lines (⌃⌥I) by the brackets the line above leaves open, as Enter indents. It isn't the language's formatter, which Reformat Code is.
+  - **Caret:** Scroll to Center (⌃L); Move Caret to Page Top and Bottom (⌘PgUp, ⌘PgDn, and with ⇧ selecting); Move Caret to Next and Previous Paragraph (and with selection; no keys).
+  - **Folding:** Expand and Collapse Recursively (⌘⌥=, ⌘⌥-), Expand to Level and Expand All to Level 1 to 5 (a region's depth is how many regions hold it), and Expand and Collapse Doc Comments (the language's doc blocks). Commands that fold move the caret out of what they hide first, since a caret inside a fold opens it.
+  - **Multiple carets and finding:** Find Next (⌘G) with several carets skips the newest occurrence for the next one, and ⌃⌘G in the find bar selects every match in the editor.
+  - **Rust:** Enter inside a string literal (not raw) splits it with a `\` continuation, the rest a level in, as intellij-rust's `RsEnterInStringLiteralHandler`. The string's value doesn't change.
+- **Keymaps:** the new actions' IntelliJ ids added to `intellij-ids.tsv` and the predefined keymaps generated again (57 bindings across the 11).
+- **Checked:** tests `transpose_sort_paragraphs_words_and_indent` (oxide-text), `levels_recursion_centre_and_page_edges` (oxide-editor), the find bar's Select All in `typing_selects_the_first_match_and_steps_wrap`, and `enter_in_a_string_continues_it` (raw strings, comments, char literals, escapes and lifetimes left alone); editor-spike `--verify-partial` 0 differing pixels.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

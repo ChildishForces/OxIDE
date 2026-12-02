@@ -1767,6 +1767,9 @@ impl EditorView {
     fn fold_command(&mut self, action: &Action) -> bool {
         use oxide_ui::kit::actions::*;
         let caret_line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        if let Some(done) = self.level_fold_command(action, caret_line) {
+            return done;
+        }
         if *action == EXPAND_REGION {
             // The fold on the caret's line, else one the caret's block holds.
             return self.expand(caret_line);
@@ -1852,6 +1855,221 @@ impl EditorView {
             return true;
         }
         false
+    }
+
+    /// Every fold region with its depth (0: inside no other), for the
+    /// recursive and level commands (S19).
+    fn regions_with_depth(&self) -> Vec<(usize, usize, usize)> {
+        let n = self.buffer.line_count();
+        let mut blocks = self.blocks_in(0..n);
+        blocks.sort_by_key(|&(a, b)| (a, std::cmp::Reverse(b)));
+        blocks.dedup();
+        let mut out = Vec::with_capacity(blocks.len());
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in blocks {
+            while stack.last().is_some_and(|&(_, e)| e < a) {
+                stack.pop();
+            }
+            let depth = stack.iter().filter(|&&(s, e)| s <= a && b <= e).count();
+            out.push((a, b, depth));
+            stack.push((a, b));
+        }
+        out
+    }
+
+    /// The region the caret's in for the recursive and level commands: a
+    /// fold starting on its line, else the innermost block holding it.
+    fn region_at(
+        &self,
+        regions: &[(usize, usize, usize)],
+        line: usize,
+    ) -> Option<(usize, usize, usize)> {
+        regions
+            .iter()
+            .find(|r| r.0 == line)
+            .or_else(|| {
+                regions
+                    .iter()
+                    .filter(|r| r.0 <= line && line <= r.1)
+                    .max_by_key(|r| r.2)
+            })
+            .copied()
+    }
+
+    /// The caret moved out of what's collapsed: to the end of the first
+    /// line of the outermost fold hiding it.
+    fn caret_out_of_folds(&mut self) {
+        let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        if let Some(&(_, first, _)) = self
+            .collapsed()
+            .iter()
+            .filter(|&&(_, a, b)| a < line && line <= b)
+            .min_by_key(|f| f.1)
+        {
+            let end = self
+                .buffer
+                .line_col_to_char(first, self.buffer.line_len(first));
+            self.buffer.set_caret(end, false);
+        }
+    }
+
+    /// Expand or Collapse Recursively, the doc comments, and Expand (All)
+    /// to Level N (IntelliJ's, S19). `None`: not one of them.
+    fn level_fold_command(&mut self, action: &Action, caret_line: usize) -> Option<bool> {
+        use oxide_ui::kit::actions::*;
+        let all_level = EXPAND_ALL_TO_LEVEL.iter().position(|a| a == action);
+        let level = EXPAND_TO_LEVEL.iter().position(|a| a == action);
+        let doc = *action == EXPAND_DOC_COMMENTS || *action == COLLAPSE_DOC_COMMENTS;
+        if !doc
+            && all_level.is_none()
+            && level.is_none()
+            && *action != EXPAND_RECURSIVELY
+            && *action != COLLAPSE_RECURSIVELY
+        {
+            return None;
+        }
+        if doc {
+            let n = self.buffer.line_count();
+            let blocks = self.doc_blocks_in(0..n);
+            let before = self.fold_generation;
+            for (a, b, _) in blocks {
+                if *action == COLLAPSE_DOC_COMMENTS {
+                    if b > a {
+                        self.collapse(a, b);
+                    }
+                } else {
+                    self.expand(a);
+                }
+            }
+            self.caret_out_of_folds();
+            return Some(self.fold_generation != before);
+        }
+        let regions = self.regions_with_depth();
+        let before = self.fold_generation;
+        // Collapse what's `level` or more below `under`'s depth (None:
+        // the whole text), expanding what's above it.
+        let apply = |this: &mut Self, within: Option<(usize, usize, usize)>, level: usize| {
+            let (lo, hi, base) = within.unwrap_or((0, usize::MAX, 0));
+            let inner: Vec<(usize, usize, usize)> = regions
+                .iter()
+                .copied()
+                .filter(|r| r.0 >= lo && r.1 <= hi)
+                .collect();
+            for &(a, _, _) in &inner {
+                this.expand(a);
+            }
+            for &(a, b, d) in &inner {
+                if d - base >= level {
+                    this.collapse(a, b);
+                }
+            }
+        };
+        if let Some(k) = all_level {
+            apply(self, None, k + 1);
+        } else if let Some(k) = level {
+            let Some(r) = self.region_at(&regions, caret_line) else {
+                return Some(false);
+            };
+            apply(self, Some(r), k + 1);
+        } else {
+            let Some(r) = self.region_at(&regions, caret_line) else {
+                return Some(false);
+            };
+            if *action == EXPAND_RECURSIVELY {
+                for &(a, b, _) in &regions {
+                    if a >= r.0 && b <= r.1 {
+                        self.expand(a);
+                    }
+                }
+            } else {
+                for &(a, b, _) in regions.iter().rev() {
+                    if a >= r.0 && b <= r.1 {
+                        self.collapse(a, b);
+                    }
+                }
+            }
+        }
+        self.caret_out_of_folds();
+        Some(self.fold_generation != before)
+    }
+
+    /// S19's editing and caret commands. `None`: not one of them.
+    fn sweep_command(&mut self, action: &Action) -> Option<bool> {
+        use oxide_ui::kit::actions::*;
+        let version = self.buffer.version();
+        let caret = self.buffer.selections();
+        if *action == TRANSPOSE {
+            self.buffer.transpose();
+        } else if *action == SORT_LINES || *action == REVERSE_LINES {
+            self.buffer.order_lines(*action == REVERSE_LINES);
+        } else if *action == AUTO_INDENT_LINES {
+            self.buffer.auto_indent_lines();
+        } else if *action == FIND_WORD_AT_CARET {
+            let found = self.buffer.find_word_at_caret();
+            if found {
+                self.reveal_caret();
+            }
+            return Some(found);
+        } else if *action == FIND_NEXT && self.buffer.has_extra_carets() {
+            // After Add Next Occurrence: skip this one (IntelliJ's F3).
+            let skipped = self.buffer.skip_occurrence();
+            if skipped {
+                self.reveal_caret();
+            }
+            return Some(skipped);
+        } else if [
+            NEXT_PARAGRAPH,
+            PREVIOUS_PARAGRAPH,
+            NEXT_PARAGRAPH_SEL,
+            PREVIOUS_PARAGRAPH_SEL,
+        ]
+        .contains(action)
+        {
+            self.buffer.paragraph_move(
+                *action == NEXT_PARAGRAPH || *action == NEXT_PARAGRAPH_SEL,
+                *action == NEXT_PARAGRAPH_SEL || *action == PREVIOUS_PARAGRAPH_SEL,
+            );
+            self.reveal_caret();
+            return Some(true);
+        } else if *action == SCROLL_TO_CENTER {
+            let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
+            let top = (self.row_of(line) + self.wrap_sub(line, col)) as f32 * self.line_h;
+            self.momentum.velocity = 0.0;
+            self.scroll_y = self
+                .snap((top - (self.bounds.h - self.line_h) / 2.0).clamp(0.0, self.max_scroll_y()));
+            return Some(true);
+        } else if [
+            CARET_TO_PAGE_TOP,
+            CARET_TO_PAGE_BOTTOM,
+            CARET_TO_PAGE_TOP_SEL,
+            CARET_TO_PAGE_BOTTOM_SEL,
+        ]
+        .contains(action)
+        {
+            let top = *action == CARET_TO_PAGE_TOP || *action == CARET_TO_PAGE_TOP_SEL;
+            let extend = *action == CARET_TO_PAGE_TOP_SEL || *action == CARET_TO_PAGE_BOTTOM_SEL;
+            let row = if top {
+                (self.scroll_y / self.line_h).ceil()
+            } else {
+                ((self.scroll_y + self.bounds.h) / self.line_h).floor() - 1.0
+            }
+            .max(0.0) as usize;
+            let row = row.min(self.row_count().saturating_sub(1));
+            let line = self.line_of_row(row);
+            let col = self.buffer.char_to_line_col(self.buffer.caret()).1;
+            let at = self
+                .buffer
+                .line_col_to_char(line, col.min(self.buffer.line_len(line)));
+            self.buffer.set_caret(at, extend);
+            return Some(true);
+        } else {
+            return None;
+        }
+        let changed = self.buffer.version() != version || self.buffer.selections() != caret;
+        if changed {
+            self.reveal_caret();
+        }
+        Some(changed)
     }
 
     /// The row `line` shows on (a folded line: its fold's first line's).
@@ -3039,6 +3257,14 @@ impl EditorView {
                     | "editor.gotoPreviousError"
             )
             || n.starts_with("scroll")
+            // S19's: caret moves, finding and folding.
+            || n.starts_with("editor.moveToPage")
+            || n.starts_with("editor.forwardParagraph")
+            || n.starts_with("editor.backwardParagraph")
+            || n == "editor.findWordAtCaret"
+            || n == "editor.scrollToCenter"
+            || n.starts_with("editor.expand")
+            || n.starts_with("editor.collapse")
             || n == "selectAll"
             || n == "copy"
             || n == "cancelOperation"
@@ -5460,6 +5686,10 @@ impl EditorView {
         if *action == NEXT_CHANGE || *action == PREVIOUS_CHANGE {
             return self.go_to_change(*action == NEXT_CHANGE);
         }
+        // S19's editing and caret actions.
+        if let Some(done) = self.sweep_command(action) {
+            return done;
+        }
         let moved = if *action == MATCH_BRACE {
             Some(self.buffer.match_brace())
         } else if *action == CODE_BLOCK_START || *action == CODE_BLOCK_END {
@@ -7778,6 +8008,43 @@ impl Widget for EditorView {
         if *action == EXPAND_ALL_REGIONS {
             return !self.folds.is_empty();
         }
+        // S19's folding: with a syntax tree.
+        if [
+            EXPAND_RECURSIVELY,
+            COLLAPSE_RECURSIVELY,
+            EXPAND_DOC_COMMENTS,
+            COLLAPSE_DOC_COMMENTS,
+        ]
+        .contains(action)
+            || EXPAND_TO_LEVEL.contains(action)
+            || EXPAND_ALL_TO_LEVEL.contains(action)
+        {
+            return self.scopes.is_some();
+        }
+        // Find Next skips an occurrence while there are several carets.
+        if *action == FIND_NEXT {
+            return self.buffer.has_extra_carets();
+        }
+        if [
+            TRANSPOSE,
+            SORT_LINES,
+            REVERSE_LINES,
+            AUTO_INDENT_LINES,
+            FIND_WORD_AT_CARET,
+            SCROLL_TO_CENTER,
+            CARET_TO_PAGE_TOP,
+            CARET_TO_PAGE_BOTTOM,
+            CARET_TO_PAGE_TOP_SEL,
+            CARET_TO_PAGE_BOTTOM_SEL,
+            NEXT_PARAGRAPH,
+            PREVIOUS_PARAGRAPH,
+            NEXT_PARAGRAPH_SEL,
+            PREVIOUS_PARAGRAPH_SEL,
+        ]
+        .contains(action)
+        {
+            return true;
+        }
         if *action == COLUMN_MODE || *action == TOGGLE_SOFT_WRAP {
             return true;
         }
@@ -9686,6 +9953,66 @@ mod tests {
     fn caret_line(tree: &mut oxide_ui::kit::WidgetTree, id: oxide_ui::kit::WidgetId) -> usize {
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         e.buffer.char_to_line_col(e.buffer.caret()).0
+    }
+
+    /// S19: recursive and level folding; scrolling the caret to the
+    /// centre and the caret to the page's top and bottom.
+    #[test]
+    fn levels_recursion_centre_and_page_edges() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = folding_tree();
+        let folds = |tree: &mut oxide_ui::kit::WidgetTree| -> Vec<(usize, usize)> {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.collapsed().iter().map(|f| (f.1, f.2)).collect()
+        };
+        // Everything to level 1: the top-level functions open, the `if`
+        // inside one shut.
+        tree.perform_action(&EXPAND_ALL_TO_LEVEL[0]);
+        assert_eq!(folds(&mut tree), [(2, 4)]);
+        tree.perform_action(&EXPAND_ALL_TO_LEVEL[1]);
+        assert!(folds(&mut tree).is_empty(), "level 2 opens it");
+        // Collapse Recursively in `a`: it and the `if`; the caret to its
+        // first line.
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(e.buffer.line_col_to_char(1, 2), false);
+        tree.perform_action(&COLLAPSE_RECURSIVELY);
+        assert_eq!(folds(&mut tree), [(0, 5), (2, 4)]);
+        assert_eq!(caret_line(&mut tree, id), 0);
+        // Expand to Level 1 there: `a` open, the `if` still shut.
+        tree.perform_action(&EXPAND_TO_LEVEL[0]);
+        assert_eq!(folds(&mut tree), [(2, 4)]);
+        // Expand Recursively: all of `a`.
+        tree.perform_action(&EXPAND_RECURSIVELY);
+        assert!(folds(&mut tree).is_empty());
+        // A long text, 120 px lines apart: the caret's line to the middle.
+        let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(e.buffer.line_col_to_char(150, 3), false);
+        tree.perform_action(&SCROLL_TO_CENTER);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let (h, lh) = (e.bounds.h, e.line_h);
+        let want = 150.0 * lh - (h - lh) / 2.0;
+        assert!((e.scroll_y - want).abs() <= 1.0, "{} vs {want}", e.scroll_y);
+        tree.perform_action(&CARET_TO_PAGE_TOP);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let top = (e.scroll_y / lh).ceil() as usize;
+        assert_eq!(caret_line(&mut tree, id), top);
+        assert_eq!(
+            {
+                let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+                e.buffer.char_to_line_col(e.buffer.caret()).1
+            },
+            3,
+            "the column kept"
+        );
+        tree.perform_action(&CARET_TO_PAGE_BOTTOM_SEL);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let bottom = ((e.scroll_y + h) / lh).floor() as usize - 1;
+        assert_eq!(caret_line(&mut tree, id), bottom);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(!e.buffer.sel.is_empty(), "with selection");
     }
 
     #[test]

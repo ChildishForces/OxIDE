@@ -115,6 +115,8 @@ enum Request {
     Close,
     ReplaceOne,
     ReplaceAll,
+    /// ⌃⌘G in the bar (S19): every match selected in the editor.
+    SelectAll,
 }
 
 #[derive(Default)]
@@ -172,6 +174,8 @@ impl Widget for FindBox {
             }
         } else if *action == actions::CANCEL {
             Request::Close
+        } else if *action == actions::SELECT_ALL_OCCURRENCES {
+            Request::SelectAll
         } else {
             return false;
         };
@@ -180,7 +184,12 @@ impl Widget for FindBox {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        [actions::INSERT_NEWLINE, actions::CANCEL].contains(action)
+        [
+            actions::INSERT_NEWLINE,
+            actions::CANCEL,
+            actions::SELECT_ALL_OCCURRENCES,
+        ]
+        .contains(action)
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -436,6 +445,24 @@ impl Find {
                     let n = self.replace_all(tree, editor, &query, &with);
                     status = Some(format!("Replaced {n}"));
                 }
+                Request::SelectAll => {
+                    // Every match a selection, and the editor focused to
+                    // type over them (IntelliJ's).
+                    if !self.matches.is_empty()
+                        && let Some(e) = tree.get_mut::<EditorView>(editor)
+                    {
+                        let all: Vec<oxide_text::Selection> = self
+                            .matches
+                            .iter()
+                            .map(|m| oxide_text::Selection {
+                                anchor: m.start,
+                                head: m.end,
+                            })
+                            .collect();
+                        e.buffer.set_selections(&all);
+                        tree.set_focus(Some(editor));
+                    }
+                }
                 Request::Close => {}
             }
         }
@@ -594,6 +621,19 @@ mod tests {
         find.step(false);
         find.sync(&mut tree, Some(editor));
         assert_eq!(sel(&mut tree), 14..17, "back to the last");
+        // ⌃⌘G in the bar: all three selected, the editor focused.
+        find.shared.borrow_mut().requests.push(Request::SelectAll);
+        find.sync(&mut tree, Some(editor));
+        let all = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .selections()
+            .iter()
+            .map(|s| s.range())
+            .collect::<Vec<_>>();
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(tree.focused(), Some(editor));
         // Escape (via the request) closes it and clears the highlights.
         find.shared.borrow_mut().requests.push(Request::Close);
         assert!(find.sync(&mut tree, Some(editor)));

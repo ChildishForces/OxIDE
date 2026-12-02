@@ -134,7 +134,11 @@ impl Language for Rust {
             tables: Vec::new(),
             file_types: Vec::new(),
             fetcher: None,
-            keys: Vec::new(),
+            // Enter in a string literal (S19).
+            keys: vec![oxide_workbench::language::KeysContribution {
+                extensions: vec!["rs"],
+                make: typing::keys,
+            }],
             commands: Vec::new(),
             // Its live templates (D-627).
             docs: vec![oxide_workbench::docs::page(

@@ -577,19 +577,19 @@ Low gaps placed here by S19 (D-918):
 
 *§3*
 
-- [ ] Sort Lines / Reverse Lines (§3, L451): Sort Lines and Remove Duplicate Lines still exist only in the example text-tools plugin (D-380, DECISIONS.md:4597); nothing built in and no Reverse Lines
-- [ ] Transpose (§3, L452): No transpose action anywhere in oxide-ui's action list or the editor
-- [ ] Split a string literal on Enter (§3, L453): No string-splitting Enter handler found; Enter only breaks the line
+- [x] Sort Lines / Reverse Lines (§3, L451; D-919): Sort Lines and Remove Duplicate Lines still exist only in the example text-tools plugin (D-380, DECISIONS.md:4597); nothing built in and no Reverse Lines
+- [x] Transpose (§3, L452; D-919): No transpose action anywhere in oxide-ui's action list or the editor
+- [x] Split a string literal on Enter (§3, L453; D-919): No string-splitting Enter handler found; Enter only breaks the line
 - [ ] Toggle a file read-only / writable (§3, L456): Library files open read-only and the status bar says so (editor.md "Read-only files"); no lock toggle or Make Writable
-- [ ] Recursive and level folding (§3, L461): Collapse/Expand/Collapse All/Expand All/Fold Selection/Custom Folding exist (editor.md "Code folding", D-590); no Expand/Collapse Recursively, Expand All to level 1–5, or Expand/Collapse Doc Comments
+- [x] Recursive and level folding (§3, L461; D-919): Collapse/Expand/Collapse All/Expand All/Fold Selection/Custom Folding exist (editor.md "Code folding", D-590); no Expand/Collapse Recursively, Expand All to level 1–5, or Expand/Collapse Doc Comments
 - [ ] Tab limit and closing policy (§3, L468): No tab limit setting or automatic closing (no match in settings.rs)
 - [ ] Smart Keys and completion-popup settings (§3, L488): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
 - [ ] Sticky lines: per-language disable and a right-click menu (§3, L498): Only global on/off and max count (editor.sticky_lines, editor.sticky_lines_max); no per-language disable, context menu or own colour keys
-- [ ] Skip an occurrence and Select All Occurrences from the find bar (§3, L501): Add Next, Unselect and Select All Occurrences exist (editor.md "Multiple carets"); no skip (F3 after ⌃G) and no find-bar Select All
+- [x] Skip an occurrence and Select All Occurrences from the find bar (§3, L501; D-919): Add Next, Unselect and Select All Occurrences exist (editor.md "Multiple carets"); no skip (F3 after ⌃G) and no find-bar Select All
 - [ ] Recent Files: show edited only (§3, L511): Recent Files exists (search-everywhere.md "Recent Files"); pressing ⌘E again doesn't filter to edited files
 - [ ] Context Info (§3, L516): Sticky lines and breadcrumbs show the enclosing declaration; no ⌃⇧Q Context Info popup
-- [ ] Scroll caret to centre, caret to page top/bottom, move by paragraph (§3, L517): None of these actions exist in oxide-ui's action list (only Page Up/Down)
-- [ ] Next Occurrence of the Word at Caret (§3, L518): No find-word-at-caret action; Find Next still needs the find bar's query
+- [x] Scroll caret to centre, caret to page top/bottom, move by paragraph (§3, L517; D-919): None of these actions exist in oxide-ui's action list (only Page Up/Down)
+- [x] Next Occurrence of the Word at Caret (§3, L518; D-919): No find-word-at-caret action; Find Next still needs the find bar's query
 - [ ] Select In popup (§3, L519): Select Opened File and Open In ▸ Finder/Terminal exist separately; no ⌥F1 Select In popup
 - [ ] Navigation bar with keyboard focus and Open In ▸ File Path (§3, L520): Keyboard focus to the status-bar breadcrumbs now exists (Focus Status Bar, D-915); Open In has no File Path popup (lib.rs:6590 lists file manager and Terminal only)
 - [ ] VCS status colours in Structure (§3, L527): No VCS colouring of Structure items
@@ -604,7 +604,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Copy tooltip text (§3, L547): No ⌥-click to copy a tooltip
 - [ ] Assign a shortcut to an intention (§3, L570): Not offered from the ⌥⏎ list
 - [ ] Toggle the intention preview and hide the bulb (§3, L571): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
-- [ ] Auto-Indent Lines (§3, L577): No Auto-Indent Lines action (⌃⌥I)
+- [x] Auto-Indent Lines (§3, L577; D-919): No Auto-Indent Lines action (⌃⌥I)
 - [ ] Exclude from formatting (§3, L579): No "Do not format" globs or formatter:off markers
 - [ ] Share templates (§3, L595): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
 - [ ] docs.rs gutter icon on dependencies (§3, L604): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon

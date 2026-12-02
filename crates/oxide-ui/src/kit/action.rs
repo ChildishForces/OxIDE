@@ -277,6 +277,46 @@ pub mod actions {
     pub const MOVE_ELEMENT_LEFT: Action = Action::new("editor.moveElementLeft");
     pub const MOVE_ELEMENT_RIGHT: Action = Action::new("editor.moveElementRight");
     pub const PASTE_PLAIN: Action = Action::new("editor.pasteSimple");
+    /// S19's editing actions: IntelliJ's EditorTranspose, SortLines,
+    /// ReverseLines, AutoIndentLines, FindWordAtCaret, EditorScrollToCenter,
+    /// EditorMoveToPageTop/Bottom (and with selection), Editor{Forward,
+    /// Backward}Paragraph (and with selection).
+    pub const TRANSPOSE: Action = Action::new("editor.transpose");
+    pub const SORT_LINES: Action = Action::new("editor.sortLines");
+    pub const REVERSE_LINES: Action = Action::new("editor.reverseLines");
+    pub const AUTO_INDENT_LINES: Action = Action::new("editor.autoIndentLines");
+    pub const FIND_WORD_AT_CARET: Action = Action::new("editor.findWordAtCaret");
+    pub const SCROLL_TO_CENTER: Action = Action::new("editor.scrollToCenter");
+    pub const CARET_TO_PAGE_TOP: Action = Action::new("editor.moveToPageTop");
+    pub const CARET_TO_PAGE_BOTTOM: Action = Action::new("editor.moveToPageBottom");
+    pub const CARET_TO_PAGE_TOP_SEL: Action = Action::new("editor.moveToPageTopWithSelection");
+    pub const CARET_TO_PAGE_BOTTOM_SEL: Action =
+        Action::new("editor.moveToPageBottomWithSelection");
+    pub const NEXT_PARAGRAPH: Action = Action::new("editor.forwardParagraph");
+    pub const PREVIOUS_PARAGRAPH: Action = Action::new("editor.backwardParagraph");
+    pub const NEXT_PARAGRAPH_SEL: Action = Action::new("editor.forwardParagraphWithSelection");
+    pub const PREVIOUS_PARAGRAPH_SEL: Action = Action::new("editor.backwardParagraphWithSelection");
+    /// Folding (S19): IntelliJ's ExpandRegionRecursively,
+    /// CollapseRegionRecursively, ExpandDocComments, CollapseDocComments,
+    /// ExpandToLevel1..5 and ExpandAllToLevel1..5.
+    pub const EXPAND_RECURSIVELY: Action = Action::new("editor.expandRegionRecursively");
+    pub const COLLAPSE_RECURSIVELY: Action = Action::new("editor.collapseRegionRecursively");
+    pub const EXPAND_DOC_COMMENTS: Action = Action::new("editor.expandDocComments");
+    pub const COLLAPSE_DOC_COMMENTS: Action = Action::new("editor.collapseDocComments");
+    pub const EXPAND_TO_LEVEL: [Action; 5] = [
+        Action::new("editor.expandToLevel1"),
+        Action::new("editor.expandToLevel2"),
+        Action::new("editor.expandToLevel3"),
+        Action::new("editor.expandToLevel4"),
+        Action::new("editor.expandToLevel5"),
+    ];
+    pub const EXPAND_ALL_TO_LEVEL: [Action; 5] = [
+        Action::new("editor.expandAllToLevel1"),
+        Action::new("editor.expandAllToLevel2"),
+        Action::new("editor.expandAllToLevel3"),
+        Action::new("editor.expandAllToLevel4"),
+        Action::new("editor.expandAllToLevel5"),
+    ];
     /// Handled by the workbench: a popup of what was copied.
     pub const PASTE_FROM_HISTORY: Action = Action::new("editor.pasteFromHistory");
     pub const NEXT_CHANGE: Action = Action::new("editor.nextChange");
@@ -738,6 +778,15 @@ impl Keymap {
             ("cmd+shift+home", MOVE_TO_BEGINNING_OF_DOCUMENT_SEL),
             ("cmd+shift+end", MOVE_TO_END_OF_DOCUMENT_SEL),
             ("shift+pageup", PAGE_UP_SEL),
+            // S19: IntelliJ macOS's.
+            ("cmd+pageup", CARET_TO_PAGE_TOP),
+            ("cmd+pagedown", CARET_TO_PAGE_BOTTOM),
+            ("shift+cmd+pageup", CARET_TO_PAGE_TOP_SEL),
+            ("shift+cmd+pagedown", CARET_TO_PAGE_BOTTOM_SEL),
+            ("ctrl+l", SCROLL_TO_CENTER),
+            ("ctrl+alt+i", AUTO_INDENT_LINES),
+            ("cmd+alt+=", EXPAND_RECURSIVELY),
+            ("cmd+alt+-", COLLAPSE_RECURSIVELY),
             ("shift+pagedown", PAGE_DOWN_SEL),
             // Editing (EditorBackSpace, EditorDelete, EditorDeleteToWordStart,
             // EditorEnter, EditorTab, EditorUnindentSelection, EditorEscape)
@@ -1065,6 +1114,46 @@ impl ActionRegistry {
             (MOVE_ELEMENT_LEFT, "Move Element Left"),
             (MOVE_ELEMENT_RIGHT, "Move Element Right"),
             (PASTE_PLAIN, "Paste as Plain Text"),
+            (TRANSPOSE, "Transpose"),
+            (SORT_LINES, "Sort Lines"),
+            (REVERSE_LINES, "Reverse Lines"),
+            (AUTO_INDENT_LINES, "Auto-Indent Lines"),
+            (FIND_WORD_AT_CARET, "Next Occurrence of the Word at Caret"),
+            (SCROLL_TO_CENTER, "Scroll to Center"),
+            (CARET_TO_PAGE_TOP, "Move Caret to Page Top"),
+            (CARET_TO_PAGE_BOTTOM, "Move Caret to Page Bottom"),
+            (
+                CARET_TO_PAGE_TOP_SEL,
+                "Move Caret to Page Top with Selection",
+            ),
+            (
+                CARET_TO_PAGE_BOTTOM_SEL,
+                "Move Caret to Page Bottom with Selection",
+            ),
+            (NEXT_PARAGRAPH, "Move Caret to Next Paragraph"),
+            (PREVIOUS_PARAGRAPH, "Move Caret to Previous Paragraph"),
+            (
+                NEXT_PARAGRAPH_SEL,
+                "Move Caret to Next Paragraph with Selection",
+            ),
+            (
+                PREVIOUS_PARAGRAPH_SEL,
+                "Move Caret to Previous Paragraph with Selection",
+            ),
+            (EXPAND_RECURSIVELY, "Expand Recursively"),
+            (COLLAPSE_RECURSIVELY, "Collapse Recursively"),
+            (EXPAND_DOC_COMMENTS, "Expand Doc Comments"),
+            (COLLAPSE_DOC_COMMENTS, "Collapse Doc Comments"),
+            (EXPAND_TO_LEVEL[0].clone(), "Expand to Level 1"),
+            (EXPAND_TO_LEVEL[1].clone(), "Expand to Level 2"),
+            (EXPAND_TO_LEVEL[2].clone(), "Expand to Level 3"),
+            (EXPAND_TO_LEVEL[3].clone(), "Expand to Level 4"),
+            (EXPAND_TO_LEVEL[4].clone(), "Expand to Level 5"),
+            (EXPAND_ALL_TO_LEVEL[0].clone(), "Expand All to Level 1"),
+            (EXPAND_ALL_TO_LEVEL[1].clone(), "Expand All to Level 2"),
+            (EXPAND_ALL_TO_LEVEL[2].clone(), "Expand All to Level 3"),
+            (EXPAND_ALL_TO_LEVEL[3].clone(), "Expand All to Level 4"),
+            (EXPAND_ALL_TO_LEVEL[4].clone(), "Expand All to Level 5"),
             (PASTE_FROM_HISTORY, "Paste from History…"),
             (NEXT_CHANGE, "Next Change"),
             (PREVIOUS_CHANGE, "Previous Change"),

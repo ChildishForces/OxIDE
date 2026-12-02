@@ -404,10 +404,11 @@ Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on
 
 ## Typing strings
 
-Brackets and double quotes pair as they do in every language (see [the editor](doc:editor#typing-and-moving-the-caret)); single quotes don't, since they start lifetimes as often as characters. Rust's strings add two things:
+Brackets and double quotes pair as they do in every language (see [the editor](doc:editor#typing-and-moving-the-caret)); single quotes don't, since they start lifetimes as often as characters. Rust's strings add three things:
 
 - **Prefixes:** a `"` typed after `b`, `c`, `r`, `br` or `cr` pairs too, with a raw string's `#`s: typing `"` after `r#` gives `r#"…"#`.
 - **Raw strings' `#`s:** a `#` typed between a raw string's `r` and its opening quote adds one after the closing quote as well, so `r"a"` becomes `r#"a"#`.
+- **Enter in a string:** pressing Enter inside a string literal splits it with a line continuation: the line ends with `\` and the rest goes on the next line, a level in. Rust drops the line break and the next line's indent after a `\`, so the string's value doesn't change. In a raw string, Enter is an ordinary line break.
 
 ### Expand Macro and External Documentation
 

@@ -33,6 +33,7 @@ name = "Visual Studio for Mac"
 "editor.reformatCode" = ["ctrl+i"]
 "editor.replace" = ["alt+cmd+f"]
 "editor.resetFontSize" = ["cmd+0"]
+"editor.scrollToCenter" = []
 "editor.shrinkSelection" = ["alt+shift+down"]
 "file.saveAll" = ["alt+cmd+s"]
 "ide.gotoClass" = ["shift+cmd+t"]
