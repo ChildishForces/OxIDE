@@ -21,7 +21,8 @@
 
 pub mod tooling;
 
-pub mod inlay;
+pub mod classes;
+mod inlay;
 mod intentions;
 mod linters;
 pub mod packages;
@@ -29,6 +30,7 @@ mod rewrites;
 pub mod run;
 mod runnables;
 mod server;
+mod signature;
 pub mod templates;
 
 use server::{native_server, project_program};
@@ -303,6 +305,10 @@ impl Language for TypeScript {
             .chain(linters::servers(all.clone()))
             .collect(),
             commands: vec![linters::commands(all.clone())],
+            // A class's file renamed with it (D-912).
+            rename_files: all.clone(),
+            // Change Signature (D-912).
+            signatures: signature::contributions(TS_EXTENSIONS, TSX_EXTENSIONS, JS_EXTENSIONS),
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]
                 .into_iter()
                 .map(|grammar| SymbolIcons {

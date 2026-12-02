@@ -254,6 +254,7 @@ pub fn read(text: &str, at: usize) -> Option<SignatureInfo> {
         cfg_params,
         generics,
         where_clause,
+        allows_unsafe: true,
     })
 }
 

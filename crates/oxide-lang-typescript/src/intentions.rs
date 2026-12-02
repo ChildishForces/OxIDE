@@ -46,6 +46,9 @@ pub fn find(language: &Language, text: &str, at: Range<usize>) -> Vec<Intention>
         node = n.parent();
     }
     crate::rewrites::find(here, text, at.start, &mut out);
+    // Class refactorings (D-912); interfaces only where there are types.
+    let ts = language.id_for_node_kind("type_annotation", true) != 0;
+    crate::classes::find(here, text, at, ts, &mut out);
     out
 }
 

@@ -164,6 +164,10 @@ pub struct LanguageContributions {
     pub pastes: Vec<PasteContribution>,
     /// Status bar choices for its files (D-906: the JSON schema in use).
     pub file_status: Vec<FileStatus>,
+    /// Extensions whose files are named after what they declare (D-912: a
+    /// TypeScript file and its class): renaming a symbol named as its file
+    /// renames the file too.
+    pub rename_files: Vec<&'static str>,
     /// What implements what, for the gutter's markers (D-482).
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
@@ -1115,7 +1119,19 @@ pub struct SignatureContribution {
     /// name's byte), each with its path when it isn't in scope there
     /// (picking it imports that), else none.
     pub types: Option<TypesAt>,
+    /// Introduce Parameter (D-912): for the selection (bytes) in a file's
+    /// text, the function's name's byte, the parameter to add (its
+    /// `default` what callers pass), and the edit replacing the selection
+    /// (its range, the parameter's name).
+    pub introduce: Option<Introduce>,
 }
+
+/// A language's Introduce Parameter (D-912).
+pub type Introduce = fn(
+    &Path,
+    &str,
+    std::ops::Range<usize>,
+) -> Option<(usize, SigParam, std::ops::Range<usize>, String)>;
 
 /// The types for the word typed, seen from a function (its file, text and
 /// name's byte).
@@ -1160,6 +1176,8 @@ pub struct SignatureInfo {
     /// clause (` where T: Clone`), as written; empty if none.
     pub generics: String,
     pub where_clause: String,
+    /// The language has `unsafe` functions (the dialog's Unsafe box).
+    pub allows_unsafe: bool,
 }
 
 /// A signature as the dialog edits it.
@@ -2107,6 +2125,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.editor_toolbars.extend(c.editor_toolbars);
         all.pastes.extend(c.pastes);
         all.file_status.extend(c.file_status);
+        all.rename_files.extend(c.rename_files);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
         all.inspections.extend(c.inspections);

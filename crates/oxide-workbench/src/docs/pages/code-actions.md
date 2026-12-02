@@ -66,6 +66,8 @@ Every file the rename changes is changed as one undo step in that file, and the 
 
 If there's nothing to rename at the caret, the status bar gives the language server's reason.
 
+In languages whose files are named after what they declare (a class in a file of the same name), renaming that symbol renames its file too, and the code importing the file follows.
+
 To rename a file or folder, use the [Project view](doc:project-view): renaming or moving a file there also lets the language server update the code that refers to it.
 
 ## Refactor This, Generate, Extract and Inline
@@ -78,6 +80,10 @@ These list or run the language server's own refactorings at the caret or for the
 - **Inline:** {{action:refactoring.inline}} (**Refactor** menu) puts a variable's or function's body where it's used.
 
 Extract and Inline run at once when the server offers a single way to do it, and list the choices when it offers several (a variable or a function to inline, for instance). After an extraction, the new name is ready to rename in place, as with {{action:refactoring.rename}}: type the name you want and press Enter, or Escape to keep the server's. If there's nothing to do, the status bar says so.
+
+## Introduce Parameter
+
+Select an expression inside a function and press {{action:refactoring.introduceParameter}} (**Refactor ▸ Extract/Introduce**): the expression becomes the function's new last parameter, named after it, and every call the language server finds passes the expression in its place. Problems are listed first, as for Change Signature below (a call that spreads its arguments, a use that isn't a call). It's available where the file's language offers it.
 
 ## Change Signature
 

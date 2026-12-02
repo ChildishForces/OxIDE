@@ -297,7 +297,12 @@ impl MenuBar {
                         Sep,
                         MenuItem::Submenu(Menu::new(
                             "Extract/Introduce",
-                            vec![A(EXTRACT_VARIABLE), A(EXTRACT_CONSTANT), A(EXTRACT_METHOD)],
+                            vec![
+                                A(EXTRACT_VARIABLE),
+                                A(EXTRACT_CONSTANT),
+                                A(INTRODUCE_PARAMETER),
+                                A(EXTRACT_METHOD),
+                            ],
                         )),
                         A(INLINE),
                     ],

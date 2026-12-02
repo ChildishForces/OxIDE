@@ -2490,6 +2490,10 @@ pub struct Workbench {
     /// (settings version, file), and the one whose popup is open (for
     /// that file).
     file_status: Vec<language::FileStatus>,
+    /// Extensions whose files follow their symbol's rename (D-912), and the
+    /// file to rename once the rename's edit is in.
+    rename_files: Vec<&'static str>,
+    rename_file_after: Option<(PathBuf, PathBuf)>,
     file_status_labels: Option<(u64, PathBuf, Vec<Option<String>>)>,
     file_choice_open: Option<(usize, PathBuf)>,
     /// What the inspection resolver's scopes were matched for (D-724).
@@ -4144,6 +4148,8 @@ impl Workbench {
             status_choices: Vec::new(),
             status_labels: None,
             file_status: Vec::new(),
+            rename_files: Vec::new(),
+            rename_file_after: None,
             file_status_labels: None,
             file_choice_open: None,
             inspection_scopes_for: None,
@@ -9262,12 +9268,30 @@ impl Workbench {
             self.rename.start(tree, target);
         }
         if let Some((target, name)) = self.rename.finished(tree) {
+            // A symbol named as its file (D-912): the file follows.
+            self.rename_file_after = self.path_of(target.editor).and_then(|p| {
+                let ext = p.extension()?.to_str()?.to_string();
+                let stem = p.file_stem()?.to_str()?;
+                let new = name.trim();
+                (self.rename_files.contains(&ext.as_str())
+                    && stem == target.name
+                    && new != target.name
+                    && !new.is_empty()
+                    && !new.contains(['/', '\\']))
+                .then(|| (p.clone(), p.with_file_name(format!("{new}.{ext}"))))
+            });
             self.analysis.rename(tree, target.editor, target.at, &name);
         }
         if let Some(edit) = self.analysis.rename_edit.take() {
             self.apply_edit(tree, &edit);
+            if let Some((from, to)) = self.rename_file_after.take()
+                && !to.exists()
+            {
+                self.start_move(tree, vec![(from, to)]);
+            }
         }
         if let Some(msg) = self.analysis.rename_error.take() {
+            self.rename_file_after = None;
             self.notice = Some(msg);
         }
         // Reformat Code: one undo step, the caret kept by a marker.
@@ -13913,6 +13937,12 @@ impl Workbench {
         self.pastes = pastes;
     }
 
+    /// Extensions whose files are renamed with the symbol they're named
+    /// after (D-912).
+    pub fn set_rename_files(&mut self, exts: Vec<&'static str>) {
+        self.rename_files = exts;
+    }
+
     /// Languages' status bar choices for the active file (D-906).
     pub fn set_file_status(&mut self, file_status: Vec<language::FileStatus>) {
         self.file_status = file_status;
@@ -15082,6 +15112,27 @@ impl Workbench {
                 let Some(sig) = language::signature_for(&self.signatures, &f.path) else {
                     return;
                 };
+                // Introduce Parameter (D-912): the change at once.
+                if let Some((param, expr, name)) = f.introduce.clone() {
+                    let mut after = f.info.config.clone();
+                    after.params.push(param);
+                    let mut ch = self.signature_change(tree, &f, after);
+                    // The expression replaced first; usages after it in
+                    // its file move by the difference.
+                    let delta = name.len() as isize - expr.len() as isize;
+                    ch.function.1.replace_range(expr.clone(), &name);
+                    for (p, t, r) in &mut ch.usages {
+                        if *p == ch.function.0 {
+                            *t = ch.function.1.clone();
+                            if r.start >= expr.end {
+                                *r = (r.start as isize + delta) as usize
+                                    ..(r.end as isize + delta) as usize;
+                            }
+                        }
+                    }
+                    self.confirm_signature(tree, ch, false);
+                    return;
+                }
                 // The type fields complete from the language's types,
                 // as seen from the function (D-648).
                 let types: Option<change_signature::TypeList> = sig.types.map(|t| {
@@ -15272,6 +15323,7 @@ impl Workbench {
             asks,
             usages: Vec::new(),
             impls: Vec::new(),
+            introduce: None,
         }));
     }
 
@@ -26973,6 +27025,45 @@ impl Workbench {
                     }
                 }
             }
+        } else if *action == actions::INTRODUCE_PARAMETER {
+            // Introduce Parameter (D-912): the selected expression made
+            // the function's parameter, every call passing it.
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let (editor, path) = (d.editor, d.path.clone());
+            let intro = language::signature_for(&self.signatures, &path).and_then(|s| s.introduce);
+            let Some(intro) = intro else {
+                self.notice = Some("Introduce Parameter isn't available for this file".into());
+                return true;
+            };
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                return false;
+            };
+            let text = e.buffer.text();
+            let sel = {
+                let r = e.buffer.selected_range();
+                let rope = e.buffer.rope();
+                rope.char_to_byte(r.start)..rope.char_to_byte(r.end)
+            };
+            match intro(&path, &text, sel) {
+                None => self.sig_hint(
+                    tree,
+                    "Cannot perform refactoring.\nSelect an expression inside a function",
+                ),
+                Some((at, param, expr, name)) => {
+                    let sig = language::signature_for(&self.signatures, &path);
+                    match sig.and_then(|s| (s.read)(&text, at)) {
+                        None => self.sig_hint(tree, SIG_CARET),
+                        Some(info) => {
+                            self.find_signature_usages(tree, path, at, info);
+                            if let Some(SigFlow::Finding(f)) = &mut self.sig_flow {
+                                f.introduce = Some((param, expr, name));
+                            }
+                        }
+                    }
+                }
+            }
         } else if *action == actions::ERROR_DESCRIPTION {
             let Some(editor) = self.editors.active().map(|d| d.editor) else {
                 return false;
@@ -27494,6 +27585,7 @@ impl WindowDelegate for Workbench {
                 || refactoring_for(action).is_some()
                 || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::CHANGE_SIGNATURE
+                || *action == actions::INTRODUCE_PARAMETER
                 || *action == actions::MOVE
                 || *action == actions::RENAME
                 || *action == actions::REFORMAT_CODE
@@ -28450,6 +28542,10 @@ struct SigFound {
     asks: Vec<(usize, oxide_lsp::RequestId, bool)>,
     usages: Vec<(PathBuf, std::ops::Range<usize>)>,
     impls: Vec<(PathBuf, usize)>,
+    /// Introduce Parameter (D-912): the parameter added, and the
+    /// expression it replaces (bytes in the function's file) with its name;
+    /// no dialog.
+    introduce: Option<(language::SigParam, std::ops::Range<usize>, String)>,
 }
 
 /// The first place in a definition's or declaration's answer: its file
@@ -34512,6 +34608,7 @@ mod tests {
                 vec![(path.clone(), t)]
             },
             types: None,
+            introduce: None,
         }];
         let info = (wb.signatures[0].read)("fn foo\n", 3).unwrap();
         wb.sig_flow = Some(SigFlow::Finding(SigFound {
@@ -34521,6 +34618,7 @@ mod tests {
             asks: vec![(0, 41, false)],
             usages: Vec::new(),
             impls: Vec::new(),
+            introduce: None,
         }));
         let mut text = oxide_render::TextSystem::new();
         // Nothing yet: still finding.

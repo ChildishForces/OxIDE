@@ -233,6 +233,8 @@ pub mod actions {
     pub const GENERATE: Action = Action::new("editor.generate");
     pub const EXTRACT_VARIABLE: Action = Action::new("refactoring.introduceVariable");
     pub const EXTRACT_CONSTANT: Action = Action::new("refactoring.introduceConstant");
+    /// Refactor ▸ Introduce Parameter… (⌥⌘P, D-912).
+    pub const INTRODUCE_PARAMETER: Action = Action::new("refactoring.introduceParameter");
     pub const EXTRACT_METHOD: Action = Action::new("refactoring.extractMethod");
     pub const INLINE: Action = Action::new("refactoring.inline");
     /// ⌘F6 (D-603): IntelliJ's ChangeSignature.
@@ -854,6 +856,7 @@ impl Keymap {
             ("cmd+n", GENERATE),                         // Generate
             ("cmd+alt+v", EXTRACT_VARIABLE),             // IntroduceVariable
             ("cmd+alt+c", EXTRACT_CONSTANT),             // IntroduceConstant
+            ("cmd+alt+p", INTRODUCE_PARAMETER),          // IntroduceParameter
             ("cmd+alt+m", EXTRACT_METHOD),               // ExtractMethod
             ("cmd+alt+n", INLINE),                       // Inline
             ("cmd+f6", CHANGE_SIGNATURE),                // ChangeSignature
@@ -1030,6 +1033,7 @@ impl ActionRegistry {
             (GENERATE, "Generate…"),
             (EXTRACT_VARIABLE, "Introduce Variable…"),
             (EXTRACT_CONSTANT, "Introduce Constant…"),
+            (INTRODUCE_PARAMETER, "Introduce Parameter…"),
             (EXTRACT_METHOD, "Extract Method…"),
             (INLINE, "Inline…"),
             (CHANGE_SIGNATURE, "Change Signature…"),

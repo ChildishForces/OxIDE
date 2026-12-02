@@ -74,6 +74,7 @@ impl Language for Rust {
                 conflicts: refactor::change_signature::conflicts,
                 change: refactor::change_signature::change,
                 types: Some(refactor::change_signature::type_candidates),
+                introduce: None,
             }],
             // Move (F6, D-604).
             moves: vec![oxide_workbench::language::MoveContribution {
@@ -245,6 +246,7 @@ impl Language for Rust {
             editor_toolbars: Vec::new(),
             pastes: Vec::new(),
             file_status: Vec::new(),
+            rename_files: Vec::new(),
             runnables: vec![RunnablesContribution {
                 language: "rust",
                 extensions: vec!["rs"],

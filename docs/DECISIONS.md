@@ -11952,6 +11952,45 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Test:** `prettier_is_wanted_where_installed_and_configured`, and the whole-file edit.
   - **Live,** on a scratch project with Prettier 3.6.2 and `{ "semi": false, "singleQuote": true }`: Reformat Code made `const a = "x";` into `const a = 'x'` and spread the function over lines, and turned `a{color:red;margin:0}` in a CSS file into Prettier's three lines.
 
+### D-912 · JavaScript and TypeScript refactorings (S16)
+
+- **Before:** TypeScript's server (5/6, or 6 beside 7) gave its own refactors: Extract to constant, function or type alias; Move to a new file; Inline variable; converting default and named exports; destructuring parameters. OxIDE's intentions added conversions. TypeScript 7 alone has none, and nothing covered WebStorm's IDE-side refactorings.
+- **Change Signature** (`signature.rs`, a `SignatureContribution` per grammar: TypeScript, TSX, JavaScript), read with tree-sitter.
+  - **What it reads:** function declarations, methods, and arrows or function expressions given to a variable; their name, visibility (TypeScript methods), return type, async, type parameters, and each parameter's pattern (`x?` and constructor modifiers kept), type and initializer.
+  - **The declaration:** rewritten with initializers kept, and renamed parameters renamed in the body (shorthand properties too).
+  - **Calls** found by the server: renamed, and their arguments reordered, dropped or added with the dialog's default. Trailing empty arguments go; inner ones become `undefined`; a rest parameter keeps its extra arguments.
+  - **Conflicts:** a non-call use when the arguments change, or a call spreading its arguments. Imports and exports of it are skipped.
+  - **The check:** names are identifiers, without duplicates, and no required parameter after an optional one.
+  - **On the caret:** a call, else the function the caret is in or on.
+  - **The dialog:** Unsafe now shows only where `SignatureInfo::allows_unsafe` (Rust).
+- **Introduce Parameter** (⌥⌘P, Refactor ▸ Extract/Introduce, platform: `SignatureContribution::introduce`). The language gives the function, a new last parameter (named after the expression's last word, typed for a literal in TypeScript) whose default is the expression, and the expression's replacement. The platform then runs Change Signature's usage search with no dialog, replaces the expression first, shifts later usages in that file by the difference, and goes through the conflict check.
+- **Class refactorings, as intentions** (`classes.rs`):
+  - **Introduce field:** the field at the class's top (`private` in TypeScript), assigned before the statement, the expression replaced by `this.<name>`. WebStorm's choice of where to initialize isn't offered; this one keeps the meaning.
+  - **Extract interface** (TypeScript): the public, non-static fields with types and the methods with written return types (or returning nothing, `: void`). Methods that return a value without a written type are left out, since an interface without it would be an implicit `any`. It's declared before the class (exported if the class is), and the class implements it.
+  - **Extract superclass:** an empty `<Name>Base` that takes over the class's `extends`, for Pull Members Up to fill. WebStorm's dialog that picks members is replaced by pulling them up one by one.
+  - **Pull '…' up:** a method or field moved into the superclass when it's in the same file and lacks a member of that name.
+- **Rename with the file** (platform: `LanguageContributions::rename_files`): a rename whose old name is its file's stem, in those extensions, renames the file after the symbol's edit, through the Project view's move (D-248), so the server's `willRenameFiles` updates imports.
+- **Not done:**
+  - Move Symbol between files beyond TypeScript's "Move to a new file";
+  - Rename's search in comments and strings and its scope;
+  - Introduce Field's other initializations;
+  - Pull Members Up across files;
+  - Extract Superclass's member choice;
+  - the preview of dynamic usages;
+  - Introduce Variable, Extract Function and Inline under TypeScript 7 alone, which still need the TypeScript 6 server beside it.
+- **Checked:**
+  - **Tests:**
+    - `reads_typescript_functions`;
+    - `reorders_adds_removes_and_renames_through_calls` (also that an import isn't a conflict);
+    - `introduces_a_parameter_from_an_expression`;
+    - `extracts_an_interface_and_a_superclass`;
+    - `pulls_a_method_up`;
+    - `introduces_a_field`.
+  - **Live,** on a scratch TypeScript 5.9 project with `typescript-language-server`:
+    - Introduce Parameter on `1.2` in `total(price)` gave `total(price: number, value)` and changed `total(10)` in `main.ts` to `total(10, 1.2)`. The first run wrongly listed the import as a problem, now fixed; literal types were added after.
+    - Renaming `Cart` in `Cart.ts` to `Basket` renamed the file to `Basket.ts` and changed `import { Cart } from "./Cart"` to `import { Basket } from "./Basket"`.
+    - Change Signature's dialog opened on `total` with its parameters.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

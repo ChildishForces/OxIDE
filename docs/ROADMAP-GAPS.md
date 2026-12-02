@@ -438,7 +438,7 @@ Done: D-869 to D-878.
 - [x] Wrap with Tag and closing tags filled in (§5 HTML; Medium; D-907)
 - [x] ESLint integration (§5 JavaScript; Medium; D-910) — with oxlint, Biome and oxfmt too (Chris)
 - [x] Prettier and code-style options (§5 JavaScript; Medium; D-911)
-- [ ] Refactorings (§5 JavaScript; Medium)
+- [x] Refactorings (§5 JavaScript; Medium; D-912)
 - [x] Inlay hints for JS/TS (§5 JavaScript; Medium; D-909)
 - [ ] Rust REPL (evcxr) (§6 Rust REPL console; Medium)
 - [ ] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium)

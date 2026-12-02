@@ -150,6 +150,17 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 
 The TypeScript 7 server offers no refactorings of its own yet; see [TypeScript 6 beside TypeScript 7](doc:profile-typescript#typescript-6-beside-typescript-7) for how to get them.
 
+OxIDE's own refactorings for JavaScript and TypeScript work with any server:
+
+- **Change Signature** ({{action:refactoring.changeSignature}}) on a function declaration, a method, or an arrow or function expression given to a `const`: its name, its visibility (a TypeScript method's), its return type, `async`, and its parameters renamed, reordered, added (with what calls pass) or removed. Every call the server finds is rewritten; parameters' default values stay, and a renamed parameter is renamed in the body. A call that spreads its arguments (`f(...args)`), or a use that only passes the function along, is listed as a problem first.
+- **Introduce Parameter** ({{action:refactoring.introduceParameter}}) on a selected expression: it becomes the function's last parameter, typed when it's a literal, and calls pass the expression.
+- With {{action:editor.showIntentionActions}}:
+  - **Introduce field** on an expression selected in a method: a field declared at the class's top, set to the expression before the statement, which then uses `this.<field>`;
+  - **Extract interface** on a TypeScript class's name: an interface of its public fields with types and its public methods (those whose return type is written, or that return nothing), declared before the class, which then implements it;
+  - **Extract superclass** on a class's name: an empty base class before it, which it extends (taking over its `extends`), ready for members to be pulled up;
+  - **Pull '…' up to '…'** on a method or field of a class whose superclass is in the same file: the member moved into the superclass.
+- **Rename** on a class in a file of the same name (`Cart` in `Cart.ts`) renames the file too, and the server updates the imports of it.
+
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 
 ### Inlay hints

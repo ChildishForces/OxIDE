@@ -248,7 +248,12 @@ impl Component for Form {
                     origins.update(|o| o.push(None));
                 }
             }),
-            hstack![toggle("Async", is_async), toggle("Unsafe", is_unsafe)].spacing(16.0),
+            hstack![
+                toggle("Async", is_async),
+                // Only where the language has it (Rust's).
+                self.info.allows_unsafe.then(|| toggle("Unsafe", is_unsafe)),
+            ]
+            .spacing(16.0),
             label("Signature Preview").size(12.0).secondary(),
             label(preview).size(13.0),
             error.map(|e| label(e).size(12.0).color(oxide_ui::theme::EDITOR_ERROR)),
