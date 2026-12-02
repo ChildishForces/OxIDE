@@ -80,6 +80,7 @@ impl Language for Groovy {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             ..Default::default()
         }

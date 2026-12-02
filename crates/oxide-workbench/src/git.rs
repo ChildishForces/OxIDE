@@ -83,6 +83,10 @@ pub enum Done {
     /// Files commits changed lately (S19), absolute; for the `HEAD` and
     /// days asked with.
     Recent(Vec<PathBuf>, (Option<String>, i64)),
+    /// A page's address, type and text (S19: Open Source Code from URL).
+    UrlSource(Result<(String, Option<String>, String), String>),
+    /// Collect Logs and Diagnostic Data's zip (S19), or why not.
+    Diagnostics(Result<PathBuf, String>),
     /// A tag's or branch's commit (S19: Go to Tag or Branch).
     RefCommit(Result<String, String>),
     /// `HEAD`'s id and message (S19: the commit notification's Edit

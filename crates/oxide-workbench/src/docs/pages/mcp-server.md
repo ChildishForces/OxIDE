@@ -27,6 +27,12 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 | `read_file`, `create_new_file`, `replace_text_in_file`, `apply_patch` | Reading and changing files as the editor has them. Every change goes through your open editors, and [Local History](doc:local-history) keeps what each file was. `apply_patch` checks the whole patch first: if any part doesn't fit, nothing is changed. It deletes only files (never a folder), to the Trash. |
 | `get_repositories`, `git_status` | The project's repository, its branch and remotes, and the files changed. |
 
+### Choosing the tools clients see
+
+The **Tools** section of **Settings ▸ Tools ▸ MCP Server** lists every tool with a switch. A tool switched off isn't offered to clients, and a client that calls it anyway is told it's turned off.
+
+Every tool's description takes room in a client's context. **Router mode: list only the most used tools** lists just the tools agents reach for most (`get_file_problems`, `build_project`, `search_symbol`, `get_symbol_info`, `search_text`, `read_file`, `replace_text_in_file` and `rename_refactoring`) and two more: `find_tools`, which finds the others by what they do and answers with their descriptions, and `call_tool`, which calls one by name. Tools switched off stay hidden from `find_tools` too. The settings apply to OxIDE's own agents' clients and outside clients alike when you click Apply or OK; a client sees a changed list when it next asks for it (most do when they start).
+
 ### What the tools can reach
 
 The tools read only the project's files, plus files you already have open in the editor (a library's source you went to, for example), and write only inside the project. A path outside it, or one that leads out of it through a symbolic link, is refused, and so are pipes, devices and files over 16 MB.

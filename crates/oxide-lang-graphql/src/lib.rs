@@ -72,6 +72,7 @@ impl Language for GraphQl {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: vec![],

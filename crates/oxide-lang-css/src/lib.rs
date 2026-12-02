@@ -163,11 +163,13 @@ impl Language for Css {
                     extensions: vec!["css"],
                     line: None,
                     block: Some(("/*", "*/")),
+                    line_wrap: None,
                 },
                 CommentContribution {
                     extensions: vec!["scss", "less"],
                     line: Some("//"),
                     block: Some(("/*", "*/")),
+                    line_wrap: None,
                 },
             ],
             ..Default::default()

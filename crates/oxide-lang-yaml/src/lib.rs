@@ -119,6 +119,7 @@ impl Language for Yaml {
                 extensions: vec!["yaml", "yml"],
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             ..Default::default()
         }

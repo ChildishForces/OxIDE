@@ -1028,6 +1028,9 @@ pub struct CommentContribution {
     pub extensions: Vec<&'static str>,
     pub line: Option<&'static str>,
     pub block: Option<(&'static str, &'static str)>,
+    /// A line comment with a closing part (S19: Markdown's `[//]: # (`
+    /// and `)`), for ⌘/ before `line` and `block`.
+    pub line_wrap: Option<(&'static str, &'static str)>,
 }
 
 /// What types in pairs in a language's files (D-583), for those whose
@@ -1140,6 +1143,9 @@ pub enum CommandRun {
     /// The file shown in the web browser through the built-in web server
     /// (D-907: Open in Browser), saved first.
     Browse,
+    /// Another file shown so (S19: a script's page, found by the
+    /// language), or why there's none.
+    BrowsePage(fn(&CommandCx) -> Result<PathBuf, String>),
     /// A code action kind's fixes applied (D-910: Fix ESLint Problems,
     /// `source.fixAll.eslint`), from the servers that offer it.
     Fix(&'static str),
@@ -1843,6 +1849,7 @@ pub fn comment_tokens(
         .map(|c| oxide_editor::CommentTokens {
             line: c.line.map(str::to_string),
             block: c.block.map(|(a, b)| (a.to_string(), b.to_string())),
+            line_wrap: c.line_wrap.map(|(a, b)| (a.to_string(), b.to_string())),
         })
         .unwrap_or_default()
 }

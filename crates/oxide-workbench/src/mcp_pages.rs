@@ -122,6 +122,10 @@ enum ServerReq {
     Enable(bool),
     Brave(bool),
     Banner(bool),
+    /// Router mode on or off (S19).
+    Router(bool),
+    /// A tool offered (`true`) or not.
+    Tool(String, bool),
     Port(String),
     Configure(usize, bool),
     /// Copy Stdio Config (`true`) or Copy HTTP Stream Config: the client's
@@ -327,7 +331,9 @@ impl ServerPage {
     fn key(&self) -> String {
         let s = self.draft.0.borrow();
         format!(
-            "{}|{}|{}|{:?}|{:?}|{:?}|{:?}",
+            "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}",
+            s.text(agent_pages::DISABLED_TOOLS_KEY),
+            s.bool(agent_pages::ROUTER_KEY),
             s.bool(ENABLED_KEY),
             s.bool(crate::ide_tools::BRAVE_KEY),
             s.bool(agent_pages::BANNER_KEY),
@@ -559,6 +565,41 @@ impl ServerPage {
             );
             self.button(tree, line, "Remove", false, ServerReq::Forget(c.id.clone()));
         }
+        section(tree, b, "Tools");
+        let (off, router) = {
+            let s = self.draft.0.borrow();
+            (
+                agent_pages::disabled_tools(&s.text(agent_pages::DISABLED_TOOLS_KEY)),
+                s.bool(agent_pages::ROUTER_KEY),
+            )
+        };
+        let r = self.reqs.clone();
+        tree.add_child(
+            b,
+            Toggle::new("Router mode: list only the most used tools", router)
+                .on_change(move |_, v| r.borrow_mut().push(ServerReq::Router(v))),
+        );
+        note(
+            tree,
+            b,
+            &format!(
+                "Clients see {} and two more: find_tools, which finds the others by what they do, and call_tool, which calls them. It saves the context every tool's description takes. Tools turned off below aren't offered at all.",
+                crate::mcp_server::ROUTER_CORE.join(", ")
+            ),
+            false,
+        );
+        let all = crate::agent_tools::remote_list();
+        for t in all["tools"].as_array().into_iter().flatten() {
+            let Some(name) = t["name"].as_str() else {
+                continue;
+            };
+            let (r, n) = (self.reqs.clone(), name.to_string());
+            tree.add_child(
+                b,
+                Toggle::new(name, !off.contains(name))
+                    .on_change(move |_, v| r.borrow_mut().push(ServerReq::Tool(n.clone(), v))),
+            );
+        }
         section(tree, b, "Terminal");
         let r = self.reqs.clone();
         tree.add_child(
@@ -736,6 +777,19 @@ impl ServerPage {
                 ServerReq::Enable(false) => self.set(ENABLED_KEY, Value::Bool(false)),
                 ServerReq::Brave(v) => self.set(crate::ide_tools::BRAVE_KEY, Value::Bool(v)),
                 ServerReq::Banner(v) => self.set(agent_pages::BANNER_KEY, Value::Bool(v)),
+                ServerReq::Router(v) => self.set(agent_pages::ROUTER_KEY, Value::Bool(v)),
+                ServerReq::Tool(name, on) => {
+                    let mut off = agent_pages::disabled_tools(
+                        &self.draft.0.borrow().text(agent_pages::DISABLED_TOOLS_KEY),
+                    );
+                    if on {
+                        off.remove(&name);
+                    } else {
+                        off.insert(name);
+                    }
+                    let text = off.into_iter().collect::<Vec<_>>().join(",");
+                    self.set(agent_pages::DISABLED_TOOLS_KEY, Value::String(text));
+                }
                 ServerReq::Port(t) => {
                     if let Ok(p) = t.trim().parse::<i64>()
                         && (1024..=65535).contains(&p)

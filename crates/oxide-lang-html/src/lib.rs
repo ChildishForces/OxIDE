@@ -78,6 +78,7 @@ impl Language for Html {
                 extensions: EXTENSIONS.to_vec(),
                 line: None,
                 block: Some(("<!--", "-->")),
+                line_wrap: None,
             }],
             // Closing tags filled in, Wrap with Tag, Open in Browser (D-907).
             keys: vec![oxide_workbench::language::KeysContribution {

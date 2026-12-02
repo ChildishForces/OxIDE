@@ -5,7 +5,7 @@ group: Languages
 order: 40
 summary: JSON and JSON with comments, checked and completed against JSON Schema: a file's $schema, your project's mappings and SchemaStore's catalog, and the status bar's schema widget.
 ---
-OxIDE edits JSON (`.json`) and JSON with comments (`.jsonc`, `tsconfig.json` and the like) with highlighting, folding, sticky headers, keys in the Structure window and the breadcrumbs, and formatting with {{action:editor.reformatCode}}. Its language server is VS Code's JSON server, started with `npx` when it isn't installed.
+OxIDE edits JSON (`.json`), JSON with comments (`.jsonc`, `tsconfig.json` and the like) and JSON5 (`.json5`: comments, trailing commas, unquoted keys and single-quoted strings) with highlighting, folding, sticky headers, keys in the Structure window and the breadcrumbs, and formatting with {{action:editor.reformatCode}}. Its language server is VS Code's JSON server, started with `npx` when it isn't installed.
 
 ## JSON Schema
 
@@ -32,3 +32,7 @@ package.json -> none
 ```
 
 The left side is a file's path from the project's folder, or a pattern (`*` for any name, `**` for any folders). The right side is a schema's address, a path from the project's folder, or `none` for no schema. A mapping comes before SchemaStore's catalog: a file it maps isn't given the catalog's schema too. Mappings belong to the project.
+
+When more than one of your mappings matches a file and they name different schemas, the first one wins, and the status bar's schema says so with **⚠ N mappings**. Remove or narrow the others to settle it.
+
+JSON5 files are highlighted, folded and formatted as JSON is, but the JSON server doesn't check them against a schema, since JSON5 isn't JSON.

@@ -360,6 +360,18 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
     CommandsContribution {
         extensions,
         commands: vec![
+            // A script's page in the browser (S19, IntelliJ's): the HTML
+            // page in the project that loads it.
+            EditorCommand {
+                action: oxide_ui::kit::Action::new("javascript.openInBrowser"),
+                title: "Open Page in Browser",
+                keys: Some("alt+f2"),
+                icon: None,
+                toolbar: None,
+                insert: false,
+                run: CommandRun::BrowsePage(crate::run::page_of_script),
+                applies: None,
+            },
             fix("javascript.eslintFix", "Fix ESLint Problems", ESLINT_KIND),
             fix("javascript.oxlintFix", "Fix oxlint Problems", OXLINT_KIND),
             fix("javascript.biomeFix", "Fix Biome Problems", BIOME_KIND),

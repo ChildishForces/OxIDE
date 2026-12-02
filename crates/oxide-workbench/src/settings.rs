@@ -439,6 +439,15 @@ impl Settings {
         list_items(&self.get(key))
     }
 
+    /// Every value set in `scope` (Collect Logs and Diagnostic Data).
+    pub fn values_in(&self, scope: Scope) -> Vec<(String, Value)> {
+        let m = match scope {
+            Scope::Global => &self.global,
+            Scope::Project => &self.project,
+        };
+        m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     /// The value set in `scope`, if any (not inherited).
     pub fn get_in(&self, key: &str, scope: Scope) -> Option<Value> {
         match scope {

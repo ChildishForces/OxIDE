@@ -637,6 +637,27 @@ pub fn test_command(
 }
 
 const RUNNER_FIELD: &str = "runner";
+/// node:test's TypeScript loader (S19, IntelliJ's Node.js Test Runner).
+const LOADER_FIELD: &str = "loader";
+
+/// Node's arguments for the loader chosen, for tests in `target`:
+/// Automatic strips types for a TypeScript target (Node's own), none for
+/// JavaScript.
+fn loader_args(loader: &str, target: &str) -> Vec<String> {
+    let ts = [".ts", ".mts", ".cts", ".tsx"]
+        .iter()
+        .any(|e| target.ends_with(e))
+        || (target.is_empty() || !target.contains('.'));
+    match loader {
+        "none" => Vec::new(),
+        "strip" => vec!["--experimental-strip-types".into()],
+        "tsx" => vec!["--import".into(), "tsx".into()],
+        "ts-node" => vec!["--import".into(), "ts-node/register".into()],
+        // Automatic: a TypeScript file (or a folder) stripped by Node.
+        _ if ts && !target.ends_with(".js") => vec!["--experimental-strip-types".into()],
+        _ => Vec::new(),
+    }
+}
 
 pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
     ConfigType {
@@ -659,6 +680,20 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 help: "Automatic: the file's import (bun:test, node:test, vitest), else the package's dependencies (Vitest, Jest), else the engine's own",
             },
             runtime_field(),
+            ConfigField {
+                key: LOADER_FIELD,
+                title: "TypeScript loader",
+                kind: FieldKind::Choice(vec![
+                    ("auto", "Automatic"),
+                    ("none", "None (JavaScript)"),
+                    ("strip", "Node's type stripping"),
+                    ("tsx", "tsx"),
+                    ("ts-node", "ts-node"),
+                ]),
+                default: "auto",
+                placeholder: "",
+                help: "How node:test on Node runs TypeScript: Node's own type stripping (--experimental-strip-types; Automatic for TypeScript tests), or a loader installed in the project (--import tsx, --import ts-node/register).",
+            },
             text(
                 "target",
                 "Tests",
@@ -689,14 +724,14 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            let (program, args) = test_command(
-                runner,
-                runtime,
-                &cwd,
-                target,
-                &paths,
-                split_args(get(v, "args")),
-            )?;
+            // node:test's TypeScript loader (S19), before its arguments.
+            let mut extra = split_args(get(v, "args"));
+            if runner == Runner::NodeTest && runtime == Runtime::Node {
+                let mut l = loader_args(get(v, LOADER_FIELD), target);
+                l.append(&mut extra);
+                extra = l;
+            }
+            let (program, args) = test_command(runner, runtime, &cwd, target, &paths, extra)?;
             Ok(RunConfig {
                 name: String::new(),
                 program,
@@ -804,6 +839,137 @@ pub fn js_debug_download() -> oxide_workbench::language::ServerDownload {
     }
 }
 
+/// The HTML page in the project that loads the script `cx.path` (S19):
+/// a `<script src>` (or `type="module"`'s) naming it, relative to the
+/// page or to the project's folder (`/js/app.js`); the nearest page
+/// first.
+pub fn page_of_script(cx: &oxide_workbench::language::CommandCx) -> Result<PathBuf, String> {
+    let script = cx.path;
+    let name = script
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("No file")?;
+    let mut pages = Vec::new();
+    let mut stack = vec![cx.root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with('.') || n == "node_modules" || n == "target" {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if n.ends_with(".html") || n.ends_with(".htm") {
+                pages.push(p);
+            }
+        }
+    }
+    // Nearest first: the script's folder's pages before others.
+    pages.sort_by_key(|p| {
+        let common = p
+            .components()
+            .zip(script.components())
+            .take_while(|(a, b)| a == b)
+            .count();
+        (std::cmp::Reverse(common), p.clone())
+    });
+    for page in pages {
+        let Ok(html) = std::fs::read_to_string(&page) else {
+            continue;
+        };
+        let dir = page.parent().unwrap_or(cx.root);
+        for (i, _) in html.match_indices("src=") {
+            let rest = &html[i + 4..];
+            let quote = rest.chars().next().unwrap_or(' ');
+            let src = if quote == '"' || quote == '\'' {
+                rest[1..].split(quote).next().unwrap_or("")
+            } else {
+                rest.split([' ', '>']).next().unwrap_or("")
+            };
+            let src = src.split(['?', '#']).next().unwrap_or(src);
+            if !src.ends_with(name.as_str()) {
+                continue;
+            }
+            let target = match src.strip_prefix('/') {
+                Some(r) => cx.root.join(r),
+                None => dir.join(src),
+            };
+            let same = |a: &Path, b: &Path| {
+                a.canonicalize()
+                    .ok()
+                    .zip(b.canonicalize().ok())
+                    .is_some_and(|(x, y)| x == y)
+            };
+            if same(&target, script) {
+                return Ok(page);
+            }
+        }
+    }
+    Err(format!("No HTML page in the project loads {name}"))
+}
+
+/// The JavaScript debugger's page (S19, IntelliJ's Debugger ▸
+/// JavaScript): files stepping passes over, source maps, smart stepping.
+pub const DEBUGGER_PAGE: &str = "Build, Execution, Deployment/Debugger/JavaScript";
+
+pub fn debugger_settings() -> Vec<oxide_workbench::settings::SettingDef> {
+    use oxide_workbench::settings::SettingDef;
+    vec![
+        SettingDef::bool(
+            "typescript.debugger.skip_node_internals",
+            "Do not step into Node.js internals",
+            DEBUGGER_PAGE,
+            true,
+        ),
+        SettingDef::text(
+            "typescript.debugger.skip_files",
+            "Do not step into these files",
+            DEBUGGER_PAGE,
+            "",
+        )
+        .help("Globs separated by semicolons (`**/node_modules/**; **/vendor/*.js`): stepping into a function in them steps over it instead, and they're left out of the stack.")
+        .per_project(),
+        SettingDef::bool(
+            "typescript.debugger.source_maps",
+            "Use source maps",
+            DEBUGGER_PAGE,
+            true,
+        )
+        .help("Breakpoints and stepping follow the source maps the build writes, so TypeScript and bundled code are debugged as written."),
+        SettingDef::bool(
+            "typescript.debugger.smart_step",
+            "Smart step into",
+            DEBUGGER_PAGE,
+            true,
+        )
+        .help("Code that source maps don't cover (a compiler's helpers) is stepped through without stopping."),
+    ]
+}
+
+/// js-debug's launch arguments from the page's settings (S19).
+pub fn debugger_launch(s: &oxide_workbench::settings::Settings) -> serde_json::Value {
+    let mut skip: Vec<String> = Vec::new();
+    if s.bool("typescript.debugger.skip_node_internals") {
+        skip.push("<node_internals>/**".into());
+    }
+    skip.extend(
+        s.text("typescript.debugger.skip_files")
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string),
+    );
+    serde_json::json!({
+        "skipFiles": skip,
+        "sourceMaps": s.bool("typescript.debugger.source_maps"),
+        "smartStep": s.bool("typescript.debugger.smart_step"),
+    })
+}
+
 /// Debugging a command: js-debug's server on Node, launching the same
 /// command (`runtimeExecutable`, `runtimeArgs`) in the same folder and
 /// environment. Its bootloader (in `NODE_OPTIONS`) attaches to every Node
@@ -838,8 +1004,6 @@ fn debug_plan(c: RunConfig) -> Result<DebugPlan, String> {
         "console": "internalConsole",
         "outputCapture": "std",
         "autoAttachChildProcesses": true,
-        "sourceMaps": true,
-        "skipFiles": ["<node_internals>/**"],
     });
     Ok(DebugPlan {
         name: String::new(),
@@ -1111,6 +1275,59 @@ pub fn is_test_file(path: &Path, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// node:test's loader (S19): Automatic by the target's language,
+    /// or the one chosen.
+    #[test]
+    fn node_test_loaders() {
+        assert_eq!(
+            loader_args("auto", "src/a.test.ts"),
+            ["--experimental-strip-types"]
+        );
+        assert!(loader_args("auto", "src/a.test.js").is_empty());
+        assert_eq!(loader_args("tsx", "src/a.test.ts"), ["--import", "tsx"]);
+        assert_eq!(loader_args("ts-node", ""), ["--import", "ts-node/register"]);
+        assert!(loader_args("none", "a.ts").is_empty());
+    }
+
+    /// A script's page (S19): the HTML page that loads it, by a path
+    /// relative to the page or to the project; none for one no page loads.
+    #[test]
+    fn a_scripts_page_is_found() {
+        let dir = std::env::temp_dir().join(format!("oxide-script-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("site/js")).unwrap();
+        std::fs::write(
+            dir.join("site/index.html"),
+            "<script type=\"module\" src=\"js/app.js?v=2\"></script>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("other.html"),
+            "<script src=\"/site/js/lib.js\"></script>",
+        )
+        .unwrap();
+        for f in ["site/js/app.js", "site/js/lib.js", "site/js/alone.js"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let settings = oxide_workbench::settings::Settings::default();
+        let find = |f: &str| {
+            let path = dir.join(f);
+            let cx = oxide_workbench::language::CommandCx {
+                path: &path,
+                root: &dir,
+                text: "",
+                selection: 0..0,
+                clipboard: None,
+                settings: &settings,
+            };
+            page_of_script(&cx)
+        };
+        assert_eq!(find("site/js/app.js").unwrap(), dir.join("site/index.html"));
+        assert_eq!(find("site/js/lib.js").unwrap(), dir.join("other.html"));
+        assert!(find("site/js/alone.js").unwrap_err().contains("alone.js"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn feed(lines: &str) -> Vec<TestEvent> {
         let mut r = JsTests::default();

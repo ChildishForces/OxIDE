@@ -50,6 +50,7 @@ pub mod console;
 pub mod coverage;
 pub mod debug;
 mod debug_breakpoints;
+mod diagnostics;
 mod diff;
 pub mod docs;
 pub mod downloads;
@@ -149,6 +150,7 @@ mod stripe;
 mod structure;
 pub mod syntax;
 pub mod syntax_theme;
+mod table_export;
 pub mod table_file;
 mod terminal;
 pub mod test_runner;
@@ -341,6 +343,9 @@ pub mod workbench_actions {
     pub const CREATE_LAUNCHER: Action = Action::new("ide.createLauncher");
     /// File ▸ File Properties ▸ Toggle Read-Only Attribute (S19).
     pub const TOGGLE_READ_ONLY: Action = Action::new("ide.toggleReadOnly");
+    /// File ▸ Open Source Code from URL… (S19, IntelliJ's): a page's
+    /// source in an editor.
+    pub const OPEN_URL_SOURCE: Action = Action::new("ide.openUrlSource");
     /// Copy Absolute Path (⇧⌘C) and Copy Reference (⌥⇧⌘C) for the active
     /// file (S19, IntelliJ's).
     pub const COPY_PATHS: Action = Action::new("ide.copyPaths");
@@ -437,6 +442,41 @@ impl Anchor {
 /// column and the bottom row; the first area's split shows the place, the
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// A fetched page's extension (S19): the address's own, else its
+/// content type's, else `html`.
+fn url_source_ext(url: &str, kind: Option<&str>) -> String {
+    let path = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    if path.contains('/')
+        && let Some((_, e)) = last.rsplit_once('.')
+        && !e.is_empty()
+        && e.len() <= 5
+        && e.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return e.to_ascii_lowercase();
+    }
+    let kind = kind.unwrap_or("").to_ascii_lowercase();
+    for (k, e) in [
+        ("json", "json"),
+        ("javascript", "js"),
+        ("css", "css"),
+        ("xml", "xml"),
+        ("markdown", "md"),
+        ("text/plain", "txt"),
+    ] {
+        if kind.contains(k) {
+            return e.into();
+        }
+    }
+    "html".into()
+}
 
 /// Files changed in the working tree that the upstream's new commits
 /// change too (S19: Check for conflicts with the server), absolute.
@@ -1945,6 +1985,11 @@ type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, St
 /// what's come back.
 /// Import an LCOV Report's file, as the action the chosen file comes back
 /// as (S14).
+/// What Resolve with an agent asks (the Conflicts dialog, S19).
+const CONFLICT_PROMPT: &str = "These files have merge conflicts. Resolve each conflict \
+(the <<<<<<<, ======= and >>>>>>> markers), keeping what both sides meant to do, then \
+remove the markers. Don't stage or commit anything.";
+
 const IMPORT_COVERAGE_PREFIX: &str = "coverage.import:";
 
 /// Show Coverage Data's rows (S14): a suite (shown alone, or added to
@@ -2580,6 +2625,8 @@ pub struct Workbench {
     mnemonics: Vec<(char, PathBuf, usize)>,
     /// Their descriptions (S19): file, line, text.
     bookmark_notes: Vec<(PathBuf, usize, String)>,
+    /// Open Source Code from URL's dialog (S19).
+    url_dialog: Option<history_dialogs::TextDialog>,
     /// Edit Bookmark Description's dialog, and the bookmark it's for.
     bookmark_dialog: Option<(history_dialogs::TextDialog, PathBuf, usize)>,
     /// Toggle Bookmark with Mnemonic's picker, open, and the editor it's
@@ -3519,11 +3566,16 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
         (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
         (debug::COPY_STACK, "Copy Stack"),
+        (OPEN_URL_SOURCE, "Open Source Code from URL…"),
         (debug::VIEW_AS_HEX, "View as Hex"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         (DOCUMENTATION, "OxIDE Documentation"),
+        (
+            diagnostics::COLLECT_LOGS,
+            "Collect Logs and Diagnostic Data",
+        ),
         (safe_mode::TRUST_PROJECT, "Trust Project…"),
     ] {
         if registry.title(&action).is_none() {
@@ -4493,6 +4545,7 @@ impl Workbench {
             mnemonics: Vec::new(),
             bookmark_notes: Vec::new(),
             bookmark_dialog: None,
+            url_dialog: None,
             mnemonic_popup: None,
             bookmarks_shown: Default::default(),
             extended: None,
@@ -7748,6 +7801,21 @@ impl Workbench {
                 t(T::Header(!header)),
                 true,
             ),
+            MenuEntry::Separator,
+            {
+                let rows = table_export::Extractor::ALL
+                    .iter()
+                    .map(|&x| row(x.title(), "", t(T::Export(x, false)), true))
+                    .collect();
+                MenuEntry::Item(MenuRow::submenu("Export Table to Clipboard", rows))
+            },
+            {
+                let rows = table_export::Extractor::ALL
+                    .iter()
+                    .map(|&x| row(x.title(), "", t(T::Export(x, true)), true))
+                    .collect();
+                MenuEntry::Item(MenuRow::submenu("Export Table to File", rows))
+            },
         ];
         // The column clicked becomes the active one, so Insert and Delete
         // Column act on it.
@@ -7776,6 +7844,30 @@ impl Workbench {
             }
             return;
         }
+        if let T::Export(format, to_file) = act {
+            let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .collect();
+            let Some((model, editor)) = editors::table_of(&areas, view) else {
+                return;
+            };
+            let stem = self
+                .all_docs()
+                .into_iter()
+                .find(|(e, _)| *e == editor)
+                .and_then(|(_, p)| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "table".into());
+            let text = table_export::export(&model.borrow().text, format, &stem);
+            if to_file {
+                self.save_export = Some((text, format!("{stem}.{}", format.extension())));
+            } else {
+                // Not from tests: they'd overwrite the real clipboard.
+                #[cfg(not(test))]
+                oxide_ui::clipboard::set(&text);
+                self.notice = Some(format!("Table copied as {}", format.title()));
+            }
+            return;
+        }
         let Some(t) = tree.get_mut::<TableView>(view) else {
             return;
         };
@@ -7784,7 +7876,7 @@ impl Workbench {
             T::DeleteRows => t.delete_rows(),
             T::InsertColumn { right } => t.insert_column(right, "New Column"),
             T::DeleteColumn => t.delete_column(),
-            T::RenameColumn(_) | T::Header(_) => {}
+            T::RenameColumn(_) | T::Header(_) | T::Export(..) => {}
         }
     }
 
@@ -8911,6 +9003,155 @@ impl Workbench {
         self.bookmark_dialog = Some((d, path, line));
     }
 
+    /// Open Source Code from URL's answer (S19): the page fetched off
+    /// the UI thread through OxIDE's HTTP client.
+    fn run_url_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(answer) = self.url_dialog.as_mut().and_then(|d| d.sync(tree)) else {
+            return;
+        };
+        self.url_dialog = None;
+        let Some((url, _)) = answer else { return };
+        let url = url.trim().to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            self.notice = Some("Only http and https addresses".into());
+            return;
+        }
+        self.notice = Some(format!("Opening {url}…"));
+        self.git.spawn_free(move || {
+            let r = oxide_net::Request::get(url.clone())
+                .max_bytes(16 << 20)
+                .send()
+                .map_err(|e| e.to_string())
+                .and_then(|resp| {
+                    if (200..300).contains(&resp.status) {
+                        Ok(resp)
+                    } else {
+                        Err(format!("{url}: HTTP {}", resp.status))
+                    }
+                });
+            git::Done::UrlSource(
+                r.map(|resp| (resp.url.clone(), resp.content_type.clone(), resp.text())),
+            )
+        });
+    }
+
+    /// Help ▸ Collect Logs and Diagnostic Data (S19): the IDE's state
+    /// gathered here (cheap), the zip written on a worker.
+    fn collect_diagnostics(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let offset = i64::from(oxide_ui::local_utc_offset());
+        let system = diagnostics::system_text(
+            crate::agents::CLIENT.1,
+            &self.root_dir,
+            self.active_profiles(),
+        );
+        let servers: String = self
+            .analysis
+            .servers()
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} [{:?}] {} {}\n",
+                    s.name,
+                    s.state,
+                    s.root.display(),
+                    s.detail
+                )
+            })
+            .collect();
+        let settings = format!(
+            "{}\n{}",
+            diagnostics::settings_text("Global", &self.settings.values_in(settings::Scope::Global)),
+            diagnostics::settings_text(
+                "Project",
+                &self.settings.values_in(settings::Scope::Project)
+            )
+        );
+        let notifications: String = self
+            .notifications
+            .store
+            .borrow()
+            .items
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} {:?} {}\n{}\n\n",
+                    diagnostics::stamp(n.time + offset),
+                    n.level,
+                    n.title,
+                    n.body
+                )
+            })
+            .collect();
+        let entries: Vec<diagnostics::Entry> = vec![
+            ("system.txt", system),
+            (
+                "language-servers.txt",
+                if servers.is_empty() {
+                    "No language server is running.\n".into()
+                } else {
+                    servers
+                },
+            ),
+            ("settings.txt", settings),
+            ("notifications.txt", notifications),
+        ];
+        let path =
+            std::env::temp_dir().join(diagnostics::bundle_name(&diagnostics::stamp(now + offset)));
+        self.git
+            .spawn_free(move || git::Done::Diagnostics(diagnostics::write_zip(&path, &entries)));
+    }
+
+    /// A fetched page's source, opened as a scratch (S19): named after
+    /// the address, its extension from its type.
+    fn url_source_arrived(
+        &mut self,
+        tree: &mut WidgetTree,
+        r: Result<(String, Option<String>, String), String>,
+    ) {
+        let (url, kind, text) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                self.notice = Some(e);
+                return;
+            }
+        };
+        let Some(dir) = state::scratches_dir() else {
+            self.notice = Some("No folder for scratch files".into());
+            return;
+        };
+        let ext = url_source_ext(&url, kind.as_deref());
+        let stem: String = url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&url)
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = stem.trim_end_matches(&format!(".{ext}")).to_string();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{stem}.{ext}"));
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                self.open_and_focus(tree, &path, None);
+                self.notice = Some(format!("Opened {url}"));
+            }
+            Err(e) => self.notice = Some(format!("Couldn't write {}: {e}", path.display())),
+        }
+    }
+
     /// Edit Bookmark Description's answer (S19).
     fn run_bookmark_dialog(&mut self, tree: &mut WidgetTree) {
         let Some(answer) = self
@@ -9279,6 +9520,16 @@ impl Workbench {
         }
         let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
         for path in queued {
+            // A folder (S19: ⌘-click in the Terminal): shown in the
+            // Project view if it's the project's, else in the file manager.
+            if path.is_dir() {
+                if path.starts_with(&self.root_dir) {
+                    self.reveal_in_project(tree, &path);
+                } else {
+                    oxide_ui::reveal_in_file_manager(&path);
+                }
+                continue;
+            }
             if let Err(e) = self.open(tree, &path) {
                 set_label(
                     tree,
@@ -19318,6 +19569,9 @@ impl Workbench {
                     .any(|i| matches!(i, MenuItem::Action(a) if *a == DOCUMENTATION))
             {
                 help.items.insert(0, MenuItem::Action(DOCUMENTATION));
+                // And Collect Logs and Diagnostic Data (S19), last.
+                help.items.push(MenuItem::Separator);
+                help.items.push(MenuItem::Action(diagnostics::COLLECT_LOGS));
             }
             // A Git menu, after Tools (D-152, D-629).
             // File › Open… first (D-375).
@@ -19334,6 +19588,7 @@ impl Workbench {
                     NEW_PROJECT,
                     scratches::NEW_SCRATCH,
                     OPEN_PROJECT,
+                    OPEN_URL_SOURCE,
                     CLONE_REPOSITORY,
                     SHOW_WELCOME,
                     CLOSE_PROJECT,
@@ -19343,11 +19598,11 @@ impl Workbench {
                 {
                     file.items.insert(i, MenuItem::Action(a));
                 }
-                file.items.insert(6, MenuItem::Separator);
+                file.items.insert(7, MenuItem::Separator);
                 // Manage IDE Settings ▸ Import Settings… (D-903), after
                 // Settings… where IntelliJ has it; here after the projects.
                 file.items.insert(
-                    7,
+                    8,
                     MenuItem::Submenu(oxide_ui::kit::Menu::new(
                         "Manage IDE Settings",
                         vec![
@@ -19356,9 +19611,9 @@ impl Workbench {
                         ],
                     )),
                 );
-                file.items.insert(8, MenuItem::Action(INVALIDATE_CACHES));
+                file.items.insert(9, MenuItem::Action(INVALIDATE_CACHES));
                 file.items.insert(
-                    9,
+                    10,
                     MenuItem::Submenu(oxide_ui::kit::Menu::new(
                         "File Properties",
                         vec![MenuItem::Action(TOGGLE_READ_ONLY)],
@@ -19829,6 +20084,22 @@ impl Workbench {
             let editor = self.editors.active().map(|d| d.editor)?;
             let at = self.popup_point(tree);
             self.show_level_menu(tree, editor, at);
+            return Some(true);
+        }
+        if *action == diagnostics::COLLECT_LOGS {
+            self.collect_diagnostics();
+            return Some(true);
+        }
+        if *action == OPEN_URL_SOURCE {
+            let d = history_dialogs::TextDialog::show(
+                tree,
+                "Open Source Code from URL",
+                "URL:",
+                "https://",
+                None,
+                "Open",
+            );
+            self.url_dialog = Some(d);
             return Some(true);
         }
         if *action == COPY_PATHS || *action == COPY_REFERENCE {
@@ -21676,6 +21947,16 @@ impl Workbench {
                         );
                     }
                 }
+                git::Done::UrlSource(r) => self.url_source_arrived(tree, r),
+                git::Done::Diagnostics(r) => match r {
+                    Ok(path) => {
+                        if self.persist {
+                            oxide_ui::reveal_in_file_manager(&path);
+                        }
+                        self.notice = Some(format!("Diagnostic data saved to {}", path.display()));
+                    }
+                    Err(e) => self.notice = Some(format!("Can't collect diagnostic data: {e}")),
+                },
                 git::Done::RefCommit(r) => match r {
                     Ok(id) => self.git_log.select(tree, &id),
                     Err(e) => self.notice = Some(e),
@@ -27323,6 +27604,18 @@ impl Workbench {
                         relist(Some(note))
                     });
                 }
+                ConflictsAsk::Agent(files) => {
+                    self.conflicts_dialog = None;
+                    self.conflicts_return = false;
+                    self.save_everything(tree);
+                    let all: Vec<_> = files
+                        .iter()
+                        .map(|f| agents::Attachment::File(f.root.join(&f.path)))
+                        .collect();
+                    for e in self.agents.ask_in_chat(tree, all, CONFLICT_PROMPT) {
+                        self.agent_effect(tree, e);
+                    }
+                }
                 ConflictsAsk::Close => {
                     self.conflicts_dialog = None;
                     self.conflicts_return = false;
@@ -31582,6 +31875,7 @@ impl WindowDelegate for Workbench {
         self.run_history(tree);
         self.run_folder_history(tree);
         self.run_bookmark_dialog(tree);
+        self.run_url_dialog(tree);
         // External Tools' questions, and the tools that ended (D-818).
         self.run_tool_asks(tree);
         self.poll_tool_runs(tree);
@@ -34613,6 +34907,48 @@ mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Help ▸ Collect Logs and Diagnostic Data (S19): a zip in the
+    /// temporary folder, named in a notice.
+    #[test]
+    fn diagnostic_data_is_collected() {
+        let dir = std::env::temp_dir().join(format!("oxide-diag-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.perform_action_without_cx(&mut tree, &diagnostics::COLLECT_LOGS);
+        let mut saved = None;
+        for _ in 0..250 {
+            wb.run_git(&mut tree);
+            if let Some(n) = wb.notice.take() {
+                saved = Some(n);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let n = saved.expect("a notice");
+        let path = PathBuf::from(n.strip_prefix("Diagnostic data saved to ").expect(&n));
+        let z = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "language-servers.txt",
+                "notifications.txt",
+                "settings.txt",
+                "system.txt"
+            ]
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A merge stopped on conflicts (S15): the Conflicts dialog opens by
@@ -40283,6 +40619,7 @@ mod tests {
             extensions: vec!["txt"],
             line: Some("#"),
             block: None,
+            line_wrap: None,
         }]);
         std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
         wb.open(&mut tree, &dir.join("a.txt")).unwrap();
@@ -41524,6 +41861,7 @@ mod tests {
             extensions: vec!["txt"],
             line: Some("#"),
             block: None,
+            line_wrap: None,
         }]);
         let code = dir.join("code.txt");
         std::fs::write(&code, "one two\nthree\n").unwrap();

@@ -497,6 +497,8 @@ When a merge, rebase, pull, update or similar stops on conflicts, the **Conflict
 
 **Resolve simple conflicts** resolves every file whose conflicts are simple: both sides changed the same lines, but different words in them, so the words of both can go in. The dialog closes when no conflicts are left, and a notification offers **Continue** or **Abort** for the merge, rebase or cherry-pick that stopped.
 
+**Resolve with an agent** hands the conflicts to a [coding agent](doc:coding-agents): the ticked files (all of them if none is ticked) are attached to your last agent chat, or a new one, with a message asking it to resolve each conflict, keeping what both sides meant, and remove the markers without staging or committing anything. Read the message and send it. When the agent is done, open **Git ▸ Resolve Conflicts…** again to check its work and mark the files resolved.
+
 Reopen it with {{action:git.resolveConflicts}}, or with **Resolve** on the **Merge Conflicts** node at the top of the Commit window, which lists the conflicted files; **Abort** next to it aborts the operation.
 
 The merge tool has three panes:

@@ -141,7 +141,10 @@ Hold ⌘ and move the mouse over output: a link is underlined and the pointer be
 
 - hyperlinks that programs print (OSC 8 links);
 - web addresses (`http://`, `https://`) and `file://` links, opened in your browser or the system;
-- paths to files that exist, relative to the folder the shell started in or absolute, with `:line` or `:line:column` after them as compilers print them. These open in OxIDE's editor at that place.
+- paths to files that exist, relative to the folder the shell started in or absolute, with `:line` or `:line:column` after them as compilers print them. These open in OxIDE's editor at that place;
+- paths to folders that exist: a folder in the project is selected in the [Project view](doc:project-view); one outside it opens in Finder.
+
+Holding ⌘ over a link also shows where it goes in a tooltip: the web address, or what ⌘-click does with the file or folder.
 
 ## Terminal settings
 

@@ -1038,6 +1038,51 @@ pub fn table_intentions(
     text: &str,
     sel: Range<usize>,
 ) -> Vec<oxide_workbench::language::Intention> {
+    let mut out = heading_intentions(text, sel.clone());
+    out.extend(table_only(text, sel));
+    out
+}
+
+/// On an ATX heading (S19): "Omit heading from table of contents", or
+/// "Include heading in table of contents" when it's omitted.
+fn heading_intentions(text: &str, sel: Range<usize>) -> Vec<oxide_workbench::language::Intention> {
+    let at = sel.start.min(text.len());
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let line = &text[start..end];
+    let hashes = line.trim_start().chars().take_while(|c| *c == '#').count();
+    if !(1..=6).contains(&hashes)
+        || !line
+            .trim_start()
+            .chars()
+            .nth(hashes)
+            .is_none_or(|c| c == ' ')
+    {
+        return Vec::new();
+    }
+    let (title, edits) = match line.find(OMIT) {
+        Some(i) => {
+            // The marker and the space before it, taken away.
+            let from = line[..i].trim_end().len();
+            (
+                "Include heading in table of contents",
+                vec![(start + from..start + i + OMIT.len(), String::new())],
+            )
+        }
+        None => (
+            "Omit heading from table of contents",
+            vec![(start + line.trim_end().len()..end, format!(" {OMIT}"))],
+        ),
+    };
+    vec![oxide_workbench::language::Intention {
+        id: "md-toc-omit",
+        title: title.to_string(),
+        caret: None,
+        edits,
+    }]
+}
+
+fn table_only(text: &str, sel: Range<usize>) -> Vec<oxide_workbench::language::Intention> {
     let settings = oxide_workbench::settings::Settings::default();
     let cx = CommandCx {
         root: std::path::Path::new(""),
@@ -1287,6 +1332,18 @@ mod tests {
             run(t, move_column_right, None),
             "| b   | a   |\n|-----|-----|\n| 2   | ‹›1   |\n"
         );
+        // A heading's (S19): omit, then include again.
+        let h = table_intentions("# A\n\n## Notes  \n", 8..8);
+        assert_eq!(h[0].title, "Omit heading from table of contents");
+        assert_eq!(
+            h[0].edits,
+            [(13..15, " <!-- omit from toc -->".to_string())]
+        );
+        let doc = "## Notes <!-- omit from toc -->\n";
+        let h = table_intentions(doc, 2..2);
+        assert_eq!(h[0].title, "Include heading in table of contents");
+        assert_eq!(h[0].edits, [(8..31, String::new())]);
+        assert!(table_intentions("#tag\n", 1..1).is_empty(), "not a heading");
         let intents = table_intentions("| a | b |\n|---|---|\n| 1 | 2 |\n", 22..22);
         assert!(intents.iter().any(|i| i.title == "Insert row above"));
     }

@@ -163,6 +163,7 @@ impl Language for Shaders {
                 extensions: all.clone(),
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: vec![],

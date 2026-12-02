@@ -119,6 +119,7 @@ impl Language for Bash {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             ..Default::default()
         }

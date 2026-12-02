@@ -156,6 +156,7 @@ impl Language for Python {
                 extensions: vec!["py", "pyi", "pyw", "requirements"],
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             file_icons: vec![
                 FileIcon {

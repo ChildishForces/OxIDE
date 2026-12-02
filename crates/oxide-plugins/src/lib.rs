@@ -516,6 +516,7 @@ impl Language for PluginLanguage {
                 extensions,
                 line: d.line_comment.as_deref().map(leak),
                 block: d.block_comment.as_ref().map(|[a, b]| (leak(a), leak(b))),
+                line_wrap: None,
             }],
             ..Default::default()
         }

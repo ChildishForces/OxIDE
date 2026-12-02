@@ -174,6 +174,8 @@ The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Director
 
 A scratch file is a file of any language kept outside your projects, for notes, trying out code or requests: {{action:ide.newScratchFile}} (**File ▸ New Scratch File**, or **New ▸ Scratch File** in the tree's menu) asks for its language, the ones you used lately first, and opens a new `scratch.<ext>` (then `scratch_1.<ext>`, `scratch_2.<ext>`…). It's highlighted as its language's files are, and its language's server serves it where one is running for the project.
 
+**File ▸ Open Source Code from URL…** asks for a web address, downloads the page and opens its source as a scratch file named after the address, its language from what the server says it is (HTML, CSS, JavaScript, JSON, XML…) or the address's extension. Nothing on the page runs.
+
 Scratches are kept in OxIDE's data folder (`~/Library/Application Support/OxIDE/scratches` on macOS), shared by every project, and the Project view shows them after the project under **Scratches and Consoles ▸ Scratches**. Open, rename, move, copy and delete them as any file; New ▸ Directory there groups them. The Scratches folder itself can't be renamed or deleted.
 
 ## Finding the file you're editing

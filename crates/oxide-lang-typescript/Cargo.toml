@@ -13,6 +13,7 @@ license.workspace = true
 oxide-workbench.workspace = true
 oxide-lsp.workspace = true
 oxide-syntax.workspace = true
+oxide-text.workspace = true
 oxide-render.workspace = true
 # Scripts in package.json's order (D-384): not left to another crate
 # turning the feature on.

@@ -325,6 +325,9 @@ pub enum TableAct {
     RenameColumn(usize),
     /// Use (or stop using) the first row as the header.
     Header(bool),
+    /// Export the table in a format, to a file (`true`) or the clipboard
+    /// (S19).
+    Export(crate::table_export::Extractor, bool),
 }
 
 /// The table, and the editor whose text it shows, of table view `view`.

@@ -161,6 +161,7 @@ impl Language for CFamily {
                 extensions: all,
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             file_icons: vec![
                 FileIcon {

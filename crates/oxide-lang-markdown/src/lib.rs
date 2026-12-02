@@ -149,6 +149,9 @@ impl Language for Markdown {
                 extensions: vec!["md"],
                 line: None,
                 block: Some(("<!--", "-->")),
+                // ⌘/ as IntelliJ's (S19): `[//]: # (…)`, a link reference
+                // no renderer shows.
+                line_wrap: Some(("[//]: # (", ")")),
             }],
             // Editor and Preview (D-316): Markdown is the renderer's own
             // markup.

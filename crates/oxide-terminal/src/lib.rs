@@ -1746,7 +1746,36 @@ impl TerminalView {
     }
 }
 
+/// What a ⌘-hovered link's tooltip says (S19): where it goes.
+pub fn link_tip(target: &LinkTarget, cwd: &std::path::Path) -> String {
+    match target {
+        LinkTarget::Url(u) => format!("Open {u} (⌘-click)"),
+        LinkTarget::File { path, line, .. } => {
+            let p = std::path::Path::new(path);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            };
+            if full.is_dir() {
+                format!("Show the folder {path} (⌘-click)")
+            } else if let Some(l) = line {
+                format!("Open {path} at line {l} (⌘-click)")
+            } else {
+                format!("Open {path} (⌘-click)")
+            }
+        }
+    }
+}
+
 impl Widget for TerminalView {
+    /// A ⌘-hovered link says where it goes (S19).
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        self.hover_link
+            .as_ref()
+            .map(|(_, _, t)| link_tip(t, &self.session.cwd))
+    }
+
     /// Rows shaped in the old theme's default colour (D-339).
     fn theme_changed(&mut self) {
         self.rows.iter_mut().for_each(|r| *r = None);
@@ -2419,6 +2448,28 @@ mod tests {
     }
 
     use super::*;
+
+    /// Folders are links too (S19), and links say where they go.
+    #[test]
+    fn folder_links_and_their_tips() {
+        let dir = std::env::temp_dir().join(format!("oxide-term-folder-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src/net")).unwrap();
+        let exists = |p: &str| dir.join(p).exists();
+        let row: Vec<char> = "see src/net/ now".chars().collect();
+        let (cols, t) = find_link(&row, 6, &exists).unwrap();
+        assert_eq!(cols, 4..12);
+        assert_eq!(
+            link_tip(&t, &dir),
+            "Show the folder src/net/ (\u{2318}-click)"
+        );
+        let f = LinkTarget::File {
+            path: "a.rs".into(),
+            line: Some(3),
+            col: None,
+        };
+        assert_eq!(link_tip(&f, &dir), "Open a.rs at line 3 (\u{2318}-click)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// D-850: pastes keep text, tabs and new lines (as Enter), never
     /// another control character: ⌃C, ⌃U, Escape and DEL go.

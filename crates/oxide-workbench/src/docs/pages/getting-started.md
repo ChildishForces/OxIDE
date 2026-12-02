@@ -163,6 +163,10 @@ You don't have to remember where a command lives:
 - **Find Action** ({{action:ide.findAction}}, also **Help ▸ Find Action…**) finds any command by name. Type part of its title and press Enter to run it. The list shows each command's shortcut, so it's also a good way to learn them.
 - **Search Everywhere**: press Shift twice to open {{action:ide.searchEverywhere}}. It searches classes, files, symbols and actions together, with a tab for each. See [Search Everywhere](doc:search-everywhere).
 
+## Reporting a problem
+
+**Help ▸ Collect Logs and Diagnostic Data** saves what a bug report needs in a zip and shows it in Finder: OxIDE's version, your system, the project's profiles, the language servers and how each is doing, the settings you've changed (anything that might be secret, such as tokens, passwords, headers and environment variables, is left out) and the notifications. None of your code goes in. Look through it before you send it to anyone.
+
 ## Where to go next
 
 - [The editor](doc:editor): typing, selections, multiple carets, folding, tabs and splits.

@@ -305,6 +305,28 @@ pub fn applies(s: &Settings, path: &Path) -> Applies {
     Applies::None
 }
 
+/// Mappings that cover `path` with different schemas (S19: IntelliJ
+/// warns of conflicting mappings): their patterns, the first (the one
+/// that wins) first; empty when there's no conflict.
+pub fn conflicts(s: &Settings, path: &Path) -> Vec<String> {
+    let rel = s
+        .root()
+        .and_then(|r| path.strip_prefix(r).ok())
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let hits: Vec<Mapping> = mappings(s)
+        .into_iter()
+        .filter(|m| matches(&m.pattern, &rel))
+        .collect();
+    let mut schemas: Vec<&Option<String>> = hits.iter().map(|m| &m.schema).collect();
+    schemas.dedup();
+    if schemas.len() < 2 {
+        return Vec::new();
+    }
+    hits.into_iter().map(|m| m.pattern).collect()
+}
+
 /// Whether the status bar's widget is for `path`: JSON files.
 fn is_json(path: &Path) -> bool {
     matches!(
@@ -323,18 +345,27 @@ pub fn file_status() -> oxide_workbench::language::FileStatus {
             if !is_json(path) || !s.bool("json.schemas.enabled") {
                 return None;
             }
-            Some(match applies(s, path) {
-                Applies::InFile(url) => {
-                    let name = catalog()
-                        .iter()
-                        .find(|c| c.url == url)
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "$schema".to_string());
-                    format!("JSON: {name}")
-                }
-                Applies::Schema(name, _) => format!("JSON: {name}"),
-                Applies::NoneChosen | Applies::None => "No JSON schema".to_string(),
-            })
+            // Mappings that disagree (S19): said, the first one winning.
+            let clash = conflicts(s, path);
+            let note = if clash.is_empty() {
+                String::new()
+            } else {
+                format!(" \u{26a0} {} mappings", clash.len())
+            };
+            Some(
+                match applies(s, path) {
+                    Applies::InFile(url) => {
+                        let name = catalog()
+                            .iter()
+                            .find(|c| c.url == url)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| "$schema".to_string());
+                        format!("JSON: {name}")
+                    }
+                    Applies::Schema(name, _) => format!("JSON: {name}"),
+                    Applies::NoneChosen | Applies::None => "No JSON schema".to_string(),
+                } + &note,
+            )
         }),
         choices: Rc::new(|s, path| {
             let now = match applies(s, path) {
@@ -444,6 +475,20 @@ mod tests {
         );
         assert_eq!(applies(&s, &pkg), Applies::NoneChosen);
         assert!(matches!(applies(&s, &app), Applies::Schema(n, _) if n == "app.json"));
+        // Two mappings that disagree (S19): the first wins, the label warns.
+        assert!(conflicts(&s, &app).is_empty());
+        let mut list = s.list(MAPPINGS);
+        list.push("conf/*.json -> schemas/other.json".into());
+        s.set(
+            MAPPINGS,
+            Some(Value::Array(list.into_iter().map(Value::String).collect())),
+            oxide_workbench::settings::Scope::Project,
+        );
+        assert_eq!(conflicts(&s, &app), ["conf/app.json", "conf/*.json"]);
+        assert_eq!(
+            (w.label)(&s, &app).as_deref(),
+            Some("JSON: app.json \u{26a0} 2 mappings")
+        );
         let server = server_schemas(&s);
         assert_eq!(
             server[0],

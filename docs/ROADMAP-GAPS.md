@@ -632,32 +632,32 @@ Low gaps placed here by S19 (D-918):
 
 *§5*
 
-- [ ] Ignore schema for a file / scope-conflict warnings (§5, L813): Turning a schema off for one file exists (status bar "No JSON schema", a `none` mapping; D-906, oxide-lang-json/docs/json.md); no warning when two mappings cover the same file
-- [ ] JSON5 (§5, L814): `.json5` isn't a JSON extension (oxide-lang-json/src/lib.rs:78 lists json, jsonc, ipynb; schemas.rs only matches json5 catalog patterns) and there's no "apply JSON5 to *.json" option
-- [ ] HTML descriptions in schemas (§5, L815): Nothing reads `x-intellij-html-description`; hover is the JSON server's (description/markdownDescription only)
-- [ ] Open Source Code from URL (§5, L824): Nothing fetches a page's HTML into an editor
-- [ ] Table of contents (§5, L845): Insert ▸ Table of Contents generates/updates `<!-- TOC -->` and honours `<!-- omit from toc -->` (commands.rs:606-634, markdown.md:88); no Alt+Enter "Omit heading from table of contents" intention
-- [ ] Line comment as `[//]: # (…)` (§5, L847): Commenting still uses `<!-- -->` block comments only (oxide-lang-markdown/src/lib.rs:148, `line: None`)
-- [ ] Debugger stepping options (§5, L870): `skipFiles` is hard-coded to Node internals (oxide-lang-typescript/src/run.rs:842); no user glob list, ignoreList toggle, source-map toggle or smart step into
-- [ ] JSDoc stubs (§5, L872): No `/**`+Enter stub generation or Fix Doc Comment (no @param generation anywhere)
-- [ ] npm install from `package.json` (§5, L877): Nothing runs an install from package.json (templates.rs only writes files; profile-typescript.md "nothing is installed")
-- [ ] Run JavaScript in a browser (§5, L880): Open in Browser through the built-in web server exists for HTML files (D-907); nothing finds and opens the HTML page referencing a .js file
-- [ ] Install type declarations quick fix (§5, L888): No @types install action (no installTypes/types handling in the crate)
-- [ ] Node.js Test Runner loaders (§5, L889): node:test runs and debugs from the gutter (D-372; profile-typescript.md "JavaScript Tests"); no Language field or tsx/ts-node loader choice, only free-form Arguments
+- [x] Ignore schema for a file / scope-conflict warnings (§5, L813; D-929): Turning a schema off for one file exists (status bar "No JSON schema", a `none` mapping; D-906, oxide-lang-json/docs/json.md); no warning when two mappings cover the same file
+- [x] JSON5 (§5, L814; D-929): `.json5` isn't a JSON extension (oxide-lang-json/src/lib.rs:78 lists json, jsonc, ipynb; schemas.rs only matches json5 catalog patterns) and there's no "apply JSON5 to *.json" option
+- [ ] HTML descriptions in schemas (§5, L815): Nothing reads `x-intellij-html-description`; hover is the JSON server's (description/markdownDescription only). Still open (D-929): hover comes from the JSON server, which ignores the field; showing it needs OxIDE to resolve schemas itself, which is medium work for S24
+- [x] Open Source Code from URL (§5, L824; D-929): Nothing fetches a page's HTML into an editor
+- [x] Table of contents (§5, L845; D-929): Insert ▸ Table of Contents generates/updates `<!-- TOC -->` and honours `<!-- omit from toc -->` (commands.rs:606-634, markdown.md:88); no Alt+Enter "Omit heading from table of contents" intention
+- [x] Line comment as `[//]: # (…)` (§5, L847; D-929): Commenting still uses `<!-- -->` block comments only (oxide-lang-markdown/src/lib.rs:148, `line: None`)
+- [x] Debugger stepping options (§5, L870; D-929): `skipFiles` is hard-coded to Node internals (oxide-lang-typescript/src/run.rs:842); no user glob list, ignoreList toggle, source-map toggle or smart step into
+- [x] JSDoc stubs (§5, L872; D-929): No `/**`+Enter stub generation or Fix Doc Comment (no @param generation anywhere)
+- [x] npm install from `package.json` (§5, L877; D-929): Nothing runs an install from package.json (templates.rs only writes files; profile-typescript.md "nothing is installed")
+- [x] Run JavaScript in a browser (§5, L880; D-929): Open in Browser through the built-in web server exists for HTML files (D-907); nothing finds and opens the HTML page referencing a .js file
+- [x] Install type declarations quick fix (§5, L888; D-929): No @types install action (no installTypes/types handling in the crate)
+- [x] Node.js Test Runner loaders (§5, L889; D-929): node:test runs and debugs from the gutter (D-372; profile-typescript.md "JavaScript Tests"); no Language field or tsx/ts-node loader choice, only free-form Arguments
 
 *§6*
 
-- [ ] Ctrl-click a folder to locate it in the Project view (§6, L922): ⌘-click opens files at :line:col, URLs and OSC 8 links (terminal.md "Links"); folders aren't links, so no Project view jump, no file-manager open, no link tooltip
+- [x] Ctrl-click a folder to locate it in the Project view (§6, L922; D-929): ⌘-click opens files at :line:col, URLs and OSC 8 links (terminal.md "Links"); folders aren't links, so no Project view jump, no file-manager open, no link tooltip
 
 *§7*
 
-- [ ] Resolve merge conflicts with an agent (§7, L991)
-- [ ] Per-tool exposure and router-only mode (§7, L1011)
-- [ ] Collect logs and diagnostic data (§7, L1026)
+- [x] Resolve merge conflicts with an agent (§7, L991; D-929)
+- [x] Per-tool exposure and router-only mode (§7, L1011; D-929)
+- [x] Collect logs and diagnostic data (§7, L1026; D-929)
 
 *§8*
 
-- [ ] Export and import from a CSV table (§8, L1128)
+- [x] Export and import from a CSV table (§8, L1128; D-929)
 
 **Closed: done since GAPS.md was written:**
 

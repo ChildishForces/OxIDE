@@ -2046,6 +2046,7 @@ mod tests {
             comments: oxide_editor::CommentTokens {
                 line: Some("// ".into()),
                 block: Some(("/*".into(), "*/".into())),
+                line_wrap: None,
             },
             root: Some(PathBuf::from("/p")),
         }

@@ -57,6 +57,7 @@ impl Language for PowerShell {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),
                 block: Some(("<#", "#>")),
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: NAMES.to_vec(),

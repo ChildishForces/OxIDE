@@ -85,7 +85,11 @@ The keys work without a selection too: on the word at the caret. They work only 
 - **Link**: as the toolbar's Link.
 - **Image…**: a dialog for the image's path, width, height, title and alt text. It writes `![alt](path)`, or an `<img>` tag when you give a size or tick **Convert to HTML** (Markdown has no way to size an image).
 - **Table…**: a grid to choose the table's size, columns by rows (the header row among them), hovering or with the arrow keys; click or press Enter. The table is written lined up, the caret in its first cell.
-- **Table of Contents**: a list of links to the document's headings, nested by level, between `<!-- TOC -->` comments. Run it again to bring the list up to date. A heading with `<!-- omit from toc -->` on it, or on the line above it, is left out.
+- **Table of Contents**: a list of links to the document's headings, nested by level, between `<!-- TOC -->` comments. Run it again to bring the list up to date. A heading with `<!-- omit from toc -->` on it, or on the line above it, is left out. With the caret on a heading, {{action:editor.showIntentionActions}} offers **Omit heading from TOC**, which adds that comment, or **Include heading in TOC**, which takes it away.
+
+## Comments
+
+{{action:editor.commentWithLineComment}} comments out each selected line as `[//]: # (…)`, a link reference that no Markdown renderer shows, so the comment stays out of the page and needs no closing line. Press it again to uncomment them. {{action:editor.commentWithBlockComment}} wraps the selection in `<!-- … -->` instead.
 
 ## Table actions
 

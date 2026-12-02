@@ -152,6 +152,7 @@ impl Language for Config {
                     extensions: INI_EXTENSIONS.to_vec(),
                     line: Some(";"),
                     block: None,
+                    line_wrap: None,
                 },
                 CommentContribution {
                     extensions: vec![
@@ -164,6 +165,7 @@ impl Language for Config {
                     ],
                     line: Some("#"),
                     block: None,
+                    line_wrap: None,
                 },
             ],
             file_icons: vec![

@@ -185,6 +185,7 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             // The usual pairs (D-583): no `'`, which starts lifetimes as
             // often as chars; raw strings pair their `#`s.

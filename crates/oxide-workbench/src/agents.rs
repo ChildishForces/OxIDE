@@ -1587,6 +1587,35 @@ impl Agents {
         out
     }
 
+    /// Attach `all` to the last chat (a new one if there's none) and put
+    /// `prompt` in its message, focused: a task handed to an agent
+    /// (Resolve with an agent, in the Conflicts dialog).
+    pub fn ask_in_chat(
+        &mut self,
+        tree: &mut WidgetTree,
+        all: Vec<Attachment>,
+        prompt: &str,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let mut all = all.into_iter();
+        let Some(first) = all.next() else {
+            return out;
+        };
+        out.extend(self.add_to_chat(tree, first));
+        let Some(i) = self
+            .last_chat
+            .and_then(|w| self.chats.iter().position(|c| c.container == w))
+            .or_else(|| self.chats.len().checked_sub(1))
+        else {
+            return out;
+        };
+        for a in all {
+            self.attach(i, a);
+        }
+        self.insert_text(tree, i, prompt);
+        out
+    }
+
     /// Attach several to chat `i` and show it, its prompt focused (review
     /// notes, D-697).
     pub fn attach_and_show(

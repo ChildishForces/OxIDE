@@ -10,6 +10,7 @@
 //!   language's JavaScript Tests configurations and the gutter's ▶.
 //! - `node_modules` is left out of the project view and search.
 
+pub mod install;
 pub mod prettier;
 
 use std::path::{Path, PathBuf};
@@ -63,8 +64,16 @@ impl LanguageProfile for TypeScriptProfile {
         MARKERS.iter().any(|m| root.join(m).is_file())
     }
 
-    fn activate(&self, _root: &Path) -> Contributions {
+    fn activate(&self, root: &Path) -> Contributions {
+        let notice_root = root.to_path_buf();
         Contributions {
+            // Installing packages (S19): the notices and their task.
+            actions: vec![(install::INSTALL, "Install Dependencies".into(), None)],
+            tasks: vec![Box::new(install::InstallTask::new(root.to_path_buf()))],
+            editor_notices: vec![oxide_workbench::profile::EditorNotice {
+                notice: std::rc::Rc::new(move |file, _| install::notice(&notice_root, file)),
+                generation: std::rc::Rc::new(install::generation),
+            }],
             // Build files (D-703): an agent's write of one makes the next
             // check on saving ask first. The package's manifest (its scripts) and the engine's settings.
             build_files: vec!["package.json", ".npmrc", "bunfig.toml", "deno.json", "deno.jsonc"],

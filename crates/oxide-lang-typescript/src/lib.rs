@@ -24,6 +24,7 @@ pub mod tooling;
 pub mod classes;
 mod inlay;
 mod intentions;
+mod jsdoc;
 mod linters;
 pub mod packages;
 mod rewrites;
@@ -319,7 +320,25 @@ impl Language for TypeScript {
             // The gutter's implements / implemented markers (D-492).
             hierarchy: hierarchy(),
             // OxIDE's own ⌥Enter intentions (D-505).
-            intentions: intentions(),
+            intentions: {
+                // Fix Doc Comment (S19).
+                let mut all = intentions();
+                all.push(oxide_workbench::language::IntentionContribution {
+                    extensions: [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
+                    find: std::sync::Arc::new(jsdoc::fix_intentions),
+                    hide_kinds: Vec::new(),
+                    hide_titles: Vec::new(),
+                    surround: Vec::new(),
+                    unwrap: None,
+                    find_at: None,
+                });
+                all
+            },
+            // JSDoc stubs on Enter (S19).
+            keys: vec![oxide_workbench::language::KeysContribution {
+                extensions: [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
+                make: jsdoc::keys,
+            }],
             // Tests' ▶ (D-372): describe/it/test in test files.
             runnables: vec![RunnablesContribution {
                 language: "typescript",
@@ -359,7 +378,8 @@ impl Language for TypeScript {
                         setting: None,
                     },
                 ],
-                launch: |_| serde_json::json!({}),
+                // Its stepping options (S19), under each plan's own.
+                launch: run::debugger_launch,
                 console: Some(oxide_workbench::language::DebugConsole {
                     title: "Debugger Console",
                     prompt: "> ",
@@ -378,12 +398,14 @@ impl Language for TypeScript {
                 extensions: all,
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             project_templates: templates::all(),
             // The package manager that fetches servers and agents (D-408).
             settings: std::iter::once(packages::setting())
                 .chain(inlay::settings())
                 .chain(linters::settings())
+                .chain(run::debugger_settings())
                 .collect(),
             server_config: vec![
                 oxide_workbench::language::ServerConfig {

@@ -121,6 +121,8 @@ pub enum ChangeKind {
 pub struct CommentTokens {
     pub line: Option<String>,
     pub block: Option<(String, String)>,
+    /// A line comment that closes too (S19: Markdown's `[//]: # (…)`).
+    pub line_wrap: Option<(String, String)>,
 }
 
 /// A breakpoint in the gutter (D-167): drawn over its line number.
@@ -3742,7 +3744,9 @@ impl EditorView {
     /// Comment with Line Comment (⌘/), or with block comments around the
     /// lines' text for a language without line comments (D-251).
     fn comment_lines(&mut self) {
-        if let Some(token) = self.comments.line.clone() {
+        if let Some((open, close)) = self.comments.line_wrap.clone() {
+            self.toggle_wrapped_comment(&open, &close);
+        } else if let Some(token) = self.comments.line.clone() {
             self.buffer.toggle_line_comment(&token);
         } else if let Some((open, close)) = self.comments.block.clone() {
             // The caret's line's text (past its indent), or the selection.
@@ -3760,6 +3764,59 @@ impl EditorView {
             }
             self.buffer.toggle_block_comment(&open, &close);
         }
+    }
+
+    /// ⌘/ with a line comment that closes (S19): each line of the
+    /// selection (or the caret's) wrapped in `open` … `close` past its
+    /// indent, or, when they all are, unwrapped; one undo step.
+    fn toggle_wrapped_comment(&mut self, open: &str, close: &str) {
+        let (a, b) = {
+            let s = self.buffer.sel;
+            let (lo, hi) = (s.anchor.min(s.head), s.anchor.max(s.head));
+            let first = self.buffer.char_to_line_col(lo).0;
+            let mut last = self.buffer.char_to_line_col(hi).0;
+            // A selection ending at a line's start leaves that line out.
+            if hi > lo && self.buffer.char_to_line_col(hi).1 == 0 && last > first {
+                last -= 1;
+            }
+            (first, last)
+        };
+        let lines: Vec<(usize, String)> = (a..=b)
+            .map(|l| {
+                (
+                    l,
+                    self.buffer
+                        .line(l)
+                        .trim_end_matches(['\n', '\r'])
+                        .to_string(),
+                )
+            })
+            .collect();
+        let code: Vec<&(usize, String)> =
+            lines.iter().filter(|(_, t)| !t.trim().is_empty()).collect();
+        if code.is_empty() {
+            return;
+        }
+        let wrapped = |t: &str| {
+            let t = t.trim();
+            t.starts_with(open) && t.ends_with(close) && t.len() >= open.len() + close.len()
+        };
+        let unwrap = code.iter().all(|(_, t)| wrapped(t));
+        let mut edits = Vec::new();
+        for (l, t) in code {
+            let indent = t.chars().take_while(|c| c.is_whitespace()).count();
+            let start = self.buffer.line_col_to_char(*l, indent);
+            let end = self.buffer.line_col_to_char(*l, t.chars().count());
+            let body = t.trim();
+            let new = if unwrap {
+                body[open.len()..body.len() - close.len()].to_string()
+            } else {
+                format!("{open}{body}{close}")
+            };
+            edits.push((start..end, new));
+        }
+        let caret = self.buffer.caret();
+        self.buffer.apply_edits(edits, caret);
     }
 
     /// Comment with Block Comment (⌥⌘/), or line comments for a language
@@ -9618,6 +9675,7 @@ mod tests {
         e.set_comment_tokens(CommentTokens {
             line: Some("//".into()),
             block: None,
+            line_wrap: None,
         });
         e.buffer.set_caret(0, false);
         e.buffer.set_caret(5, true); // a..c
@@ -9724,6 +9782,47 @@ mod tests {
         assert_eq!(e.buffer.text(), "f({\n    x((\n})");
     }
 
+    /// ⌘/ with a line comment that closes (S19, Markdown's): the lines
+    /// selected wrapped (blank ones left), then unwrapped.
+    #[test]
+    fn wrapped_line_comments_toggle() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree(
+            "  # Title
+
+text
+",
+        );
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_comment_tokens(CommentTokens {
+            line: None,
+            block: Some(("<!--".into(), "-->".into())),
+            line_wrap: Some(("[//]: # (".into(), ")".into())),
+        });
+        e.buffer.set_caret(0, false);
+        e.buffer.set_caret(15, true);
+        tree.perform_action(&COMMENT_LINE);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.buffer.text(),
+            "  [//]: # (# Title)
+
+[//]: # (text)
+"
+        );
+        e.buffer.set_caret(0, false);
+        e.buffer.set_caret(e.buffer.len_chars(), true);
+        tree.perform_action(&COMMENT_LINE);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.buffer.text(),
+            "  # Title
+
+text
+"
+        );
+    }
+
     /// The editor's part of the editing essentials (D-251): ⌘/ with the
     /// language's line token, or its block tokens around the line without
     /// one; a prepared selection and swap done when their actions come
@@ -9738,12 +9837,14 @@ mod tests {
         e(&mut tree, id).set_comment_tokens(CommentTokens {
             line: Some("//".into()),
             block: Some(("/*".into(), "*/".into())),
+            line_wrap: None,
         });
         tree.perform_action(&COMMENT_LINE);
         assert_eq!(e(&mut tree, id).buffer.text(), "    // a = 1\nb = 2\n");
         e(&mut tree, id).set_comment_tokens(CommentTokens {
             line: None,
             block: Some(("<!--".into(), "-->".into())),
+            line_wrap: None,
         });
         tree.perform_action(&COMMENT_LINE);
         assert_eq!(

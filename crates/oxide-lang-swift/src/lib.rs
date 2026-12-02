@@ -88,6 +88,7 @@ impl Language for Swift {
                 extensions: vec!["swift", "swiftinterface"],
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: vec![],

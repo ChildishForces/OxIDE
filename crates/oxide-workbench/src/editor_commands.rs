@@ -1124,6 +1124,15 @@ impl crate::Workbench {
                 self.open_in_browser(tree, editor, &path);
                 return;
             }
+            CommandRun::BrowsePage(f) => {
+                let page = f(&cx);
+                drop(cx);
+                match page {
+                    Ok(page) => self.open_in_browser(tree, editor, &page),
+                    Err(e) => self.notice = Some(e),
+                }
+                return;
+            }
             CommandRun::Grid(_) => {
                 self.commands.show_grid(tree, id, editor, anchor);
                 return;

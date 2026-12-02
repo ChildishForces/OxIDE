@@ -71,6 +71,7 @@ impl Language for Xml {
                 extensions: EXTENSIONS.to_vec(),
                 line: None,
                 block: Some(("<!--", "-->")),
+                line_wrap: None,
             }],
             // SVG drawn beside its XML (D-532), as Markdown's preview: the
             // file as a picture, through the documents' diagram support.

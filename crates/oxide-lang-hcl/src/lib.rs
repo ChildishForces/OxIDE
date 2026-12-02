@@ -87,6 +87,7 @@ impl Language for Hcl {
                 extensions: ALL.to_vec(),
                 line: Some("#"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             file_icons: vec![
                 FileIcon {

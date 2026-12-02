@@ -46,6 +46,7 @@ impl Language for Batch {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("REM "),
                 block: None,
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: NAMES.to_vec(),

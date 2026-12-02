@@ -88,6 +88,7 @@ impl Language for Rst {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some(".. "),
                 block: None,
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: NAMES.to_vec(),

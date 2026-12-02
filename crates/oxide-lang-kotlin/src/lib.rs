@@ -108,6 +108,7 @@ impl Language for Kotlin {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             new_files: vec![NewFileType {
                 title: "Kotlin File",

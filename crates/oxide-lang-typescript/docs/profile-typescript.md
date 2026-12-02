@@ -161,6 +161,16 @@ OxIDE's own refactorings for JavaScript and TypeScript work with any server:
   - **Pull '…' up to '…'** on a method or field of a class whose superclass is in the same file: the member moved into the superclass.
 - **Rename** on a class in a file of the same name (`Cart` in `Cart.ts`) renames the file too, and the server updates the imports of it.
 
+### JSDoc comments
+
+Type `/**` on the line above a function, a method or an arrow function given to a `const`, and press Enter: the comment is written with a `@param` for each parameter and `@returns` when the function returns something, the caret on its first line. On a doc comment whose `@param`s no longer match the function's parameters, {{action:editor.showIntentionActions}} offers **Fix doc comment**: it writes the `@param` lines again in the parameters' order, keeping what each one said for names still there and dropping those for parameters that are gone, and adds `@returns` when the function returns something.
+
+### Installing packages
+
+When a package's dependencies aren't installed (its `package.json` lists some and `node_modules` is missing or out of date), a notice over `package.json` offers to run the project's package manager's install (`npm install`, `pnpm install`, `yarn install` or `bun install`: the one [chosen for the project](doc:profile-typescript#choosing-the-package-manager)). **Install Dependencies** in {{action:ide.findAction}} runs it too. It runs in the Build window, and the notices are checked again when it ends.
+
+A TypeScript file that imports a package that has no type declarations of its own gets a notice offering **Install @types/…** (for `lodash`, `@types/lodash`; for `@scope/pkg`, `@types/scope__pkg`), added as a dev dependency.
+
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 
 ### Inlay hints
@@ -239,6 +249,7 @@ Runs tests: a whole file or folder, a `describe` block, one test, or all of them
 | **Tests** | A test file or folder, for example `src/math.test.ts`; empty runs all of them |
 | **Test** | One test or `describe` as `describe > test`, one per line; a `describe` alone runs all its tests. Empty runs every test in **Tests** |
 | **Arguments** | Passed on to the test runner |
+| **TypeScript loader** | How node:test on Node runs TypeScript: **Automatic** (Node's own type stripping for TypeScript tests, nothing for JavaScript), **None (JavaScript)**, **Node's type stripping** (`--experimental-strip-types`), or a loader installed in the project: **tsx** (`--import tsx`) or **ts-node** (`--import ts-node/register`) |
 
 **Automatic** chooses the runner in this order:
 
@@ -283,7 +294,18 @@ OxIDE debugs with js-debug, Microsoft's JavaScript debugger (the one VS Code use
 
 js-debug follows every Node process the configuration starts: the script a package manager runs, or a test runner's workers. The Debug window shows the newest one.
 
-Bun and Deno can't be debugged yet: js-debug doesn't support them. See [Debugger](doc:debugger) for the other languages.
+**Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ JavaScript** sets how stepping goes:
+
+- **Do not step into Node.js internals** (on by default): Step Into steps over Node's own code, which is also left out of the stack.
+- **Do not step into these files:** globs separated by semicolons (`**/node_modules/**; **/vendor/*.js`), treated the same way.
+- **Use source maps** (on by default): breakpoints and stepping follow the source maps a build writes, so TypeScript and bundled code are debugged as you wrote them.
+- **Smart step into** (on by default): code that source maps don't cover, such as a compiler's helpers, is stepped through without stopping.
+
+Bun and Deno can't be debugged yet: js-debug doesn't support them.
+
+## Running JavaScript in a browser
+
+In a JavaScript file, **Open Page in Browser** ({{action:javascript.openInBrowser}}, also in {{action:ide.findAction}}) finds the HTML page in the project that loads the script with a `<script src>` (relative to the page, or to the project's folder for `/js/app.js`), the nearest page first, and opens it in your browser through OxIDE's built-in web server, as [Open in Browser](doc:lang-html) does for an HTML file. If no page loads the script, it says so. See [Debugger](doc:debugger) for the other languages.
 
 ## New JavaScript and TypeScript projects
 

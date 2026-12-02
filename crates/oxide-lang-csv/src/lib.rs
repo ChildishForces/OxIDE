@@ -48,6 +48,7 @@ impl Language for Csv {
                 extensions: vec!["csv", "tsv", "tab"],
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             ..Default::default()
         }

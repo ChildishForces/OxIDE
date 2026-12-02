@@ -117,6 +117,39 @@ fn by_lockfile(root: &Path) -> Option<Manager> {
     })
 }
 
+/// The project's manager as chosen now (S19: installing its packages).
+pub fn chosen(root: &Path) -> Manager {
+    let choice = CHOICE.read().unwrap_or_else(|e| e.into_inner()).clone();
+    wanted(&choice, Some(root))
+}
+
+impl Manager {
+    /// The program and arguments that install a package's dependencies
+    /// (S19).
+    pub fn install(self) -> (&'static str, Vec<String>) {
+        match self {
+            Manager::Npm => ("npm", vec!["install".into()]),
+            Manager::Pnpm => ("pnpm", vec!["install".into()]),
+            Manager::Yarn => ("yarn", vec!["install".into()]),
+            Manager::Bun => ("bun", vec!["install".into()]),
+        }
+    }
+
+    /// The program and arguments that add `pkg` as a development
+    /// dependency (S19: `@types/…`).
+    pub fn add_dev(self, pkg: &str) -> (&'static str, Vec<String>) {
+        match self {
+            Manager::Npm => (
+                "npm",
+                vec!["install".into(), "--save-dev".into(), pkg.into()],
+            ),
+            Manager::Pnpm => ("pnpm", vec!["add".into(), "-D".into(), pkg.into()]),
+            Manager::Yarn => ("yarn", vec!["add".into(), "-D".into(), pkg.into()]),
+            Manager::Bun => ("bun", vec!["add".into(), "-d".into(), pkg.into()]),
+        }
+    }
+}
+
 /// Which manager to use: the chosen one, else the lockfile's, else npm.
 pub fn wanted(choice: &str, root: Option<&Path>) -> Manager {
     Manager::of(choice)

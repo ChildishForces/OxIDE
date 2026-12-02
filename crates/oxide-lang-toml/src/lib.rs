@@ -191,6 +191,7 @@ impl Language for Toml {
                 extensions: vec!["toml"],
                 line: Some("#"),
                 block: None,
+                line_wrap: None,
             }],
             ..Default::default()
         }

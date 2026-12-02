@@ -232,6 +232,7 @@ impl Language for Go {
                 extensions: ALL.to_vec(),
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             file_icons: vec![FileIcon {
                 names: vec![],

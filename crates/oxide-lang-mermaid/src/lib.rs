@@ -50,6 +50,7 @@ impl Language for Mermaid {
                 extensions: vec!["mmd", "mermaid"],
                 line: Some("%%"),
                 block: None,
+                line_wrap: None,
             }],
             ..Default::default()
         }

@@ -31,7 +31,7 @@
 //!
 //! Nothing here names a client.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,140 @@ struct Running {
 static ENDPOINTS: Mutex<Vec<Endpoint>> = Mutex::new(Vec::new());
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The tools clients aren't offered, and router mode (S19), as the
+/// settings say.
+static EXPOSURE: Mutex<Option<(BTreeSet<String>, bool)>> = Mutex::new(None);
+
+/// The tools listed in router mode, besides the router's own: the ones
+/// agents reach for most.
+pub const ROUTER_CORE: &[&str] = &[
+    "get_file_problems",
+    "build_project",
+    "search_symbol",
+    "get_symbol_info",
+    "search_text",
+    "read_file",
+    "replace_text_in_file",
+    "rename_refactoring",
+];
+
+/// What the server offers: these tools off, and router mode on or off.
+pub fn set_exposure(disabled: BTreeSet<String>, router: bool) {
+    if let Ok(mut e) = EXPOSURE.lock() {
+        *e = Some((disabled, router));
+    }
+}
+
+fn exposure() -> (BTreeSet<String>, bool) {
+    EXPOSURE
+        .lock()
+        .ok()
+        .and_then(|e| e.clone())
+        .unwrap_or_default()
+}
+
+/// The router's own tools (S19).
+fn router_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "find_tools",
+            "description": "Find more of the IDE's tools than are listed: the ones whose name or description has the words given (none: every one). Answers with each one's name, description and input schema; call one with call_tool.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "Words to look for." } },
+            },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "call_tool",
+            "description": "Call one of the IDE's tools that find_tools found, by name, with its arguments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "arguments": { "type": "object" },
+                    "projectPath": { "type": "string", "description": "The project's folder, when several are open in OxIDE." },
+                },
+                "required": ["name"],
+            },
+        }),
+    ]
+}
+
+/// The tools on offer (`disabled` off), all of them or (`router`) the
+/// core ones and the router's.
+pub fn exposed_list(disabled: &BTreeSet<String>, router: bool) -> Value {
+    let mut v = crate::agent_tools::remote_list();
+    if let Some(t) = v["tools"].as_array_mut() {
+        t.retain(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            !disabled.contains(name) && (!router || ROUTER_CORE.contains(&name))
+        });
+        if router {
+            t.extend(router_tools());
+        }
+    }
+    v
+}
+
+/// The tool a `tools/call` runs and its arguments (`call_tool`'s
+/// unwrapped), or the answer itself: find_tools', or a turned-off tool's
+/// error.
+fn route(
+    params: &Value,
+    disabled: &BTreeSet<String>,
+    router: bool,
+) -> Result<(String, Value), Value> {
+    let (mut name, mut args) = crate::agent_tools::call_of(params);
+    if router && name == "find_tools" {
+        return Err(find_tools(disabled, args["query"].as_str().unwrap_or("")));
+    }
+    if router && name == "call_tool" {
+        name = args["name"].as_str().unwrap_or("").to_string();
+        let mut inner = args["arguments"].clone();
+        if !inner.is_object() {
+            inner = json!({});
+        }
+        if let Some(p) = args.get("projectPath").cloned()
+            && let Some(o) = inner.as_object_mut()
+        {
+            o.entry("projectPath").or_insert(p);
+        }
+        args = inner;
+    }
+    if disabled.contains(&name) {
+        return Err(crate::agent_tools::text(
+            format!("The tool {name} is turned off in OxIDE's MCP Server settings."),
+            true,
+        ));
+    }
+    Ok((name, args))
+}
+
+/// find_tools' answer: the tools on offer, not listed, whose name or
+/// description has every word of `query`.
+fn find_tools(disabled: &BTreeSet<String>, query: &str) -> Value {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let found: Vec<Value> = crate::agent_tools::remote_list()["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            let hay = format!("{name} {}", t["description"].as_str().unwrap_or("")).to_lowercase();
+            !disabled.contains(name)
+                && !ROUTER_CORE.contains(&name)
+                && words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .cloned()
+        .collect();
+    let text = if found.is_empty() {
+        "No tool matches.".to_string()
+    } else {
+        serde_json::to_string_pretty(&found).unwrap_or_default()
+    };
+    crate::agent_tools::text(text, false)
+}
 
 /// A project window's registration: unregistered when dropped.
 pub struct Registration {
@@ -617,9 +751,16 @@ pub fn answer(
             }))
         }
         "ping" => ok(json!({})),
-        "tools/list" => ok(crate::agent_tools::remote_list()),
+        "tools/list" => {
+            let (disabled, router) = exposure();
+            ok(exposed_list(&disabled, router))
+        }
         "tools/call" => {
-            let (name, args) = crate::agent_tools::call_of(&msg["params"]);
+            let (disabled, router) = exposure();
+            let (name, args) = match route(&msg["params"], &disabled, router) {
+                Ok(call) => call,
+                Err(answer) => return ok(answer),
+            };
             let project = args["projectPath"]
                 .as_str()
                 .filter(|p| !p.is_empty())
@@ -795,6 +936,80 @@ pub fn reachable(info: &Info) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned-off tools and router mode (S19).
+    #[test]
+    fn tools_turned_off_and_routed() {
+        let names = |v: &Value| -> Vec<String> {
+            v["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let all = names(&exposed_list(&BTreeSet::new(), false));
+        assert!(all.contains(&"git_status".to_string()));
+        let off: BTreeSet<String> = ["git_status".to_string()].into();
+        let some = names(&exposed_list(&off, false));
+        assert_eq!(some.len(), all.len() - 1);
+        assert!(!some.contains(&"git_status".to_string()));
+        // Router mode: the core and the router.
+        let routed = names(&exposed_list(&off, true));
+        assert!(routed.len() < all.len());
+        assert!(
+            routed.contains(&"find_tools".to_string()) && routed.contains(&"read_file".to_string())
+        );
+        assert!(!routed.contains(&"search_regex".to_string()));
+        // find_tools finds what isn't listed, not what's off.
+        let found = route(
+            &json!({"name": "find_tools", "arguments": {"query": "regex"}}),
+            &off,
+            true,
+        )
+        .unwrap_err();
+        let text = found["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("search_regex"), "{text}");
+        let found = route(
+            &json!({"name": "find_tools", "arguments": {"query": "git"}}),
+            &off,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            !found["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"git_status\"")
+        );
+        // call_tool unwraps, keeping projectPath.
+        let (name, args) = route(
+            &json!({"name": "call_tool", "arguments": {"name": "search_regex", "arguments": {"pattern": "x"}, "projectPath": "/p"}}),
+            &off,
+            true,
+        )
+        .unwrap();
+        assert_eq!(name, "search_regex");
+        assert_eq!(args, json!({"pattern": "x", "projectPath": "/p"}));
+        // A tool that's off answers so, called directly or routed.
+        let e = route(&json!({"name": "git_status"}), &off, false).unwrap_err();
+        assert_eq!(e["isError"], true);
+        assert!(
+            route(
+                &json!({"name": "call_tool", "arguments": {"name": "git_status"}}),
+                &off,
+                true
+            )
+            .is_err()
+        );
+        // Without router mode, find_tools is just an unknown tool.
+        assert_eq!(
+            route(&json!({"name": "find_tools"}), &off, false)
+                .unwrap()
+                .0,
+            "find_tools"
+        );
+    }
 
     fn req(method: &str, headers: &[(&str, &str)], body: &str) -> Request {
         Request {

@@ -74,8 +74,10 @@ impl Language for Json {
                 extension: "json",
             }],
             grammars: vec![GrammarContribution {
-                names: vec!["json", "jsonc"],
-                extensions: vec!["json", "jsonc", "ipynb"],
+                // JSON5 (S19): highlighted as JSON with comments; the JSON
+                // server doesn't take its syntax, so it isn't sent there.
+                names: vec!["json", "jsonc", "json5"],
+                extensions: vec!["json", "jsonc", "ipynb", "json5"],
                 make: std::sync::Arc::new(grammar),
             }],
             language_servers: vec![LanguageServer {
@@ -173,9 +175,10 @@ impl Language for Json {
             ],
             // Only JSON with comments has them.
             comments: vec![CommentContribution {
-                extensions: vec!["jsonc"],
+                extensions: vec!["jsonc", "json5"],
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             ..Default::default()
         }

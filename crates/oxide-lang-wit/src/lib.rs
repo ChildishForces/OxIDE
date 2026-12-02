@@ -34,6 +34,7 @@ impl Language for Wit {
                 extensions: vec!["wit"],
                 line: Some("//"),
                 block: Some(("/*", "*/")),
+                line_wrap: None,
             }],
             ..Default::default()
         }

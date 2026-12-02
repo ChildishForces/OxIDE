@@ -4,7 +4,8 @@
 //! (for the ticked files, else the selected one) and Merge… (the merge
 //! tool for the selected one, coming back here when it's applied);
 //! Resolve simple conflicts for every file whose conflicts merge word by
-//! word. It opens by itself when a pull, merge, rebase or update stops on
+//! word; Resolve with an agent hands them to a coding agent's chat. It
+//! opens by itself when a pull, merge, rebase or update stops on
 //! conflicts.
 
 use std::cell::{Cell, RefCell};
@@ -25,6 +26,9 @@ pub enum ConflictsAsk {
     Merge(Conflicted),
     /// Resolve every simple conflict.
     ResolveSimple,
+    /// Hand these files' conflicts to a coding agent (the ticked files,
+    /// else all of them).
+    Agent(Vec<Conflicted>),
     Close,
 }
 
@@ -34,6 +38,7 @@ struct Shared {
     ticked: BTreeSet<usize>,
     selected: Option<usize>,
     simple: bool,
+    agent: bool,
     merge: Option<usize>,
 }
 
@@ -121,6 +126,12 @@ impl ConflictsDialog {
                     Link::new("Resolve simple conflicts")
                         .on_click(move |_| s5.borrow_mut().simple = true),
                 );
+                let s6 = sh.clone();
+                tree.add_child(
+                    body,
+                    Link::new("Resolve with an agent")
+                        .on_click(move |_| s6.borrow_mut().agent = true),
+                );
             })),
             &["Accept Yours", "Accept Theirs", "Merge…", "Close"],
             2,
@@ -183,6 +194,24 @@ impl ConflictsDialog {
         if simple {
             out.push(ConflictsAsk::ResolveSimple);
         }
+        if std::mem::take(&mut self.shared.borrow_mut().agent) {
+            let files = {
+                let s = self.shared.borrow();
+                if s.ticked.is_empty() {
+                    s.files.clone()
+                } else {
+                    s.ticked
+                        .iter()
+                        .filter_map(|&i| s.files.get(i).cloned())
+                        .collect()
+                }
+            };
+            if !files.is_empty() {
+                tree.close_overlay(self.overlay);
+                out.push(ConflictsAsk::Agent(files));
+                return out;
+            }
+        }
         if let Some(i) = merge {
             let f = self.shared.borrow().files.get(i).cloned();
             if let Some(f) = f {
@@ -226,6 +255,11 @@ impl ConflictsDialog {
     }
 
     #[cfg(test)]
+    pub fn agent_for_tests(&self) {
+        self.shared.borrow_mut().agent = true;
+    }
+
+    #[cfg(test)]
     pub fn simple_for_tests(&self) {
         self.shared.borrow_mut().simple = true;
     }
@@ -238,5 +272,41 @@ impl ConflictsDialog {
             .iter()
             .map(|f| f.shown.clone())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxide_ui::kit::widgets::Panel;
+
+    fn file(p: &str) -> Conflicted {
+        Conflicted {
+            path: p.into(),
+            root: "/r".into(),
+            shown: p.into(),
+            ours: "Modified",
+            theirs: "Modified",
+        }
+    }
+
+    /// Resolve with an agent: every file, or the ticked ones; the dialog
+    /// closes.
+    #[test]
+    fn resolve_with_an_agent_hands_over_the_files() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")]);
+        d.agent_for_tests();
+        assert_eq!(
+            d.sync(&mut tree),
+            [ConflictsAsk::Agent(vec![file("a"), file("b")])]
+        );
+        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")]);
+        d.tick_for_tests(1);
+        d.agent_for_tests();
+        assert_eq!(d.sync(&mut tree), [ConflictsAsk::Agent(vec![file("b")])]);
+        assert!(d.sync(&mut tree).is_empty());
     }
 }

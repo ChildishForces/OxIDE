@@ -90,7 +90,14 @@ Right-click in the table for:
 - **Copy** and **Paste**;
 - **Insert Row Above**, **Insert Row Below** and **Delete Rows**;
 - **Insert Column Left**, **Insert Column Right**, **Rename Column…** and **Delete Column** (right-click a column's header to act on that column);
-- **Use First Row as Header**, or **First Row Isn't a Header**, when the guess was wrong. Your choice is kept as you edit.
+- **Use First Row as Header**, or **First Row Isn't a Header**, when the guess was wrong. Your choice is kept as you edit;
+- **Export Table to Clipboard** and **Export Table to File**: see below.
+
+## Exporting a table
+
+**Export Table to Clipboard** and **Export Table to File** (in the table's right-click menu) write the whole table, its header and every row, in another format: **CSV**, **TSV**, **Markdown** (a table), **HTML Table**, **JSON** (an array of objects, one per row, keyed by the columns' titles) or **SQL Inserts** (an `INSERT` statement per row into a table named after the file; empty values are `NULL`, numbers aren't quoted). Without a header the columns are titled Column 1, Column 2, …. Export Table to File asks where to save it, named after the file.
+
+Sorting and filtering change only what the table shows: the export has every row in the file's order.
 
 ## Sorting, filtering and resizing a table
 

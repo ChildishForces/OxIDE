@@ -229,6 +229,7 @@ impl Language for Web {
                 extensions: all,
                 line: None,
                 block: Some(("<!--", "-->")),
+                line_wrap: None,
             }],
             file_icons: vec![
                 FileIcon {

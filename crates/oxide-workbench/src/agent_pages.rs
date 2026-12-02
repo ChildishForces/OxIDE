@@ -19,6 +19,12 @@ pub const PORT_KEY: &str = "mcp.port";
 /// and the project's.
 pub const SERVERS_KEY: &str = "agents.mcp_servers";
 pub const PROJECT_SERVERS_KEY: &str = "agents.mcp_servers_project";
+/// The tools the MCP server doesn't offer clients: their names,
+/// comma-separated (S19).
+pub const DISABLED_TOOLS_KEY: &str = "mcp.disabled_tools";
+/// Router mode (S19): the server lists only the most used tools, and
+/// finds and calls the others through `find_tools` and `call_tool`.
+pub const ROUTER_KEY: &str = "mcp.router";
 /// The terminal banner suggesting a client be configured was turned off.
 pub const BANNER_KEY: &str = "mcp.terminal_banner";
 
@@ -58,6 +64,16 @@ pub fn settings() -> Vec<SettingDef> {
                 true,
             )
         },
+        SettingDef::text(DISABLED_TOOLS_KEY, "Turned-off tools", MCP_SERVER_PAGE, ""),
+        SettingDef {
+            help: "List only the most used tools to clients, and let them find and call the rest through find_tools and call_tool: it saves the context each tool's description takes.",
+            ..SettingDef::bool(
+                ROUTER_KEY,
+                "Router mode: list only the most used tools",
+                MCP_SERVER_PAGE,
+                false,
+            )
+        },
         SettingDef::text(SERVERS_KEY, "MCP servers", AGENT_MCP_PAGE, ""),
         SettingDef {
             help: "Where the agent registry is read from (empty: the ACP registry's).",
@@ -78,6 +94,15 @@ pub fn settings() -> Vec<SettingDef> {
             )
         },
     ]
+}
+
+/// The turned-off tools' names, from the setting.
+pub fn disabled_tools(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// An MCP server an agent is given (D-694): run as a program (stdio) or
@@ -636,6 +661,10 @@ impl Workbench {
         let want = (
             self.settings.bool(ENABLED_KEY),
             self.settings.int(PORT_KEY).clamp(1024, 65535) as u16,
+        );
+        crate::mcp_server::set_exposure(
+            disabled_tools(&self.settings.text(DISABLED_TOOLS_KEY)),
+            self.settings.bool(ROUTER_KEY),
         );
         if self.mcp_applied == Some(want) {
             return;
