@@ -3,7 +3,7 @@ id: profile-docker
 title: Docker
 group: Languages
 order: 96
-summary: Docker in the Services window (containers, Compose projects, images, networks, volumes), its run configurations (Docker Compose, Dockerfile, Docker Image), and Docker's settings.
+summary: Docker in the Services window (containers, Compose projects, images, networks, volumes, registries), its run configurations (Docker Compose, Dockerfile, Docker Image), and Docker's settings.
 icon: x.dockerfile
 ---
 OxIDE works with Docker in two parts. The Dockerfile language is always on: highlighting, structure and the Docker language server for `Dockerfile`s and `Containerfile`s. Docker's tooling turns on in every project once the `docker` CLI is installed (Docker Desktop, OrbStack, Colima, or Docker Engine). It doesn't depend on the project, because your Docker connection belongs to the machine. Docker then appears in the [Services tool window](doc:tool-windows#services) ({{action:toolwindow.services}}).
@@ -50,9 +50,10 @@ Select an image for its **Layers** (each with its size and the instruction that 
 
 - **Create Container…** (or double-click it): a container from it, started at once. You can give it a name, published ports (`8080:80`), environment variables (`KEY=value`), volume bindings (`/host/path:/container/path`, `:ro` for read-only) and a command, and choose to delete it when it stops.
 - **Pull**: the image again from its registry, for a newer one under the same tag.
+- **Push…**: the image to a registry, under the name you give it (`ghcr.io/owner/app:1.0`). If the name differs, the image is tagged with it first. Log in to the registry first (see [Registries](#registries)).
 - **Delete…** and **Copy Image ID**.
 
-**Pull Image…** on the Images node pulls a new image by name (`nginx`, `postgres:17`, `ghcr.io/owner/name:tag`). The Images node's **Pull** tab shows the pulls' output, and the status bar says when one is done.
+**Pull Image…** on the Images node pulls a new image by name (`nginx`, `postgres:17`, `ghcr.io/owner/name:tag`). The Images node's **Pull and Push** tab shows the output of pulls and pushes, and the status bar says when one is done.
 
 ## Cleaning up
 
@@ -66,6 +67,20 @@ Each group's right-click menu deletes what's unused, after asking:
 ## Networks and volumes
 
 Select one for its **Labels** and its **Inspection**. Each has **Delete…**, which asks first, and a **Copy** item for its id or name. Docker's own networks (`bridge`, `host`, `none`) can't be deleted. Deleting an image that a container uses fails, and the status bar says why.
+
+## Registries
+
+The **Registries** node lists the registries you've added in Settings, plus those Docker has credentials for (from `docker login`). Each shows whether you're logged in. **Add Registry…** opens Docker's settings, where the list is.
+
+Select a registry to list its repositories; select a repository to list its tags. For Docker Hub, these are your own repositories, so you need to be logged in. A registry that doesn't list its repositories says so. A tag offers **Pull** (or double-click it) and **Copy Reference**.
+
+A registry offers:
+
+- **Log In…**: your user name and a password or access token, given to `docker login`. Docker keeps the credentials in its own credential store, as it does when you log in from a terminal.
+- **Log Out**.
+- **Pull Image…**.
+
+To list a registry's repositories and tags, OxIDE uses the credentials Docker keeps and asks the registry's API itself. A registry on this machine (`localhost:5000`) is reached over plain HTTP, as Docker allows; every other registry is reached over HTTPS.
 
 ## Run configurations
 
@@ -82,6 +97,7 @@ They use the `docker` program and context from Docker's settings.
 **Settings ▸ Build, Execution, Deployment ▸ Docker**:
 
 - **Docker executable**: the `docker` program. Leave it empty to use the one on your `PATH`, or where Docker Desktop, OrbStack or Homebrew installs it.
+- **Registries**: registries to show in the Services window (`ghcr.io`, `registry.gitlab.com`, `localhost:5000`, `docker.io` for Docker Hub).
 - **Context**: the Docker context to connect to, as `docker context ls` lists them. This can be the local daemon, or another machine's over SSH or TCP. Leave it empty to use the current context.
 
 Changing either reconnects at once.

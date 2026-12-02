@@ -11674,6 +11674,24 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - the Dockerfile's ▶ built `oxide-svc-proj:dev` and ran it ("hello from the Dockerfile", exit code 0).
   - Not tried live: the project's Down… from the Services window. Its command is the tested `compose_args` plus `down`.
 
+### D-899 · Docker, step 4: registries, push (S18)
+
+- **Registries** (`registry.rs`):
+  - **Which:** a Registries node lists the setting `docker.registries` plus those Docker has credentials for (`config.json`'s `auths` and `credHelpers`, normalized: `docker.io`, `index.docker.io` and Hub's URL are one).
+  - **Credentials:** read as Docker keeps them: inline `auth`, or its credential helper (`docker-credential-<store> get`, in the tooling).
+  - **Logging in:** Log In… runs `docker login --password-stdin`, so Docker stores them as from a terminal. Log Out runs `docker logout`. Add Registry… opens the settings page.
+  - **Repositories and tags:** read off the UI thread through `oxide-net`, as Registry API V2: `/v2/_catalog` and `/v2/<repo>/tags/list`. A 401's `WWW-Authenticate` is answered with Basic, or with a Bearer token from the realm, sent with the credentials if any. Docker Hub lists no catalog, so its repositories come from `hub.docker.com/v2/repositories/<user>/`, which needs the login.
+  - **Where:** a registry on this machine uses HTTP, the others HTTPS. A tag pulls (also its default action) or copies its reference.
+- **Push…** for a tagged image: `docker tag` to the name given (if different), then `docker push`, followed in the Images node's tab, now "Pull and Push" (`transfer`).
+- **Fixed:** a group node (Containers, Networks, Volumes) showed "Loading…" tabs forever; groups have no tabs now.
+- **Checked:**
+  - `registry::tests`: names, the stored credentials' forms, the challenge's parsing, and the token handshake against a mock registry and token service (with credentials, a token; without, "log in first").
+  - **Live, against a local `registry:2` container of my own on `localhost:5055`:**
+    - Push… sent `busybox:1.37` as `localhost:5055/oxide/busybox:1.37`; the registry's catalog had it;
+    - the Registries node listed `oxide/busybox` and then its tag `1.37`.
+  - **Not tried live:** logging in to a real registry, Docker Hub's listing, and pulling from a tag node (the pull path is the one Pull Image… uses, tested). I won't use Chris's accounts.
+- **S18's Docker integration is done** (D-896 to D-899). Dev Containers wait on ADR 0023's split (D-894).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

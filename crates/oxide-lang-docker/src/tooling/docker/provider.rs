@@ -97,7 +97,8 @@ enum Job {
 /// What comes back.
 enum Out {
     Snapshot(Result<Snapshot, String>),
-    Failed(String),
+    /// A line for the status bar: what failed, or what was done.
+    Notice(String),
     Inspected(String, Inspected),
     /// A line of a container's log (its id; standard error?).
     Log(String, String, bool),
@@ -108,6 +109,10 @@ enum Out {
     /// A pull's output, and its end.
     PullLine(String, bool),
     PullDone(String, Result<(), String>),
+    /// Registries with Docker's credentials.
+    LoggedIn(Vec<String>),
+    Repos(String, Result<Vec<String>, String>),
+    Tags(String, String, Result<Vec<String>, String>),
 }
 
 /// A table's columns and rows.
@@ -126,6 +131,10 @@ enum FormKind {
     Pull,
     /// Create Container… from this image.
     Create(String),
+    /// Push… this image (its reference).
+    Push(String),
+    /// Log In… to this registry.
+    Login(String),
 }
 
 /// Something waiting for the user's yes.
@@ -169,6 +178,11 @@ pub struct DockerProvider {
     /// Pulls' output (the Images node's Pull tab).
     pull_log: Rc<RefCell<ConsoleDoc>>,
     pulled: bool,
+    /// Registries: the settings', and those Docker has credentials for.
+    listed: Vec<String>,
+    logged: Vec<String>,
+    repos: HashMap<String, Result<Vec<String>, String>>,
+    tags: HashMap<(String, String), Result<Vec<String>, String>>,
 }
 
 impl Default for DockerProvider {
@@ -202,6 +216,10 @@ impl DockerProvider {
             histories: HashMap::new(),
             pull_log: Rc::default(),
             pulled: false,
+            listed: Vec::new(),
+            logged: Vec::new(),
+            repos: HashMap::new(),
+            tags: HashMap::new(),
             stop_events: Arc::default(),
         }
     }
@@ -297,23 +315,49 @@ impl DockerProvider {
 
     /// `docker pull image`, its output in the Images node's Pull tab.
     fn pull(&mut self, image: &str) {
+        self.transfer(
+            Vec::new(),
+            vec!["pull".into(), image.into()],
+            format!("Pulled {image}"),
+            format!("pull {image}"),
+        );
+    }
+
+    /// `docker <first…>` in turn, then `docker <last>` followed into the
+    /// Images node's Pull and Push tab; `done` said when it worked, `what`
+    /// when it didn't.
+    fn transfer(&mut self, first: Vec<Vec<String>>, last: Vec<String>, done: String, what: String) {
         let Some(docker) = self.docker.lock().unwrap().clone() else {
             return;
         };
         self.pulled = true;
-        self.pull_log
-            .borrow_mut()
-            .write(&format!("docker pull {image}\n"), Kind::Command);
+        {
+            let mut log = self.pull_log.borrow_mut();
+            for c in first.iter().chain([&last]) {
+                log.write(&format!("docker {}\n", c.join(" ")), Kind::Command);
+            }
+        }
         if self.selected.as_deref() == Some("docker/images") {
             self.details_dirty = true;
         }
-        let (out, waker, image) = (self.out_tx.clone(), self.waker.clone(), image.to_string());
+        let (out, waker) = (self.out_tx.clone(), self.waker.clone());
         let stop = self.stop_events.clone();
         std::thread::Builder::new()
             .name("docker-pull".into())
             .spawn(move || {
+                for c in &first {
+                    let a: Vec<&str> = c.iter().map(String::as_str).collect();
+                    if let Err(e) = docker.run(&a) {
+                        let _ = out.send(Out::PullDone(what, Err(e)));
+                        if let Some(w) = &waker {
+                            w.wake();
+                        }
+                        return;
+                    }
+                }
                 let mut failed = None;
-                let r = docker.stream(&["pull", &image], &stop, |line, err| {
+                let a: Vec<&str> = last.iter().map(String::as_str).collect();
+                let r = docker.stream(&a, &stop, |line, err| {
                     if err {
                         failed = Some(line.clone());
                     }
@@ -327,12 +371,189 @@ impl DockerProvider {
                     (Err(e), _) | (Ok(()), Some(e)) => Err(e),
                     (Ok(()), None) => Ok(()),
                 };
-                let _ = out.send(Out::PullDone(image, result));
+                let _ = out.send(Out::PullDone(
+                    if result.is_ok() { done } else { what },
+                    result,
+                ));
                 if let Some(w) = &waker {
                     w.wake();
                 }
             })
             .expect("spawn docker pull");
+    }
+
+    /// The registries shown: the settings', then those Docker has
+    /// credentials for.
+    fn registries(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in self.listed.iter().chain(&self.logged) {
+            let n = super::registry::normalize(r);
+            if !n.is_empty() && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    fn registry_nodes(&self) -> Vec<ServiceNode> {
+        self.registries()
+            .into_iter()
+            .map(|r| {
+                let logged = self.logged.contains(&r);
+                let repos = match self.repos.get(&r) {
+                    Some(Ok(names)) => names
+                        .iter()
+                        .map(|repo| {
+                            let tags = match self.tags.get(&(r.clone(), repo.clone())) {
+                                Some(Ok(t)) => t
+                                    .iter()
+                                    .map(|t| ServiceNode {
+                                        key: format!("rt/{r}/{repo}:{t}"),
+                                        label: t.clone(),
+                                        icon: Some(self.icons.image.clone()),
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            ServiceNode {
+                                key: format!("rr/{r}/{repo}"),
+                                label: repo.clone(),
+                                detail: match self.tags.get(&(r.clone(), repo.clone())) {
+                                    Some(Ok(t)) => Some(format!(
+                                        "{} tag{}",
+                                        t.len(),
+                                        if t.len() == 1 { "" } else { "s" }
+                                    )),
+                                    Some(Err(e)) => Some(e.clone()),
+                                    None => None,
+                                },
+                                icon: Some(self.icons.image.clone()),
+                                children: tags,
+                                ..Default::default()
+                            }
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                ServiceNode {
+                    key: format!("r/{r}"),
+                    label: if r == "docker.io" {
+                        "Docker Hub".into()
+                    } else {
+                        r.clone()
+                    },
+                    detail: Some(match self.repos.get(&r) {
+                        Some(Err(e)) => e.clone(),
+                        _ if logged => "logged in".into(),
+                        _ => "not logged in".into(),
+                    }),
+                    detail_color: logged.then(|| theme::SUCCESS.into()),
+                    icon: Some(self.icons.docker.clone()),
+                    children: repos,
+                }
+            })
+            .collect()
+    }
+
+    /// A registry's repositories, or a repository's tags, read off the UI
+    /// thread.
+    fn list_registry(&mut self, server: &str, repo: Option<&str>) {
+        let (out, waker) = (self.out_tx.clone(), self.waker.clone());
+        let (server, repo) = (server.to_string(), repo.map(str::to_string));
+        std::thread::Builder::new()
+            .name("docker-registry".into())
+            .spawn(move || {
+                let creds = super::registry::credentials(&server);
+                let said = match repo {
+                    Some(repo) => {
+                        let r = super::registry::tags(&server, &repo, creds.as_ref());
+                        Out::Tags(server, repo, r)
+                    }
+                    None => {
+                        let r = super::registry::repositories(&server, creds.as_ref());
+                        Out::Repos(server, r)
+                    }
+                };
+                let _ = out.send(said);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn docker registry");
+    }
+
+    /// Push…: where to (a registry's repository and tag).
+    fn push_form(&mut self, tree: &mut WidgetTree, image: &str) {
+        let value: Rc<RefCell<String>> = Rc::new(RefCell::new(image.to_string()));
+        let v = value.clone();
+        let start = image.to_string();
+        let (dialog, choice) = Dialog::show_with(
+            tree,
+            "Push Image",
+            &[&format!(
+                "Push {image} to a registry: give it the registry's name, its repository and a tag (ghcr.io/owner/app:1.0). Log in to the registry first."
+            )],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let id = field(tree, body, "Push as", "registry/repository:tag", &v, true);
+                if let Some(f) = tree.get_mut::<TextField>(id) {
+                    f.set_text(start.clone());
+                }
+            })),
+            &["Push", "Cancel"],
+            0,
+            1,
+        );
+        self.form = Some(Form {
+            dialog,
+            choice,
+            kind: FormKind::Push(image.to_string()),
+            values: vec![value],
+            remove: Rc::default(),
+        });
+    }
+
+    /// Log In…: a user and a password or token, given to `docker login`.
+    fn login_form(&mut self, tree: &mut WidgetTree, server: &str) {
+        let values: Vec<Rc<RefCell<String>>> = (0..2).map(|_| Rc::default()).collect();
+        let vs = values.clone();
+        let name = if server == "docker.io" {
+            "Docker Hub".to_string()
+        } else {
+            server.to_string()
+        };
+        let (dialog, choice) = Dialog::show_with(
+            tree,
+            "Log In to Registry",
+            &[&format!(
+                "Log in to {name}. Docker keeps the credentials (its credential store), as `docker login` does."
+            )],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                field(tree, body, "User name", "", &vs[0], true);
+                tree.add_child(
+                    body,
+                    Label::new("Password or access token").color(theme::UI_TEXT_SECONDARY),
+                );
+                let v = vs[1].clone();
+                tree.add_child(
+                    body,
+                    TextField::new("")
+                        .secure()
+                        .width(420.0)
+                        .on_change(move |_, text| *v.borrow_mut() = text.to_string()),
+                );
+            })),
+            &["Log In", "Cancel"],
+            0,
+            1,
+        );
+        self.form = Some(Form {
+            dialog,
+            choice,
+            kind: FormKind::Login(server.to_string()),
+            values,
+            remove: Rc::default(),
+        });
     }
 
     /// Pull Image…: the image's name asked for.
@@ -645,6 +866,12 @@ impl DockerProvider {
                         s.volumes.len().to_string(),
                         volumes,
                     ),
+                    group(
+                        "docker/registries",
+                        "Registries",
+                        self.registries().len().to_string(),
+                        self.registry_nodes(),
+                    ),
                 ];
             }
         }
@@ -660,7 +887,7 @@ fn field(
     placeholder: &str,
     value: &Rc<RefCell<String>>,
     focus: bool,
-) {
+) -> WidgetId {
     tree.add_child(
         body,
         Label::new(label)
@@ -683,6 +910,7 @@ fn field(
     if focus {
         tree.set_focus(Some(id));
     }
+    id
 }
 
 fn first_line(s: &str) -> &str {
@@ -725,7 +953,7 @@ fn worker(
                 Job::Run { args, what } => {
                     let a: Vec<&str> = args.iter().map(String::as_str).collect();
                     if let Err(e) = d.run(&a) {
-                        let _ = out.send(Out::Failed(format!("Can't {what}: {}", first_line(&e))));
+                        let _ = out.send(Out::Notice(format!("Can't {what}: {}", first_line(&e))));
                     }
                     refresh = true;
                 }
@@ -798,6 +1026,7 @@ fn worker(
         }
         if refresh {
             let _ = out.send(Out::Snapshot(d.snapshot()));
+            let _ = out.send(Out::LoggedIn(super::registry::logged_in()));
         }
         waker.wake();
     }
@@ -833,6 +1062,11 @@ impl ServiceProvider for DockerProvider {
     }
 
     fn settings_changed(&mut self, settings: &Settings) {
+        let listed = settings.list("docker.registries");
+        if listed != self.listed {
+            self.listed = listed;
+            self.changed = true;
+        }
         let docker = cli::find(&settings.text("docker.path")).map(|program| Docker {
             program,
             context: settings.text("docker.context").trim().to_string(),
@@ -921,6 +1155,49 @@ impl ServiceProvider for DockerProvider {
                     .icon(icons::general_copy())
                     .separator(),
             );
+        } else if key == "docker/registries" {
+            a.push(
+                ServiceAction::new("refresh", "Refresh")
+                    .icon(icons::refresh())
+                    .toolbar(),
+            );
+            a.push(
+                ServiceAction::new("add", "Add Registry…")
+                    .icon(icons::general_add())
+                    .toolbar(),
+            );
+        } else if let Some(r) = key.strip_prefix("r/") {
+            let logged = self.logged.iter().any(|l| l == r);
+            a.push(
+                ServiceAction::new("refresh", "Refresh")
+                    .icon(icons::refresh())
+                    .toolbar(),
+            );
+            a.push(
+                ServiceAction::new("login", "Log In…")
+                    .icon(icons::general_user())
+                    .toolbar(),
+            );
+            a.push(ServiceAction::new("logout", "Log Out").enabled(logged));
+            a.push(
+                ServiceAction::new("pull", "Pull Image…")
+                    .icon(icons::vcs_incoming())
+                    .separator(),
+            );
+        } else if key.starts_with("rr/") {
+            a.push(
+                ServiceAction::new("refresh", "Refresh")
+                    .icon(icons::refresh())
+                    .toolbar(),
+            );
+        } else if key.starts_with("rt/") {
+            a.push(
+                ServiceAction::new("pull", "Pull")
+                    .icon(icons::vcs_incoming())
+                    .toolbar()
+                    .default_action(),
+            );
+            a.push(ServiceAction::new("copy", "Copy Reference").icon(icons::general_copy()));
         } else if let Some(p) = key.strip_prefix("p/") {
             let cs = self.project(p);
             let up = cs.iter().any(|c| c.running());
@@ -971,6 +1248,12 @@ impl ServiceProvider for DockerProvider {
             a.push(
                 ServiceAction::new("pull", "Pull")
                     .icon(icons::vcs_incoming())
+                    .enabled(tagged),
+            );
+            a.push(
+                ServiceAction::new("push", "Push…")
+                    .icon(icons::vcs_push())
+                    .toolbar()
                     .enabled(tagged),
             );
             a.push(
@@ -1077,6 +1360,48 @@ impl ServiceProvider for DockerProvider {
                 self.ask(tree, title, message, args, &title.to_lowercase());
             }
             _ => {}
+        }
+        if key == "docker/registries" && action == "add" {
+            self.requests.push(ServiceRequest::Settings(PAGE.into()));
+            return;
+        }
+        if let Some(r) = key.strip_prefix("r/") {
+            let r = r.to_string();
+            match action {
+                "refresh" => {
+                    self.repos.remove(&r);
+                    self.tags.retain(|(s, _), _| *s != r);
+                    self.list_registry(&r, None);
+                    self.changed = true;
+                }
+                "login" => self.login_form(tree, &r),
+                "logout" => self.run(&["logout", &r], &format!("log out of {r}")),
+                "pull" => self.pull_form(tree),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(rest) = key.strip_prefix("rr/") {
+            if action == "refresh"
+                && let Some((server, repo)) = rest.split_once('/')
+            {
+                self.tags.remove(&(server.to_string(), repo.to_string()));
+                self.list_registry(server, Some(repo));
+            }
+            return;
+        }
+        if let Some(rest) = key.strip_prefix("rt/") {
+            if let Some((server, repo_tag)) = rest.split_once('/')
+                && let Some((repo, tag)) = repo_tag.rsplit_once(':')
+            {
+                let reference = super::registry::reference(server, repo, tag);
+                match action {
+                    "pull" => self.pull(&reference),
+                    "copy" => self.requests.push(ServiceRequest::Copy(reference)),
+                    _ => {}
+                }
+            }
+            return;
         }
         if let Some(p) = key.strip_prefix("p/") {
             let mut args = self.compose_args(p);
@@ -1185,6 +1510,7 @@ impl ServiceProvider for DockerProvider {
                 .map_or(id.to_string(), cli::Image::reference);
             match action {
                 "create" => self.create_form(tree, &reference),
+                "push" => self.push_form(tree, &reference),
                 "pull" => self.pull(&reference),
                 "copy" => self.requests.push(ServiceRequest::Copy(id.to_string())),
                 "delete" => self.ask(
@@ -1263,12 +1589,70 @@ impl ServiceProvider for DockerProvider {
         if key == "docker/images" {
             return if self.pulled {
                 vec![ServiceTab::Log {
-                    title: "Pull".into(),
+                    title: "Pull and Push".into(),
                     doc: self.pull_log.clone(),
                 }]
             } else {
                 Vec::new()
             };
+        }
+        // A registry: its repositories read when it's chosen; a
+        // repository: its tags.
+        if let Some(r) = key.strip_prefix("r/") {
+            let r = r.to_string();
+            let logged = self.logged.contains(&r);
+            let body = match self.repos.get(&r) {
+                Some(Ok(names)) => format!(
+                    "{r}: {}\n\n{} repositories:\n    {}",
+                    if logged { "logged in" } else { "not logged in" },
+                    names.len(),
+                    names.join("\n    ")
+                ),
+                Some(Err(e)) => format!("{r}: can't list its repositories: {e}"),
+                None => {
+                    self.list_registry(&r, None);
+                    format!("{r}: listing its repositories…")
+                }
+            };
+            return vec![text("Registry", &body)];
+        }
+        if let Some(rest) = key.strip_prefix("rr/") {
+            let Some((server, repo)) = rest.split_once('/') else {
+                return Vec::new();
+            };
+            let k = (server.to_string(), repo.to_string());
+            let body = match self.tags.get(&k) {
+                Some(Ok(t)) => format!("{repo}: {} tags\n\n    {}", t.len(), t.join("\n    ")),
+                Some(Err(e)) => format!("Can't list {repo}'s tags: {e}"),
+                None => {
+                    self.list_registry(server, Some(repo));
+                    format!("{repo}: listing its tags…")
+                }
+            };
+            return vec![text("Repository", &body)];
+        }
+        if let Some(rest) = key.strip_prefix("rt/") {
+            let body = match rest.split_once('/') {
+                Some((server, repo_tag)) => match repo_tag.rsplit_once(':') {
+                    Some((repo, tag)) => format!(
+                        "{}\n\nPull it with the toolbar's Pull, or a double-click.",
+                        super::registry::reference(server, repo, tag)
+                    ),
+                    None => String::new(),
+                },
+                None => String::new(),
+            };
+            return vec![text("Tag", &body)];
+        }
+        if key == "docker/registries" {
+            return vec![text(
+                "Registries",
+                "The registries in Docker's settings (Add Registry…), and those Docker has credentials for (docker login).",
+            )];
+        }
+        // The other groups: nothing of their own.
+        if key.starts_with("docker/") {
+            return Vec::new();
         }
         // A Compose project: its services' logs together, and what it is.
         if let Some(p) = key.strip_prefix("p/") {
@@ -1503,7 +1887,7 @@ impl ServiceProvider for DockerProvider {
                     self.changed |= before.as_ref() != Some(&s);
                     self.snapshot = Some(s);
                 }
-                Out::Failed(e) => self.requests.push(ServiceRequest::Notice(e)),
+                Out::Notice(e) => self.requests.push(ServiceRequest::Notice(e)),
                 Out::Inspected(key, i) => {
                     if self.selected.as_ref() == Some(&key) {
                         self.details_dirty = true;
@@ -1534,6 +1918,26 @@ impl ServiceProvider for DockerProvider {
                         self.details_dirty = true;
                     }
                 }
+                Out::LoggedIn(l) => {
+                    if l != self.logged {
+                        self.logged = l;
+                        self.changed = true;
+                    }
+                }
+                Out::Repos(server, r) => {
+                    if self.selected.as_deref() == Some(&format!("r/{server}")) {
+                        self.details_dirty = true;
+                    }
+                    self.repos.insert(server, r);
+                    self.changed = true;
+                }
+                Out::Tags(server, repo, r) => {
+                    if self.selected.as_deref() == Some(&format!("rr/{server}/{repo}")) {
+                        self.details_dirty = true;
+                    }
+                    self.tags.insert((server, repo), r);
+                    self.changed = true;
+                }
                 Out::Copied(Ok(path)) => self.requests.push(ServiceRequest::Open(path)),
                 Out::Copied(Err(e)) => self.requests.push(ServiceRequest::Notice(e)),
                 Out::PullLine(line, err) => {
@@ -1542,10 +1946,10 @@ impl ServiceProvider for DockerProvider {
                     doc.write(&line, kind);
                     doc.write("\n", kind);
                 }
-                Out::PullDone(image, r) => {
+                Out::PullDone(said, r) => {
                     self.requests.push(ServiceRequest::Notice(match r {
-                        Ok(()) => format!("Pulled {image}"),
-                        Err(e) => format!("Can't pull {image}: {}", first_line(&e)),
+                        Ok(()) => said,
+                        Err(e) => format!("Can't {said}: {}", first_line(&e)),
                     }));
                     self.send(Job::Refresh);
                 }
@@ -1571,6 +1975,57 @@ impl ServiceProvider for DockerProvider {
                             let image = v(0);
                             if !image.is_empty() {
                                 self.pull(&image);
+                            }
+                        }
+                        FormKind::Push(image) => {
+                            let target = v(0);
+                            if !target.is_empty() {
+                                let tag = if target != *image {
+                                    vec![vec!["tag".to_string(), image.clone(), target.clone()]]
+                                } else {
+                                    Vec::new()
+                                };
+                                self.transfer(
+                                    tag,
+                                    vec!["push".into(), target.clone()],
+                                    format!("Pushed {target}"),
+                                    format!("push {target}"),
+                                );
+                            }
+                        }
+                        FormKind::Login(server) => {
+                            let (user, secret) = (v(0), f.values[1].borrow().clone());
+                            if let Some(d) = self.docker.lock().unwrap().clone() {
+                                let (out, waker, server) =
+                                    (self.out_tx.clone(), self.waker.clone(), server.clone());
+                                std::thread::Builder::new()
+                                    .name("docker-login".into())
+                                    .spawn(move || {
+                                        let r = d.run_with_input(
+                                            &[
+                                                "login",
+                                                &server,
+                                                "--username",
+                                                &user,
+                                                "--password-stdin",
+                                            ],
+                                            &secret,
+                                        );
+                                        let said = match r {
+                                            Ok(_) => Out::Notice(format!("Logged in to {server}")),
+                                            Err(e) => Out::Notice(format!(
+                                                "Can't log in to {server}: {}",
+                                                first_line(&e)
+                                            )),
+                                        };
+                                        let _ = out.send(said);
+                                        let _ =
+                                            out.send(Out::LoggedIn(super::registry::logged_in()));
+                                        if let Some(w) = waker {
+                                            w.wake();
+                                        }
+                                    })
+                                    .expect("spawn docker login");
                             }
                         }
                         FormKind::Create(image) => {
@@ -1669,7 +2124,8 @@ mod tests {
                 ("Containers", Some("2 · 1 running")),
                 ("Images", Some("1")),
                 ("Networks", Some("1")),
-                ("Volumes", Some("1"))
+                ("Volumes", Some("1")),
+                ("Registries", Some("0"))
             ]
         );
         let containers: Vec<&str> = root.children[0]

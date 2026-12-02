@@ -469,7 +469,7 @@ Done: D-869 to D-878.
 
 - [ ] Start a Dev Container from `devcontainer.json`, mounting or cloning the sources (§7 Dev Containers; Medium)
 - [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (§7 Dev Containers; Medium)
-- [ ] Docker integration and container registries (§7 Dev Containers; Medium)
+- [x] Docker integration and container registries (§7 Dev Containers; Medium) (D-896 to D-899)
 
 ### S19. Sweep of the Low gaps
 

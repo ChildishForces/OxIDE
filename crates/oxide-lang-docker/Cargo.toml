@@ -10,6 +10,9 @@ license.workspace = true
 # its tooling, Docker in the Services window (D-896).
 [dependencies]
 oxide-ui.workspace = true
+# The registries' API (D-899).
+oxide-net.workspace = true
+base64 = "0.22"
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 oxide-workbench.workspace = true
