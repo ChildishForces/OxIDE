@@ -11588,6 +11588,11 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Not measured:** a real network link (every key would add the round trip: 20 to 50 ms over a typical SSH link, where the agent option B would type locally); a live client window (the screen was locked, so the client ran headless and times stop at a frame's arrival, before its draw and present); the parts listed in the spike's README as not covered (secondary windows, menus, clipboard, dialogs, IME, the terminal's raw keys, accessibility).
 - **Reading:** for a container on the same machine, streaming adds about 2 to 3 ms to a keystroke and is cheap to carry (with LZ4, under 1 MB/s while scrolling continuously). It keeps OxIDE whole and runs everything next to the code. The cost moves into proxying the host's native parts and a no-display mode. SSH is where it would hurt.
 
+### D-894 · The split deferred; Docker integration first (user)
+
+- **What (Chris):** "Put your findings in a document for revisiting and for now just build the docker integration." The spike's findings are in [`REMOTE-SPIKE-REPORT.md`](REMOTE-SPIKE-REPORT.md). ADR 0023's Question 1 (stream frames, A2, or a local UI with an agent, B) stays open until S17 or the Dev Container flow comes up. S18's Docker integration (Docker connections, containers, images, networks, volumes, Compose, registries) is built now, on the `docker` CLI as D-892 decided.
+- **Revisit:** when Dev Containers or S17 start.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
