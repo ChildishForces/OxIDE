@@ -870,8 +870,6 @@ enum FilePrompt {
     RenameSession(String),
     /// A table column's new title (D-387): the table view, the column.
     RenameColumn(WidgetId, usize),
-    /// A new worktree's branch (D-428): made beside the repository.
-    NewWorktree,
     /// New SSH Session…'s host (D-444): `user@host`.
     SshSession,
     /// A terminal session's new name (S12): its view.
@@ -2067,6 +2065,10 @@ pub struct Workbench {
     history_dialog: Option<HistoryDialog>,
     /// Git ▸ Pull…, Merge… or Rebase… (S15), open.
     op_dialog: Option<git_op_dialog::OpDialog>,
+    /// New Worktree (S15), open; and the one being made (its setup
+    /// command and opening wait for it).
+    worktree_dialog: Option<git_op_dialog::NewWorktreeDialog>,
+    making_worktree: Option<git_op_dialog::NewWorktree>,
     /// Rebase…'s `--onto` for the interactive rebase it opened.
     rebase_onto: Option<String>,
     /// Git ▸ Resolve Conflicts… (S15), open; and whether to come back to
@@ -2075,6 +2077,13 @@ pub struct Workbench {
     conflicts_return: bool,
     /// Update Project's dialog (S15), open.
     update_dialog: Option<git_op_dialog::UpdateDialog>,
+    /// Each branch's workspace (S15, Restore workspace when switching
+    /// branches): its tabs, run configuration and breakpoints; and the
+    /// branch they were last kept for.
+    branch_contexts: std::collections::BTreeMap<String, serde_json::Value>,
+    context_branch: Option<String>,
+    /// Deleted branches (S15), for their notifications' links, by key.
+    deleted_branches: Vec<(String, oxide_git::branch_ops::DeletedBranch)>,
     /// Each update's commits, for its notification's View Commits (the
     /// Update Info tab), by the key it was posted with.
     update_infos: Vec<(String, String, Vec<oxide_git::Commit>)>,
@@ -3722,10 +3731,15 @@ impl Workbench {
             remotes_dialog: None,
             op_dialog: None,
             rebase_onto: None,
+            worktree_dialog: None,
+            making_worktree: None,
             update_dialog: None,
             conflicts_dialog: None,
             conflicts_return: false,
             update_infos: Vec::new(),
+            deleted_branches: Vec::new(),
+            branch_contexts: Default::default(),
+            context_branch: None,
             push_define: None,
             save_patch: None,
             shelf_store,
@@ -6918,22 +6932,6 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(e),
                 }
-            }
-            // Beside the repository, `<repo>-<branch>` (slashes as dashes).
-            FilePrompt::NewWorktree => {
-                let branch = name.trim().to_string();
-                let repo = self.root_dir.clone();
-                let folder = format!(
-                    "{}-{}",
-                    repo.file_name()
-                        .map_or("repo".into(), |n| n.to_string_lossy()),
-                    branch.replace('/', "-")
-                );
-                let path = repo.parent().unwrap_or(&repo).join(folder);
-                self.git.run("Create Worktree", move |root| {
-                    let p = path.to_string_lossy().into_owned();
-                    oxide_git::cli::git(root, &["worktree", "add", "-b", &branch, &p])
-                });
             }
             FilePrompt::SshSession => self.terminal.request_ssh(name),
             FilePrompt::RenameTerminal(view) => self.terminal.rename(tree, view, name),
@@ -16088,6 +16086,7 @@ impl Workbench {
         ws.branches["push"] = self.push_memory.to_json();
         ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
         ws.branches["changelists"] = self.commit.lists.borrow().to_json();
+        ws.branches["contexts"] = serde_json::json!(self.branch_contexts);
         ws.branches["show_ignored"] = serde_json::json!(self.commit.show_ignored());
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
@@ -16161,6 +16160,9 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
+        if let Some(c) = ws.branches["contexts"].as_object() {
+            self.branch_contexts = c.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        }
         if ws.branches["show_ignored"].as_bool() == Some(true) {
             self.set_show_ignored(tree, true);
         }
@@ -17961,6 +17963,7 @@ impl Workbench {
                     if !self.staging_on() {
                         self.commit.set_status(tree, &files);
                     }
+                    self.branch_now(tree);
                     // Merge Conflicts' Abort names what stopped (S15).
                     let op = self.git.branches.operation.map(|o| {
                         let w = o.word();
@@ -18064,13 +18067,12 @@ impl Workbench {
                 git::Done::Checkout { req, result } => self.checkout_done(tree, req, result),
                 git::Done::List { kind, result } => self.list_done(tree, kind, result),
                 git::Done::Deleted { name, result } => {
-                    self.notice = Some(match result {
-                        Ok((true, _)) => {
-                            format!("Deleted branch {name}: unmerged commits were discarded")
+                    match result {
+                        Ok(d) => self.branch_deleted(d),
+                        Err(e) => {
+                            self.notice = Some(format!("Delete {name} failed: {}", first_line(&e)))
                         }
-                        Ok((false, _)) => format!("Deleted branch {name}"),
-                        Err(e) => format!("Delete {name} failed: {}", first_line(&e)),
-                    });
+                    }
                     self.git.refresh();
                 }
                 git::Done::Merge { path, conflict } => match conflict {
@@ -18199,6 +18201,7 @@ impl Workbench {
                     head,
                     shelved,
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
+                git::Done::WorktreeIncludes(includes) => self.show_new_worktree(tree, includes),
                 git::Done::Updated(result) => {
                     let conflicts = result
                         .as_ref()
@@ -18341,6 +18344,24 @@ impl Workbench {
                     {
                         self.start_push(Some(name), None, false);
                     }
+                    // A new worktree made (S15): its setup command in the
+                    // Terminal there, and opened.
+                    if title == "Create Worktree"
+                        && let Some(w) = self.making_worktree.take()
+                        && result.is_ok()
+                    {
+                        if !w.command.is_empty() {
+                            let tag = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_nanos() as u64);
+                            self.terminal.run_command(tag, &w.command, w.path.clone());
+                            let tw = Action(format!("toolwindow.{}", "terminal").into());
+                            self.show_tool_window(tree, &tw, false);
+                        }
+                        if w.open {
+                            self.open_project(&w.path);
+                        }
+                    }
                     // The Worktrees page's list after its own operations.
                     if title.ends_with("Worktree") {
                         self.git.worktrees();
@@ -18376,6 +18397,7 @@ impl Workbench {
         self.run_op_dialog(tree);
         self.run_update_dialog(tree);
         self.run_conflicts_dialog(tree);
+        self.run_worktree_dialog(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -20282,17 +20304,15 @@ impl Workbench {
 
     /// The Git window's Worktrees (D-428): refresh the list, make one (a
     /// branch's name asked first), remove one, open one in a window.
-    fn run_worktree_request(&mut self, tree: &mut WidgetTree, r: git_worktrees::Request) {
+    fn run_worktree_request(&mut self, _tree: &mut WidgetTree, r: git_worktrees::Request) {
         use git_worktrees::Request as W;
         match r {
             W::Refresh => self.git.worktrees(),
-            W::New => {
-                let f = tree.frame(self.editors.container);
-                let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0);
-                self.file_prompt
-                    .show_titled(tree, at, "New Worktree", "Branch name");
-                self.file_prompt_for = Some(FilePrompt::NewWorktree);
-            }
+            // New Worktree (S15): `.worktreeinclude`'s files counted
+            // first, then the dialog.
+            W::New => self.git.spawn(|root| {
+                git::Done::WorktreeIncludes(oxide_git::worktree::included(root).len())
+            }),
             W::Remove(path) => {
                 let p = path.to_string_lossy().into_owned();
                 self.git.run("Remove Worktree", move |root| {
@@ -20437,7 +20457,7 @@ impl Workbench {
                     remote: false,
                 } => {
                     self.git.spawn(move |root| {
-                        let result = ops::delete(root, &name);
+                        let result = ops::delete_branch(root, &name);
                         git::Done::Deleted { name, result }
                     });
                 }
@@ -21680,6 +21700,214 @@ impl Workbench {
         self.update_project(tree);
     }
 
+    /// Another branch checked out (S15): its workspace, if it's to be
+    /// restored.
+    fn branch_now(&mut self, tree: &mut WidgetTree) {
+        let now = self.git.branches.current.clone();
+        if now.is_none() || now == self.context_branch {
+            return;
+        }
+        if let Some(from) = self.context_branch.clone()
+            && self.settings.bool("git.restore_workspace")
+        {
+            self.switch_branch_context(tree, &from, now.as_deref().unwrap_or(""));
+        }
+        self.context_branch = now;
+    }
+
+    /// The workspace now (S15): the file tabs and the active one, the
+    /// selected run configuration, the breakpoints.
+    fn branch_context(&self) -> serde_json::Value {
+        let tabs: Vec<String> = self
+            .editors
+            .docs
+            .iter()
+            .filter(|d| d.path.is_file())
+            .map(|d| d.path.to_string_lossy().into_owned())
+            .collect();
+        serde_json::json!({
+            "tabs": tabs,
+            "active": self.editors.active().map(|d| d.path.to_string_lossy().into_owned()),
+            "run": self.run_configs.selected,
+            "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
+        })
+    }
+
+    /// Switched from branch `from` to `to` (S15): `from`'s workspace kept,
+    /// and `to`'s brought back if it has one (its tabs in place of the
+    /// open ones, its run configuration, its breakpoints).
+    fn switch_branch_context(&mut self, tree: &mut WidgetTree, from: &str, to: &str) {
+        let now = self.branch_context();
+        self.branch_contexts.insert(from.to_string(), now);
+        let Some(c) = self.branch_contexts.get(to).cloned() else {
+            return;
+        };
+        self.save_everything(tree);
+        for j in (0..self.editors.docs.len()).rev() {
+            if self.editors.docs[j].path.is_file() {
+                self.editors.close(tree, j);
+            }
+        }
+        let paths: Vec<PathBuf> = c["tabs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for p in paths.iter().filter(|p| p.is_file()) {
+            let _ = self.open(tree, p);
+        }
+        if let Some(a) = c["active"].as_str().map(PathBuf::from)
+            && a.is_file()
+        {
+            let _ = self.open(tree, &a);
+        }
+        if let Some(r) = c["run"].as_str()
+            && self.run_configs.get(r).is_some()
+        {
+            self.run_configs.selected = Some(r.to_string());
+        }
+        self.debug
+            .breakpoints
+            .load(&c["breakpoints"], &self.root_dir);
+        self.notice = Some(format!("Restored the workspace of branch {to}"));
+    }
+
+    /// New Worktree's dialog (S15), with the branches and tags to start
+    /// from, beside the repository.
+    fn show_new_worktree(&mut self, tree: &mut WidgetTree, includes: usize) {
+        if self.worktree_dialog.is_some() {
+            return;
+        }
+        let b = &self.git.branches;
+        let mut sources: Vec<String> = b.current.iter().cloned().collect();
+        sources.extend(
+            b.local
+                .iter()
+                .filter(|l| Some(*l) != b.current.as_ref())
+                .cloned(),
+        );
+        sources.extend(b.remote.iter().filter(|r| !r.ends_with("/HEAD")).cloned());
+        sources.extend(b.tags.iter().cloned());
+        let root = self
+            .git
+            .repo
+            .as_ref()
+            .map_or(self.root_dir.clone(), |r| r.root().to_path_buf());
+        let setup = git_op_dialog::NewWorktreeSetup {
+            repo_name: root
+                .file_name()
+                .map_or("repo".into(), |n| n.to_string_lossy().into_owned()),
+            sources,
+            location: root
+                .parent()
+                .unwrap_or(&root)
+                .to_string_lossy()
+                .into_owned(),
+            includes,
+            command: self.settings.text("git.worktree_setup"),
+        };
+        self.worktree_dialog = Some(git_op_dialog::NewWorktreeDialog::show(tree, setup));
+    }
+
+    fn run_worktree_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.worktree_dialog.as_mut() else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else { return };
+        self.worktree_dialog = None;
+        let Some(w) = answer else { return };
+        if w.path.exists() {
+            self.notice = Some(format!("{} already exists", w.path.display()));
+            return;
+        }
+        self.settings.set(
+            "git.worktree_setup",
+            Some(serde_json::json!(w.command)),
+            settings::Scope::Project,
+        );
+        let job = w.clone();
+        self.making_worktree = Some(w);
+        self.git.run("Create Worktree", move |root| {
+            use oxide_git::worktree as wt;
+            let out = wt::add_from(root, &job.path, &job.source, job.branch.as_deref())?;
+            if job.copy {
+                let n = wt::copy_included(root, &job.path, &wt::included(root))?;
+                return Ok(format!("{out}\ncopied {n} files from .worktreeinclude"));
+            }
+            Ok(out)
+        });
+    }
+
+    /// A branch deleted (S15), IntelliJ's notification: Restore; View
+    /// Commits when unmerged commits went with it; Delete Tracked Branch
+    /// when it tracked one.
+    fn branch_deleted(&mut self, d: oxide_git::branch_ops::DeletedBranch) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut links = vec!["Restore".to_string()];
+        if d.unmerged {
+            links.push("View Commits".into());
+        }
+        if d.upstream.is_some() {
+            links.push("Delete Tracked Branch".into());
+        }
+        let text = if d.unmerged {
+            format!("Deleted branch {}\nUnmerged commits were discarded", d.name)
+        } else {
+            format!("Deleted branch {}", d.name)
+        };
+        let key = format!("deleted:{}:{now}", self.deleted_branches.len());
+        self.notifications.post(&text, now, &key, links);
+        self.notice = Some(text);
+        self.deleted_branches.push((key, d));
+    }
+
+    /// A deleted branch's notification link.
+    fn deleted_branch_link(&mut self, tree: &mut WidgetTree, key: &str, title: &str) {
+        let Some(d) = self
+            .deleted_branches
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, d)| d.clone())
+        else {
+            return;
+        };
+        match title {
+            "Restore" => {
+                self.git.run(&format!("Restore {}", d.name), move |root| {
+                    oxide_git::branch_ops::restore_branch(root, &d)
+                });
+            }
+            "View Commits" => {
+                let git_window = Action(String::from("toolwindow.git").into());
+                self.show_tool_window(tree, &git_window, false);
+                let root = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
+                let Some(root) = root else { return };
+                let title = format!("Deleted branch {}", d.name);
+                if let Some(id) = self.git_log.open_history(tree, root.clone(), false, title) {
+                    let tip = d.tip.clone();
+                    self.git.spawn(move |r| git::Done::History {
+                        id,
+                        result: oxide_git::cli::log_range(r, &format!("HEAD..{tip}"), 1000)
+                            .map(|cs| cs.into_iter().map(|c| (c, r.to_path_buf())).collect()),
+                    });
+                }
+            }
+            "Delete Tracked Branch" => {
+                if let Some(u) = d.upstream.clone() {
+                    self.git.run(&format!("Delete {u}"), move |root| {
+                        oxide_git::branch_ops::delete_remote(root, &u)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The Conflicts dialog (S15): the files in conflict read, then shown
     /// (or "No conflicts to resolve").
     fn open_conflicts(&mut self) {
@@ -21938,6 +22166,21 @@ impl Workbench {
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
+            // A deleted branch's (S15).
+            if key.starts_with("deleted:") {
+                let title = self
+                    .notifications
+                    .store
+                    .borrow()
+                    .items
+                    .iter()
+                    .find(|n| n.key == key)
+                    .and_then(|n| n.actions.get(link).cloned());
+                if let Some(t) = title {
+                    self.deleted_branch_link(tree, &key, &t);
+                }
+                continue;
+            }
             // All conflicts resolved (S15): Continue or Abort.
             if key == "operation" {
                 let op = self
@@ -27420,6 +27663,213 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// New Worktree (S15): from a branch, on a new one, beside the
+    /// repository, with `.worktreeinclude`'s files copied.
+    #[test]
+    fn new_worktree_dialog_makes_one() {
+        let base = std::env::temp_dir().join(format!("oxide-newwt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(dir.join(".worktreeinclude"), ".env\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "one"]);
+        std::fs::write(dir.join(".env"), "K=1\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.run_worktree_request(&mut tree, git_worktrees::Request::New);
+        for _ in 0..500 {
+            wb.run_git(&mut tree);
+            if wb.worktree_dialog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.worktree_dialog
+            .as_ref()
+            .expect("the dialog")
+            .answer_for_tests("main", Some("feat/x"), "");
+        wb.run_git(&mut tree);
+        let made = dir.parent().unwrap().join("repo-feat-x");
+        for _ in 0..500 {
+            wb.run_git(&mut tree);
+            if made.join(".env").is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(made.join(".env")).unwrap(), "K=1\n");
+        assert_eq!(
+            oxide_git::cli::git(&made, &["branch", "--show-current"]).unwrap(),
+            "feat/x"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Restore workspace when switching branches (S15): each branch's
+    /// tabs and breakpoints come back with it.
+    #[test]
+    fn branches_keep_their_workspace() {
+        let dir = std::env::temp_dir().join(format!("oxide-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.rs", "b.rs", "c.rs"] {
+            std::fs::write(dir.join(f), "fn x() {}\n").unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let on = |wb: &mut Workbench, tree: &mut WidgetTree, b: &str| {
+            wb.git.branches.current = Some(b.to_string());
+            wb.branch_now(tree);
+        };
+        let tabs = |wb: &Workbench| -> Vec<String> {
+            wb.editors
+                .docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        on(&mut wb, &mut tree, "main");
+        wb.open(&mut tree, &dir.join("a.rs")).unwrap();
+        wb.open(&mut tree, &dir.join("b.rs")).unwrap();
+        wb.debug.breakpoints.toggle(&dir.join("a.rs"), 0);
+        // To feature: nothing kept for it yet, the tabs stay.
+        on(&mut wb, &mut tree, "feature");
+        assert_eq!(tabs(&wb), ["a.rs", "b.rs"]);
+        // Feature's own: c alone, no breakpoints.
+        for j in (0..wb.editors.docs.len()).rev() {
+            wb.editors.close(&mut tree, j);
+        }
+        wb.open(&mut tree, &dir.join("c.rs")).unwrap();
+        wb.debug.breakpoints.list.clear();
+        // Back to main: its tabs and breakpoint.
+        on(&mut wb, &mut tree, "main");
+        assert_eq!(tabs(&wb), ["a.rs", "b.rs"]);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("b.rs"));
+        assert_eq!(wb.debug.breakpoints.list.len(), 1);
+        // And feature's.
+        on(&mut wb, &mut tree, "feature");
+        assert_eq!(tabs(&wb), ["c.rs"]);
+        assert!(wb.debug.breakpoints.list.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A deleted branch's notification (S15): Restore, View Commits (it
+    /// had unmerged commits) and Delete Tracked Branch.
+    #[test]
+    fn deleted_branch_notification_links() {
+        let base = std::env::temp_dir().join(format!("oxide-delbr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&up, &["init", "-q", "-b", "main"]);
+        g(&up, &["config", "user.email", "t@t"]);
+        g(&up, &["config", "user.name", "T"]);
+        std::fs::write(up.join("a.txt"), "a\n").unwrap();
+        g(&up, &["add", "."]);
+        g(&up, &["commit", "-qm", "one"]);
+        g(&up, &["branch", "feature"]);
+        g(&base, &["clone", "-q", "up", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        g(&dir, &["switch", "-q", "feature"]);
+        std::fs::write(dir.join("f.txt"), "f\n").unwrap();
+        g(&dir, &["add", "."]);
+        g(&dir, &["commit", "-qm", "only on feature"]);
+        g(&dir, &["switch", "-q", "main"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let d = oxide_git::branch_ops::delete_branch(&dir, "feature").unwrap();
+        assert!(d.unmerged);
+        assert_eq!(d.upstream.as_deref(), Some("origin/feature"));
+        wb.branch_deleted(d);
+        let (key, links) = {
+            let s = wb.notifications.store.borrow();
+            (s.items[0].key.clone(), s.items[0].actions.clone())
+        };
+        assert_eq!(links, ["Restore", "View Commits", "Delete Tracked Branch"]);
+        let wait = |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        // View Commits: the commit only it had.
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push((key.clone(), 1));
+        wb.run_notification_links(&mut tree);
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        for _ in 0..500 {
+            wb.run_git(&mut tree);
+            if !wb
+                .git_log
+                .history_commits_for_tests(&mut tree, h)
+                .is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            wb.git_log.history_commits_for_tests(&mut tree, h),
+            ["only on feature"]
+        );
+        // Restore: back, tracking origin/feature again.
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push((key.clone(), 0));
+        wb.run_notification_links(&mut tree);
+        let upstream = || {
+            oxide_git::cli::git(&dir, &["rev-parse", "--abbrev-ref", "feature@{upstream}"])
+                .unwrap_or_default()
+        };
+        wait(&mut wb, &mut tree, &|| upstream() == "origin/feature");
+        // Delete Tracked Branch: gone from the remote.
+        wb.notifications.store.borrow_mut().clicked.push((key, 2));
+        wb.run_notification_links(&mut tree);
+        wait(&mut wb, &mut tree, &|| {
+            oxide_git::cli::git(&up, &["branch", "--list", "feature"])
+                .unwrap_or_default()
+                .is_empty()
+        });
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A merge stopped on conflicts (S15): the Conflicts dialog opens by

@@ -246,8 +246,118 @@ pub fn rollback_all(w: &Worktree) -> Result<(), String> {
     git(&w.path, &["clean", "-fd"]).map(|_| ())
 }
 
+/// New Worktree (S15, IntelliJ's dialog): a worktree at `path` from
+/// `source` (a branch, remote branch or tag), on `new_branch` made there
+/// when given; else on `source` itself if it's a local branch, or at its
+/// commit, detached.
+pub fn add_from(
+    repo: &Path,
+    path: &Path,
+    source: &str,
+    new_branch: Option<&str>,
+) -> Result<String, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let p = path.to_string_lossy();
+    let local = git(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{source}"),
+        ],
+    )
+    .is_ok();
+    match new_branch {
+        Some(b) => git(repo, &["worktree", "add", "-b", b, "--", &p, source]),
+        None if local => git(repo, &["worktree", "add", "--", &p, source]),
+        None => git(repo, &["worktree", "add", "--detach", "--", &p, source]),
+    }
+}
+
+/// The untracked files `.worktreeinclude` names (gitignore patterns: a
+/// `.env`, local settings), relative, to copy into a new worktree.
+pub fn included(repo: &Path) -> Vec<String> {
+    if !repo.join(".worktreeinclude").is_file() {
+        return Vec::new();
+    }
+    git_raw(
+        repo,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-from=.worktreeinclude",
+            "-z",
+        ],
+    )
+    .map(|o| {
+        o.split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Copy `files` (relative to `repo`) into the worktree at `dest`, folders
+/// made as needed. How many were copied.
+pub fn copy_included(repo: &Path, dest: &Path, files: &[String]) -> Result<usize, String> {
+    let mut n = 0;
+    for f in files {
+        let to = dest.join(f);
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(repo.join(f), &to).map_err(|e| format!("Can't copy {f}: {e}"))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_worktrees_from_branches_tags_and_includes() {
+        use super::*;
+        let base = std::env::temp_dir().join(format!("oxide-wt-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("conf")).unwrap();
+        let g = |a: &[&str]| git(&repo, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        std::fs::write(repo.join(".gitignore"), ".env\nconf/local.toml\ntarget/\n").unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), ".env\nconf/local.toml\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "one"]);
+        g(&["tag", "v1"]);
+        g(&["branch", "side"]);
+        std::fs::write(repo.join(".env"), "KEY=1\n").unwrap();
+        std::fs::write(repo.join("conf/local.toml"), "x = 1\n").unwrap();
+        std::fs::create_dir_all(repo.join("target")).unwrap();
+        std::fs::write(repo.join("target/big"), "").unwrap();
+        // A new branch from main, with the included files copied.
+        let w1 = base.join("w1");
+        add_from(&repo, &w1, "main", Some("feat")).unwrap();
+        let files = included(&repo);
+        assert_eq!(files, [".env", "conf/local.toml"]);
+        assert_eq!(copy_included(&repo, &w1, &files).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(w1.join(".env")).unwrap(), "KEY=1\n");
+        assert_eq!(git(&w1, &["branch", "--show-current"]).unwrap(), "feat");
+        // An existing local branch; a tag, detached.
+        let w2 = base.join("w2");
+        add_from(&repo, &w2, "side", None).unwrap();
+        assert_eq!(git(&w2, &["branch", "--show-current"]).unwrap(), "side");
+        let w3 = base.join("w3");
+        add_from(&repo, &w3, "v1", None).unwrap();
+        assert_eq!(git(&w3, &["branch", "--show-current"]).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// The main worktree first; branches without `refs/heads/`; detached,
     /// locked and prunable ones told.

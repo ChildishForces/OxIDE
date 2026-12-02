@@ -1314,6 +1314,22 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .per_project(),
+        SettingDef::text(
+            "git.worktree_setup",
+            "New worktree setup command",
+            "Version Control/Git",
+            "",
+        )
+        .help("Run in each new worktree's folder, in the Terminal (New Worktree's Setup command, remembered).")
+        .per_project(),
+        SettingDef::bool(
+            "git.restore_workspace",
+            "Restore workspace when switching branches",
+            "Version Control/Git",
+            true,
+        )
+        .help("Each branch keeps its open files, run configuration and breakpoints: switching saves the old branch's and brings back the new one's.")
+        .per_project(),
         SettingDef::bool(
             "git.update_dialog",
             "Show the Update Project dialog",

@@ -506,17 +506,65 @@ pub fn rename(root: &Path, from: &str, to: &str, unset_upstream: bool) -> Result
 /// Delete local branch `name`: merged, else forced (as IntelliJ, no
 /// confirmation). Whether it was forced, and its tip (to restore it).
 pub fn delete(root: &Path, name: &str) -> Result<(bool, String), String> {
+    delete_branch(root, name).map(|d| (d.unmerged, d.tip))
+}
+
+/// A deleted branch (S15: the notification's Restore, View Commits and
+/// Delete Tracked Branch): its last commit, whether commits only it had
+/// were discarded, and the remote branch it tracked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedBranch {
+    pub name: String,
+    pub tip: String,
+    pub unmerged: bool,
+    pub upstream: Option<String>,
+}
+
+/// Delete local branch `name` (forced if it isn't merged), saying what's
+/// needed to restore it.
+pub fn delete_branch(root: &Path, name: &str) -> Result<DeletedBranch, String> {
     let tip = git(root, &["rev-parse", &format!("refs/heads/{name}")])?
         .trim()
         .to_string();
-    match git(root, &["branch", "-d", "--", name]) {
-        Ok(_) => Ok((false, tip)),
+    let upstream = git(
+        root,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            &format!("{name}@{{upstream}}"),
+        ],
+    )
+    .ok()
+    .map(|u| u.trim().to_string())
+    .filter(|u| !u.is_empty());
+    let unmerged = match git(root, &["branch", "-d", "--", name]) {
+        Ok(_) => false,
         Err(e) if e.contains("not fully merged") => {
             git(root, &["branch", "-D", "--", name])?;
-            Ok((true, tip))
+            true
         }
-        Err(e) => Err(e),
+        Err(e) => return Err(e),
+    };
+    Ok(DeletedBranch {
+        name: name.to_string(),
+        tip,
+        unmerged,
+        upstream,
+    })
+}
+
+/// Restore a deleted branch: made again at its last commit, tracking what
+/// it tracked (if that's still there).
+pub fn restore_branch(root: &Path, d: &DeletedBranch) -> Result<String, String> {
+    git(root, &["branch", "--", &d.name, &d.tip])?;
+    if let Some(u) = &d.upstream {
+        let _ = git(
+            root,
+            &["branch", &format!("--set-upstream-to={u}"), "--", &d.name],
+        );
     }
+    Ok(format!("Restored {}", d.name))
 }
 
 /// Delete branch `origin/x` on its remote (the tracking branch goes too).

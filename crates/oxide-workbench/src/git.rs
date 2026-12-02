@@ -157,6 +157,8 @@ pub enum Done {
         open: bool,
         note: Option<String>,
     },
+    /// How many files `.worktreeinclude` names (New Worktree, S15).
+    WorktreeIncludes(usize),
     /// Update Project's result (S15).
     Updated(Result<oxide_git::branch_ops::Updated, String>),
     /// The remotes (Manage Remotes, S15): for the dialog to open with
@@ -241,7 +243,7 @@ pub enum Done {
     /// A local branch deleted (D-319): whether forced, and its tip.
     Deleted {
         name: String,
-        result: Result<(bool, String), String>,
+        result: Result<oxide_git::branch_ops::DeletedBranch, String>,
     },
     /// A conflicted file's versions, for a merge (D-308), or why there are
     /// no lines to merge (D-310).

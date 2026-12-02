@@ -309,6 +309,12 @@ Choose a branch (or press Right on it) to open its menu. Depending on the branch
 - **Show History**: the Git log, filtered to that branch.
 - **Push…**, **Rename…**, **Delete**, and **Add to Favorites** or **Remove from Favorites**.
 
+Deleting a branch leaves a notification with **Restore** (makes it again at its last commit, tracking what it tracked), **View Commits** when it had commits no other branch has (they're shown in a tab of the Git window), and **Delete Tracked Branch** when it tracked a remote branch.
+
+### Each branch's workspace
+
+Switching branches saves the open files, the selected run configuration and the breakpoints with the branch you leave, and brings back those of the branch you switch to, if it has some (a branch you haven't been on keeps what's open). Turn this off with **Settings ▸ Version Control ▸ Git ▸ Restore workspace when switching branches**.
+
 ### Creating a branch
 
 Choose **New Branch…** and type a name. Spaces become `-` and characters Git doesn't allow are dropped as you type; a name that's invalid or taken is explained in red, and Create is only enabled for a good name. Options let you check out the new branch straight away and overwrite a branch with the same name.
@@ -413,7 +419,14 @@ The Console tab shows every `git` command OxIDE has run this session (the last 5
 
 ### Worktrees
 
-The Worktrees tab lists the repository's worktrees: folder, branch (or detached) and commit, with the main, locked and missing ones marked. **New Worktree…** asks for a branch name and makes a worktree for it beside the repository. **Remove** removes one (not the main one; Git refuses one with changes). Double-click a worktree, press Enter or choose **Open in New Window** to open it as a project.
+The Worktrees tab lists the repository's worktrees: folder, branch (or detached) and commit, with the main, locked and missing ones marked. **New Worktree…** asks:
+
+- **Create from**: the branch, remote branch or tag to start from (the current branch at first);
+- **Create new branch**, with its name; without it, the worktree is on the branch you chose (if it's a local branch not checked out elsewhere) or at its commit, detached;
+- **Folder name** (the repository's name and the branch's, as `repo-feature-x`, unless you type one) and **Location** (beside the repository);
+- **Copy files listed in .worktreeinclude**, when the repository has that file: untracked files matching its patterns (written as in `.gitignore`), such as `.env` or local settings, are copied into the new worktree;
+- **Setup command**: run in the new worktree's folder, in a Terminal tab (remembered for the next one);
+- **Open the worktree** in a window of its own. **Remove** removes one (not the main one; Git refuses one with changes). Double-click a worktree, press Enter or choose **Open in New Window** to open it as a project.
 
 ## Comparing with the diff viewer
 

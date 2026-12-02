@@ -686,3 +686,231 @@ impl UpdateDialog {
         self.choice.set(Some(0));
     }
 }
+
+/// New Worktree (S15), IntelliJ's dialog: the branch or tag to start from,
+/// a new branch made there (or the source itself, if it's a local branch
+/// not checked out elsewhere), the folder's name and where it goes, the
+/// files `.worktreeinclude` names copied in, a setup command run there
+/// (in the Terminal), and whether to open it.
+#[derive(Clone)]
+struct WorktreeForm {
+    setup: Rc<NewWorktreeSetup>,
+    fields: Rc<RefCell<Option<WorktreeFields>>>,
+}
+
+/// What New Worktree starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewWorktreeSetup {
+    pub repo_name: String,
+    /// Branches, remote branches and tags to start from; the current
+    /// branch first.
+    pub sources: Vec<String>,
+    /// The folder it goes in (beside the repository).
+    pub location: String,
+    /// How many files `.worktreeinclude` names (0: none, the option
+    /// hidden).
+    pub includes: usize,
+    /// The setup command last used.
+    pub command: String,
+}
+
+#[derive(Clone, Copy)]
+struct WorktreeFields {
+    source: State<String>,
+    new_branch: State<bool>,
+    branch: State<String>,
+    folder: State<String>,
+    location: State<String>,
+    copy: State<bool>,
+    command: State<String>,
+    open: State<bool>,
+}
+
+impl PartialEq for WorktreeForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.fields, &o.fields)
+    }
+}
+
+/// The folder's name a branch suggests: `<repo>-<branch>`, slashes as
+/// dashes.
+pub fn worktree_folder(repo: &str, branch: &str) -> String {
+    format!("{repo}-{}", branch.replace('/', "-"))
+}
+
+impl Component for WorktreeForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let s = &self.setup;
+        let source = cx.state(|| s.sources.first().cloned().unwrap_or_default());
+        let new_branch = cx.state(|| true);
+        let branch = cx.state(String::new);
+        let folder = cx.state(String::new);
+        let location = cx.state(|| s.location.clone());
+        let copy = cx.state(|| s.includes > 0);
+        let command = cx.state(|| s.command.clone());
+        let open = cx.state(|| true);
+        *self.fields.borrow_mut() = Some(WorktreeFields {
+            source,
+            new_branch,
+            branch,
+            folder,
+            location,
+            copy,
+            command,
+            open,
+        });
+        // The folder's name follows the branch until it's typed.
+        let named = if new_branch.get() && !branch.get().trim().is_empty() {
+            branch.get()
+        } else {
+            source
+                .get()
+                .rsplit_once('/')
+                .map_or(source.get(), |(_, b)| b.to_string())
+        };
+        let suggested = worktree_folder(&s.repo_name, named.trim());
+        let row = |l: &str, v: view::AnyView| {
+            hstack![label(l).size(12.0).secondary().width(130.0), v]
+                .spacing(8.0)
+                .boxed()
+        };
+        let includes = s.includes;
+        vstack![
+            row(
+                "Create from",
+                picker(pairs(&s.sources), source).width(300.0).boxed()
+            ),
+            row("", view::toggle("Create new branch", new_branch).boxed()),
+            new_branch.get().then(|| row(
+                "Branch name",
+                text_field("feature/…", branch).width(300.0).boxed()
+            )),
+            row(
+                "Folder name",
+                text_field(suggested, folder).width(300.0).boxed()
+            ),
+            row("Location", text_field("", location).width(300.0).boxed()),
+            (includes > 0).then(|| {
+                row(
+                    "",
+                    view::toggle(
+                        format!(
+                            "Copy {includes} file{} listed in .worktreeinclude",
+                            if includes == 1 { "" } else { "s" }
+                        ),
+                        copy,
+                    )
+                    .boxed(),
+                )
+            }),
+            row(
+                "Setup command",
+                text_field("Optional: run in the new folder", command)
+                    .width(300.0)
+                    .boxed()
+            ),
+            row("", view::toggle("Open the worktree", open).boxed()),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(460.0), None)
+    }
+}
+
+/// New Worktree's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewWorktree {
+    pub source: String,
+    pub branch: Option<String>,
+    pub path: std::path::PathBuf,
+    pub copy: bool,
+    pub command: String,
+    pub open: bool,
+}
+
+pub struct NewWorktreeDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    form: WorktreeForm,
+}
+
+impl NewWorktreeDialog {
+    pub fn show(tree: &mut WidgetTree, setup: NewWorktreeSetup) -> Self {
+        let form = WorktreeForm {
+            setup: Rc::new(setup),
+            fields: Rc::default(),
+        };
+        let f = form.clone();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "New Worktree",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                view::hosting(tree, body, f);
+            })),
+            &["Create", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            form,
+        }
+    }
+
+    /// What's asked, from the fields (`None`: the branch name is missing).
+    fn answer(&self) -> Option<NewWorktree> {
+        let f = (*self.form.fields.borrow())?;
+        let s = &self.form.setup;
+        let source = f.source.get();
+        let branch = f
+            .new_branch
+            .get()
+            .then(|| f.branch.get().trim().to_string());
+        if branch.as_deref() == Some("") {
+            return None;
+        }
+        let named = branch.clone().unwrap_or_else(|| {
+            source
+                .rsplit_once('/')
+                .map_or(source.clone(), |(_, b)| b.to_string())
+        });
+        let folder = Some(f.folder.get().trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| worktree_folder(&s.repo_name, &named));
+        Some(NewWorktree {
+            source,
+            branch,
+            path: std::path::PathBuf::from(f.location.get().trim()).join(folder),
+            copy: f.copy.get() && s.includes > 0,
+            command: f.command.get().trim().to_string(),
+            open: f.open.get(),
+        })
+    }
+
+    /// `Some(Some(answer))` once confirmed, `Some(None)` cancelled; a
+    /// missing branch name keeps it open.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<NewWorktree>> {
+        let c = self.choice.take()?;
+        if c != 0 {
+            tree.close_overlay(self.overlay);
+            return Some(None);
+        }
+        let a = self.answer()?;
+        tree.close_overlay(self.overlay);
+        Some(Some(a))
+    }
+
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, source: &str, branch: Option<&str>, command: &str) {
+        if let Some(f) = *self.form.fields.borrow() {
+            f.source.set(source.to_string());
+            f.new_branch.set(branch.is_some());
+            f.branch.set(branch.unwrap_or("").to_string());
+            f.command.set(command.to_string());
+            f.open.set(false);
+        }
+        self.choice.set(Some(0));
+    }
+}

@@ -2856,11 +2856,6 @@ impl Log {
                 tree.reveal_rect(ids.console, end);
             }
         }
-        let asks: Vec<crate::git_worktrees::Request> =
-            self.worktree_requests.borrow_mut().drain(..).collect();
-        self.requests
-            .borrow_mut()
-            .extend(asks.into_iter().map(Request::Worktree));
     }
 
     /// The Branch filter back to All.
@@ -2964,6 +2959,14 @@ impl Log {
 
     pub fn take(&self) -> Vec<Request> {
         let mut out: Vec<Request> = self.requests.borrow_mut().drain(..).collect();
+        // The Worktrees page's (whichever page shows: they were passed on
+        // only while the Console showed, S15).
+        out.extend(
+            self.worktree_requests
+                .borrow_mut()
+                .drain(..)
+                .map(Request::Worktree),
+        );
         // The History tabs': a commit selected loads its files there.
         for h in self.histories.borrow().iter() {
             for r in h.requests.borrow_mut().drain(..) {
