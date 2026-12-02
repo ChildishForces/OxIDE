@@ -11,6 +11,9 @@ license.workspace = true
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 oxide-workbench.workspace = true
+oxide-text.workspace = true
+oxide-ui.workspace = true
+ropey = "1"
 serde_json = "1"
 # Its tree-sitter grammar(s); C, MIT (D-072).
 tree-sitter-html = "0.23"

@@ -985,6 +985,9 @@ pub enum CommandRun {
     /// Text put on the clipboard (D-804: a request as a cURL command),
     /// with the status bar's word for it, or why it can't be.
     Copy(fn(&CommandCx) -> Result<(String, String), String>),
+    /// The file shown in the web browser through the built-in web server
+    /// (D-907: Open in Browser), saved first.
+    Browse,
 }
 
 /// One of a language's editor commands (D-675).

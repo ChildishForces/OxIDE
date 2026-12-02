@@ -158,6 +158,7 @@ mod usages;
 pub mod viewers;
 mod watch;
 pub mod web_images;
+pub mod web_server;
 pub mod welcome;
 mod workspace_edit;
 
@@ -4712,6 +4713,25 @@ impl Workbench {
     }
 
     /// Save one editor's file, showing any trailing spaces it stripped.
+    /// Open in Browser (D-907): `path` saved, then shown in the web
+    /// browser through the built-in web server. Not in Safe Mode: the page
+    /// would run the project's scripts.
+    pub(crate) fn open_in_browser(&mut self, tree: &mut WidgetTree, editor: WidgetId, path: &Path) {
+        if self.safe.on {
+            self.notice = Some("Not opened in Safe Mode (trust the project to open it)".into());
+            return;
+        }
+        self.save_editor(tree, editor);
+        match web_server::url_for(&self.root_dir, path) {
+            Ok(url) => {
+                if !oxide_ui::open_url(&url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
+            }
+            Err(e) => self.notice = Some(format!("Can't open in the browser: {e}")),
+        }
+    }
+
     fn save_editor(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
             && e.is_dirty()

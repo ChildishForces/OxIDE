@@ -1112,6 +1112,11 @@ impl crate::Workbench {
                 }
                 return;
             }
+            CommandRun::Browse => {
+                drop(cx);
+                self.open_in_browser(tree, editor, &path);
+                return;
+            }
             CommandRun::Grid(_) => {
                 self.commands.show_grid(tree, id, editor, anchor);
                 return;

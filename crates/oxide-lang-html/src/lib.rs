@@ -12,6 +12,8 @@ use oxide_workbench::language::{
     LanguageServer, repository_root, standard_semantic_capture,
 };
 
+mod editing;
+
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 const INJECTIONS: &str = include_str!("../queries/injections.scm");
 const EXTENSIONS: &[&str] = &["html", "htm", "xhtml", "shtml"];
@@ -75,6 +77,31 @@ impl Language for Html {
                 extensions: EXTENSIONS.to_vec(),
                 line: None,
                 block: Some(("<!--", "-->")),
+            }],
+            // Closing tags filled in, Wrap with Tag, Open in Browser (D-907).
+            keys: vec![oxide_workbench::language::KeysContribution {
+                extensions: EXTENSIONS.to_vec(),
+                make: editing::keys,
+            }],
+            settings: editing::settings(),
+            docs: vec![oxide_workbench::docs::page(
+                "lang-html",
+                include_str!("../docs/html.md"),
+            )],
+            commands: vec![editing::commands(EXTENSIONS.to_vec())],
+            editor_toolbars: vec![oxide_workbench::language::EditorToolbarContribution {
+                extensions: EXTENSIONS.to_vec(),
+                items: |_, _| {
+                    vec![oxide_workbench::language::ToolbarItem {
+                        title: String::new(),
+                        icon: Some(editing::browser_icon),
+                        tip: "Open in Browser".into(),
+                        click: oxide_workbench::language::ToolbarClick::Action(
+                            editing::OPEN_IN_BROWSER,
+                        ),
+                    }]
+                },
+                watch: Vec::new(),
             }],
             file_icons: vec![FileIcon {
                 names: vec![],

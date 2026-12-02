@@ -11853,6 +11853,32 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **The refresh:** the run's cache held a catalog just fetched from schemastore.org.
   - **Not checked live:** the server's diagnostics against a mapped schema. The server ran (by `npx`), but I didn't type into a file to see its checks.
 
+### D-907 · HTML: closing tags, Wrap with Tag, Open in Browser through a built-in web server (S16)
+
+- **Closing tags** (IntelliJ's Smart Keys ▸ HTML/CSS, two settings, both on):
+  - `>` ending a start tag adds its closing tag after the caret. Not for void elements, self-closing tags, a `>` inside an attribute's quotes, a closing tag, or a tag already closed right after.
+  - `</` closes the innermost element still open. It scans the 20,000 characters before the caret, skipping comments, void and self-closed elements, and `<script>` and `<style>` contents.
+  - Both are a key hook in `oxide-lang-html` (`editing.rs`).
+- **Wrap with Tag…:** an editor command with a form for the tag (attributes allowed). It wraps the selection, or the caret line's text without its indent, and keeps the wrapped text selected.
+- **Open in Browser** (⌥F2, and a globe in HTML editors' toolbar): the file is saved, then opened through a new **built-in web server**, as IntelliJ's `localhost:63342` does, so relative links load.
+  - **The server** (`web_server.rs`, platform): one per project, started on first use, on 127.0.0.1 and a free port.
+  - **Addresses:** `/<token>/<path in project>`, the token 128 random bits.
+  - **What it serves:** only files inside the project after links are resolved; `..`, encoded or not, is refused. A folder serves its `index.html`. GET and HEAD only, `Cache-Control: no-store`, `nosniff`, keep-alive or `Connection: close`.
+  - **The command** is a new generic `CommandRun::Browse`, so any language can offer it.
+  - **Safe Mode:** refused, since the page would run the project's scripts.
+- **User docs:** an HTML page in its crate (`lang-html`), its first.
+- **Not done: the built-in preview.** IntelliJ's renders in a browser engine (JCEF), and OxIDE has none, by design (no webview). The choice is Chris's:
+  - render HTML without CSS or scripts through the Markdown preview's renderer (D-672), which already draws headings, paragraphs, lists, tables, images and links;
+  - add a Rust web engine;
+  - or leave it to Open in Browser.
+- **Checked:**
+  - **Tests:**
+    - `closing_tags_are_filled_in`: `>` and `</`, void, self-closing, quotes, comments, `<script>`;
+    - `wraps_with_a_tag`;
+    - `serves_the_project_under_its_token_only`: a page and its `css/a b.css`, a folder's index; a wrong token, `..` and `%2E%2E` refused; the same server reused.
+  - **Snapshot** with `OXIDE_OPEN_URLS_TO`: typing `<section class="a"` and `>` gave `<section class="a">hi</section>`. Open in Browser saved the file and opened `http://127.0.0.1:<port>/<token>/index.html`. The globe shows in the editor's toolbar.
+  - **Not checked:** a real browser loading the page. Snapshots write the address instead of opening a browser, and the server goes when the snapshot exits; the unit test fetched pages over a real socket.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

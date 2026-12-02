@@ -434,8 +434,8 @@ Done: D-869 to D-878.
 - [x] Schema widget on the status bar (§5 JSON; Medium; D-906)
 - [x] Custom schema mappings (§5 JSON; Medium; D-906)
 - [x] Whole SchemaStore catalog for JSON (§5 JSON; Medium; D-906)
-- [ ] Built-in preview and Open in Browser (§5 HTML; Medium)
-- [ ] Wrap with Tag and closing tags filled in (§5 HTML; Medium)
+- [ ] Built-in preview and Open in Browser (§5 HTML; Medium) — Open in Browser done (D-907); the built-in preview waits on Chris's choice of how to render it
+- [x] Wrap with Tag and closing tags filled in (§5 HTML; Medium; D-907)
 - [ ] ESLint integration (§5 JavaScript; Medium)
 - [ ] Prettier and code-style options (§5 JavaScript; Medium)
 - [ ] Refactorings (§5 JavaScript; Medium)
