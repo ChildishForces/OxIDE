@@ -542,4 +542,18 @@ Double-click a pull request (or press Enter) to open it in a tab: its title, sta
 - **Close**, or **Reopen** a closed one; **Delete Branch** once it's merged or closed (on GitHub, and your local copy unless it's checked out);
 - **Comment…** and **Open in Browser**.
 
+### Reviewing a pull request
+
+**Review** in a pull request's tab opens its review: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
+
+Double-click a file to see its change: the base on the left, the pull request on the right. Each conversation on a line shows over that line (resolved or not, who began it, how many replies); click it to read it all and **Reply…**, **Resolve** (or **Unresolve**), react with 👍 or ❤, or **Apply Suggestion** when a comment suggests a change (with the pull request checked out, the suggested lines replace the line in your copy).
+
+Right-click a line for:
+
+- **Add Comment…**: kept for your review (shown over the line as pending) and sent when you submit it;
+- **Add Single Comment…**: sent at once;
+- **Suggest Change…**: a comment with the line in a `suggestion` block, to edit into what it should say.
+
+**Submit Review…** sends your review with its pending comments: **Approve**, **Request Changes** or **Comment**, with what you write (needed unless you approve).
+
 **Create Pull Request** (+) makes one of the current branch: choose the branch to merge into (the repository's default first), and edit the title and description (from the branch's commits) and whether it's a draft. The branch is pushed first if GitHub doesn't have it yet, or has an older version.

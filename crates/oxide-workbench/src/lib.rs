@@ -103,6 +103,7 @@ mod notifications;
 mod params;
 mod partial;
 pub mod plugins_page;
+mod pr_review;
 mod preview_panel;
 mod problems;
 pub mod processes;
@@ -798,6 +799,16 @@ pub(crate) enum CtxAct {
     CopyRelative(PathBuf),
     CopyName(PathBuf),
     Reveal(PathBuf),
+    /// A comment on a review's diff line (S15): the review's number, the
+    /// file, line (1-based), side, and how (0 kept for the review, 1 sent
+    /// now, 2 a suggestion).
+    ReviewComment {
+        n: u64,
+        path: String,
+        line: usize,
+        side: &'static str,
+        mode: u8,
+    },
     /// Merge a pull request (S15): `merge`, `squash` or `rebase`.
     PrMerge(Box<github::Pr>, &'static str),
     /// Open on GitHub (S15): a file or folder, its lines (1-based) and the
@@ -1388,6 +1399,54 @@ struct Area {
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
 /// A message's first line with text (git's errors run on).
+/// A review's dialogs (S15).
+enum ReviewDialog {
+    /// A comment on a line: the review's number, the comment (its body
+    /// to come), and how: kept for the review (0), sent now (1), a
+    /// suggestion (2, kept).
+    Comment(history_dialogs::MessageDialog, u64, github::NewComment, u8),
+    /// A reply to a thread's first comment.
+    Reply(history_dialogs::MessageDialog, u64, u64),
+    Submit(pr_review::SubmitDialog, u64),
+}
+
+/// A pull request's file before and after (S15): the pull request's head
+/// fetched, and the file at its merge base with the base branch and at
+/// the head (empty where it isn't).
+fn review_texts(
+    root: &Path,
+    repo: &github::Repo,
+    pr: &github::Pr,
+    file: &str,
+) -> Result<(String, String), String> {
+    use oxide_git::cli::git;
+    let remote = remote_of(repo);
+    git(
+        root,
+        &[
+            "fetch",
+            remote,
+            &format!("+pull/{}/head", pr.number),
+            &pr.base_ref,
+        ],
+    )?;
+    let head = if pr.head_sha.is_empty() {
+        "FETCH_HEAD".to_string()
+    } else {
+        pr.head_sha.clone()
+    };
+    let base = git(
+        root,
+        &["merge-base", &format!("{remote}/{}", pr.base_ref), &head],
+    )
+    .map(|b| b.trim().to_string())
+    .unwrap_or_else(|_| pr.base_sha.clone());
+    let path = root.join(file);
+    let old = oxide_git::cli::text_at_rev(root, &base, &path).unwrap_or_default();
+    let new = oxide_git::cli::text_at_rev(root, &head, &path).unwrap_or_default();
+    Ok((old, new))
+}
+
 /// The Pull Requests window's dialogs (S15).
 enum PrDialog {
     Comment(history_dialogs::MessageDialog, github::Pr),
@@ -2270,6 +2329,12 @@ pub struct Workbench {
     pull_requests: pull_requests::PullRequests,
     prs_listed: bool,
     pr_dialog: Option<PrDialog>,
+    /// Pull requests being reviewed (S15), a thread's popup, its links
+    /// clicked (the review's number, the link), and a review's dialog.
+    reviews: Vec<pr_review::Review>,
+    review_popup: Option<WidgetId>,
+    review_links: Rc<RefCell<Vec<(u64, String)>>>,
+    review_dialog: Option<ReviewDialog>,
     /// Git ▸ Manage Remotes… (S15), open.
     remotes_dialog: Option<remotes_dialog::RemotesDialog>,
     /// Push's Define remote: the remote being added, pushed to once it is.
@@ -3924,6 +3989,10 @@ impl Workbench {
             pull_requests,
             prs_listed: false,
             pr_dialog: None,
+            reviews: Vec::new(),
+            review_popup: None,
+            review_links: Rc::default(),
+            review_dialog: None,
             op_dialog: None,
             rebase_onto: None,
             worktree_dialog: None,
@@ -6975,6 +7044,46 @@ impl Workbench {
             CtxAct::EditorCommand(id, choice) => self.run_editor_command(tree, id, choice),
             CtxAct::Changelist(a) => self.list_act(tree, a),
             CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
+            CtxAct::ReviewComment {
+                n,
+                path,
+                line,
+                side,
+                mode,
+            } => {
+                // A suggestion starts from the line as it is in the pull
+                // request.
+                let initial = if mode == 2 {
+                    let text = self
+                        .reviews
+                        .iter()
+                        .find(|r| r.pr.number == n)
+                        .and_then(|r| r.diffs.iter().find(|(_, p, _)| *p == path))
+                        .and_then(|(_, _, panes)| tree.get_mut_quiet::<EditorView>(panes[1]))
+                        .map(|e| e.buffer.line(line.saturating_sub(1)))
+                        .unwrap_or_default();
+                    format!("```suggestion\n{}\n```", text.trim_end_matches('\n'))
+                } else {
+                    String::new()
+                };
+                let title = match mode {
+                    1 => "Add Single Comment",
+                    2 => "Suggest Change",
+                    _ => "Add Comment",
+                };
+                let c = github::NewComment {
+                    path,
+                    line,
+                    side: side.to_string(),
+                    body: String::new(),
+                };
+                self.review_dialog = Some(ReviewDialog::Comment(
+                    history_dialogs::MessageDialog::show(tree, title, &initial, title),
+                    n,
+                    c,
+                    if mode == 1 { 1 } else { 0 },
+                ));
+            }
             CtxAct::PrMerge(pr, method) => self.with_github(move |_, api, token, repo, _| {
                 git::Done::PrOp(
                     github::merge_pr(api, token, repo, pr.number, method)
@@ -18500,6 +18609,40 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
+                git::Done::PrReview(pr, r) => match r {
+                    Ok((files, threads)) => self.review_read(tree, pr, files, threads),
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::ReviewOp(pr, r) => {
+                    match r {
+                        Ok(m) if !m.is_empty() => self.notice = Some(m),
+                        Ok(_) => {}
+                        Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                    }
+                    self.refresh_review(pr);
+                }
+                git::Done::ReviewDiff(n, file, r) => match r {
+                    Ok((old, new)) => {
+                        let root = self
+                            .git
+                            .repo
+                            .as_ref()
+                            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                        let path = root.join(&file);
+                        self.open_diff_texts(tree, &path, old, new, "Base", &format!("#{n}"));
+                        if let (Some(d), Some(k)) = (
+                            self.diffs.last(),
+                            self.reviews.iter().position(|r| r.pr.number == n),
+                        ) {
+                            let (c, p) = (d.container, d.panes());
+                            self.reviews[k].diffs.push((c, file.clone(), p));
+                            self.reviews[k].apply_hints(tree, &file, p);
+                        }
+                    }
+                    Err(e) => {
+                        self.notice = Some(format!("Can't show the change: {}", first_line(&e)))
+                    }
+                },
                 git::Done::PrCreate(r) => match r {
                     Ok((head, bases, title, body)) => {
                         self.pr_dialog = Some(PrDialog::Create(
@@ -18715,6 +18858,7 @@ impl Workbench {
         self.run_worktree_dialog(tree);
         self.run_accounts_dialog(tree);
         self.run_pull_requests(tree);
+        self.run_reviews(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -22365,6 +22509,7 @@ impl Workbench {
             PrAsk::Browser(pr) => {
                 oxide_ui::open_url(&pr.url);
             }
+            PrAsk::Review(pr) => self.review_pr(tree, pr),
             PrAsk::Timeline(pr) => self.with_github(move |_, api, token, repo, _| {
                 let r = github::timeline(api, token, repo, &pr);
                 git::Done::PrTimeline(pr, r)
@@ -22549,6 +22694,337 @@ impl Workbench {
                     Err(e) => git::Done::PrOp(Err(e)),
                 }
             });
+        }
+    }
+
+    /// Review a pull request (S15): its files and threads read, its
+    /// review tab opened (or brought forward).
+    fn review_pr(&mut self, tree: &mut WidgetTree, pr: github::Pr) {
+        let path = self.root_dir.join(format!("Review #{}", pr.number));
+        if let Some(i) = self.editors.docs.iter().position(|d| d.path == path) {
+            self.editors.select(tree, i);
+        }
+        self.refresh_review(pr);
+    }
+
+    /// A review's files and threads read again.
+    fn refresh_review(&mut self, pr: github::Pr) {
+        self.with_github(move |_, api, token, repo, _| {
+            let r = github::review(api, token, repo, pr.number);
+            git::Done::PrReview(pr, r)
+        });
+    }
+
+    /// A review's files and threads arrived: its tab made the first time.
+    fn review_read(
+        &mut self,
+        tree: &mut WidgetTree,
+        pr: github::Pr,
+        files: Vec<github::PrFile>,
+        threads: Vec<github::Thread>,
+    ) {
+        let path = self.root_dir.join(format!("Review #{}", pr.number));
+        let open = self.editors.docs.iter().any(|d| d.path == path);
+        let i = match self.reviews.iter().position(|r| r.pr.number == pr.number) {
+            Some(i) if open => i,
+            Some(i) => {
+                self.reviews.remove(i);
+                self.reviews.push(pr_review::Review::new(pr.clone()));
+                self.reviews.len() - 1
+            }
+            None => {
+                self.reviews.push(pr_review::Review::new(pr.clone()));
+                self.reviews.len() - 1
+            }
+        };
+        if !open {
+            let host = self.reviews[i].tab(tree);
+            self.editors.add_widget(tree, &path, host);
+        }
+        self.reviews[i].pr = pr;
+        self.reviews[i].set(tree, files, threads);
+    }
+
+    /// The reviews each frame (S15): their tabs' asks, their diffs' hint
+    /// clicks (a thread) and right-clicks (a comment), the threads' links.
+    fn run_reviews(&mut self, tree: &mut WidgetTree) {
+        use pr_review::ReviewAsk;
+        let open: Vec<WidgetId> = self.diffs.iter().map(|d| d.container).collect();
+        for r in &mut self.reviews {
+            r.diffs.retain(|(c, ..)| open.contains(c));
+        }
+        for k in 0..self.reviews.len() {
+            for ask in self.reviews[k].take() {
+                let pr = self.reviews[k].pr.clone();
+                match ask {
+                    ReviewAsk::Refresh => self.refresh_review(pr),
+                    ReviewAsk::Open(file) => self.with_github(move |root, _, _, repo, _| {
+                        let r = review_texts(root, repo, &pr, &file);
+                        git::Done::ReviewDiff(pr.number, file, r)
+                    }),
+                    ReviewAsk::Viewed(file, on) => self.with_github(move |_, api, token, _, _| {
+                        git::Done::PrOp(github::mark_viewed(api, token, &pr, &file, on))
+                    }),
+                    ReviewAsk::Submit => {
+                        let n = self.reviews[k].pending.len();
+                        self.review_dialog = Some(ReviewDialog::Submit(
+                            pr_review::SubmitDialog::show(tree, n),
+                            pr.number,
+                        ));
+                    }
+                }
+                self.reviews[k].refresh_header(tree);
+            }
+            let diffs = self.reviews[k].diffs.clone();
+            for (_, file, panes) in diffs {
+                for (pane, side) in [(panes[0], "LEFT"), (panes[1], "RIGHT")] {
+                    let (clicks, menu, caret) = match tree.get_mut_quiet::<EditorView>(pane) {
+                        Some(e) => (
+                            e.take_hint_clicks(),
+                            e.take_context_menu(),
+                            e.buffer.char_to_line_col(e.buffer.caret()).0,
+                        ),
+                        None => continue,
+                    };
+                    if let Some(&(line, piece)) = clicks.last()
+                        && let Some(t) =
+                            self.reviews[k].thread_at(&file, side, line, piece).cloned()
+                    {
+                        let anchor = tree
+                            .get_mut_quiet::<EditorView>(pane)
+                            .map(|e| e.annotation_rect(line))
+                            .unwrap_or_default();
+                        self.show_thread(tree, self.reviews[k].pr.number, &t, anchor);
+                    }
+                    if let Some(at) = menu {
+                        use oxide_ui::kit::widgets::MenuRow;
+                        let n = self.reviews[k].pr.number;
+                        let mut acts = Vec::new();
+                        let mut entries = Vec::new();
+                        for (title, mode) in [
+                            ("Add Comment…", 0u8),
+                            ("Add Single Comment…", 1),
+                            ("Suggest Change…", 2),
+                        ] {
+                            if mode == 2 && side == "LEFT" {
+                                continue;
+                            }
+                            acts.push(CtxAct::ReviewComment {
+                                n,
+                                path: file.clone(),
+                                line: caret + 1,
+                                side,
+                                mode,
+                            });
+                            entries.push(MenuRow::new(title, acts.len() - 1).into());
+                        }
+                        self.show_ctx_menu(tree, entries, acts, at);
+                    }
+                }
+            }
+        }
+        let links: Vec<(u64, String)> = self.review_links.borrow_mut().drain(..).collect();
+        for (n, link) in links {
+            self.review_link(tree, n, &link);
+        }
+        self.run_review_dialog(tree);
+    }
+
+    /// A thread's popup: its comments and actions (links).
+    fn show_thread(
+        &mut self,
+        tree: &mut WidgetTree,
+        n: u64,
+        t: &github::Thread,
+        anchor: oxide_render::Rect,
+    ) {
+        if let Some(p) = self.review_popup.take() {
+            tree.close_overlay(p);
+        }
+        let md = pr_review::thread_markdown(t);
+        let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(&md, None);
+        let links = self.review_links.clone();
+        let on_link: oxide_ui::kit::widgets::doc_popup::OnLink = Rc::new(move |l: &str| {
+            links.borrow_mut().push((n, l.to_string()));
+        });
+        self.review_popup = Some(oxide_ui::kit::widgets::doc_popup::show_with(
+            tree,
+            doc,
+            Some(on_link),
+            anchor,
+            oxide_ui::kit::Placement::Below,
+        ));
+    }
+
+    /// A thread popup's link: Reply…, Resolve/Unresolve, a reaction,
+    /// Apply Suggestion.
+    fn review_link(&mut self, tree: &mut WidgetTree, n: u64, link: &str) {
+        let Some(rest) = link.strip_prefix("review:") else {
+            oxide_ui::open_url(link);
+            return;
+        };
+        if let Some(p) = self.review_popup.take() {
+            tree.close_overlay(p);
+        }
+        let Some(pr) = self
+            .reviews
+            .iter()
+            .find(|r| r.pr.number == n)
+            .map(|r| r.pr.clone())
+        else {
+            return;
+        };
+        let parts: Vec<&str> = rest.split(':').collect();
+        match parts.as_slice() {
+            ["reply", id] => {
+                let to = id.parse().unwrap_or(0);
+                self.review_dialog = Some(ReviewDialog::Reply(
+                    history_dialogs::MessageDialog::show(tree, "Reply", "", "Reply"),
+                    n,
+                    to,
+                ));
+            }
+            ["resolve", thread, on] => {
+                let (thread, on) = (thread.to_string(), *on == "1");
+                self.with_github(move |_, api, token, _, _| {
+                    let r = github::resolve_thread(api, token, &thread, on);
+                    git::Done::ReviewOp(pr, r)
+                });
+            }
+            ["react", id, content] => {
+                let (id, content) = (id.parse().unwrap_or(0), content.to_string());
+                self.with_github(move |_, api, token, repo, _| {
+                    let r = github::react(api, token, repo, id, &content);
+                    git::Done::ReviewOp(pr, r)
+                });
+            }
+            ["apply", id] => {
+                let id: u64 = id.parse().unwrap_or(0);
+                self.apply_suggestion(tree, n, id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Apply Suggestion: the comment's suggested lines in place of the
+    /// line it's on, in the working file (the pull request checked out).
+    fn apply_suggestion(&mut self, tree: &mut WidgetTree, n: u64, id: u64) {
+        let Some((t, body)) = self
+            .reviews
+            .iter()
+            .find(|r| r.pr.number == n)
+            .and_then(|r| {
+                r.threads.iter().find_map(|t| {
+                    t.comments
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| (t.clone(), c.body.clone()))
+                })
+            })
+        else {
+            return;
+        };
+        let Some(text) = github::suggestion(&body) else {
+            return;
+        };
+        let head = self
+            .reviews
+            .iter()
+            .find(|r| r.pr.number == n)
+            .map(|r| r.pr.head_ref.clone());
+        if self.git.branches.current != head {
+            self.notice = Some("Check out the pull request to apply its suggestions".into());
+            return;
+        }
+        let root = self
+            .git
+            .repo
+            .as_ref()
+            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+        let path = root.join(&t.path);
+        if self.open(tree, &path).is_err() {
+            self.notice = Some(format!("Can't open {}", t.path));
+            return;
+        }
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            return;
+        };
+        if let Some(e) = tree.get_mut::<EditorView>(editor) {
+            let line = t.line.saturating_sub(1);
+            let start = e.buffer.line_col_to_char(line, 0);
+            let end = if line + 1 < e.buffer.line_count() {
+                e.buffer.line_col_to_char(line + 1, 0)
+            } else {
+                e.buffer.len_chars()
+            };
+            e.buffer.apply_edits(vec![(start..end, text)], start);
+        }
+        self.notice = Some(format!("Applied the suggestion to {}:{}", t.path, t.line));
+    }
+
+    /// The review's dialogs.
+    fn run_review_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.review_dialog.as_mut() else {
+            return;
+        };
+        match d {
+            ReviewDialog::Comment(m, n, c, mode) => {
+                let Some(answer) = m.sync(tree) else { return };
+                let (n, mut c, mode) = (*n, c.clone(), *mode);
+                self.review_dialog = None;
+                let Some(body) = answer else { return };
+                c.body = body;
+                let Some(k) = self.reviews.iter().position(|r| r.pr.number == n) else {
+                    return;
+                };
+                if mode == 1 {
+                    let pr = self.reviews[k].pr.clone();
+                    self.with_github(move |_, api, token, repo, _| {
+                        let r = github::comment_line(api, token, repo, &pr, &c);
+                        git::Done::ReviewOp(pr, r)
+                    });
+                } else {
+                    self.reviews[k].pending.push(c);
+                    self.reviews[k].refresh_header(tree);
+                    for (_, path, panes) in self.reviews[k].diffs.clone() {
+                        self.reviews[k].apply_hints(tree, &path, panes);
+                    }
+                }
+            }
+            ReviewDialog::Reply(m, n, to) => {
+                let Some(answer) = m.sync(tree) else { return };
+                let (n, to) = (*n, *to);
+                self.review_dialog = None;
+                let Some(body) = answer else { return };
+                let Some(pr) = self
+                    .reviews
+                    .iter()
+                    .find(|r| r.pr.number == n)
+                    .map(|r| r.pr.clone())
+                else {
+                    return;
+                };
+                self.with_github(move |_, api, token, repo, _| {
+                    let r = github::reply(api, token, repo, n, to, &body);
+                    git::Done::ReviewOp(pr, r)
+                });
+            }
+            ReviewDialog::Submit(s, n) => {
+                let Some(answer) = s.sync(tree) else { return };
+                let n = *n;
+                self.review_dialog = None;
+                let Some((event, body)) = answer else { return };
+                let Some(k) = self.reviews.iter().position(|r| r.pr.number == n) else {
+                    return;
+                };
+                let pr = self.reviews[k].pr.clone();
+                let comments = std::mem::take(&mut self.reviews[k].pending);
+                self.with_github(move |_, api, token, repo, _| {
+                    let r = github::submit_review(api, token, repo, &pr, event, &body, &comments)
+                        .map(|_| "Review submitted".to_string());
+                    git::Done::ReviewOp(pr, r)
+                });
+            }
         }
     }
 
@@ -28731,6 +29207,181 @@ mod tests {
         assert!(asked(r#""title":"feature""#));
         assert!(asked("- New thing"));
         assert!(!g(&up, &["branch", "--list", "new"]).is_empty(), "pushed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Reviewing a pull request (S15) against a mock of GitHub's API:
+    /// its files and threads, a file's diff with its thread's hint, a
+    /// viewed mark, a comment kept and submitted with Approve, a reply, a
+    /// resolve, a reaction, and a suggestion applied.
+    #[test]
+    fn pull_request_review() {
+        github::use_mock_store();
+        let base = std::env::temp_dir().join(format!("oxide-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up.git");
+        let seed = base.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        g(&seed, &["init", "-q", "-b", "main"]);
+        g(&seed, &["config", "user.email", "t@t"]);
+        g(&seed, &["config", "user.name", "T"]);
+        std::fs::write(seed.join("a.txt"), "a\n").unwrap();
+        g(&seed, &["add", "."]);
+        g(&seed, &["commit", "-qm", "one"]);
+        g(&seed, &["switch", "-q", "-c", "feat"]);
+        std::fs::write(seed.join("f.txt"), "f\n").unwrap();
+        g(&seed, &["add", "."]);
+        g(&seed, &["commit", "-qm", "feature"]);
+        let head = g(&seed, &["rev-parse", "HEAD"]);
+        let upp = up.to_str().unwrap();
+        g(
+            &seed,
+            &["push", "-q", upp, "main", "feat", "feat:refs/pull/7/head"],
+        );
+        g(&base, &["clone", "-q", "up.git", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        let graphql = r#"{"data":{"repository":{"pullRequest":{
+            "reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"f.txt","line":1,"originalLine":1,
+              "diffSide":"RIGHT","comments":{"nodes":[{"databaseId":10,"author":{"login":"bob"},
+              "body":"Shout?\n```suggestion\nF\n```","createdAt":"2026-11-30T10:00:00Z"}]}}]},
+            "files":{"nodes":[{"path":"f.txt","additions":1,"deletions":0,"changeType":"ADDED","viewerViewedState":"UNVIEWED"}]}}}}}"#;
+        let (api, log) = github::tests::mock(vec![
+            ("POST", "/graphql", 200, graphql.into()),
+            (
+                "POST",
+                "/repos/octo/hello/pulls/7/reviews",
+                200,
+                "{}".into(),
+            ),
+            (
+                "POST",
+                "/repos/octo/hello/pulls/7/comments/10/replies",
+                201,
+                "{}".into(),
+            ),
+            (
+                "POST",
+                "/repos/octo/hello/pulls/comments/10/reactions",
+                201,
+                "{}".into(),
+            ),
+        ]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let account = github::Account {
+            server: api.clone(),
+            login: "me".into(),
+        };
+        github::store_token(&account, "t").unwrap();
+        wb.github_accounts = vec![account];
+        wb.github_repo = Some(github::Repo {
+            server: api.clone(),
+            owner: "octo".into(),
+            name: "hello".into(),
+            remote: "origin".into(),
+        });
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        let asked = |s: &str| log.lock().unwrap().iter().any(|l| l.contains(s));
+        let pr7 = github::Pr {
+            number: 7,
+            state: "open".into(),
+            head_ref: "feat".into(),
+            head_repo: "octo/hello".into(),
+            head_sha: head.clone(),
+            base_ref: "main".into(),
+            node_id: "PR_7".into(),
+            ..Default::default()
+        };
+        wb.pr_ask(&mut tree, pull_requests::PrAsk::Review(pr7.clone()));
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.reviews
+                .first()
+                .is_some_and(|r| r.files_for_tests() == [("f.txt".to_string(), false)])
+        });
+        let review_tab = dir.join("Review #7");
+        assert!(wb.editors.docs.iter().any(|d| d.path == review_tab));
+        // The file's diff: f.txt added, its thread's hint on line 1.
+        wb.reviews[0].ask_for_tests(pr_review::ReviewAsk::Open("f.txt".into()));
+        wait(&mut wb, &mut tree, &|wb| !wb.reviews[0].diffs.is_empty());
+        assert_eq!(wb.reviews[0].hints("f.txt", "RIGHT")[0].0, 0);
+        let panes = wb.reviews[0].diffs[0].2;
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(panes[1])
+                .unwrap()
+                .buffer
+                .text(),
+            "f\n"
+        );
+        // Viewed.
+        wb.reviews[0].ask_for_tests(pr_review::ReviewAsk::Viewed("f.txt".into(), true));
+        wait(&mut wb, &mut tree, &|_| asked("markFileAsViewed"));
+        // A comment kept, then the review submitted with it.
+        wb.run_ctx_act(
+            &mut tree,
+            CtxAct::ReviewComment {
+                n: 7,
+                path: "f.txt".into(),
+                line: 1,
+                side: "RIGHT",
+                mode: 0,
+            },
+        );
+        if let Some(ReviewDialog::Comment(m, ..)) = &wb.review_dialog {
+            m.answer_for_tests(&mut tree, "Nice");
+        }
+        wb.run_git(&mut tree);
+        assert_eq!(wb.reviews[0].pending.len(), 1);
+        wb.reviews[0].ask_for_tests(pr_review::ReviewAsk::Submit);
+        wb.run_git(&mut tree);
+        if let Some(ReviewDialog::Submit(s, _)) = &wb.review_dialog {
+            s.answer_for_tests(&mut tree, 0, "LGTM");
+        }
+        wb.run_git(&mut tree);
+        wait(&mut wb, &mut tree, &|_| asked(r#""event":"APPROVE""#));
+        assert!(asked(r#""body":"Nice""#), "the kept comment went with it");
+        assert!(wb.reviews[0].pending.is_empty());
+        // Reply, resolve, react.
+        wb.review_link(&mut tree, 7, "review:reply:10");
+        if let Some(ReviewDialog::Reply(m, ..)) = &wb.review_dialog {
+            m.answer_for_tests(&mut tree, "Will do");
+        }
+        wb.run_git(&mut tree);
+        wait(&mut wb, &mut tree, &|_| asked("/comments/10/replies"));
+        wb.review_link(&mut tree, 7, "review:resolve:T1:1");
+        wait(&mut wb, &mut tree, &|_| asked("resolveReviewThread"));
+        wb.review_link(&mut tree, 7, "review:react:10:+1");
+        wait(&mut wb, &mut tree, &|_| asked(r#"{"content":"+1"}"#));
+        // Apply Suggestion, on the pull request's branch.
+        g(&dir, &["switch", "-q", "feat"]);
+        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.review_link(&mut tree, 7, "review:apply:10");
+        let editor = wb.editors.active().map(|d| d.editor).unwrap();
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text(),
+            "F\n"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

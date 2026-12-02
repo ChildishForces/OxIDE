@@ -165,6 +165,16 @@ pub enum Done {
     PrTimeline(crate::github::Pr, Result<String, String>),
     /// Request Reviews…'s people (S15).
     PrCollaborators(crate::github::Pr, Result<Vec<String>, String>),
+    /// A review's files and threads (S15).
+    PrReview(
+        crate::github::Pr,
+        Result<(Vec<crate::github::PrFile>, Vec<crate::github::Thread>), String>,
+    ),
+    /// A review's operation done (S15): it's read again after.
+    ReviewOp(crate::github::Pr, Result<String, String>),
+    /// A reviewed file's texts (S15): the review's number, the file, old
+    /// and new.
+    ReviewDiff(u64, String, Result<(String, String), String>),
     /// Create Pull Request's start (S15): the branch, the bases (the
     /// default first), a title and description from its commits.
     PrCreate(Result<(String, Vec<String>, String, String), String>),

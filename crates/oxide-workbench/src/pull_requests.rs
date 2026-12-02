@@ -50,6 +50,8 @@ pub enum PrAsk {
     Reviewers(Pr),
     /// Its tab: its details and conversation.
     Timeline(Pr),
+    /// Review it: its files, their diffs and threads.
+    Review(Pr),
     Comment(Pr),
     Browser(Pr),
     DeleteBranch(Pr),
@@ -344,6 +346,7 @@ impl PullRequests {
         let open = pr.state == "open";
         let mut rows: Vec<(&str, Option<PrAsk>)> = Vec::new();
         if open {
+            rows.push(("Review", Some(PrAsk::Review(pr.clone()))));
             rows.push(("Checkout", Some(PrAsk::Checkout(pr.clone()))));
             rows.push((
                 "Checkout in Worktree",

@@ -410,7 +410,7 @@ Done: D-869 to D-878.
 - [x] GitHub accounts (§4 GitHub integration; Medium) (D-887)
 - [x] Open on GitHub (§4 GitHub integration; Medium) (D-887)
 - [x] Pull Requests tool window (§4 GitHub integration; Medium) (D-888)
-- [ ] PR code review (§4 GitHub integration; Medium)
+- [x] PR code review (§4 GitHub integration; Medium) (D-890)
 
 ### S16. Workbench, keymaps and other languages
 

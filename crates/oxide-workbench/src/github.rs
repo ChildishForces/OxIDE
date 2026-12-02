@@ -342,6 +342,9 @@ pub struct Pr {
     pub url: String,
     pub labels: Vec<String>,
     pub reviewers: Vec<String>,
+    /// GraphQL's id (review threads, viewed marks), and the base's commit.
+    pub node_id: String,
+    pub base_sha: String,
 }
 
 impl Pr {
@@ -388,6 +391,8 @@ pub fn parse_pr(v: &Value) -> Option<Pr> {
         url: s(&v["html_url"]),
         labels: strs(&v["labels"], "name"),
         reviewers: strs(&v["requested_reviewers"], "login"),
+        node_id: s(&v["node_id"]),
+        base_sha: s(&v["base"]["sha"]),
     })
 }
 
@@ -656,6 +661,275 @@ pub fn user_repos(api: &str, token: &str) -> Result<Vec<(String, String)>, Strin
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// GraphQL's endpoint for an API base: `…/graphql`, an Enterprise
+/// server's `/api/graphql`.
+pub fn graphql_url(api: &str) -> String {
+    match api.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/graphql"),
+        None => format!("{}/graphql", api.trim_end_matches('/')),
+    }
+}
+
+/// A GraphQL query or mutation: its `data`, or GitHub's first error.
+pub fn graphql(api: &str, token: &str, query: &str, vars: Value) -> Result<Value, String> {
+    let v = call(
+        api,
+        token,
+        "POST",
+        &graphql_url(api),
+        Some(&serde_json::json!({ "query": query, "variables": vars })),
+    )?;
+    if let Some(e) = v["errors"].as_array().and_then(|a| a.first()) {
+        return Err(e["message"].as_str().unwrap_or("GraphQL error").to_string());
+    }
+    Ok(v["data"].clone())
+}
+
+/// A comment in a review thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewComment {
+    /// REST's id (replies, reactions).
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+    pub created: String,
+}
+
+/// A review thread on a line: GraphQL's id (resolve), resolved or not,
+/// the file, the line (1-based) and side (`RIGHT`: the new version,
+/// `LEFT`: the old), its comments, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Thread {
+    pub id: String,
+    pub resolved: bool,
+    pub path: String,
+    pub line: usize,
+    pub side: String,
+    pub comments: Vec<ReviewComment>,
+}
+
+/// A changed file in a pull request, and whether you've marked it viewed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrFile {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+    /// `ADDED`, `DELETED`, `MODIFIED`, `RENAMED`…
+    pub change: String,
+    pub viewed: bool,
+}
+
+const REVIEW_QUERY: &str = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){\
+reviewThreads(first:100){nodes{id isResolved path line originalLine diffSide comments(first:100){nodes{databaseId author{login} body createdAt}}}}\
+files(first:100){nodes{path additions deletions changeType viewerViewedState}}}}}";
+
+/// A pull request's files (with your viewed marks) and review threads.
+pub fn review(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+) -> Result<(Vec<PrFile>, Vec<Thread>), String> {
+    let d = graphql(
+        api,
+        token,
+        REVIEW_QUERY,
+        serde_json::json!({ "o": repo.owner, "r": repo.name, "n": n }),
+    )?;
+    let pr = &d["repository"]["pullRequest"];
+    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+    let files = pr["files"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| PrFile {
+            path: s(&f["path"]),
+            additions: f["additions"].as_u64().unwrap_or(0),
+            deletions: f["deletions"].as_u64().unwrap_or(0),
+            change: s(&f["changeType"]),
+            viewed: f["viewerViewedState"].as_str() == Some("VIEWED"),
+        })
+        .collect();
+    let threads = pr["reviewThreads"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| Thread {
+            id: s(&t["id"]),
+            resolved: t["isResolved"].as_bool().unwrap_or(false),
+            path: s(&t["path"]),
+            line: t["line"]
+                .as_u64()
+                .or(t["originalLine"].as_u64())
+                .unwrap_or(1) as usize,
+            side: s(&t["diffSide"]),
+            comments: t["comments"]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| ReviewComment {
+                    id: c["databaseId"].as_u64().unwrap_or(0),
+                    author: s(&c["author"]["login"]),
+                    body: s(&c["body"]),
+                    created: s(&c["createdAt"]),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok((files, threads))
+}
+
+/// A comment on a line, kept for the review until it's submitted (or
+/// sent at once: Add Single Comment).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewComment {
+    pub path: String,
+    /// 1-based, in the side's version.
+    pub line: usize,
+    pub side: String,
+    pub body: String,
+}
+
+/// Add Single Comment: a comment on a line, posted now.
+pub fn comment_line(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    pr: &Pr,
+    c: &NewComment,
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls/{}/comments", repo.full(), pr.number),
+        Some(&serde_json::json!({
+            "body": c.body,
+            "commit_id": pr.head_sha,
+            "path": c.path,
+            "line": c.line,
+            "side": c.side,
+        })),
+    )
+    .map(|_| String::new())
+}
+
+/// Reply in a thread (to its first comment).
+pub fn reply(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    to: u64,
+    body: &str,
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls/{n}/comments/{to}/replies", repo.full()),
+        Some(&serde_json::json!({ "body": body })),
+    )
+    .map(|_| String::new())
+}
+
+/// Resolve a thread, or unresolve it.
+pub fn resolve_thread(
+    api: &str,
+    token: &str,
+    thread: &str,
+    resolve: bool,
+) -> Result<String, String> {
+    let m = if resolve {
+        "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+    } else {
+        "mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+    };
+    graphql(api, token, m, serde_json::json!({ "id": thread })).map(|_| String::new())
+}
+
+/// React to a review comment (`+1`, `-1`, `laugh`, `confused`, `heart`,
+/// `hooray`, `rocket`, `eyes`).
+pub fn react(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    comment: u64,
+    content: &str,
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls/comments/{comment}/reactions", repo.full()),
+        Some(&serde_json::json!({ "content": content })),
+    )
+    .map(|_| String::new())
+}
+
+/// Mark a file viewed in the pull request, or not.
+pub fn mark_viewed(
+    api: &str,
+    token: &str,
+    pr: &Pr,
+    path: &str,
+    viewed: bool,
+) -> Result<String, String> {
+    let m = if viewed {
+        "mutation($id:ID!,$p:String!){markFileAsViewed(input:{pullRequestId:$id,path:$p}){clientMutationId}}"
+    } else {
+        "mutation($id:ID!,$p:String!){unmarkFileAsViewed(input:{pullRequestId:$id,path:$p}){clientMutationId}}"
+    };
+    graphql(
+        api,
+        token,
+        m,
+        serde_json::json!({ "id": pr.node_id, "p": path }),
+    )
+    .map(|_| String::new())
+}
+
+/// Submit a review: `APPROVE`, `REQUEST_CHANGES` or `COMMENT`, its text
+/// and the comments kept for it.
+pub fn submit_review(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    pr: &Pr,
+    event: &str,
+    body: &str,
+    comments: &[NewComment],
+) -> Result<String, String> {
+    let comments: Vec<Value> = comments
+        .iter()
+        .map(|c| serde_json::json!({ "path": c.path, "line": c.line, "side": c.side, "body": c.body }))
+        .collect();
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls/{}/reviews", repo.full(), pr.number),
+        Some(&serde_json::json!({
+            "commit_id": pr.head_sha,
+            "event": event,
+            "body": body,
+            "comments": comments,
+        })),
+    )
+    .map(|_| String::new())
+}
+
+/// The suggested lines in a comment (its ```` ```suggestion ```` block),
+/// if it has one.
+pub fn suggestion(body: &str) -> Option<String> {
+    let start = body.find("```suggestion")?;
+    let rest = &body[start..];
+    let nl = rest.find('\n')?;
+    let inner = &rest[nl + 1..];
+    let end = inner.find("```")?;
+    Some(inner[..end].to_string())
 }
 
 /// "2026-11-30" of an ISO 8601 time.
