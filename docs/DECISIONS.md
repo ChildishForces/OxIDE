@@ -11935,6 +11935,23 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Not checked:** Fix oxlint Problems applying a fix (its default rules' fixes for this file are suggestions, not safe fixes); oxfmt formatting alone (Biome was ahead of it).
   - **Test:** `linters_start_where_the_project_uses_them` (each tool's trigger, ESLint needing configuration, flat config, a tool turned off).
 
+### D-911 · Prettier (S16)
+
+- **Starts where:** the project has `prettier` installed and configured (`.prettierrc*`, `prettier.config.*`, or `prettier` in package.json), as IntelliJ's "Automatic Prettier configuration" asks.
+- **What it does:** it formats on Reformat Code and on save (when that's on), after Biome and oxfmt (D-910's order).
+- **Which files:** the JavaScript family, plus CSS, SCSS, Less, JSON, Markdown, YAML, HTML, Vue, GraphQL and Handlebars. That's IntelliJ's "Run for files" widened to what Prettier formats; where Prettier is configured, a project means it for those too.
+- **How:** Prettier has no language server, so OxIDE has its own, in process (D-671: `tooling/typescript/prettier.rs`, `oxide-prettier`).
+  - It keeps the open documents' text (full sync).
+  - It answers `textDocument/formatting` by running the project's `node_modules/.bin/prettier --stdin-filepath <file>` in the project's folder. Prettier's own configuration, overrides and `.prettierignore` then apply as on the command line.
+  - The answer is one whole-file edit, or none if unchanged. A failure answers with Prettier's first error line, which the status bar shows.
+  - It's the fifth companion beside D-910's, with `formats` on.
+- **A setting** turns it off: Code Quality Tools ▸ Prettier.
+- **Code style options:** GAPS.md's "JS code style settings" (decorator wrapping, the Imports tab) are what Prettier's, Biome's and oxfmt's configurations say now, since formatting is theirs. The TypeScript server's own formatting has no OxIDE settings beyond indents. IntelliJ's code style pages are a platform gap of their own (S19's sweep).
+- **Not done:** "Run for files" as a setting; formatting a selection (Prettier's `--range-start`/`--range-end`). The whole file is formatted.
+- **Checked:**
+  - **Test:** `prettier_is_wanted_where_installed_and_configured`, and the whole-file edit.
+  - **Live,** on a scratch project with Prettier 3.6.2 and `{ "semi": false, "singleQuote": true }`: Reformat Code made `const a = "x";` into `const a = 'x'` and spread the function over lines, and turned `a{color:red;margin:0}` in a CSS file into Prettier's three lines.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

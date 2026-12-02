@@ -143,6 +143,11 @@ impl Language for TypeScript {
     }
 
     fn contributions(&self) -> LanguageContributions {
+        // Prettier's server is OxIDE's own, run in process (D-911).
+        oxide_lsp::register_in_process(
+            tooling::typescript::prettier::COMMAND,
+            tooling::typescript::prettier::serve,
+        );
         let all: Vec<&'static str> = JS_EXTENSIONS
             .iter()
             .chain(TS_EXTENSIONS)

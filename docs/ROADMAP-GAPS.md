@@ -437,7 +437,7 @@ Done: D-869 to D-878.
 - [x] Built-in preview and Open in Browser (§5 HTML; Medium; D-907, D-908) — Open in Browser is the preview (Chris's choice)
 - [x] Wrap with Tag and closing tags filled in (§5 HTML; Medium; D-907)
 - [x] ESLint integration (§5 JavaScript; Medium; D-910) — with oxlint, Biome and oxfmt too (Chris)
-- [ ] Prettier and code-style options (§5 JavaScript; Medium)
+- [x] Prettier and code-style options (§5 JavaScript; Medium; D-911)
 - [ ] Refactorings (§5 JavaScript; Medium)
 - [x] Inlay hints for JS/TS (§5 JavaScript; Medium; D-909)
 - [ ] Rust REPL (evcxr) (§6 Rust REPL console; Medium)

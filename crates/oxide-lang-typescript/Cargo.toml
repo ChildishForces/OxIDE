@@ -11,6 +11,7 @@ license.workspace = true
 # (typescript-language-server, when installed). No profile yet.
 [dependencies]
 oxide-workbench.workspace = true
+oxide-lsp.workspace = true
 oxide-syntax.workspace = true
 oxide-render.workspace = true
 # Scripts in package.json's order (D-384): not left to another crate

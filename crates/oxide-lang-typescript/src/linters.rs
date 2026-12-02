@@ -32,6 +32,29 @@ pub const OXLINT_FIX: &str = "javascript.oxlint.fix_on_save";
 pub const BIOME: &str = "javascript.biome.enabled";
 pub const BIOME_FIX: &str = "javascript.biome.fix_on_save";
 pub const OXFMT: &str = "javascript.oxfmt.enabled";
+pub const PRETTIER: &str = "javascript.prettier.enabled";
+
+/// What Prettier formats (D-911): the JavaScript family, and the other
+/// files it knows, where the project uses it.
+const PRETTIER_FILES: &[&str] = &[
+    "css",
+    "scss",
+    "less",
+    "json",
+    "jsonc",
+    "json5",
+    "md",
+    "markdown",
+    "yaml",
+    "yml",
+    "html",
+    "htm",
+    "vue",
+    "graphql",
+    "gql",
+    "hbs",
+    "handlebars",
+];
 
 pub const ESLINT_KIND: &str = "source.fixAll.eslint";
 pub const OXLINT_KIND: &str = "source.fixAll.oxc";
@@ -63,6 +86,11 @@ pub fn settings() -> Vec<SettingDef> {
             OXFMT,
             "oxfmt",
             "Where the project has oxfmt installed: it formats the files (after Biome, when a project has both).",
+        ),
+        on(
+            PRETTIER,
+            "Prettier",
+            "Where the project has Prettier installed and configured (a .prettierrc, prettier.config.*, or `prettier` in package.json): it formats JavaScript, TypeScript, CSS, JSON, Markdown, YAML, HTML and Vue files, after Biome and oxfmt.",
         ),
     ]
 }
@@ -276,7 +304,7 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
             launch_for: Some(oxfmt_launch),
             ..base(
                 "oxfmt",
-                extensions,
+                extensions.clone(),
                 Companion {
                     diagnostics: false,
                     formats: true,
@@ -285,6 +313,20 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
                 oxfmt_wanted,
             )
         },
+        // Prettier, through OxIDE's own server for it (D-911).
+        base(
+            crate::tooling::typescript::prettier::COMMAND,
+            extensions
+                .into_iter()
+                .chain(PRETTIER_FILES.iter().copied())
+                .collect(),
+            Companion {
+                diagnostics: false,
+                formats: true,
+                fix_all: None,
+            },
+            crate::tooling::typescript::prettier::wanted,
+        ),
     ]
 }
 
@@ -295,6 +337,7 @@ pub fn configure(s: &Settings, server: &mut LanguageServer) {
         "oxlint" => OXLINT,
         "biome" => BIOME,
         "oxfmt" => OXFMT,
+        crate::tooling::typescript::prettier::COMMAND => PRETTIER,
         _ => return,
     };
     if !s.bool(key) {

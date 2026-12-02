@@ -10,6 +10,8 @@
 //!   language's JavaScript Tests configurations and the gutter's ▶.
 //! - `node_modules` is left out of the project view and search.
 
+pub mod prettier;
+
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{LanguageServer, ServerConfig};
