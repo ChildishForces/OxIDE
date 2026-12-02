@@ -2066,6 +2066,8 @@ impl WidgetTree {
     /// The mouse moved over `hit`: keep a tooltip that still applies, or
     /// start waiting for the new one (a timer brings a frame then).
     fn track_tooltip(&mut self, hit: Option<WidgetId>, pos: (f32, f32)) {
+        // None with screen reader support on (D-916), as IntelliJ's.
+        let hit = hit.filter(|_| !crate::accessibility::screen_reader_support());
         let text = hit.and_then(|h| {
             self.node(h)
                 .and_then(|n| n.widget.as_ref())
@@ -2794,6 +2796,27 @@ impl WidgetTree {
         for c in children {
             self.access_node(c, out, focus);
         }
+    }
+
+    /// What a widget tells assistive technology it is called (its
+    /// `accessibility()` label), as a keyboard focus that stands in for it
+    /// says (D-915).
+    pub fn accessibility_label(&mut self, id: WidgetId) -> Option<String> {
+        let node = self.node_mut(id)?;
+        let frame = node.frame;
+        let mut widget = node.widget.take()?;
+        let mut ak = accesskit::Node::new(Role::GenericContainer);
+        let mut cx = AccessCx {
+            node: &mut ak,
+            scale: self.scale,
+            bounds: frame,
+            id,
+            virtual_children: Vec::new(),
+            focus_virtual: None,
+        };
+        widget.accessibility(&mut cx);
+        self.node_mut(id).unwrap().widget = Some(widget);
+        ak.label().map(str::to_string)
     }
 
     /// Route an assistive-technology action to its widget.

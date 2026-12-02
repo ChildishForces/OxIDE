@@ -189,6 +189,10 @@ mod other {
     /// No sounds yet off macOS (D-377).
     /// No alert sound off macOS yet (D-453).
     pub fn beep() {}
+    /// Not asked off macOS yet (D-916).
+    pub fn screen_reader_running() -> bool {
+        false
+    }
     /// Not told elsewhere yet (D-851): a menu item is taken as clicked.
     pub fn current_event_is_key() -> bool {
         false

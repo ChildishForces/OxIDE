@@ -954,6 +954,11 @@ pub fn beep() {
     objc2_app_kit::NSBeep();
 }
 
+/// Whether VoiceOver is on (D-916).
+pub fn screen_reader_running() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
 /// Whether the event AppKit is dispatching is a key press (D-851): a
 /// menu item chosen by its key equivalent rather than with the mouse.
 /// Asked from the menu's handler, which AppKit calls during that event.

@@ -168,6 +168,8 @@ Labels are shaped once per node id and cached. The cache is pruned to rows near 
 
 The view wraps these under a `Window` root (id 0) and returns a `TreeUpdate`. Only rows within one page of the viewport are exposed (D-024). Bounds are physical px. Actions are routed back through `TreeView::accessibility_action`.
 
+**Screen reader support (D-916):** `oxide_ui::accessibility` holds the switch the workbench sets from its setting (`set_screen_reader_support`); while it's on, `WidgetTree::track_tooltip` shows no hover tooltips. `screen_reader_running()` asks the platform (`NSWorkspace.isVoiceOverEnabled` on macOS; false elsewhere for now). `WidgetTree::accessibility_label(id)` gives what a widget tells assistive technology it's called, for a stand-in that takes the focus for it (the bars' focus ring, D-915).
+
 ---
 
 ### 3.5 Look (D-112)

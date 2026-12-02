@@ -174,6 +174,28 @@ impl RunWidget {
             .unwrap_or_else(|| "Run Configurations".into())
     }
 
+    /// Each part: where it was drawn and its name (for keyboard focus,
+    /// D-915).
+    pub fn items(&self) -> Vec<(Rect, String)> {
+        self.rects(self.bounds)
+            .into_iter()
+            .map(|(p, r)| {
+                let name = match p {
+                    Part::Choose => format!("Run configuration: {}", self.label()),
+                    Part::Destination => format!(
+                        "Run on: {}",
+                        self.destination.as_deref().unwrap_or_default()
+                    ),
+                    Part::Run if self.running => "Rerun".into(),
+                    Part::Run => "Run".into(),
+                    Part::Debug => "Debug".into(),
+                    Part::Stop => "Stop".into(),
+                };
+                (r, name)
+            })
+            .collect()
+    }
+
     fn parts(&self) -> Vec<Part> {
         let mut v = vec![Part::Choose];
         if self.destination.is_some() {

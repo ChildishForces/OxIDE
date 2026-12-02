@@ -160,6 +160,52 @@ fn is_sound(value: &str) -> bool {
     !value.is_empty() && value != NONE && value != SAME_AS_PERMISSION
 }
 
+/// Screen reader support (D-916), on the Accessibility page; and whether
+/// to offer it when a screen reader runs.
+pub const SCREEN_READERS: &str = "accessibility.screen_readers";
+pub const OFFER_SCREEN_READERS: &str = "accessibility.offer_screen_readers";
+
+/// What `e` plays once screen reader support is turned on, where no sound
+/// was chosen (IntelliJ turns sounds on with it): a system sound by name.
+/// Plans and questions follow permission requests.
+fn screen_reader_sound(e: SoundEvent) -> Option<&'static str> {
+    match e {
+        SoundEvent::RunSucceeded | SoundEvent::TestsPassed => Some("Glass"),
+        SoundEvent::RunFailed | SoundEvent::TestsFailed => Some("Basso"),
+        SoundEvent::DebuggerStopped => Some("Ping"),
+        SoundEvent::AgentFinished => Some("Hero"),
+        SoundEvent::AgentNeedsInput => Some("Tink"),
+        SoundEvent::AgentPlanReady | SoundEvent::AgentQuestion => None,
+    }
+}
+
+/// Screen reader support was just turned on (D-916): every event without
+/// a sound chosen gets one, from `sounds` (the system's: file, name).
+/// Each can be set back to None on the Sounds page. Whether any changed.
+pub fn turn_on_for_screen_readers(
+    settings: &mut Settings,
+    sounds: &[(std::path::PathBuf, String)],
+) -> bool {
+    use crate::settings::Scope;
+    let mut changed = false;
+    for e in SoundEvent::ALL {
+        let Some(name) = screen_reader_sound(e) else {
+            continue;
+        };
+        if is_sound(&settings.text(e.key())) {
+            continue;
+        }
+        if let Some((p, _)) = sounds.iter().find(|(_, n)| n == name) {
+            changed |= settings.set(
+                e.key(),
+                Some(serde_json::Value::from(p.to_string_lossy().into_owned())),
+                Scope::Global,
+            );
+        }
+    }
+    changed
+}
+
 /// The sound `e` plays as `settings` say: its own, or the permission
 /// requests' where it's set to theirs (D-454).
 fn sound_of(settings: &Settings, e: SoundEvent) -> String {
@@ -269,6 +315,32 @@ mod tests {
         }
         assert_eq!(s.int(VOLUME), 70);
         assert!(!s.bool(ONLY_IN_BACKGROUND));
+    }
+
+    /// Turning on screen reader support (D-916) gives events without a
+    /// sound one; a chosen one stays.
+    #[test]
+    fn screen_reader_support_turns_sounds_on() {
+        let mut defs = settings();
+        defs.extend(crate::settings::platform());
+        let mut s = Settings::new(defs);
+        let ping = "/System/Library/Sounds/Ping.aiff";
+        s.set(
+            SoundEvent::RunFailed.key(),
+            Some(serde_json::Value::from(ping)),
+            crate::settings::Scope::Global,
+        );
+        let sounds: Vec<(std::path::PathBuf, String)> = ["Glass", "Basso", "Ping", "Hero", "Tink"]
+            .iter()
+            .map(|n| (format!("/S/{n}.aiff").into(), n.to_string()))
+            .collect();
+        assert!(turn_on_for_screen_readers(&mut s, &sounds));
+        assert_eq!(sound_of(&s, SoundEvent::TestsPassed), "/S/Glass.aiff");
+        assert_eq!(sound_of(&s, SoundEvent::RunFailed), ping);
+        assert_eq!(sound_of(&s, SoundEvent::DebuggerStopped), "/S/Ping.aiff");
+        // Plans follow permission requests.
+        assert_eq!(sound_of(&s, SoundEvent::AgentPlanReady), "/S/Tink.aiff");
+        assert!(!turn_on_for_screen_readers(&mut s, &sounds), "once");
     }
 
     /// Plans and questions (D-454) play the permission requests' sound

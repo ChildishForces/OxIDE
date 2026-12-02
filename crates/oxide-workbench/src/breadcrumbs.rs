@@ -105,6 +105,14 @@ impl Breadcrumbs {
         (b > a).then(|| Rect::new(a, self.rows.0, b - a, self.rows.1))
     }
 
+    /// Each crumb shown: where it was drawn and its text (for keyboard
+    /// focus, D-915).
+    pub fn items(&self) -> Vec<(Rect, String)> {
+        (0..self.crumbs.len())
+            .filter_map(|i| Some((self.crumb_rect(i)?, self.crumbs[i].text.clone())))
+            .collect()
+    }
+
     fn at(&self, x: f32) -> Option<usize> {
         self.spans.iter().position(|&(a, b)| x >= a && x < b)
     }

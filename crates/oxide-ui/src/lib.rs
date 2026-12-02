@@ -10,6 +10,7 @@
 //! plain structs with explicit layout. The spikes built on it tell us what
 //! the real `oxide-ui` needs.
 
+pub mod accessibility;
 pub mod anim;
 pub mod clipboard;
 pub mod color;

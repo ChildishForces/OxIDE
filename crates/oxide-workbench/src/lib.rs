@@ -25,6 +25,7 @@ mod analysis;
 mod attachments;
 mod auto_import;
 mod background;
+pub mod bar_focus;
 mod branch_widget;
 mod branches;
 mod breadcrumbs;
@@ -1836,6 +1837,12 @@ pub struct Workbench {
     drag_ghosts: Vec<WidgetId>,
     /// The background tasks indicator and its popup (D-118).
     background: background::Background,
+    /// Keyboard focus on the title bar's or status bar's items (D-915).
+    bar_focus: bar_focus::BarFocus,
+    /// Whether a running screen reader was looked for (D-916: once), and
+    /// whether its support was on as last applied.
+    screen_reader_checked: bool,
+    screen_readers_was: Option<bool>,
     /// The language servers' button and popup, beside it (D-123).
     services: services::Services,
     /// Extra right-hand status text (e.g. a language server's state).
@@ -2950,6 +2957,18 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+w", CLOSE_TAB, "Close Tab"),
         // IntelliJ's Execute Selection in Console key (D-913).
         ("alt+shift+e", SEND_TO_REPL, "Send Selection to REPL"),
+        // IntelliJ's keys for the main toolbar's and the status bar's
+        // widgets (D-915).
+        (
+            "alt+pageup",
+            bar_focus::FOCUS_TITLE_BAR,
+            "Focus Main Toolbar",
+        ),
+        (
+            "alt+pagedown",
+            bar_focus::FOCUS_STATUS_BAR,
+            "Focus Status Bar",
+        ),
         ("cmd+shift+n", scratches::NEW_SCRATCH, "New Scratch File"),
         ("cmd+t", GIT_UPDATE_PROJECT, "Update Project…"),
         ("ctrl+r", run::RUN, "Run"),
@@ -3860,6 +3879,9 @@ impl Workbench {
             indents: status::Choices::default(),
             goto_line: status::GoToLine::default(),
             background,
+            bar_focus: bar_focus::BarFocus::default(),
+            screen_reader_checked: false,
+            screen_readers_was: None,
             services,
             status_segments: Vec::new(),
             handle,
@@ -5134,6 +5156,19 @@ impl Workbench {
             tree.set_needs_layout();
             tree.invalidate_all();
         }
+        // Screen reader support (D-916): no hover tooltips; turned on
+        // since the last time (not at startup), sounds for the events.
+        let readers = self.settings.bool(sounds::SCREEN_READERS);
+        if oxide_ui::accessibility::set_screen_reader_support(readers) {
+            tree.hide_tooltip();
+        }
+        if readers
+            && self.screen_readers_was == Some(false)
+            && sounds::turn_on_for_screen_readers(&mut self.settings, &oxide_ui::system_sounds())
+        {
+            self.save_settings();
+        }
+        self.screen_readers_was = Some(readers);
         if theme::set_ui_font(&self.settings.text("appearance.ui_font")) {
             self.apply_theme(tree, true);
             tree.set_needs_layout();
@@ -8730,6 +8765,79 @@ impl Workbench {
         }
         self.apply_preview_parse(tree);
         self.sync_available(tree, &usages::Usages::action());
+    }
+
+    /// A bar's items, in order: where each is and what it's called
+    /// (D-915).
+    fn bar_items(
+        &mut self,
+        tree: &mut WidgetTree,
+        bar: bar_focus::Bar,
+    ) -> Vec<(oxide_render::Rect, String)> {
+        let mut out = Vec::new();
+        let single = |tree: &mut WidgetTree, id: WidgetId, name: &str, out: &mut Vec<_>| {
+            if !tree.contains(id) || tree.is_hidden(id) {
+                return;
+            }
+            let f = tree.frame(id);
+            if f.w > 0.0 && f.h > 0.0 {
+                let label = tree
+                    .accessibility_label(id)
+                    .unwrap_or_else(|| name.to_string());
+                out.push((f, label));
+            }
+        };
+        match bar {
+            bar_focus::Bar::Title => {
+                single(tree, self.project_widget, "Project", &mut out);
+                single(tree, self.branch_widget, "Git branch", &mut out);
+                single(tree, self.profile_picker, "Profile", &mut out);
+                if let Some(b) = self.safe.button {
+                    single(tree, b, "Safe Mode", &mut out);
+                }
+                if let Some(w) = tree.get_mut_quiet::<run_widget::RunWidget>(self.run_widget) {
+                    out.extend(w.items());
+                }
+                single(tree, self.gear, "IDE and Project Settings", &mut out);
+            }
+            bar_focus::Bar::Status => {
+                if !tree.is_hidden(self.crumbs)
+                    && let Some(w) = tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
+                {
+                    out.extend(w.items());
+                }
+                single(
+                    tree,
+                    self.background.indicator,
+                    "Background tasks",
+                    &mut out,
+                );
+                single(tree, self.services.button, "Language services", &mut out);
+                if let Some(w) = tree.get_mut_quiet::<status::Segments>(self.status_right) {
+                    out.extend(w.items());
+                }
+            }
+        }
+        out
+    }
+
+    /// The bars' keyboard focus moved, activated or ended (D-915).
+    fn sync_bar_focus(&mut self, tree: &mut WidgetTree) {
+        let mut asked: Option<(bar_focus::Bar, Vec<(oxide_render::Rect, String)>)> = None;
+        if let Some(bar) = self.bar_focus.bar() {
+            asked = Some((bar, self.bar_items(tree, bar)));
+        }
+        let outcome = self.bar_focus.sync(tree, |_, bar| {
+            asked
+                .as_ref()
+                .filter(|(b, _)| *b == bar)
+                .map(|(_, items)| items.clone())
+                .unwrap_or_default()
+        });
+        if let bar_focus::Outcome::Click(at) = outcome {
+            tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+            tree.mouse_up(at, winit::event::MouseButton::Left);
+        }
     }
 
     fn preview_action() -> Action {
@@ -23260,6 +23368,26 @@ impl Workbench {
         self.unregistered_roots = names;
     }
 
+    /// A screen reader is running (`running`) and its support is off: a
+    /// notification offers it (D-916), unless asked not to.
+    fn offer_screen_reader_support(&mut self, running: bool) {
+        if !running
+            || self.settings.bool(sounds::SCREEN_READERS)
+            || !self.settings.bool(sounds::OFFER_SCREEN_READERS)
+        {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.notifications.post(
+            "A screen reader is running\nTurn on screen reader support? Hover tooltips stop showing and events play sounds.",
+            now,
+            "screen_reader",
+            vec!["Enable".into(), "Don't Ask Again".into()],
+        );
+    }
+
     /// The unregistered roots' notification's links (S16): Add Roots,
     /// Ignore, Configure….
     fn roots_link(&mut self, tree: &mut WidgetTree, link: usize) {
@@ -24508,6 +24636,30 @@ impl Workbench {
             // Unregistered Git roots (S16).
             if key == "roots" {
                 self.roots_link(tree, link);
+                continue;
+            }
+            // Screen reader support (D-916): Enable, or Don't Ask Again.
+            if key == "screen_reader" {
+                let (setting, on) = if link == 0 {
+                    (sounds::SCREEN_READERS, true)
+                } else {
+                    (sounds::OFFER_SCREEN_READERS, false)
+                };
+                self.settings.set(
+                    setting,
+                    Some(serde_json::Value::from(on)),
+                    settings::Scope::Global,
+                );
+                self.save_settings();
+                self.apply_settings(tree);
+                self.notifications
+                    .store
+                    .borrow_mut()
+                    .items
+                    .retain(|n| n.key != key);
+                if link == 0 {
+                    self.notice = Some("Screen reader support is on".into());
+                }
                 continue;
             }
             // A deleted branch's (S15).
@@ -26119,6 +26271,17 @@ impl Workbench {
         }
         if *action == CLOSE_PROJECT {
             self.close_asked = true;
+            return true;
+        }
+        // The bars' widgets from the keyboard (D-915).
+        if *action == bar_focus::FOCUS_TITLE_BAR || *action == bar_focus::FOCUS_STATUS_BAR {
+            let bar = if *action == bar_focus::FOCUS_TITLE_BAR {
+                bar_focus::Bar::Title
+            } else {
+                bar_focus::Bar::Status
+            };
+            let items = self.bar_items(tree, bar);
+            self.bar_focus.start(tree, bar, items);
             return true;
         }
         // A REPL (D-913): the active file's profile's, else the first.
@@ -27743,6 +27906,8 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some_and(|d| d.path.is_file()))
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
             || (*action == OPEN_REPL && !self.repls.is_empty())
+            || *action == bar_focus::FOCUS_TITLE_BAR
+            || *action == bar_focus::FOCUS_STATUS_BAR
             || actions::GOTO_BOOKMARK.iter().enumerate().any(|(n, a)| {
                 a == action
                     && self
@@ -27893,6 +28058,16 @@ impl WindowDelegate for Workbench {
         // `OXIDE_TRACE_STALLS`: name any step that's slow;
         // `OXIDE_TRACE_STEPS`: what each costs.
         let mut step = Step::new();
+        // A screen reader running without its support on (D-916): offered,
+        // once.
+        if !self.screen_reader_checked {
+            self.screen_reader_checked = true;
+            self.offer_screen_reader_support(oxide_ui::accessibility::screen_reader_running());
+        }
+        // The bars' keyboard focus (D-915): what its ring heard.
+        if self.bar_focus.bar().is_some() {
+            self.sync_bar_focus(tree);
+        }
         // Header controls faded out: hidden, their room back (D-426).
         if !self.controls_fading.is_empty() {
             self.hide_faded_controls(tree);
@@ -29312,6 +29487,62 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// The bars from the keyboard (D-915): ⌥PgUp focuses the title
+    /// bar's first item, the project; Esc returns. Screen reader support
+    /// (D-916): offered while one runs, Enable turns it on with sounds,
+    /// and tooltips stop.
+    #[test]
+    fn bars_take_the_keyboard_and_screen_readers_are_offered() {
+        let (mut tree, mut wb, dir) = bench();
+        let before = tree.focused();
+        wb.perform_action_without_cx(&mut tree, &bar_focus::FOCUS_TITLE_BAR);
+        assert_eq!(wb.bar_focus.bar(), Some(bar_focus::Bar::Title));
+        let ring = tree.focused().unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            tree.accessibility_label(ring),
+            Some(format!("Project: {name}"))
+        );
+        let items = wb.bar_items(&mut tree, bar_focus::Bar::Title);
+        assert!(
+            items
+                .iter()
+                .any(|(_, n)| n.starts_with("Run configuration")),
+            "{items:?}"
+        );
+        assert_eq!(items.last().unwrap().1, "IDE and Project Settings");
+        tree.perform_action(&oxide_ui::kit::actions::CANCEL);
+        wb.sync_bar_focus(&mut tree);
+        assert_eq!(wb.bar_focus.bar(), None);
+        assert_eq!(tree.focused(), before);
+        // Screen readers: not offered without one, or once declined.
+        wb.offer_screen_reader_support(false);
+        assert!(wb.notifications.store.borrow().items.is_empty());
+        wb.apply_settings(&mut tree);
+        wb.offer_screen_reader_support(true);
+        let n = wb.notifications.store.borrow().items[0].clone();
+        assert_eq!(n.title, "A screen reader is running");
+        assert_eq!(n.actions, ["Enable", "Don't Ask Again"]);
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push(("screen_reader".into(), 0));
+        wb.run_notification_links(&mut tree);
+        assert!(wb.settings.bool(sounds::SCREEN_READERS));
+        assert!(oxide_ui::accessibility::screen_reader_support());
+        assert!(wb.notifications.store.borrow().items.is_empty());
+        #[cfg(target_os = "macos")]
+        assert!(
+            wb.settings
+                .text(sounds::SoundEvent::TestsFailed.key())
+                .ends_with("Basso.aiff"),
+            "sounds on"
+        );
+        oxide_ui::accessibility::set_screen_reader_support(false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Commit checks (D-652) on a real repository: Check TODO before the

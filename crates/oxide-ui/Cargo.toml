@@ -34,7 +34,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData", "NSDictionary"] }
 # The window's title bar and toolbar style (D-111); the versions muda uses.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "NSSound", "NSTrackingArea", "NSImage", "NSBezierPath", "NSColor", "NSEvent", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "NSSound", "NSTrackingArea", "NSImage", "NSBezierPath", "NSColor", "NSEvent", "NSWorkspace", "NSAccessibility", "block2"] }
 # The file picker's completion handler (D-285).
 block2 = "0.6"
 raw-window-handle = "0.6"

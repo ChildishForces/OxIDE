@@ -422,8 +422,8 @@ Done: D-869 to D-878.
 
 - [x] Import settings from another IDE or VS Code (§1 Install, first run and updates; Medium; D-903)
 - [x] Other predefined keymaps (VS Code, IntelliJ Classic, macOS System Shortcuts and so on) and keymaps from plugins (§1 Migrating from VS Code / another JetBrains IDE; Medium; D-902)
-- [ ] Screen reader support (§1 Accessibility; Medium)
-- [ ] Keyboard focus for the main toolbar and status bar (§1 Accessibility; Medium)
+- [x] Screen reader support (§1 Accessibility; Medium; D-916)
+- [x] Keyboard focus for the main toolbar and status bar (§1 Accessibility; Medium; D-915)
 - [ ] Floating / undocked / windowed tool windows (§1 User interface; Medium)
 - [x] Two-stroke (chord) shortcuts (§1 Configure keyboard shortcuts; Medium; D-901)
 - [x] Open at a line and column (`--line N --column M <file>`) (§1 Command-line interface; Medium; D-900)

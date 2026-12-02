@@ -906,6 +906,20 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("In the image viewer, scrolling zooms in on what's under the pointer. On: scrolling with two fingers on a trackpad (or a Magic Mouse) moves the picture instead, and pinching zooms. A mouse's wheel always zooms."),
+        // Accessibility (D-916), IntelliJ's.
+        SettingDef::bool(
+            crate::sounds::SCREEN_READERS,
+            "Support screen readers",
+            "Appearance & Behavior/Accessibility",
+            false,
+        )
+        .help("For VoiceOver and other screen readers: hover tooltips for buttons and widgets don't show (the screen reader reads their names), and turning it on gives each event without a sound one of the system's (change them on the Sounds page). The title bar's and status bar's widgets are reached from the keyboard either way (⌥PgUp and ⌥PgDn)."),
+        SettingDef::bool(
+            crate::sounds::OFFER_SCREEN_READERS,
+            "Offer screen reader support when a screen reader is running",
+            "Appearance & Behavior/Accessibility",
+            true,
+        ),
         SettingDef::bool(
             STARTUP_REOPEN,
             "Reopen projects on startup",

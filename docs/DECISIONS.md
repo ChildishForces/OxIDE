@@ -12028,6 +12028,28 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Tests:** `finds_nested_routes_handlers_and_queries` (on `fixtures/axum-service`: the six endpoints, `list`'s file and query fields, the address), `merges_and_paths_join`, `completes_and_navigates_urls`, `lists_filters_and_opens_endpoints`.
   - **Live,** on a copy of `fixtures/axum-service`: the window listed GET /health (its route line, `mod.rs:10`), GET/POST /todos and GET/PATCH/DELETE /todos/{id} with handlers; handlers had gutter marks and the nested routes `/todos` and `/todos/{id}` inlays. In `api.http`, `PATCH /t` completed the three paths (after a fix: the filter text is the path, not the whole URL, so `t` doesn't match "health" first), `?d` completed `done`, Go to Declaration on `DELETE http://localhost:3000/todos/1` opened `todos.rs` at 41:1 (`remove`); the menu's Generate Request wrote `GET http://localhost:3000/todos?done=&tag=&limit=` to the scratch and opened it, and Find Usages in Requests listed `api.http:1`.
 
+### D-915 · The title bar and status bar from the keyboard (S16)
+
+- **What:** IntelliJ's ⌥PgUp and ⌥PgDn (actions `ide.focusMainToolbar` "Focus Main Toolbar" and `ide.focusStatusBar` "Focus Status Bar"; ids of OxIDE's own, since IntelliJ's keymaps don't name them) put the keyboard focus on the title bar's or the status bar's first widget. Tab or → and Shift+Tab or ← move between them, wrapping; Enter or Space activates one as a click does; Esc returns the focus to where it was; a click elsewhere ends it.
+- **How:** a ring widget (`bar_focus.rs`) is added to the root, placed absolutely over the item 2 px outside it, not hit-testable (clicks go through), and takes the focus. It's named as the item (its accessibility label), so a screen reader reads it. The items are the widgets' frames and labels (`WidgetTree::accessibility_label`, new), and the parts of the run widget (configuration, destination, Run or Rerun, Debug, Stop), the breadcrumbs and the status segments (their `items()`); asked again on each move, as they may have moved. Activation hides the ring and sends a mouse down and up at the item's centre, so every widget does what its click does without a keyboard path of its own.
+- **Order:** title bar: project, branch, profile, Safe Mode, the run widget's parts, the gear. Status bar: breadcrumbs (D-145's "keyboard access: not yet"), background tasks, language services, the file's segments that are buttons.
+- **Not done:** the gutter's keyboard focus (⌥⇧6 F, a Low gap).
+- **Checked:**
+  - **Tests:** `moves_activates_and_returns` (moves both ways and wraps; Enter clicks at the centre; Esc returns; a focus taken elsewhere ends it) and `bars_take_the_keyboard_and_screen_readers_are_offered` (the workbench's title-bar items: "Project: …" first, the run configuration, the gear last).
+  - **Snapshots** on a copy of `fixtures/axum-service`: ⌥PgUp then three Tabs ringed Run; ⌥PgDn then Shift+Tab ringed "Host target" (wrapped); ⌥PgUp, Tab, Tab, Enter opened the run configurations' popup; the ring stayed through the window losing and regaining focus.
+  - **Live,** reading macOS's Accessibility API with a small Swift program (no keys sent): after `OXIDE_START_ACTIONS=ide.focusMainToolbar`, the app's focused element was `AXButton "Project: app"` (focused: 1). A first try showed nothing: the scratch project wasn't trusted yet, and the trust question, a modal, took the action first (correct); trusting the folder in the scratch state's settings fixed the setup.
+
+### D-916 · Screen reader support (S16)
+
+- **What,** as IntelliJ's "Support screen readers" (Settings ▸ Appearance & Behavior ▸ Accessibility):
+  - **Hover tooltips don't show** for buttons and widgets while it's on (`oxide_ui::accessibility`, checked by `WidgetTree::track_tooltip`).
+  - **Sounds on:** turning it on (from Settings or the offer; not at startup) gives each event without a sound one of the system's: Glass for runs and tests passing, Basso for failing, Ping for the debugger stopping, Hero for an agent finishing, Tink for its requests (plans and questions follow requests). Filled in once rather than defaulted while on, because Settings clears a value equal to its default: a None chosen afterwards would otherwise be indistinguishable from unset.
+  - **The offer:** at startup, when VoiceOver runs (`NSWorkspace.isVoiceOverEnabled`, asked once) and support is off, a notification offers **Enable** or **Don't Ask Again** (which clears "Offer screen reader support when a screen reader is running").
+  - **Keyboard navigation:** OxIDE's controls already take the focus by Tab; the bars' widgets are reached with D-915, on or off (IntelliJ's "adapts UI controls for keyboard navigation").
+- **A new page,** Accessibility, in the user documentation: the setting, the offer, the bars from the keyboard, zoom.
+- **Not done:** detection off macOS (Windows' `SPI_GETSCREENREADER` needs a Windows API crate, not a dependency yet; Linux has no single answer): the setting works everywhere, only the offer is macOS's. A run with VoiceOver speaking wasn't made: it speaks aloud on your machine and needs OxIDE frontmost. Instead, macOS's Accessibility API was read as VoiceOver reads it (D-915's check): the window's elements are named (the title bar's "Project: app", "Run configuration: cargo run axum-service", "IDE and Project Settings"; the stripes' tool windows; the status bar's "Language Services" and segments) and the focused one is reported.
+- **Checked:** tests `screen_reader_support_turns_sounds_on` (sounds filled where unset, a chosen one kept, plans following requests, only once) and `bars_take_the_keyboard_and_screen_readers_are_offered` (no offer without a screen reader; the offer's links; Enable turns support and sounds on and removes the notification).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
@@ -12040,7 +12062,7 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
 - [x] Windowed `ui-spike --bench` at 120 Hz
-- [ ] Live verification: Japanese/Pinyin input method, VoiceOver / Accessibility Inspector (needs Chris, or Accessibility permission for the terminal)
+- [ ] Live verification: Japanese/Pinyin input method, and VoiceOver speaking (needs Chris). The accessibility tree as macOS exposes it was read through the AX API (D-915, D-916): named elements and the focused one check out
 - [x] Framework-model ADR: AppKit-style retained widgets (ADR 0001, D-044)
 - [x] `kit` core + basic widgets + dirty-rect redraw, pixel-verified (D-045, D-047)
 - [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)

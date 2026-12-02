@@ -110,6 +110,22 @@ impl Segments {
         Some(Rect::new(a, self.rows.0, b - a, self.rows.1))
     }
 
+    /// Each button segment: where it was drawn and its text (for
+    /// keyboard focus, D-915).
+    pub fn items(&self) -> Vec<(Rect, String)> {
+        self.segments
+            .iter()
+            .zip(&self.spans)
+            .filter(|(s, _)| s.button.is_some())
+            .map(|(s, &(a, b))| {
+                (
+                    Rect::new(a, self.rows.0, b - a, self.rows.1),
+                    s.text.clone(),
+                )
+            })
+            .collect()
+    }
+
     fn shape(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
         if self.shaped.len() == self.segments.len()
             && self.shaped.first().is_none_or(|(s, _)| *s == scale)

@@ -192,6 +192,7 @@ platform_pages![
     "settings",
     "appearance",
     "keymap",
+    "accessibility",
     "languages-and-profiles",
 ];
 

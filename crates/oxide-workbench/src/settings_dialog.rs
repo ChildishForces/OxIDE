@@ -183,7 +183,15 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
             .position(|o| *o == first)
             .unwrap_or(ORDER.len())
     };
-    paths.sort_by(|a, b| top(a).cmp(&top(b)).then(a.cmp(b)));
+    // Appearance leads its group, as IntelliJ's (Accessibility after it,
+    // D-916).
+    let lead = |p: &str| !p.starts_with("Appearance & Behavior/Appearance");
+    paths.sort_by(|a, b| {
+        top(a)
+            .cmp(&top(b))
+            .then((a.contains('/') && lead(a)).cmp(&(b.contains('/') && lead(b))))
+            .then(a.cmp(b))
+    });
     paths
 }
 
