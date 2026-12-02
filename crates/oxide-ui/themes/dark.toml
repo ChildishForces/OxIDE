@@ -123,6 +123,10 @@ border = "#6b6b6b"
 list_background = "#2b2d30"
 list_border = "#6f737a"
 
+[bookmark]
+mnemonic_background = "#4a4434"
+mnemonic_border = "#8c7a45"
+
 [segmented]
 border = "#40434a"
 selected = "#2e2f30"

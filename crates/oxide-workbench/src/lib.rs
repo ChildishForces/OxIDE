@@ -97,6 +97,7 @@ mod mcp_pages;
 pub mod mcp_server;
 pub mod mcp_tokens;
 mod merge;
+mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
 mod notifications;
@@ -2263,6 +2264,11 @@ pub struct Workbench {
     recent_files: Vec<PathBuf>,
     /// Bookmarked lines (D-251), by file.
     bookmarks: Vec<(PathBuf, usize)>,
+    /// Their mnemonics (D-905): character, file, line (a bookmark's).
+    mnemonics: Vec<(char, PathBuf, usize)>,
+    /// Toggle Bookmark with Mnemonic's picker, open, and the editor it's
+    /// for.
+    mnemonic_popup: Option<(mnemonic_popup::MnemonicPopup, WidgetId)>,
     /// Editors given their bookmarks, and their text's version then: once
     /// the text changes, theirs (moved by the edit) are the ones.
     bookmarks_shown: std::collections::HashMap<WidgetId, u64>,
@@ -4010,6 +4016,8 @@ impl Workbench {
             scheme_demos: Vec::new(),
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
+            mnemonics: Vec::new(),
+            mnemonic_popup: None,
             bookmarks_shown: Default::default(),
             extended: None,
             list_popup: None,
@@ -7670,6 +7678,11 @@ impl Workbench {
                 *p = to;
             }
         }
+        for (_, p, _) in &mut self.mnemonics {
+            if let Some(to) = moved(p) {
+                *p = to;
+            }
+        }
         let mut changed = Vec::new();
         for b in &mut self.debug.breakpoints.list {
             if let Some(to) = moved(&b.path) {
@@ -7900,16 +7913,21 @@ impl Workbench {
         match self.bookmarks.iter().position(|b| *b == mark) {
             Some(i) => {
                 self.bookmarks.remove(i);
+                self.mnemonics.retain(|(_, p, l)| *p != path || *l != line);
             }
             None => self.bookmarks.push(mark),
         }
-        // Into the editors showing it now, so they don't hand back their
-        // old ones.
+        self.push_bookmarks(tree, &path);
+    }
+
+    /// `path`'s bookmarks into the editors showing it now, so they don't
+    /// hand back their old ones.
+    fn push_bookmarks(&mut self, tree: &mut WidgetTree, path: &Path) {
         for (editor, p) in self.all_docs() {
             if p != path {
                 continue;
             }
-            let lines = self.bookmark_lines(&path);
+            let lines = self.bookmark_lines(path);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 let rects = e.set_bookmarks(lines);
                 self.bookmarks_shown.insert(editor, e.buffer.version());
@@ -7920,13 +7938,74 @@ impl Workbench {
         }
     }
 
-    fn bookmark_lines(&self, path: &Path) -> Vec<usize> {
-        let mut lines: Vec<usize> = self
+    /// The caret line's bookmark gets mnemonic `c` (D-905, IntelliJ's): a
+    /// bookmark made if there's none, `c` taken from wherever it was; the
+    /// line already having `c` loses its bookmark instead.
+    fn set_mnemonic(&mut self, tree: &mut WidgetTree, editor: WidgetId, c: char) {
+        let Some(path) = self
+            .all_docs()
+            .into_iter()
+            .find(|(e, _)| *e == editor)
+            .map(|(_, p)| p)
+        else {
+            return;
+        };
+        self.sync_bookmarks(tree);
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+        let had = self
+            .mnemonics
+            .iter()
+            .any(|(m, p, l)| *m == c && *p == path && *l == line);
+        // Where `c` was: the old place keeps its bookmark, unnamed.
+        let before: Vec<PathBuf> = self
+            .mnemonics
+            .iter()
+            .filter(|(m, ..)| *m == c)
+            .map(|(_, p, _)| p.clone())
+            .collect();
+        self.mnemonics
+            .retain(|(m, p, l)| *m != c && !(*p == path && *l == line));
+        if had {
+            self.bookmarks.retain(|(p, l)| !(*p == path && *l == line));
+        } else {
+            if !self.bookmarks.contains(&(path.clone(), line)) {
+                self.bookmarks.push((path.clone(), line));
+            }
+            self.mnemonics.push((c, path.clone(), line));
+        }
+        self.push_bookmarks(tree, &path);
+        for p in before.into_iter().filter(|p| *p != path) {
+            self.push_bookmarks(tree, &p);
+        }
+    }
+
+    /// Go to Bookmark N (⌃N, D-905): to the line named `c`.
+    fn goto_mnemonic(&mut self, tree: &mut WidgetTree, c: char) -> bool {
+        self.sync_bookmarks(tree);
+        let Some((_, path, line)) = self.mnemonics.iter().find(|(m, ..)| *m == c).cloned() else {
+            return false;
+        };
+        self.jump(tree, &path, Some((line as u32, 0)));
+        true
+    }
+
+    fn bookmark_lines(&self, path: &Path) -> Vec<(usize, Option<char>)> {
+        let mut lines: Vec<(usize, Option<char>)> = self
             .bookmarks
             .iter()
             // Not a bookmark on the file itself (D-733).
             .filter(|(p, l)| p == path && *l != project_view::WHOLE)
-            .map(|(_, l)| *l)
+            .map(|(_, l)| {
+                let m = self
+                    .mnemonics
+                    .iter()
+                    .find(|(_, q, n)| q == path && n == l)
+                    .map(|(c, ..)| *c);
+                (*l, m)
+            })
             .collect();
         lines.sort_unstable();
         lines
@@ -7957,7 +8036,14 @@ impl Workbench {
                 self.bookmarks
                     .retain(|(p, l)| *p != path || *l == project_view::WHOLE);
                 self.bookmarks
-                    .extend(theirs.iter().map(|&l| (path.clone(), l)));
+                    .extend(theirs.iter().map(|&(l, _)| (path.clone(), l)));
+                // Their mnemonics went with them (D-905).
+                self.mnemonics.retain(|(_, p, _)| *p != path);
+                self.mnemonics.extend(
+                    theirs
+                        .iter()
+                        .filter_map(|&(l, m)| Some((m?, path.clone(), l))),
+                );
                 taken.push(path);
             } else {
                 let rects = e.set_bookmarks(mine);
@@ -8048,8 +8134,14 @@ impl Workbench {
                 let name = p
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                // Its mnemonic first, as IntelliJ's list shows it (D-905).
+                let mnemonic = self
+                    .mnemonics
+                    .iter()
+                    .find(|(_, q, l)| q == p && l == line)
+                    .map_or_else(String::new, |(c, ..)| format!("{c}  "));
                 list_popup::Row {
-                    name: format!("{name}:{}", line + 1),
+                    name: format!("{mnemonic}{name}:{}", line + 1),
                     detail: code.trim().to_string(),
                     icon: Some(self.file_icon(p)),
                 }
@@ -16547,6 +16639,12 @@ impl Workbench {
             .filter(|(p, l)| p.is_file() || (*l == project_view::WHOLE && p.exists()))
             .cloned()
             .collect();
+        ws.mnemonics = self
+            .mnemonics
+            .iter()
+            .filter(|(_, p, l)| ws.bookmarks.contains(&(p.clone(), *l)))
+            .cloned()
+            .collect();
         ws.project_view = self.pv.to_json(&self.root_dir);
         ws.terminal = self.terminal.to_json(tree);
         ws.branches = self.branch_memory.to_json();
@@ -16625,6 +16723,7 @@ impl Workbench {
         self.fold_memory = ws.folds.clone().into_iter().collect();
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();
+        self.mnemonics = ws.mnemonics.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
         // GitHub's accounts (S15): kept for every project.
@@ -25702,6 +25801,39 @@ impl Workbench {
             self.toggle_bookmark(tree, editor);
             return true;
         }
+        // Mnemonic bookmarks (D-905).
+        if *action == actions::TOGGLE_BOOKMARK_MNEMONIC
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            self.sync_bookmarks(tree);
+            let path = self.path_of(editor);
+            let line = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0);
+            let own = self
+                .mnemonics
+                .iter()
+                .find(|(_, p, l)| Some(p) == path.as_ref() && Some(*l) == line)
+                .map(|(c, ..)| *c);
+            let used = self.mnemonics.iter().map(|(c, ..)| *c).collect();
+            let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+            let popup = mnemonic_popup::MnemonicPopup::show(tree, used, own, width);
+            self.mnemonic_popup = Some((popup, editor));
+            return true;
+        }
+        if let Some(n) = actions::TOGGLE_NUMBERED_BOOKMARK
+            .iter()
+            .position(|a| a == action)
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            let c = char::from_digit(n as u32, 10).unwrap_or('0');
+            self.set_mnemonic(tree, editor, c);
+            return true;
+        }
+        if let Some(n) = actions::GOTO_BOOKMARK.iter().position(|a| a == action) {
+            let c = char::from_digit(n as u32, 10).unwrap_or('0');
+            return self.goto_mnemonic(tree, c);
+        }
         if *action == actions::RECENT_FILES {
             self.show_recent_files(tree);
             return true;
@@ -27045,6 +27177,13 @@ impl WindowDelegate for Workbench {
                 && self.agents.has_agents()
                 && self.editors.active().is_some_and(|d| d.path.is_file()))
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
+            || actions::GOTO_BOOKMARK.iter().enumerate().any(|(n, a)| {
+                a == action
+                    && self
+                        .mnemonics
+                        .iter()
+                        .any(|(c, ..)| c.to_digit(10) == Some(n as u32))
+            })
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
             || [actions::ZOOM_IDE_IN, actions::ZOOM_IDE_OUT, actions::ZOOM_IDE_RESET].contains(action)
@@ -27462,6 +27601,17 @@ impl WindowDelegate for Workbench {
         self.run_open_queues(tree);
         if self.settings_import.is_some() {
             self.run_settings_import(tree);
+        }
+        // Toggle Bookmark with Mnemonic's choice (D-905).
+        if let Some((popup, editor)) = &self.mnemonic_popup
+            && let Some(answer) = popup.take(tree)
+        {
+            let editor = *editor;
+            self.mnemonic_popup = None;
+            if let Some(c) = answer {
+                self.set_mnemonic(tree, editor, c);
+            }
+            tree.set_focus(Some(editor));
         }
         if !self.waits.is_empty() {
             self.release_waits();
@@ -34935,6 +35085,56 @@ mod tests {
         perform(&mut wb, &mut tree, &CLOSE_TAB);
         wb.release_waits();
         assert_eq!(wb.waits, [(Vec::new(), 2)], "the window's wait stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mnemonic bookmarks (D-905): ⇧⌃3 names the caret line's bookmark
+    /// 3 (the editor shows it), ⌃3 goes there, naming another line 3
+    /// moves the name (the old line keeps its bookmark), the same again
+    /// takes the bookmark away, and an edit above moves it with its name.
+    #[test]
+    fn mnemonic_bookmarks_name_lines_and_go_to_them() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        let ed = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(ed));
+        let caret_to = |tree: &mut WidgetTree, line: usize| {
+            let e = tree.get_mut::<EditorView>(ed).unwrap();
+            let at = e.buffer.line_col_to_char(line, 0);
+            e.buffer.set_caret(at, false);
+        };
+        let marks =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(ed).unwrap().bookmarks().to_vec();
+        caret_to(&mut tree, 1);
+        perform(&mut wb, &mut tree, &actions::TOGGLE_NUMBERED_BOOKMARK[3]);
+        assert_eq!(marks(&mut tree), [(1, Some('3'))]);
+        assert!(wb.validate_action(&actions::GOTO_BOOKMARK[3]));
+        assert!(!wb.validate_action(&actions::GOTO_BOOKMARK[4]));
+        caret_to(&mut tree, 3);
+        perform(&mut wb, &mut tree, &actions::GOTO_BOOKMARK[3]);
+        wb.run_open_queues(&mut tree);
+        let e = tree.get_mut::<EditorView>(ed).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()).0, 1);
+        // Another line named 3: the name moves.
+        caret_to(&mut tree, 2);
+        perform(&mut wb, &mut tree, &actions::TOGGLE_NUMBERED_BOOKMARK[3]);
+        assert_eq!(marks(&mut tree), [(1, None), (2, Some('3'))]);
+        // An edit above: the name goes with its line.
+        tree.get_mut::<EditorView>(ed)
+            .unwrap()
+            .buffer
+            .set_caret(0, false);
+        tree.set_focus(Some(ed));
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.sync_bookmarks(&mut tree);
+        assert_eq!(wb.mnemonics, [('3', a.clone(), 3)]);
+        // The same again on its line: the bookmark goes.
+        caret_to(&mut tree, 3);
+        perform(&mut wb, &mut tree, &actions::TOGGLE_NUMBERED_BOOKMARK[3]);
+        assert_eq!(marks(&mut tree), [(2, None)]);
+        assert!(wb.mnemonics.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

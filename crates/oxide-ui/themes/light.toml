@@ -122,6 +122,10 @@ border = "#a8adbd"
 list_background = "white"
 list_border = "#a8adbd"
 
+[bookmark]
+mnemonic_background = "#fdf6d8"
+mnemonic_border = "#d6c88a"
+
 [segmented]
 border = "#d1d3d9"
 selected = "white"

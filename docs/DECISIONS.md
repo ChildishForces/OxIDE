@@ -11804,6 +11804,29 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - the Text tab for "Router": 8 lines, those with two matches once, both highlighted;
     - Symbols for "IntoResponse" with the box ticked: axum's and axum-core's `IntoResponse`, `IntoResponseParts` and `IntoResponseHandler` from the Cargo registry. The LSP trace shows the request with `searchScope`.
 
+### D-905 · Mnemonic bookmarks (S16)
+
+- **What,** as IntelliJ's:
+  - **Toggle Bookmark with Mnemonic** (⌥F3, Navigate ▸ Bookmarks) opens a picker of 1–9, 0 and A–Z. Those in use are filled, the caret line's own is outlined. Typing a character, or clicking it, gives the caret line's bookmark that mnemonic; Escape closes the picker.
+  - **One bookmark per mnemonic:** naming another line moves the mnemonic there, and the old line keeps a plain bookmark. The line's own mnemonic chosen again takes the bookmark away.
+  - **Numbered bookmarks:** ⇧⌃0–9 toggle bookmarks 0–9 on the caret line; ⌃0–9 go to them (IntelliJ's ToggleBookmark0–9 and GotoBookmark0–9, macOS keys). Go to Bookmark N is enabled only when N exists.
+- **Shown:** the gutter draws a mnemonic as its character in a tag (new tokens `bookmark.mnemonic_background` and `bookmark.mnemonic_border`, in both themes) in place of the ribbon. Show All Bookmarks puts it before the file.
+- **How:**
+  - **The editor** keeps each bookmark's mnemonic with its line (`set_bookmarks(Vec<(line, Option<char>)>)`), so edits, Move Line and Move Statement carry it.
+  - **The workbench** keeps `mnemonics` (character, file, line) beside its bookmark list. It takes them back with the lines from an edited editor, follows renamed and moved files, and saves them with the workspace (`"mnemonic"` on a bookmark's entry, read back into `Workspace::mnemonics`).
+  - **The picker:** `mnemonic_popup.rs`.
+- **Not done:** mnemonics on bookmarks of whole files and folders from the Project view (D-733). Those have no line, and IntelliJ's Project view gives them through its own Bookmarks tool window, which OxIDE doesn't have; that's a separate gap.
+- **Checked:**
+  - **Tests:**
+    - `mnemonic_bookmarks_name_lines_and_go_to_them`: ⇧⌃3, ⌃3, moving the name, an edit above carrying it, the same again removing it;
+    - the editor's bookmark tests, now with mnemonics moved by Move Line;
+    - the workspace state's round trip with a mnemonic.
+  - **Snapshots:**
+    - the picker with 3 in use;
+    - the gutter's 3 tag beside a plain ribbon;
+    - after typing K in the picker: the K tag, and the list showing "3 a.txt:2", "a.txt:4" and "K a.txt:6". The 3 and the plain bookmark came back from the previous run's saved state.
+  - **Damage:** editor-spike's verifier gained a step giving a bookmark a mnemonic: 0 differing pixels, as every other step.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

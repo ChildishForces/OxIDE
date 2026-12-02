@@ -1258,7 +1258,17 @@ mod verify {
                 Box::new(move |t: &mut WidgetTree| {
                     let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
                     let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
-                    for r in e.set_bookmarks(vec![line]) {
+                    for r in e.set_bookmarks(vec![(line, None)]) {
+                        t.invalidate(r);
+                    }
+                }),
+            ),
+            (
+                "essentials: the bookmark gets a mnemonic",
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                    for r in e.set_bookmarks(vec![(line, Some('3'))]) {
                         t.invalidate(r);
                     }
                 }),

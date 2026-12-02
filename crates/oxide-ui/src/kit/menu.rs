@@ -227,7 +227,11 @@ impl MenuBar {
                         Sep,
                         MenuItem::Submenu(Menu::new(
                             "Bookmarks",
-                            vec![A(TOGGLE_BOOKMARK), A(SHOW_BOOKMARKS)],
+                            vec![
+                                A(TOGGLE_BOOKMARK),
+                                A(TOGGLE_BOOKMARK_MNEMONIC),
+                                A(SHOW_BOOKMARKS),
+                            ],
                         )),
                         Sep,
                         A(SEARCH_EVERYWHERE),

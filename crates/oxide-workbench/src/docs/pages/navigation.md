@@ -177,9 +177,23 @@ Bookmarks mark lines you want to come back to.
 | Command | What it does |
 |---|---|
 | {{action:editor.toggleBookmark}} | Adds a bookmark on the caret's line, or removes the one there |
+| {{action:editor.toggleBookmarkWithMnemonic}} | Adds a bookmark with a mnemonic (a digit or letter) on the caret's line |
 | {{action:ide.showBookmarks}} | Lists every bookmark in a popup |
 
-Both are in **Navigate ▸ Bookmarks**. A bookmark shows as a ribbon in the gutter and moves with its line as you edit, including when you move lines up or down. The list shows each bookmark's file and line and its line of code; type to search it, and press Enter or double-click to go there. Bookmarks are remembered per project and follow files you move or rename.
+These are in **Navigate ▸ Bookmarks**. A bookmark shows as a ribbon in the gutter and moves with its line as you edit, including when you move lines up or down. The list shows each bookmark's file and line and its line of code; type to search it, and press Enter or double-click to go there. Bookmarks are remembered per project and follow files you move or rename.
+
+### Mnemonic bookmarks
+
+A bookmark can have a mnemonic, a digit or a letter, to find it by. {{action:editor.toggleBookmarkWithMnemonic}} shows the digits and letters, with those already in use filled in and the caret line's own outlined; type one (or click it) to give the caret line's bookmark that mnemonic, or press Escape to leave it. A mnemonic belongs to one bookmark at a time: giving it to another line moves it there, and the old line keeps a plain bookmark. Choosing the line's own mnemonic again takes the bookmark away.
+
+The gutter shows a bookmark's mnemonic in a small tag instead of the ribbon, and the list of bookmarks shows it before the file.
+
+Numbered bookmarks have keys of their own:
+
+| Command | What it does |
+|---|---|
+| {{action:editor.toggleBookmark1}} (and the other digits) | Gives the caret line bookmark 1, or takes it away if it has it |
+| {{action:ide.gotoBookmark1}} (and the other digits) | Goes to bookmark 1 |
 
 ## Moving between editor tabs
 

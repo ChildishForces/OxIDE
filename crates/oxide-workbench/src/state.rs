@@ -193,6 +193,8 @@ pub struct Workspace {
     pub recent: Vec<PathBuf>,
     /// Bookmarked lines (D-251), (file, 0-based line).
     pub bookmarks: Vec<(PathBuf, usize)>,
+    /// Their mnemonics (D-905), (character, file, line).
+    pub mnemonics: Vec<(char, PathBuf, usize)>,
     /// The Branches popup's favorites, recent branches, options and
     /// expansion (D-318).
     pub branches: Value,
@@ -235,10 +237,13 @@ impl Workspace {
                 (p.to_string_lossy().into_owned(), json!(f))
             }).collect::<serde_json::Map<_, _>>(),
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
-            "bookmarks": self.bookmarks.iter().map(|(p, l)| json!({
-                "path": p.to_string_lossy(),
-                "line": l,
-            })).collect::<Vec<_>>(),
+            "bookmarks": self.bookmarks.iter().map(|(p, l)| {
+                let mut b = json!({ "path": p.to_string_lossy(), "line": l });
+                if let Some((c, ..)) = self.mnemonics.iter().find(|(_, q, m)| q == p && m == l) {
+                    b["mnemonic"] = json!(c.to_string());
+                }
+                b
+            }).collect::<Vec<_>>(),
             "branches": self.branches,
             "folders": self.folders,
             "stripes": self.stripes,
@@ -321,6 +326,20 @@ impl Workspace {
                     a.iter()
                         .filter_map(|b| {
                             Some((
+                                PathBuf::from(b["path"].as_str()?),
+                                b["line"].as_u64()? as usize,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            mnemonics: v["bookmarks"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            Some((
+                                b["mnemonic"].as_str()?.chars().next()?,
                                 PathBuf::from(b["path"].as_str()?),
                                 b["line"].as_u64()? as usize,
                             ))
@@ -489,7 +508,11 @@ mod tests {
                 PathBuf::from("/p/app/src/lib.rs"),
                 PathBuf::from("/p/app/src/main.rs"),
             ],
-            bookmarks: vec![(PathBuf::from("/p/app/src/main.rs"), 41)],
+            bookmarks: vec![
+                (PathBuf::from("/p/app/src/main.rs"), 41),
+                (PathBuf::from("/p/app/src/main.rs"), 7),
+            ],
+            mnemonics: vec![('3', PathBuf::from("/p/app/src/main.rs"), 7)],
             branches: json!({ "recent": ["main"] }),
             folders: Value::Null,
             stripes: Vec::new(),

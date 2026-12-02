@@ -430,7 +430,7 @@ Done: D-869 to D-878.
 - [x] `--wait` (use the IDE as `$EDITOR` / `git commit` editor) (§1 Command-line interface; Medium; D-900)
 - [x] Include non-project items (§3 Search Everywhere; Medium; D-904)
 - [x] Text tab (§3 Search Everywhere; Medium; D-904)
-- [ ] Mnemonic bookmarks (§3 Bookmarks; Medium)
+- [x] Mnemonic bookmarks (§3 Bookmarks; Medium; D-905)
 - [ ] Schema widget on the status bar (§5 JSON; Medium)
 - [ ] Custom schema mappings (§5 JSON; Medium)
 - [ ] Whole SchemaStore catalog for JSON (§5 JSON; Medium)

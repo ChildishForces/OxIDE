@@ -112,6 +112,33 @@ pub mod actions {
     pub const RECENT_FILES: Action = Action::new("ide.recentFiles");
     pub const TOGGLE_BOOKMARK: Action = Action::new("editor.toggleBookmark");
     pub const SHOW_BOOKMARKS: Action = Action::new("ide.showBookmarks");
+    /// Mnemonic bookmarks (D-905), IntelliJ's: ⌥F3 names the caret line's
+    /// bookmark; ⌃N goes to bookmark N, ⇧⌃N toggles it on the caret line.
+    pub const TOGGLE_BOOKMARK_MNEMONIC: Action = Action::new("editor.toggleBookmarkWithMnemonic");
+    pub const GOTO_BOOKMARK: [Action; 10] = [
+        Action::new("ide.gotoBookmark0"),
+        Action::new("ide.gotoBookmark1"),
+        Action::new("ide.gotoBookmark2"),
+        Action::new("ide.gotoBookmark3"),
+        Action::new("ide.gotoBookmark4"),
+        Action::new("ide.gotoBookmark5"),
+        Action::new("ide.gotoBookmark6"),
+        Action::new("ide.gotoBookmark7"),
+        Action::new("ide.gotoBookmark8"),
+        Action::new("ide.gotoBookmark9"),
+    ];
+    pub const TOGGLE_NUMBERED_BOOKMARK: [Action; 10] = [
+        Action::new("editor.toggleBookmark0"),
+        Action::new("editor.toggleBookmark1"),
+        Action::new("editor.toggleBookmark2"),
+        Action::new("editor.toggleBookmark3"),
+        Action::new("editor.toggleBookmark4"),
+        Action::new("editor.toggleBookmark5"),
+        Action::new("editor.toggleBookmark6"),
+        Action::new("editor.toggleBookmark7"),
+        Action::new("editor.toggleBookmark8"),
+        Action::new("editor.toggleBookmark9"),
+    ];
     // Multiple carets (D-211), IntelliJ's actions.
     pub const ADD_NEXT_OCCURRENCE: Action = Action::new("editor.selectNextOccurrence");
     pub const UNSELECT_OCCURRENCE: Action = Action::new("editor.unselectPreviousOccurrence");
@@ -844,8 +871,17 @@ impl Keymap {
             ("alt+f7", FIND_USAGES),           // FindUsages
             ("cmd+1", PROJECT_TOOL_WINDOW),    // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
+            ("alt+f3", TOGGLE_BOOKMARK_MNEMONIC), // ToggleBookmarkWithMnemonic
         ] {
             m.bind(keys, action);
+        }
+        // GotoBookmark0-9 and ToggleBookmark0-9 (D-905).
+        for n in 0..10 {
+            m.bind(&format!("ctrl+{n}"), GOTO_BOOKMARK[n].clone());
+            m.bind(
+                &format!("ctrl+shift+{n}"),
+                TOGGLE_NUMBERED_BOOKMARK[n].clone(),
+            );
         }
         m
     }
@@ -1052,8 +1088,16 @@ impl ActionRegistry {
             (DECREASE_FONT_SIZE, "Decrease Font Size"),
             (RESET_FONT_SIZE, "Reset Font Size"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
+            (TOGGLE_BOOKMARK_MNEMONIC, "Toggle Bookmark with Mnemonic"),
         ] {
             r.register(a, t);
+        }
+        for n in 0..10 {
+            r.register_owned(GOTO_BOOKMARK[n].clone(), format!("Go to Bookmark {n}"));
+            r.register_owned(
+                TOGGLE_NUMBERED_BOOKMARK[n].clone(),
+                format!("Toggle Bookmark {n}"),
+            );
         }
         r
     }

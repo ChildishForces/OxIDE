@@ -202,6 +202,9 @@ tokens! {
     /// Checkboxes in lists (breakpoints).
     CHECKBOX_LIST = "checkbox.list_background";
     CHECKBOX_LIST_BORDER = "checkbox.list_border";
+    /// A bookmark's mnemonic tag in the gutter (D-905).
+    BOOKMARK_MNEMONIC = "bookmark.mnemonic_background";
+    BOOKMARK_MNEMONIC_BORDER = "bookmark.mnemonic_border";
     /// Segmented controls.
     SEGMENTED_BORDER = "segmented.border";
     SEGMENTED_SELECTED = "segmented.selected";

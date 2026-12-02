@@ -764,8 +764,9 @@ pub struct EditorView {
     /// right click), the line execution stopped on, and values shown at
     /// the end of lines.
     breakpoints: Vec<BreakpointMark>,
-    /// Bookmarked lines (D-251), moved by edits as breakpoints are.
-    bookmarks: Vec<usize>,
+    /// Bookmarked lines (D-251), moved by edits as breakpoints are, each
+    /// with its mnemonic if it has one (D-905).
+    bookmarks: Vec<(usize, Option<char>)>,
     /// The language's comment syntax (D-251).
     comments: CommentTokens,
     /// What Extend/Shrink Selection and Move Statement do next, worked out
@@ -3364,10 +3365,11 @@ impl EditorView {
         lines.into_iter().map(|l| self.row_rect(l)).collect()
     }
 
-    /// Bookmarks to show (D-251), by line. Returns the rows to repaint.
-    pub fn set_bookmarks(&mut self, mut lines: Vec<usize>) -> Vec<Rect> {
+    /// Bookmarks to show (D-251), by line, each with its mnemonic if it
+    /// has one (D-905). Returns the rows to repaint.
+    pub fn set_bookmarks(&mut self, mut lines: Vec<(usize, Option<char>)>) -> Vec<Rect> {
         lines.sort_unstable();
-        lines.dedup();
+        lines.dedup_by_key(|b| b.0);
         if lines == self.bookmarks {
             return Vec::new();
         }
@@ -3376,7 +3378,7 @@ impl EditorView {
             .iter()
             .filter(|l| !lines.contains(l))
             .chain(lines.iter().filter(|l| !self.bookmarks.contains(l)))
-            .copied()
+            .map(|b| b.0)
             .collect();
         changed.sort_unstable();
         changed.dedup();
@@ -3384,8 +3386,9 @@ impl EditorView {
         changed.into_iter().map(|l| self.row_rect(l)).collect()
     }
 
-    /// The bookmarks as they are now (moved by edits).
-    pub fn bookmarks(&self) -> &[usize] {
+    /// The bookmarks as they are now (moved by edits), with their
+    /// mnemonics.
+    pub fn bookmarks(&self) -> &[(usize, Option<char>)] {
         &self.bookmarks
     }
 
@@ -3425,7 +3428,7 @@ impl EditorView {
                 l
             }
         };
-        for l in &mut self.bookmarks {
+        for (l, _) in &mut self.bookmarks {
             *l = map(*l);
         }
         self.bookmarks.sort_unstable();
@@ -4974,14 +4977,14 @@ impl EditorView {
                     cells.push(m.line);
                 }
             }
-            for l in &mut self.bookmarks {
+            for (l, _) in &mut self.bookmarks {
                 if *l >= first_shift {
                     cells.push(*l);
                     *l = (*l as isize + delta).max(0) as usize;
                     cells.push(*l);
                 }
             }
-            self.bookmarks.dedup();
+            self.bookmarks.dedup_by_key(|b| b.0);
             cells.sort_unstable();
             cells.dedup();
             let g = self.gutter_width();
@@ -6525,13 +6528,37 @@ impl Widget for EditorView {
             // A gutter icon (a run marker), after the number.
             // A bookmark (D-251), where there's no run marker.
             if sub == 0
-                && self.bookmarks.contains(&line)
+                && let Some(&(_, mnemonic)) = self.bookmarks.iter().find(|b| b.0 == line)
                 && !self.markers.iter().any(|(l, _)| *l == line)
             {
                 let r = self.marker_rect(line);
                 let at = ((r.x * s).round() / s, (r.y * s).round() / s);
-                cx.text
-                    .paint_icon(cx.scene, oxide_ui::icons::bookmark(), at, 14.0, 1.0);
+                match mnemonic {
+                    // A mnemonic (D-905): its character in a tag, as
+                    // IntelliJ's gutter shows it.
+                    Some(c) => {
+                        let tag = Rect::new(at.0, at.1, 14.0, 14.0);
+                        cx.scene.quad(
+                            oxide_render::Quad::fill(tag, oxide_ui::theme::BOOKMARK_MNEMONIC.get())
+                                .rounded(3.0)
+                                .border(1.0, oxide_ui::theme::BOOKMARK_MNEMONIC_BORDER.get()),
+                        );
+                        let label = cx.text.shape_line(
+                            &c.to_string(),
+                            &[],
+                            oxide_ui::theme::UI_TEXT.get(),
+                            &oxide_ui::kit::widgets::ui_style(10.0),
+                            s,
+                        );
+                        let lx = ((tag.x + (14.0 - label.width / s) / 2.0) * s).round() / s;
+                        let ly = ((tag.y + (14.0 - label.height / s) / 2.0) * s).round() / s;
+                        cx.text.paint_line(cx.scene, &label, (lx, ly));
+                    }
+                    None => {
+                        cx.text
+                            .paint_icon(cx.scene, oxide_ui::icons::bookmark(), at, 14.0, 1.0)
+                    }
+                }
             }
             let icons: Vec<(usize, oxide_render::Icon)> = self
                 .placed_markers()
@@ -9337,10 +9364,10 @@ mod tests {
             e(&mut tree, id).buffer.text(),
             "<!--b = 2-->\n    // a = 1\n"
         );
-        let _ = e(&mut tree, id).set_bookmarks(vec![1]);
+        let _ = e(&mut tree, id).set_bookmarks(vec![(1, None)]);
         e(&mut tree, id).buffer.set_caret(0, false);
         tree.perform_action(&INSERT_NEWLINE);
-        assert_eq!(e(&mut tree, id).bookmarks(), [2]);
+        assert_eq!(e(&mut tree, id).bookmarks(), [(2, None)]);
     }
 
     /// Bookmarks go with lines that move (D-251): Move Line down past the
@@ -9350,16 +9377,24 @@ mod tests {
         use oxide_ui::kit::actions::*;
         let (mut tree, id) = in_tree("a\nb\nc1\nc2\n");
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
-        let _ = e.set_bookmarks(vec![0, 3]);
+        let _ = e.set_bookmarks(vec![(0, Some('1')), (3, None)]);
         tree.perform_action(&MOVE_LINE_DOWN);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.buffer.text(), "b\na\nc1\nc2\n");
-        assert_eq!(e.bookmarks(), [1, 3]);
+        assert_eq!(
+            e.bookmarks(),
+            [(1, Some('1')), (3, None)],
+            "the mnemonic goes along"
+        );
         e.prepare_swap(1..=1, 2..=3);
         tree.perform_action(&MOVE_STATEMENT_DOWN);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.buffer.text(), "b\nc1\nc2\na\n");
-        assert_eq!(e.bookmarks(), [2, 3], "a's to 3, c2's to 2");
+        assert_eq!(
+            e.bookmarks(),
+            [(2, None), (3, Some('1'))],
+            "a's to 3, c2's to 2"
+        );
     }
 
     /// A right-click in the text (D-244): the caret moves there, unless
