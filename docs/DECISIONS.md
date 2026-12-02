@@ -12061,6 +12061,23 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Fixes found by them:** an undocked window shared the floating one's frame (now `id#undock`); one restored before the first layout got a zero frame and didn't show (now placed on the first sync after layout).
   - **Live,** Window mode on the scratch project: the window server listed a native window of OxIDE's at the normal level, 392×490 at the IDE window's origin plus (190, 146), against a remembered frame of 400×500 at (200, 150): about right, the few points' difference not looked into. That it isn't a child window wasn't observed from outside (moving the IDE's window through System Events fails, as AccessKit's windows don't answer the AX window attributes); it rests on the code path, which doesn't call `addChildWindow` for it.
 
+### D-918 · S19: the Low gaps swept (user)
+
+- **What:** every one of GAPS.md's 368 Low gaps was checked against the code, user docs and decisions after S16: §1 to §6 by five reviewers, each item classed with evidence (a file or a D-entry); §7 and §8 by hand.
+- **Result:**
+
+  | Class | Count |
+  |---|---|
+  | Done since GAPS.md | 20 |
+  | Not applicable | 9 (telemetry consent and export: OxIDE collects none; the JetBrains Academy tab; password storage, which ADR 0007 leaves to git's credential helper; and others, each with its reason) |
+  | Waits on a decision | 64: S17 20, S18 7, L1 4, P5a 31, P5b 2 |
+  | Small, partial or open | 123, 116 once repeats across sections are merged |
+  | Medium or large | 152 |
+
+- **Chris chose** to build the small ones in S19 and to stage the rest: S21 (workbench, settings and help), S22 (build, run, debug and tests), S23 (editing, navigation and code insight), S24 (version control), S25 (other languages) and S26 (tools, agents and CSV tables), in `ROADMAP-GAPS.md`.
+- **The reviewers' calls were spot-checked** (Transpose, scroll caret to centre, Jump to Last Tool Window, Quick Switch Scheme, Invalidate Caches, Confirm Exit, Copy Stack and hex values were all indeed missing). Each item is re-checked when it's built.
+- **Revisit** S21 to S26's order once S19 is done.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

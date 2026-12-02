@@ -459,6 +459,29 @@ Done: D-869 to D-878.
 - [ ] WSL2 projects (§7 Remote development; Medium)
 - [ ] Port forwarding and reverse port forwarding (§7 Remote development; Medium)
 
+Low gaps placed here by S19 (D-918):
+
+- [ ] Remote development / WSL (§1, L89, Low)
+- [ ] SSH configurations and SSH terminal (§1, L247, Low)
+- [ ] Rsync and deployment (§1, L251, Low)
+- [ ] WSL toolchain (§2, L278, Low)
+- [ ] Git from WSL (§4, L645, Low)
+- [ ] Predefined sessions in WSL / Dev Container environments (§6, L923, Low)
+- [ ] Server access configurations (§6, L962, Low)
+- [ ] Remote Host tool window (§6, L963, Low)
+- [ ] Upload/download (§6, L964, Low)
+- [ ] Upload customization and exclusions (§6, L965, Low)
+- [ ] Edit individual remote files (§6, L967, Low)
+- [ ] SSH terminal sessions (§6, L972, Low)
+- [ ] Run an agent in the cloud (§7, L998, Low)
+- [ ] Backend management (§7, L1017, Low)
+- [ ] Server-to-client flow (connection links) (§7, L1018, Low)
+- [ ] Dev environment providers (§7, L1020, Low)
+- [ ] Backend control centre (§7, L1022, Low)
+- [ ] Files between local and remote (§7, L1023, Low)
+- [ ] Plugins on the remote host and credential storage on the backend (§7, L1024, Low)
+- [ ] Fully offline (air-gapped) remote setup (§7, L1025, Low)
+
 ### S18. Dev Containers and Docker
 
 **Goal:** Starting a Dev Container from `devcontainer.json` (mounting or cloning the sources), from the welcome screen or a Git repository, on local or remote Docker, and Docker integration with registries.
@@ -471,9 +494,206 @@ Done: D-869 to D-878.
 - [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (§7 Dev Containers; Medium)
 - [x] Docker integration and container registries (§7 Dev Containers; Medium) (D-896 to D-899)
 
+Low gaps placed here by S19 (D-918):
+
+- [ ] New ▸ Dev Container Config from templates (§7, L1034, Low)
+- [ ] `devcontainer.json` editing support (§7, L1035, Low)
+- [ ] Docker Compose based containers (several services) (§7, L1036, Low)
+- [ ] Git settings and SSH agent forwarded into the container (§7, L1037, Low)
+- [ ] Recent Dev Containers and their lifecycle (§7, L1038, Low)
+- [ ] Podman support (§7, L1039, Low)
+- [ ] Dev Container CLI (`ijdevc`) (§7, L1041, Low)
+
 ### S19. Sweep of the Low gaps
 
 **Goal:** go through GAPS.md's Low gaps that no stage picked up, and promote, schedule or close each one.
+
+**How it was swept (D-918):** each of the 368 Low gaps was checked against the code, the user docs and the decisions as they are after S16 (five reviewers for §1 to §6; §7 and §8 by hand), and classed as done, partial, open, not applicable, or belonging to a stage that waits on a decision. Chris chose to build the small ones (under about half a day each) in this stage, and to put the medium and large ones into new stages, S21 to S26.
+
+| Class | Count | Where it went |
+|---|---|---|
+| Done since GAPS.md was written | 20 | Closed below |
+| Not applicable | 9 | Closed below |
+| Waits on a decision | 64 | Added to S17, S18, L1, P5a and P5b |
+| Small, partial or open | 123 (116 after merging repeats) | Built in this stage (below) |
+| Medium or large, partial or open | 152 | S21 to S26 |
+
+**Small gaps, built here:**
+
+*§1*
+
+- [ ] Inspections widget and per-file highlighting level (§1, L97, also L562): The editor-corner problems widget with counts and a level cycling All/Errors/Off exists (D-590); missing IntelliJ's level popup (click only cycles) and a per-file level remembered across sessions (D-590 "Not done")
+- [ ] Run a file or module from the Project view (§1, L103): Run/Debug a file's program and its tests from the tree menu are done (D-620, project-view.md:153-154); Run with Coverage is not in the tree's menu (coverage.md lists only the run widget and gutter)
+- [ ] Restore Default Settings (§1, L118): No action backs up settings.toml and restarts with defaults; only per-page Restore Defaults (inspections, live templates, themes)
+- [ ] Resize tool windows from the keyboard (§1, L128): No stretch/resize tool window actions in the action list; tool-windows.md describes mouse dragging only
+- [ ] Assign a shortcut from Find Action (⌥⏎ on a result) (§1, L140): Find Action only shows shortcuts (search-everywhere.md:74); adding one happens only on the Keymap page
+- [ ] Jump to the last tool window (F12) (§1, L161, also L473): No such action (only toolwindow.* toggles, hideActive, hideAll); JumpToLastWindow appears only in the ported keymap XMLs
+- [ ] VCS Operations popup (⌃V) (§1, L163, also L652): No quick-list action; Vcs.QuickListPopupAction appears only in the ported keymap XMLs
+- [ ] Quick Switch Scheme (⌃`) (§1, L168, also L474): No such popup; the gear's Theme ▸ and Keymap ▸ menus remain the only quick switch
+- [ ] A separate console font (§1, L174): Terminal has its own font, size and line height (terminal.md:154); the Run/Debug console still follows the editor font, no console.font setting
+- [ ] Double-modifier shortcuts that can be changed or turned off (§1, L185): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
+- [ ] Conflict warnings, including with system shortcuts (§1, L186): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
+- [ ] File colours by scope (§1, L191, also L293): File Colors by scope tint the Project view and editor tabs (D-736, scopes.md:63-67); search results (Search Everywhere, Recent Files, Find) aren't tinted
+- [ ] Cleaning caches (Invalidate Caches, Delete Leftover IDE Directories) (§1, L196, also L324): No action clears the search index, plugin-cache/ or other caches
+- [ ] Bulk disable, and starting without third-party plugins (§1, L205): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
+- [ ] Command-line launcher setup (§1, L215): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
+- [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach
+- [ ] Cargo offline mode (--offline everywhere) (§1, L226): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
+- [ ] Confirm before exiting the IDE (§1, L230): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
+- [ ] Closing a tool window with a running process: Terminate, Disconnect or Ask (§1, L231): No setting; only Confirm rerun with process termination exists (D-642, run.confirm_rerun)
+- [ ] Default project directory (§1, L232): New Project starts beside the latest project or home; no default-directory setting
+- [ ] Password storage (Keychain / KeePass) (§1, L238): GitHub tokens are kept in the system keychain via keyring (D-880, github.rs:76); no Passwords settings page or choice of store (KeePass, don't save)
+- [ ] Date format override and "pretty" relative dates (§1, L239): No date-format setting; relative "ago" times are fixed (agents.rs:4546)
+- [ ] Web browsers and preview (§1, L245): Open in Browser through a built-in web server is done (D-907, D-908 browser-only preview); no default-browser choice and no reload on save/change
+- [ ] Diff & Merge settings (§1, L249): Tools ▸ Diff & Merge has Automatically apply non-conflicting changes (settings.rs:1222); context lines still fixed at four, no "go to next file after last change" or merge-gutter highlighting options
+- [ ] Startup Tasks (§1, L252): No run configurations launched on project open (D-750: "OxIDE has no startup tasks a project can carry")
+
+*§2*
+
+- [ ] Toolchain update notification (§2, L277): No check for a newer stable/beta and no `rustup update` offer; D-754 lists it as not built (the only `rustup update` mention is Terminal completion)
+- [ ] Ferrocene toolchain (§2, L279): No mention of Ferrocene/CriticalUp anywhere; would need criticalup.toml detection and adding rust-src to it
+- [ ] Toolchain fields in the New Project wizard (§2, L286): New Project shows toolchain version, location and stdlib status (D-755 `ProjectTemplate::details`); no Install Rustup / Download via Rustup inside the wizard (only in Settings ▸ Rust ▸ Toolchain, D-754)
+- [ ] Copy Path variants (§2, L297, also L449): Still Absolute Path, Path From Project Root and File Name only (project-view.md:141); no From Source/Repository Root, GitHub URL copy (Open on GitHub exists, D-887) or Copy Reference with line
+- [ ] Rustfmt / external linter toggles in the Cargo window (§2, L312): The window now has Reformat Cargo Project and Run External Linter buttons (D-619, profile-rust.md:178); no toggles there for the on-the-fly external linter (it's in Settings ▸ Rust ▸ External Linters)
+- [ ] Configuration folders (§2, L335): Edit Configurations groups by type only (run-configurations.md "Edit Configurations")
+- [ ] Temporary configurations limit; error mark on broken configurations (§2, L337): Limit still fixed (`TEMPORARY_LIMIT = 5`, run_configs.rs:413) and no error mark on an invalid configuration's icon; Command line explains why it can't run
+- [ ] Wasm-pack configuration type (§2, L343): No wasm-pack run configuration type (only the WebAssembly Lib template, D-755)
+- [ ] Non-suspending breakpoints with hit message and stack-trace logging (§2, L360): Log points with `{expr}` messages exist (debugger.md "Conditions, hit counts and log messages"); no "Breakpoint hit" message option, no stack-trace logging, no Shift-click quick logging breakpoint
+- [ ] Remove once hit (§2, L361): No user-facing temporary breakpoint option (only Run to Cursor's internal one)
+- [ ] Dependent breakpoints (§2, L362): No "Disable until hitting the following breakpoint"
+- [ ] Use file name only (§2, L364): No base-file-name breakpoint option
+- [ ] Copy Stack (§2, L373): No Copy Stack action found
+- [ ] Quick Evaluate / Alt-click (§2, L375): Hover values and Evaluate Expression on the selection exist; no Quick Evaluate (⌥⌘F8 / Alt-click) or value tooltip settings
+- [ ] Watch management (§2, L378): Add, Edit Watch, Remove, Remove All Watches now exist (D-872, debugger.md Variables menu); no duplicate, pause/resume, drag from editor or separate Watches tab
+- [ ] Force Step Over / Into / Run to Cursor (§2, L383): Only plain Step Over/Into/Out and Run to Cursor (debugger.md toolbar)
+- [ ] Run to Cursor by clicking a line number (§2, L385): Clicking a number toggles a breakpoint; no click-to-run-to-line option
+- [ ] Debugger behaviour settings (§2, L394): Only the stop sound (debugger.md); no show/focus-on-breakpoint, hide on termination, centre execution point or remove-breakpoint mode settings
+- [ ] Show integers as hex (§2, L399): No hex display option for Variables (DAP `format.hex` not used)
+- [ ] Run all tests configuration created on open (§2, L411): Detected configs are per-member `cargo test <pkg>` (run.rs:1258); an "All Tests" (`cargo test`) exists only from the project folder's right-click (run.rs:1997), not as a detected `--workspace` configuration
+- [ ] Stop gracefully vs terminate (§2, L414): Stop sends ⌃C/SIGINT only (run.rs:1106, `interrupt`); no second-press or separate Terminate (kill) while running
+- [ ] Sorting test results (§2, L419): No sorting in the test runner (tests.md toggles: Show Passed/Ignored, Expand/Collapse, gear)
+- [ ] Test Runner settings (§2, L420): Gear now has Set Auto-Test Delay (D-634) and failures are opened; Track Running Test, inline statistics toggle, scroll options, open source at exception, single-click navigate, select first failed are missing (DECISIONS.md:9321 lists them as not built)
+- [ ] Option to disable structured test output (§2, L423): `RUSTC_BOOTSTRAP=1` always set for test JSON (run.rs:1039); only passing your own `--format` avoids it, no setting
+
+*§3*
+
+- [ ] Sort Lines / Reverse Lines (§3, L451): Sort Lines and Remove Duplicate Lines still exist only in the example text-tools plugin (D-380, DECISIONS.md:4597); nothing built in and no Reverse Lines
+- [ ] Transpose (§3, L452): No transpose action anywhere in oxide-ui's action list or the editor
+- [ ] Split a string literal on Enter (§3, L453): No string-splitting Enter handler found; Enter only breaks the line
+- [ ] Toggle a file read-only / writable (§3, L456): Library files open read-only and the status bar says so (editor.md "Read-only files"); no lock toggle or Make Writable
+- [ ] Recursive and level folding (§3, L461): Collapse/Expand/Collapse All/Expand All/Fold Selection/Custom Folding exist (editor.md "Code folding", D-590); no Expand/Collapse Recursively, Expand All to level 1–5, or Expand/Collapse Doc Comments
+- [ ] Tab limit and closing policy (§3, L468): No tab limit setting or automatic closing (no match in settings.rs)
+- [ ] Smart Keys and completion-popup settings (§3, L488): Smart Keys has pair brackets, pair quote, surround selection and Show suggestions as you type (D-583, D-590, settings.rs:1135); no case-sensitive completion or the other Smart Keys/Code Completion options
+- [ ] Sticky lines: per-language disable and a right-click menu (§3, L498): Only global on/off and max count (editor.sticky_lines, editor.sticky_lines_max); no per-language disable, context menu or own colour keys
+- [ ] Skip an occurrence and Select All Occurrences from the find bar (§3, L501): Add Next, Unselect and Select All Occurrences exist (editor.md "Multiple carets"); no skip (F3 after ⌃G) and no find-bar Select All
+- [ ] Recent Files: show edited only (§3, L511): Recent Files exists (search-everywhere.md "Recent Files"); pressing ⌘E again doesn't filter to edited files
+- [ ] Context Info (§3, L516): Sticky lines and breadcrumbs show the enclosing declaration; no ⌃⇧Q Context Info popup
+- [ ] Scroll caret to centre, caret to page top/bottom, move by paragraph (§3, L517): None of these actions exist in oxide-ui's action list (only Page Up/Down)
+- [ ] Next Occurrence of the Word at Caret (§3, L518): No find-word-at-caret action; Find Next still needs the find bar's query
+- [ ] Select In popup (§3, L519): Select Opened File and Open In ▸ Finder/Terminal exist separately; no ⌥F1 Select In popup
+- [ ] Navigation bar with keyboard focus and Open In ▸ File Path (§3, L520): Keyboard focus to the status-bar breadcrumbs now exists (Focus Status Bar, D-915); Open In has no File Path popup (lib.rs:6590 lists file manager and Terminal only)
+- [ ] VCS status colours in Structure (§3, L527): No VCS colouring of Structure items
+- [ ] Bookmark files, folders and tabs (§3, L532): Files and folders can be bookmarked from the Project view (D-733); no Bookmark Open Tabs or tab bookmarks
+- [ ] Bookmark descriptions and Next/Previous Bookmark (§3, L533): No bookmark descriptions or Next/Previous Bookmark actions (only mnemonics and numbered go-tos, D-905)
+- [ ] Bookmarks per VCS branch (§3, L534): Restore workspace on branch switch keeps files, run config and breakpoints (D-886, git.md:335), not bookmarks
+- [ ] Hover documentation settings (§3, L540): No setting to turn hover docs off, set the delay or popup font size (none in settings.rs)
+- [ ] Quick Definition (§3, L542): Quick Definition popup exists (completion.md:65, S4); ⌘-hover still only underlines the link with no definition/info popup
+- [ ] More Rust inlay hints (§3, L544): Only type, parameter-name and chain hints are configurable (profile-rust.md "Inlay hints"); no reborrow/adjustment, lifetime elision, binding-mode or closure hints
+- [ ] Code vision: implementations count (§3, L545): Usages and authors over declarations (D-481); no "N implementations" lens (code_vision.rs has no implementation count)
+- [ ] Parameter Info delay setting (§3, L546): No Parameter Info setting
+- [ ] Copy tooltip text (§3, L547): No ⌥-click to copy a tooltip
+- [ ] Assign a shortcut to an intention (§3, L570): Not offered from the ⌥⏎ list
+- [ ] Toggle the intention preview and hide the bulb (§3, L571): Preview and bulb always show (code-actions.md:22–24); no toggle or Show intention bulb setting
+- [ ] Auto-Indent Lines (§3, L577): No Auto-Indent Lines action (⌃⌥I)
+- [ ] Exclude from formatting (§3, L579): No "Do not format" globs or formatter:off markers
+- [ ] Share templates (§3, L595): Copy and paste as IntelliJ template XML works (live-templates.md:54); no export/import of settings or sync
+- [ ] docs.rs gutter icon on dependencies (§3, L604): External Documentation opens docs.rs for code items (profile-rust.md:415), but Cargo.toml dependencies have no docs.rs gutter icon
+- [ ] Autosave settings (§3, L612): Saves on tab close, app switch and quit always (D-076); no settings and no idle save
+- [ ] Labels and automatic labels (§3, L617): Put Label exists (local-history.md "Labels", D-815–817); no automatic labels for tests, runs or commits (D-817 "Not done")
+- [ ] Revert Selected and Later Changes, search by content, Create Patch (§3, L619): Revert of a change and every later one exists in folder history (local-history.md:53); searching revisions by content and Create Patch from Local History are not done (DECISIONS.md:11080)
+
+*§4*
+
+- [ ] Whitespace-only change colour, markers on the scrollbar (§4, L648): Gutter markers exist (git.md "Change markers"); no whitespace-only colour, and the editor's scrollbar marks (`set_stripe_marks`) are fed only by diff.rs/merge.rs, not by VCS changes in normal editors
+- [ ] Highlight folders containing changes (§4, L649): Only files take status colours; tree.rs subtree colours serve ignored folders only (D-881), nothing for changed descendants/children
+- [ ] Highlight recently changed files; check for conflicts with the server (§4, L650): No such settings or code found
+- [ ] Periodic background fetch, check remote for incoming changes (§4, L658): Only "Fetch when the project opens" (settings.rs:1335, D-160); no periodic fetch or incoming-commit marks from a background check
+- [ ] Fetch tags policy (§4, L660): No Auto/Sync/Always/Never setting; fetch has no tags option
+- [ ] Post-commit notification with Edit Commit Message (§4, L670): No notification after a commit; Edit Commit Message exists only in the log's menu
+- [ ] Rollback dialog (§4, L672): Commit-window Rollback still runs at once with no confirmation, file list or "Delete local copies of added files" (lib.rs:20713; D-152 "Not yet"); only agent-chat rollbacks are confirmed (D-264)
+- [ ] Checkout and Update (§4, L692): Branch menu has Checkout and Update separately (git.md:322-325); no combined action
+- [ ] Two-dot range in the Branch filter (§4, L696): The git query passes branch strings straight to `git log` (oxide-git cli.rs:639-642) so ranges could reach git, but the in-memory filter (log.rs:330) matches only ref names; ranges aren't parsed, documented or tested
+- [ ] Copy branch name (§4, L698): No Copy Branch Name / Ctrl+C on a branch found
+- [ ] New Worktree from a branch's menu or the Home screen (§4, L702): New Worktree… only in the Worktrees tab (git.md:441) and PR Checkout in Worktree; not in a branch's menu or the Home screen
+- [ ] Lock/Unlock and Prune (§4, L703): Locked and missing worktrees are marked (git_worktrees.rs:130, D-428); prune runs only implicitly on Remove (worktree.rs:122); no Lock, Unlock or Prune actions
+- [ ] PR title on a worktree row, Open Review, PR in a worktree (§4, L704): PR integration now exists with Checkout in Worktree (D-888, git.md:554); the worktree row shows no PR title and has no Open Review
+- [ ] More whitespace and highlighting modes (§4, L712): Has Do not ignore/Trim/Ignore whitespaces and Words/Characters/Lines (diff.rs:968-991); missing Ignore whitespaces and empty lines, Split changes, and None highlighting
+- [ ] Delete a tag from a log commit's menu; Go to tag (§4, L757): Tags are deleted from the Branches popup (lib.rs:22251 Op::DeleteTag); the log commit menu has New Tag only, and there's no Go to tag with completion
+- [ ] Sync Fork (§4, L774): Not found
+
+*§5*
+
+- [ ] Ignore schema for a file / scope-conflict warnings (§5, L813): Turning a schema off for one file exists (status bar "No JSON schema", a `none` mapping; D-906, oxide-lang-json/docs/json.md); no warning when two mappings cover the same file
+- [ ] JSON5 (§5, L814): `.json5` isn't a JSON extension (oxide-lang-json/src/lib.rs:78 lists json, jsonc, ipynb; schemas.rs only matches json5 catalog patterns) and there's no "apply JSON5 to *.json" option
+- [ ] HTML descriptions in schemas (§5, L815): Nothing reads `x-intellij-html-description`; hover is the JSON server's (description/markdownDescription only)
+- [ ] Open Source Code from URL (§5, L824): Nothing fetches a page's HTML into an editor
+- [ ] Table of contents (§5, L845): Insert ▸ Table of Contents generates/updates `<!-- TOC -->` and honours `<!-- omit from toc -->` (commands.rs:606-634, markdown.md:88); no Alt+Enter "Omit heading from table of contents" intention
+- [ ] Line comment as `[//]: # (…)` (§5, L847): Commenting still uses `<!-- -->` block comments only (oxide-lang-markdown/src/lib.rs:148, `line: None`)
+- [ ] Debugger stepping options (§5, L870): `skipFiles` is hard-coded to Node internals (oxide-lang-typescript/src/run.rs:842); no user glob list, ignoreList toggle, source-map toggle or smart step into
+- [ ] JSDoc stubs (§5, L872): No `/**`+Enter stub generation or Fix Doc Comment (no @param generation anywhere)
+- [ ] npm install from `package.json` (§5, L877): Nothing runs an install from package.json (templates.rs only writes files; profile-typescript.md "nothing is installed")
+- [ ] Run JavaScript in a browser (§5, L880): Open in Browser through the built-in web server exists for HTML files (D-907); nothing finds and opens the HTML page referencing a .js file
+- [ ] Install type declarations quick fix (§5, L888): No @types install action (no installTypes/types handling in the crate)
+- [ ] Node.js Test Runner loaders (§5, L889): node:test runs and debugs from the gutter (D-372; profile-typescript.md "JavaScript Tests"); no Language field or tsx/ts-node loader choice, only free-form Arguments
+
+*§6*
+
+- [ ] Ctrl-click a folder to locate it in the Project view (§6, L922): ⌘-click opens files at :line:col, URLs and OSC 8 links (terminal.md "Links"); folders aren't links, so no Project view jump, no file-manager open, no link tooltip
+
+*§7*
+
+- [ ] Resolve merge conflicts with an agent (§7, L991)
+- [ ] Per-tool exposure and router-only mode (§7, L1011)
+- [ ] Collect logs and diagnostic data (§7, L1026)
+
+*§8*
+
+- [ ] Export and import from a CSV table (§8, L1128)
+
+**Closed: done since GAPS.md was written:**
+
+- Richer context attachments (§1, L110): The composer's + menu attaches Folder…, Commit… and Skills… besides files, images and screenshots (coding-agents.md:65-68)
+- Disabling inspections and choosing a profile (§1, L145): Inspection profiles with per-inspection on/off, severities, scopes, Inspect Code and Run Inspection by Name (D-710, D-712, D-724; inspections.md)
+- Initial run configuration for a new project (§2, L287): Detected `cargo run <bin>` (`run -p P --bin B`) and `cargo test <pkg>` configurations appear on open and the first is selected in the title bar (D-175, oxide-lang-rust/src/run.rs:1236)
+- Override File Type (§2, L321): Project view's Override File Type (Plain text or another language) and Revert, remembered with the project (D-734, project-view.md:152)
+- Show this page / Activate / Focus tool window (§2, L333): `LaunchOptions` show_page, activate, focus in Edit Configurations (D-637, run_configs.rs:281, run-configurations.md:185)
+- Font ligatures toggle (§3, L481): Settings ▸ Editor ▸ Font ▸ Enable ligatures (editor.font.ligatures, D-589)
+- Colour scheme editor (§3, L487): Settings ▸ Editor ▸ Color Scheme with per-capture and per-key colours, styles and a preview (D-592, color_scheme_page.rs)
+- Analyze code on commit (§3, L563): Commit check Analyze code with "Commit contains problems" and Review code analysis (D-652, commit.check.analyze)
+- Reformat or run rustfmt on commit (§3, L580): Commit checks Reformat code and Rust's Run rustfmt (D-652, commit.check.reformat)
+- New ▸ Cargo Crate in the Project view (§3, L586): New ▸ Cargo Crate (Binary or Library, added to members) (D-752, profile-rust.md:381)
+- Surround with live template (§3, L593): Surround with Live Template… action and Surround With listing `$SELECTION$` templates (D-646)
+- Retention setting (§3, L620): Advanced Settings ▸ Duration of storing changes in Local History (days), 0 turns it off (local-history.md:80, D-816); files changed outside are kept once seen
+- Commit options (§4, L667): Commit Options has Author (with history authors), Sign-off and Run Git hooks (`--no-verify`) (git.md:112-119)
+- Push tags (§4, L678): Push dialog has Push tags All / Current Branch (git.md:264; oxide-git push.rs TagMode)
+- Commit and Push settings (§4, L680): "Show Push dialog for Commit and Push" and "only when committing to protected branches" (git.md:270)
+- Synchronous branch control across roots (§4, L697): Several roots with "Execute branch operations on all roots" (D-891; git.md:50)
+- Directory history from the Project view (§4, L720): Show History works on folders and is in the Project view's Git submenu (git.md:390)
+- Clean working tree using Stash or Shelve (§4, L742): Update Project's "Clean working tree before update": stash or shelf, also in settings (git.md:225-227)
+- Request history and response files (§6, L940): `http-requests-log.http`, per-response files, `<>` references in scratches and `>>`/`>>!` redirection (http-client.md "The response history", "Writing requests"; oxide-lang-http/src/run.rs:11; D-801, D-831)
+- HTTP Request run configurations (§6, L941): ▶ makes a temporary "HTTP Request" configuration `file | request` that can be saved (D-801, http-client.md "Running requests"); saved ones are in Run Anything, and requests are symbols (oxide-lang-http/src/lib.rs:148)
+
+**Closed: not applicable:**
+
+- Learn tab (JetBrains Academy Rust courses) (§1, L90): JetBrains Academy course content and service; OxIDE has no course platform to connect to, nothing found in code or docs
+- Password storage policy (§4, L644): By design git's own credential helper handles remote credentials and git never prompts (ADR 0007, DECISIONS.md "credentials come from git's own helper"); GitHub tokens already go to the system secret store (D-887)
+- Custom HTML tags (§5, L826): OxIDE has no Unknown-tag inspection to suppress (vscode-html-language-server doesn't flag unknown tags), so there is nothing to whitelist
+- Language version (ES5.1 / ES6+ / Flow), per folder (§5, L879): OxIDE delegates JS semantics to the TypeScript server, where tsconfig/jsconfig `target`/`lib` set the level per folder; Flow (Meta's, declining) would be a separate language
+- Bower (§5, L881): Bower is deprecated/obsolete; not worth supporting
+- Selectable terminal engine (§6, L924): OxIDE has one terminal engine by design (D-453); IntelliJ's Classic/Reworked choice is a legacy migration switch
+- Feature-usage proficiency levels and a LinkedIn badge (§6, L958): Not an IDE capability; JetBrains' account/marketing feature
+- Telemetry consent and data sharing settings (§7, L1027): OxIDE collects no telemetry, so there is nothing to consent to
+- OpenTelemetry tracing and metrics export (§7, L1028): no telemetry to export; the trace variables serve local debugging
 
 ### S20. Updates and distribution
 
@@ -484,6 +704,188 @@ Done: D-869 to D-878.
 **Needs:** Everything else.
 
 - [ ] IDE update checks and What's New (§1 Install, first run and updates; Medium)
+
+### S21. Workbench, settings and help
+
+**Goal:** the medium and large Low gaps of §1 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] Welcome screen "Customize" pane (§1, L86, medium): Welcome screen now has Import Settings… (D-903, getting-started.md:61) besides recent projects/New/Open/Clone, but still no Customize pane (theme, Sync with OS, accessibility, keymap) and no "All settings" for new-project defaults
+- [ ] Borrow-checker lifetime visualisation (§1, L98, large): Nothing draws a variable's lifetime on a borrow error; only rustc/clippy diagnostics and Apply Fix exist (profile-rust.md:304)
+- [ ] Share in Playground (§1, L101, medium): No Playground/Gist posting anywhere; only the GitHub token scope `gist` is requested (github_dialogs.rs:43)
+- [ ] Agent authorisation and provider chooser (§1, L111, medium): ACP `authMethods` are parsed (oxide-acp/src/lib.rs:49) but never used; no per-agent auth source, API key entry or Test Connection UI
+- [ ] Voice input and quick-start gesture (§1, L112, medium): No dictation/speech input; double Ctrl is taken by Run Anything (oxide-ui kit/window.rs:847, D-618), so no AI quick-start gesture
+- [ ] Sound signals for editor line marks and notifications (§1, L123, medium): Sounds cover agent, run, test and debugger events only (sounds.rs:54-64, appearance.md "Alert sounds"); no caret-line mark sounds (error, warning, breakpoint, VCS change, fold) and no per-notification-group sounds
+- [ ] Keyboard focus for the gutter (§1, L125, medium): D-915 gives keyboard focus to the title bar and status bar only; no gutter focus action or accessible gutter icons
+- [ ] Colour vision deficiency and contrast options (§1, L126, medium): Only dark.toml and light.toml ship (crates/oxide-ui/themes); no red-green adjustment, contrast scrollbars or High Contrast theme
+- [ ] Code folding defaults (§1, L131, medium): Folding, custom regions and remembered folds exist (editor.md "Code folding"), but no setting for what collapses by default on open
+- [ ] Code style per language (tabs and indents, spaces) (§1, L132, medium): Global/per-project Editor ▸ Code Style ▸ Indents (editor.md:158) plus Markdown's own Code Style page (oxide-lang-markdown format.rs:790); no per-language tabs-and-indents pages, and .editorconfig isn't applied
+- [ ] Power Save Mode (§1, L144, medium): No power-save switch anywhere in code, docs or decisions
+- [ ] Collect Logs and Diagnostic Data, and CPU profiling snapshots (§1, L147, medium): Still only developer env vars (OXIDE_TRACE_*); no log files, Collect Logs action or CPU profiling capture
+- [ ] Export and import settings (ZIP), including from a previous version's folder (§1, L151, medium): File ▸ Manage IDE Settings ▸ Import Settings… reads VS Code's and JetBrains IDEs' settings (D-903); no Export Settings and no import of OxIDE's own exported settings with component choice
+- [ ] Settings sync across machines (Backup and Sync) (§1, L152, large): Nothing exists; it needs a hosted service, likely a decision for Chris
+- [ ] Project settings shared through VCS (§1, L153, medium): Run configurations, scopes, the Project Default inspection profile and the project dictionary are shareable (.oxide/run.toml, scopes.toml, inspections.toml, dictionary.txt); code style and other per-project settings still live in the data folder
+- [ ] UI language (localisation) and region (§1, L154, large): English only; no i18n framework or locale setting
+- [ ] Navigation bar at the top, with keyboard focus (⌥Home) (§1, L159, medium): Breadcrumbs are reachable by keyboard via Focus Status Bar (D-915, accessibility.md), but they can't move to the top and there's no Jump to Navigation Bar action that opens their popup
+- [ ] Configurable status bar widgets (§1, L160, medium): Fixed widget set (getting-started.md:136-142, plus profile widgets like the JSON schema and linter ones); no show/hide or reorder, no read-only lock toggle, no internal-error indicator
+- [ ] More bundled themes, and themes from plugins (§1, L169, medium): Still Dark and Light plus user TOML themes; plugins can contribute keymaps (docs/plugins.md:177) but not themes, and no High Contrast/Darcula-style extras
+- [ ] Import and export colour schemes (.icls, or a plugin jar) (§1, L171, medium): No .icls reader; Import Settings maps a JetBrains theme only to Light or Dark (import-settings.md); D-339 still lists it as not done
+- [ ] Semantic highlighting (a distinct colour per local and parameter) (§1, L172, medium): No per-variable (rainbow) colouring found; semantic tokens are coloured by type only (profile-rust.md:419)
+- [ ] Mouse shortcuts and abbreviations (§1, L183, medium): Keymap has no mouse shortcuts (D-902 notes it) and no Find Action abbreviations
+- [ ] Named custom keymaps (§1, L184, medium): Predefined keymaps from other editors and plugins can be chosen (D-902), with your overrides under [keymap]; still no named copies to duplicate, rename, remove or share
+- [ ] Special Files and Folders, Show Log in Finder, and Edit Custom Properties (§1, L195, medium): Data folder documented, OXIDE_STATE_DIR/OXIDE_PLUGIN_PATH for development only; still no paths dialog, no log folder, no user-facing relocation
+- [ ] Install, enable or disable without a restart (§1, L202, medium): Changes still apply after Restart OxIDE (docs/plugins.md:263, listed under "Not yet")
+- [ ] Required plugins per project (§1, L203, medium): No project file listing required plugins and no notification
+- [ ] `diff` from the command line (§1, L211, medium): oxide CLI takes paths, --line/--column, --wait, mcp (D-900, main.rs:465-500); no diff subcommand
+- [ ] `merge` from the command line (as git's mergetool) (§1, L212, medium): No merge subcommand; --wait (D-900) would make it usable as mergetool once added
+- [ ] Headless `format` (§1, L213, medium): No format subcommand
+- [ ] Headless `inspect`, and viewing offline results (§1, L214, large): Inspect Code exists in the IDE (D-712) but no headless run, file output or offline-results import
+- [ ] Contextual help (F1 or ? in a dialog or tool window) (§1, L219, medium): Help ▸ OxIDE Documentation with search and agent access exist; dialogs, settings pages and tool windows have no help link to their page
+- [ ] Internal error indicator and error reports (§1, L221, medium): No panic/crash capture or status-bar error indicator
+- [ ] Autosave options and safe write (§1, L233, medium): Saves on tab close, app switch and quit (getting-started.md:144-152); no idle or terminal-switch save settings, and editor saves use plain std::fs::write (oxide-editor/src/lib.rs:5435), so no safe write or backup
+- [ ] HTTP/SOCKS proxy settings (§1, L237, medium): oxide-net uses the environment's https_proxy/http_proxy/all_proxy/no_proxy (D-767, oxide-net/src/lib.rs:27); no proxy settings page, PAC, SOCKS or proxy authentication UI
+- [ ] Terminal extras (§1, L244, medium): Command completion popups (D-791) and per-session command history (D-861) are done; still no command separators/blocks, fallback-font setting, column width, Override IDE shortcuts, or Run Commands using IDE
+- [ ] Diagrams settings (§1, L248, large): No diagrams subsystem (D-734 notes it); the DB and explain-plan diagram parts would belong to P5a
+- [ ] External diff and merge tools (§1, L250, medium): No external diff/merge tool configuration
+
+### S22. Build, run, debug and tests
+
+**Goal:** the medium and large Low gaps of §2 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] More project templates and cargo-generate (§2, L285, medium): Binary, Library, Procedural Macro and WebAssembly Lib now exist (D-755, templates.rs:24); custom cargo-generate templates from a Git URL and installing cargo-generate are missing, which D-755 says needs Chris's decision (running `cargo generate` from the network)
+- [ ] Project view appearance options (§2, L292, medium): Only tree indent guides exist (`appearance.tree_indent_guides`, D-229) and folders are always first; no File Details, Members, Show Excluded Files, Sort By, Folders Always on Top toggle or File Nesting
+- [ ] Rust submenu in the Project view (§2, L299, medium): Reformat Cargo Project with Rustfmt (D-593/D-619) and the Rust REPL (D-913) exist as actions but there is no Rust submenu in the tree's menu, no per-file Reformat with Rustfmt there, and no Share in Playground or Create Gist
+- [ ] Code style schemes and Rust code style settings (§2, L307, medium): Editor ▸ Code Style has Indents and Markdown pages and Rustfmt settings exist (D-593, D-680); no project/IDE schemes, no Rust code style page or preview, no Copy/Set-from; RustRover's own formatter is NA (formatting is rustfmt)
+- [ ] Reload policy and Load Cargo Changes button (§2, L318, medium): Still only "Sync when Cargo.toml changes" on/off (tooling/rust/mod.rs:202); no External-changes-only option and no floating Load Cargo Changes button when off
+- [ ] Configuration templates (edit defaults per type) (§2, L334, medium): No per-type default values editable in Edit Configurations
+- [ ] Remote Debug configuration (gdbserver / lldb-server / debugserver) (§2, L346, medium): No remote-stub configuration (symbol file, sysroot, path mappings); only Attach to Process locally (D-877)
+- [ ] Breakpoint management conveniences (§2, L363, medium): No drag to move/copy, groups, descriptions, Alt+Enter intentions, Bookmarks-window listing or middle/Alt-click disable (View Breakpoints and Enabled checkbox only)
+- [ ] Thread states and freezing threads (§2, L372, medium): Thread picker above Frames only (debugger.md); no state icons and no freeze/unfreeze
+- [ ] Evaluate dialog: multiline code fragments, several non-modal dialogs (§2, L376, medium): Still one field evaluated as you type (debugger.md "Evaluate Expression"); no code-fragment mode or multiple dialogs
+- [ ] Inline values that change colour; field popup; inline watches (§2, L377, medium): Inline values on first mentioning line only; no changed-value colouring, no popup from the hint, no inline watches
+- [ ] Set Execution Point to Cursor (§2, L380, medium): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
+- [ ] Attach to an Unstarted Process (§2, L389, medium): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
+- [ ] Debug window layout and toolbar customisation (§2, L393, medium): Tabs and toolbar are fixed; no show/hide/move tabs, restore layout or toolbar customisation
+- [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks
+- [ ] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)
+- [ ] Type renderers choice (§2, L406, medium): Always loads rustc's pretty-printers (profile-rust.md); no bundled renderers or none/rustc/bundled choice
+- [ ] Run tests from the Commit tool window (§2, L413, medium): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check
+- [ ] Test history (last 10 sessions) (§2, L422, medium): No saved past test runs; a rerun replaces the tree
+
+### S23. Editing, navigation and code insight
+
+**Goal:** the medium and large Low gaps of §3 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] CamelHumps caret movement and double-click selection (§3, L454, medium): Camel humps are used only by the fuzzy matcher (oxide-ui/src/fuzzy.rs); word moves and double-click have no hump mode or setting
+- [ ] Drag and drop text (§3, L455, medium): No drag-to-move/copy of a selection in the editor; dragging always starts a new selection
+- [ ] Show hidden (special) characters (§3, L457, medium): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)
+- [ ] Folding settings (§3, L462, medium): Fold arrows still show on hover only (editor.md:88), no Code Folding settings page for default folds, and no red error fold
+- [ ] Detach a tab into its own window (§3, L469, large): D-917 floats tool windows only; editor tabs still can't be dragged out or opened in a window of their own
+- [ ] Tab layout options (§3, L470, medium): One fixed tab bar; no placement, multiple rows, sorting, new-tab position or close-button settings in settings.rs
+- [ ] More split commands (§3, L471, medium): Split Right/Down, Split and Move, Unsplit, Next and Previous Splitter and dragging tabs onto groups exist (editor.md "Splitting the editor"); no Open in Right Split from the Project view, Move To/Open In Opposite Group, Unsplit All, drag-to-edge split or Stretch Editor, and the split arrangement isn't remembered
+- [ ] Switcher (§3, L472, medium): Recent Files (⌘E) covers files only (search-everywhere.md "Recent Files"); no held ⌃Tab Switcher listing tool windows with Backspace to close
+- [ ] Breadcrumbs placement (§3, L475, medium): Breadcrumbs only in the status bar, on or off (appearance.breadcrumbs); no top/bottom-of-editor placement or per-language setting
+- [ ] Lens mode on the scrollbar (§3, L476, medium): No hover preview over the scrollbar/error stripe (the stripe only shows a problem's message, D-590)
+- [ ] Virtual space (§3, L485, medium): Virtual space still exists only for column selection (D-213); no "allow caret after end of line" setting
+- [ ] Code style settings per language (§3, L486, medium): Global indent kind/size (Editor ▸ Code Style), Markdown's code style page (D-679), rustfmt arguments (D-593) and Prettier options (D-911); no per-language tabs/spaces/wrapping/braces/margin pages for other languages
+- [ ] Search for settings and options as results (§3, L493, medium): Search Everywhere's Actions tab finds commands only (search-everywhere.md "The tabs"); no settings/options results or `/` prefixes
+- [ ] Filter results by type and Open in Find Tool Window (§3, L494, medium): No type filter or Open in Find Window in search.rs
+- [ ] Assign a shortcut from the results, abbreviations, maths expressions, a Git tab (§3, L495, medium): None of these in search.rs; tabs are All, Classes, Files, Symbols, Actions and Text (D-904)
+- [ ] Multiple rectangular selections and Alt-double-click/drag to add selections (§3, L502, medium): ⌥⇧-click adds a caret and ⌥-drag selects one column block (editor.md); no several rectangular blocks or ⌥⇧-drag/double-click to add selections
+- [ ] LightEdit and `-e --wait` (§3, L505, medium): `--wait` now works as `$EDITOR` (D-900), but there's no LightEdit mode: a single file still opens with its project
+- [ ] Sorting and filters in File Structure and Structure (§3, L526, medium): File order with speed search only (navigation.md "File Structure popup"); no alphabetical/visibility sort or narrow-down toggle
+- [ ] Bookmarks tool window and lists (§3, L531, medium): Still one popup (Show All Bookmarks); no Bookmarks tool window or named lists (D-905 notes it as a separate gap)
+- [ ] Documentation tool window (§3, L539, medium): Documentation is a popup only; no docked, caret-following doc tool window
+- [ ] Add crate dependencies on paste (§3, L551, medium): No offer to add a crate to Cargo.toml on paste (auto-import on paste is for `use` only)
+- [ ] Completion for crates not yet in dependencies (§3, L552, medium): Crate completion from crates.io exists only inside Cargo.toml (D-720); not in Rust code
+- [ ] Problems window extras (§3, L565, medium): Read-only preview, quick fixes, filter and grouping exist (problems.md); no copy of descriptions, details dialog, F4, tab cycling, editable preview or Rustfmt tab
+- [ ] Variable lifetime visualization (§3, L566, large): Nothing; rust-analyzer gives no borrow lifetimes, so it needs analysis of its own
+- [ ] Intention settings (§3, L569, medium): No Editor ▸ Intentions page listing intentions with descriptions or a disable switch
+- [ ] Refactoring preview in the Find window and conflict dialog (§3, L584, medium): Change Signature and Move preview in a Find tab with Do Refactor and have a Problems Detected Continue/Cancel dialog (D-610, code-actions.md:120,147); usages can't be excluded there and Rename and other refactorings have no such preview
+- [ ] Emmet (§3, L598, large): No Emmet anywhere
+- [ ] Recent Changes (§3, L618, medium): Listed as not done (DECISIONS.md:11080)
+- [ ] Copyright profiles (§3, L623, medium): No copyright profiles or Update Copyright
+- [ ] Grammar and style checks (§3, L627, large): Only spelling (D-725–727); no grammar engine (needs a decision on one)
+- [ ] More natural languages and AI agent spec analysis (§3, L628, medium): American English dictionary only (spelling.md:8); no other languages or AGENTS.md/SKILL.md analysis
+
+### S24. Version control
+
+**Goal:** the medium and large Low gaps of §4 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] Add to VCS / ask when files are created (§4, L640, medium): Project view ▸ Git ▸ Add exists for unversioned files (D-881, git.md "Ignoring files"); missing: a global Git ▸ Add action with Ctrl+Alt+A, the prompt on new files, the Ask/Add silently/Do not add setting, and force-adding ignored files
+- [ ] Update a recent project from the Home screen (§4, L659, medium): Recent-project rows have no Version Control popup (update, branches, worktree)
+- [ ] Amend an older commit (choose which) (§4, L668, medium): Amend targets the last commit only (git.md:160); Fixup… from the log is a workaround, but there's no choice of target commit in Amend
+- [ ] Warnings: CRLF, detached HEAD, during a rebase (§4, L671, medium): No CRLF line-separator warning (core.autocrlf fix) or detached-HEAD/rebase commit warning found
+- [ ] Commit window options (§4, L673, medium): Window/Float view modes now come with every tool window (D-917) and changes can group by repository (D-891); missing: toggle commit controls, Local Changes as a Git-window tab, double-click Diff/Source option, Group By directory or module
+- [ ] Compare with Current, whole-tree diff (§4, L695, medium): Compare with Current opens the commits popup (D-320; git.md:326, 419); no Git-window tab, combined changed-file list, or Swap Branches
+- [ ] Configure GPG Key and signature status (§4, L707, medium): git's own commit.gpgsign applies since OxIDE runs the user's git; no key picker and no signature status in details or as a log column (no gpg/%G? code found)
+- [ ] Diff viewer extras (§4, L713, large): Tabs only, always aligned and synced; no commit-hash tooltip, annotate in diff gutter, pane switch key, Ctrl+Shift+D popup, separate window, align/sync toggles or editor settings
+- [ ] External diff and merge tools (§4, L714, medium): Diff & Merge settings page has only auto-apply (settings.rs:1220); no external tool configuration
+- [ ] Merge commit review (§4, L723, medium): A merge's files are against its first parent only (cli.rs:472, D-155); no per-parent changes or three-way view of resolutions
+- [ ] Log view options and settings (§4, L725, large): Only Show Details and Show/Hide Branches toggles; fixed columns, no compact refs/tag names/author vs commit time/column choice/diff preview/merged changes option/log indexing
+- [ ] Annotate options (§4, L729, medium): No View, Ignore Whitespaces, Detect Movements, timestamp or date-format options for blame
+- [ ] Extract Selected Changes to Separate Commit (§4, L763, medium): Not found (Drop Selected Changes exists, but no split)
+- [ ] Issue navigation patterns (§4, L766, medium): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
+- [ ] Share Project on GitHub (§4, L770, medium): No create-repository-and-push action found
+- [ ] Create Gist (§4, L775, medium): Not found (the token requests the `gist` scope, but nothing uses it)
+- [ ] GitHub Actions authoring (§4, L776, large): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates
+- [ ] GitLab accounts, clone, share, open (§4, L779, large): No GitLab integration (only link titles in agent chat)
+- [ ] GitLab snippets (§4, L781, medium): Not found; depends on GitLab accounts
+- [ ] GitLab CI/CD authoring (§4, L782, large): Only SchemaStore schema validation/completion; no job/stage navigation, Find Usages, rename, inspections, or shell injections (oxide-lang-yaml has no injections.scm)
+
+### S25. Other languages
+
+**Goal:** the medium and large Low gaps of §5 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] Generate tags from a dropped file (§5, L821, medium): No drop-into-editor handling exists (no file-drop contribution in oxide-workbench/editor; only chat and terminal take drops)
+- [ ] MDN docs with browser compatibility (§5, L822, medium): Server hover with MDN text and link only; no compatibility/deprecation styling, and HTML/CSS contribute no External Documentation (the platform action exists, only Rust uses it: oxide-lang-rust/src/requests.rs)
+- [ ] Images from references (§5, L823, medium): Go to file opens the image viewer tab (D-532); no Ctrl+Shift+I image popup preview, no external image editor setting
+- [ ] Extract Include File (§5, L825, medium): No such refactoring in oxide-lang-html (src: editing.rs, lib.rs only)
+- [ ] Coding assistance inside code fences (§5, L841, large): Fences are highlighted (queries/injections.scm) and shell fences run (D-678); no completion, diagnostics or intentions in fences and no settings for them
+- [ ] Drag and drop images or files to insert links (§5, L842, medium): Insert ▸ Image… dialog with size and "Convert to HTML" exists (markdown.md "Inserting", commands.rs:128); dropping files into the editor and the image gutter action are missing
+- [ ] Math (§5, L843, large): `$$` math is only preserved by Reformat (markdown.md:116); nothing renders TeX in the preview
+- [ ] PlantUML diagrams (§5, L844, medium): Mermaid is drawn (D-384, oxide-lang-mermaid); no PlantUML anywhere (D-672 lists it as a Low gap); needs a choice of renderer (Java jar or a server)
+- [ ] Preview layout and styling (§5, L846, medium): The editor/preview split is horizontal only (oxide-workbench/src/editors.rs:658), with no layout setting, preview font size actions or custom CSS
+- [ ] Export and import (§5, L848, large): No HTML/PDF/DOCX export or Pandoc import (no pandoc or export code in crates)
+- [ ] XML coding assistance (§5, L852, large): Still tree-sitter only (highlighting, folding, symbols; oxide-lang-xml/src/lib.rs:7 "No language server and no tooling"); no schema completion, validation, formatting or unwrap/remove tag
+- [ ] Import unbound namespaces (§5, L853, medium): No namespace quick fix anywhere
+- [ ] Full validation against XSD/DTD (§5, L854, large): No XSD/DTD validation (xsd is only an extension in lib.rs:19)
+- [ ] Schema and DTD references (§5, L855, medium): No fetch/map/ignore quick fixes for schemaLocation or DOCTYPE
+- [ ] Generate DTD from XML; convert DTD to XSD or RELAX NG (§5, L856, medium): Nothing
+- [ ] Generate an instance document from an XSD, and an XSD from an instance (§5, L857, medium): Nothing
+- [ ] XPath (§5, L858, large): No Evaluate/Find by XPath or Show Unique XPath (XPath exists only inside HTTP client scripts, sxd-xpath in oxide-lang-http/scripts)
+- [ ] XSLT (§5, L859, large): `.xsl`/`.xslt` open as plain XML (lib.rs:21); no checks, navigation or XSLT run configuration
+- [ ] Debugging in Chrome (§5, L868, medium): Attach to a running Node now exists (D-877, typescript lib.rs:366 DebugAttach "Node.js"); still no browser (Chrome) targets, URL-to-folder mappings, workers/extensions or Reload in Browser
+- [ ] Interactive debugger console (REPL) (§5, L869, medium): TypeScript's "Debugger Console" evaluates with history and Tab completion (D-873, typescript lib.rs:362); no object previews/trees in it, console.group trees, severity filters, %c styling or source links per log line
+- [ ] Coverage for JS, TS and CSS (§5, L871, medium): The platform's LCOV coverage (D-878: Run with Coverage, gutter, Coverage window) exists, but JS/TS configurations set `coverage: None` (run.rs:259/351/784) and docs say coverage isn't supported; Chrome/CSS coverage also absent
+- [ ] Postfix templates (§5, L873, medium): No platform postfix templates; only Rust's come from rust-analyzer
+- [ ] Documentation look-up extras (§5, L874, medium): Server hover/Quick Documentation only; TS contributes no External Documentation (platform action exists, Rust-only), no npm docs, no Documentation tool window
+- [ ] JavaScript libraries (§5, L875, large): Unchanged: server resolves node_modules; no library configuration, @types download, scopes, or External Libraries node (none in the Project view for any language)
+- [ ] Auto-import options (§5, L876, medium): Server's add-import quick fixes and completion imports; TS doesn't opt into the platform's on-the-fly/paste auto-import (no ImportsContribution in oxide-lang-typescript; D-601) and has no ES6/CommonJS or `type` modifier settings
+- [ ] More new-project templates (§5, L878, medium): Still only TypeScript ▸ Application and JavaScript ▸ Application (profile-typescript.md "New JavaScript and TypeScript projects")
+- [ ] TypeScript service settings (§5, L885, medium): Version chosen automatically (project, global, TS 7 vs 6; profile-typescript.md "The TypeScript language server"); no manual package path, no-tsconfig options, project-errors/suggestions toggles or locale
+- [ ] Project-wide TypeScript errors (§5, L886, medium): Project Errors lists what servers report (problems.md:23), and the TypeScript server reports open files only; no project-wide check (e.g. tsc --noEmit) feeding it
+- [ ] Compiling TypeScript (§5, L887, medium): No TypeScript tool window, Compile actions, recompile on change or New ▸ tsconfig.json
+- [ ] Memory handling for the TypeScript service (§5, L893, medium): Language Services has a manual Restart only (oxide-workbench/src/services.rs:6); no OOM restart, memory limit or startup timeout
+- [ ] Sass (indented syntax) and Stylus (§5, L897, medium): CSS, SCSS and LESS only; `.sass` still listed as not done (D-328 / DECISIONS.md:3807), no Stylus
+- [ ] Style sheet refactorings (§5, L898, medium): No create/move ruleset or introduce variable beyond the CSS server's actions (oxide-lang-css has only lib.rs)
+
+### S26. Tools, agents and CSV tables
+
+**Goal:** the medium and large Low gaps of §6, §7, §8 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
+
+- [ ] Separators between executed commands (§6, L919, medium): Still no shell integration (D-453 left out; DECISIONS.md:10988 "Revisit: with shell integration")
+- [ ] OAuth 2.0 authorization (§6, L944, medium): No OAuth/`$auth` support in the HTTP client (no hits in crates)
+- [ ] Editing assistance for `.http` files (§6, L946, medium): Completion of methods, headers, content types, variables and endpoint URLs, variable hover, Add Request templates (http-client.md; server.rs; D-914); no header docs, reformat, `gtr`/`mptr` live templates, OpenAPI completion or Move HTTP Requests
+- [ ] Request syntax options (§6, L947, medium): Requests now run, with `@no-redirect`, `@no-log`, `@timeout`, `@connection-timeout`, multipart files and `< file` bodies (parse.rs:286-292, D-807); no HTTP/2 / Prior Knowledge, no `@delay`, and `@no-cookie-jar` is parsed with no jar behind it
+- [ ] Cookies jar, WebSocket, GraphQL, proxy, client certificates (§6, L948, large): Only proxies (oxide-net `Proxy::Env`/`Url`, the environment's by default); no cookie jar (D-807), WebSocket or GraphQL requests, or client SSL/TLS certificates
+- [ ] HTTP Client CLI (`ijhttp`) (§6, L950, medium): No headless command runs `.http` files (oxide-app's only subcommand-like mode is `mcp`)
+- [ ] Anchor/Solana support (§6, L954, large): No Anchor.toml or Solana code anywhere
+- [ ] Agent presets (§7, L996, medium)
+- [ ] Agent widget in the main toolbar and a global prompt (Ctrl twice) (§7, L997, medium)
+- [ ] Agent sessions in the agent's terminal interface (§7, L999, medium)
+- [ ] Debugger tools (§7, L1009, medium)
+- [ ] CSV format configuration (§8, L1127, medium)
+- [ ] Large DSV files (§8, L1129, medium)
 
 ## Later
 
@@ -498,6 +900,13 @@ Not in the stages: one area to loop back to, and two that are Phase 5.
 - [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
 - [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
 - [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
+
+Low gaps placed here by S19 (D-918):
+
+- [ ] ML-ranked completion (§3, L553, Low)
+- [ ] Full Line completion (§5, L827, Low)
+- [ ] AI Chat with models (no agent needed) (§7, L987, Low)
+- [ ] Code insights (§7, L989, Low)
 
 ### P5a. Database tools
 
@@ -520,8 +929,47 @@ Not in the stages: one area to loop back to, and two that are Phase 5.
 - [ ] SQL code style and formatter (§8 SQL editing; Medium)
 - [ ] Data editor for tables and results (§8 Data editor and viewer; Medium)
 
+Low gaps placed here by S19 (D-918):
+
+- [ ] Database tools (§1, L246, Low)
+- [ ] Drivers (§8, L1068, Low)
+- [ ] Cloud provider connections (§8, L1070, Low)
+- [ ] Connection options (§8, L1071, Low)
+- [ ] Sessions (§8, L1073, Low)
+- [ ] Connectivity troubleshooting and logs (§8, L1074, Low)
+- [ ] Object management (create and modify UI) (§8, L1084, Low)
+- [ ] Virtual objects (§8, L1085, Low)
+- [ ] Editing object source code (§8, L1086, Low)
+- [ ] Default schema and search path (§8, L1087, Low)
+- [ ] Query history (§8, L1095, Low)
+- [ ] Explain plans and flame graphs (§8, L1096, Low)
+- [ ] Cross-database queries (§8, L1097, Low)
+- [ ] SQL for MongoDB and DynamoDB queries (§8, L1098, Low)
+- [ ] PL/SQL debugger (§8, L1099, Low)
+- [ ] Database Output and Services tool windows (§8, L1100, Low)
+- [ ] Editing results (§8, L1105, Low)
+- [ ] Edit INSERT statements as a table (§8, L1113, Low)
+- [ ] Grid features beyond OxIDE's TableView (§8, L1118, Low)
+- [ ] Charts and geographic data (§8, L1119, Low)
+- [ ] Submitting changes (§8, L1120, Low)
+- [ ] Related-row navigation (§8, L1121, Low)
+- [ ] MongoDB document editing (§8, L1122, Low)
+- [ ] Comparing data (§8, L1123, Low)
+- [ ] Export of data and structure (§8, L1133, Low)
+- [ ] Data extractors (§8, L1134, Low)
+- [ ] Import (§8, L1135, Low)
+- [ ] Full dumps and restores (§8, L1136, Low)
+- [ ] Database diagrams (§8, L1140, Low)
+- [ ] Schema diff and migration (§8, L1144, Low)
+- [ ] Agents working with databases (§8, L1148, Low)
+
 ### P5b. Plugin marketplace
 
 **Phase 5** (D-527, confirmed in D-582): finding, installing and trusting plugins.
 
 - [ ] Plugin marketplace (browse, search, install, suggested plugins) (§1 Plugins; Medium)
+
+Low gaps placed here by S19 (D-918):
+
+- [ ] Plugin updates (check, notify, auto-update) and update sources (§1, L201, Low)
+- [ ] Custom plugin repositories (§1, L204, Low)
