@@ -19,6 +19,7 @@ pub mod icons;
 pub mod instance;
 pub mod kit;
 mod platform;
+pub mod remote;
 pub mod stats;
 pub mod text_input;
 pub mod theme;

@@ -1000,6 +1000,30 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         self.after_event(cx, handled);
     }
 
+    /// A remote window's key (ADR 0023's spike): the keymap's actions,
+    /// else its text typed. Raw keys (the terminal's, `key_down`) aren't
+    /// reached: winit's key events can't be made.
+    fn remote_key(&mut self, cx: &mut Cx, keystroke: &str, text: &str) {
+        let mut handled = false;
+        if let Some(ks) = Keystroke::parse(keystroke) {
+            for action in self.keymap.lookup(&ks).to_vec() {
+                if self.perform_action(cx, &action) {
+                    handled = true;
+                    break;
+                }
+            }
+        }
+        if !handled && !text.is_empty() {
+            handled = self
+                .tree
+                .key_event(&Event::Ime(winit::event::Ime::Commit(text.to_string())));
+        }
+        for action in self.tree.take_pending_actions() {
+            self.perform_action(cx, &action);
+        }
+        self.after_event(cx, handled);
+    }
+
     fn menu_item(&mut self, cx: &mut Cx, id: &str, by_key: bool) {
         // Menu ids are action names. Same path as the item's shortcut: by
         // its key equivalent, what the keys are bound to ahead of the item

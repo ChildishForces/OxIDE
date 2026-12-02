@@ -397,6 +397,13 @@ pub trait View: 'static {
     /// save.
     fn will_exit(&mut self) {}
 
+    /// A key pressed in a remote window (ADR 0023's spike): its keystroke
+    /// (as the keymap writes them) and the text it types. winit's key
+    /// events can't be made, so the keymap is asked here.
+    fn remote_key(&mut self, cx: &mut Cx, keystroke: &str, text: &str) {
+        let _ = (cx, keystroke, text);
+    }
+
     // ── Secondary windows (ADR 0013) ────────────────────────────────────
 
     /// Windows to open or close (checked after every callback).
@@ -721,6 +728,16 @@ impl Host {
         });
         let snapshot = options.snapshot.clone();
         self.add_top(event_loop, view, options, Some((window, surface)), None);
+        // ADR 0023's spike: frames streamed to a remote window.
+        if let Ok(addr) = std::env::var("OXIDE_SERVE") {
+            self.serve(&addr);
+            // What the window showed last, for looking at afterwards.
+            if let Some(path) = &snapshot {
+                self.snapshot_top(0, path, Vec::new());
+            }
+            event_loop.exit();
+            return;
+        }
         if let Some(path) = snapshot {
             self.snapshot(event_loop, &path);
             event_loop.exit();
@@ -943,6 +960,277 @@ impl Host {
                 None => event_loop.exit(),
             }
         }
+    }
+
+    /// `OXIDE_SERVE=addr` (ADR 0023's frame-streaming spike): wait for one
+    /// remote window on `addr` (TCP), then run the first window for it:
+    /// its input in, each frame's damage, blits, new glyphs and scene out.
+    /// Painted as a live window is (partial frames), never rendered here.
+    fn serve(&mut self, addr: &str) {
+        use crate::remote::{FrameHead, Input, read_message, write_message};
+        use std::sync::mpsc::RecvTimeoutError;
+        let listener = std::net::TcpListener::bind(addr).expect("OXIDE_SERVE: bind");
+        eprintln!("serve: waiting on {addr}");
+        let (stream, peer) = listener.accept().expect("OXIDE_SERVE: accept");
+        let _ = stream.set_nodelay(true);
+        eprintln!("serve: {peer} connected");
+        let (tx, rx) = std::sync::mpsc::channel::<(u64, Input)>();
+        let mut from = stream.try_clone().expect("socket");
+        std::thread::spawn(move || {
+            while let Ok(Some(body)) = read_message(&mut from) {
+                match Input::decode(&body) {
+                    Ok(m) => {
+                        if tx.send(m).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => eprintln!("serve: {e}"),
+                }
+            }
+        });
+        let mut to = std::io::BufWriter::new(stream);
+        let device_id = winit::event::DeviceId::dummy();
+        let (mut seq, mut full, mut dirty) = (0u64, true, true);
+        // The last input a frame said it includes.
+        let mut sent_seq = 0u64;
+        let mut last = Instant::now();
+        // Frames, bytes, glyph bytes, the largest frame, paint time.
+        let (mut frames, mut bytes, mut glyphs, mut largest, mut paint_total) =
+            (0usize, 0usize, 0usize, 0usize, 0.0f64);
+        let mut surfaces = 0usize;
+        let started = Instant::now();
+        loop {
+            let top = &mut self.tops[0];
+            // Sleep until input, a timed redraw, the next animation frame,
+            // or (for wakes from other threads, which go to the event loop
+            // this loop holds) 16 ms.
+            let now = Instant::now();
+            let wait = if dirty || top.animating {
+                Duration::from_millis(8).saturating_sub(now - last)
+            } else {
+                let poll = Duration::from_millis(16);
+                top.redraw_at
+                    .map_or(poll, |at| at.saturating_duration_since(now).min(poll))
+            };
+            let first = match rx.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let cx = &mut top.cx;
+            for (s, input) in first.into_iter().chain(rx.try_iter().collect::<Vec<_>>()) {
+                seq = seq.max(s);
+                dirty = true;
+                let view = &mut top.view;
+                let at = |cx: &Cx, x: f32, y: f32| {
+                    winit::dpi::PhysicalPosition::new((x * cx.scale) as f64, (y * cx.scale) as f64)
+                };
+                match input {
+                    Input::Resize { w, h, scale } => {
+                        cx.size = (w, h);
+                        cx.scale = scale;
+                        full = true;
+                        view.event(
+                            cx,
+                            &WindowEvent::Resized(winit::dpi::PhysicalSize::new(
+                                (w * scale) as u32,
+                                (h * scale) as u32,
+                            )),
+                        );
+                    }
+                    Input::Full => full = true,
+                    Input::Move { x, y } => {
+                        cx.cursor = Some((x, y));
+                        let position = at(cx, x, y);
+                        view.event(
+                            cx,
+                            &WindowEvent::CursorMoved {
+                                device_id,
+                                position,
+                            },
+                        );
+                    }
+                    Input::Button {
+                        pressed,
+                        button,
+                        x,
+                        y,
+                    } => {
+                        cx.cursor = Some((x, y));
+                        let position = at(cx, x, y);
+                        view.event(
+                            cx,
+                            &WindowEvent::CursorMoved {
+                                device_id,
+                                position,
+                            },
+                        );
+                        let button = match button {
+                            1 => winit::event::MouseButton::Right,
+                            2 => winit::event::MouseButton::Middle,
+                            _ => winit::event::MouseButton::Left,
+                        };
+                        let state = if pressed {
+                            winit::event::ElementState::Pressed
+                        } else {
+                            winit::event::ElementState::Released
+                        };
+                        view.event(
+                            cx,
+                            &WindowEvent::MouseInput {
+                                device_id,
+                                state,
+                                button,
+                            },
+                        );
+                    }
+                    Input::Scroll {
+                        x,
+                        y,
+                        dx,
+                        dy,
+                        precise,
+                    } => {
+                        cx.cursor = Some((x, y));
+                        let position = at(cx, x, y);
+                        view.event(
+                            cx,
+                            &WindowEvent::CursorMoved {
+                                device_id,
+                                position,
+                            },
+                        );
+                        let delta = if precise {
+                            winit::event::MouseScrollDelta::PixelDelta(
+                                winit::dpi::PhysicalPosition::new(
+                                    (dx * cx.scale) as f64,
+                                    (dy * cx.scale) as f64,
+                                ),
+                            )
+                        } else {
+                            winit::event::MouseScrollDelta::LineDelta(dx, dy)
+                        };
+                        view.event(
+                            cx,
+                            &WindowEvent::MouseWheel {
+                                device_id,
+                                delta,
+                                phase: winit::event::TouchPhase::Moved,
+                            },
+                        );
+                    }
+                    Input::Key { keystroke, text } => view.remote_key(cx, &keystroke, &text),
+                    Input::Text(t) => {
+                        view.event(cx, &WindowEvent::Ime(winit::event::Ime::Commit(t)));
+                    }
+                    Input::Menu { action, by_key } => view.menu_item(cx, &action, by_key),
+                    Input::Modifiers(m) => {
+                        let mut state = winit::keyboard::ModifiersState::empty();
+                        for (bit, flag) in [
+                            (1, winit::keyboard::ModifiersState::SHIFT),
+                            (2, winit::keyboard::ModifiersState::CONTROL),
+                            (4, winit::keyboard::ModifiersState::ALT),
+                            (8, winit::keyboard::ModifiersState::SUPER),
+                        ] {
+                            if m & bit != 0 {
+                                state |= flag;
+                            }
+                        }
+                        view.event(cx, &WindowEvent::ModifiersChanged(state.into()));
+                    }
+                }
+            }
+            if WAKE_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                top.view.wake(&mut top.cx);
+                dirty = true;
+            }
+            let due = top.redraw_at.is_some_and(|at| Instant::now() >= at);
+            if !(dirty || top.animating || due || std::mem::take(&mut top.cx.redraw)) {
+                continue;
+            }
+            let Some(gfx) = self.gfx.as_mut() else { return };
+            let start = Instant::now();
+            let dt = (start - last).as_secs_f32().min(0.1);
+            last = start;
+            dirty = false;
+            top.animating = top.view.update(&mut top.cx, dt);
+            top.scene.clear(top.cx.scale);
+            let mut pcx = PaintCx {
+                scene: &mut top.scene,
+                text: &mut gfx.text,
+                size: top.cx.size,
+                scale: top.cx.scale,
+                redraw_at: None,
+                full,
+                damage: None,
+                blits: Vec::new(),
+            };
+            top.view.paint(&mut pcx, &top.cx);
+            top.redraw_at = pcx.redraw_at;
+            let asked_full = full;
+            let damage = if full { None } else { pcx.damage.take() };
+            let blits = std::mem::take(&mut pcx.blits);
+            // Nothing changed: no frame, unless input came (an empty one
+            // says it's been handled, for the client's timing).
+            if damage.as_ref().is_some_and(|d| d.is_empty()) && blits.is_empty() && seq == sent_seq
+            {
+                continue;
+            }
+            sent_seq = seq;
+            if std::env::var_os("OXIDE_SERVE_DEBUG").is_some() {
+                let area: f32 = damage.as_ref().map_or(1.0, |d| {
+                    d.iter().map(|r| r.w * r.h).sum::<f32>() / (top.cx.size.0 * top.cx.size.1)
+                });
+                eprintln!(
+                    "serve frame: damage {:?} ({:.0}% of the window), blits {}, quads {}, glyphs {}",
+                    damage.as_ref().map(|d| d
+                        .iter()
+                        .map(|r| format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h))
+                        .collect::<Vec<_>>()),
+                    area * 100.0,
+                    blits.len(),
+                    top.scene.quad_count(),
+                    top.scene.sprite_count(),
+                );
+            }
+            let paint_ms = start.elapsed().as_secs_f32() * 1000.0;
+            let head = FrameHead {
+                seq,
+                full: damage.is_none(),
+                size: top.cx.size,
+                scale: top.cx.scale,
+                damage: damage.unwrap_or_default(),
+                blits: blits.iter().map(|b| (b.rect, b.dx, b.dy)).collect(),
+                paint_ms,
+            };
+            let mut body = Vec::new();
+            head.encode(&mut body);
+            let (g, reset) = gfx.text.encode_uploads(&mut body);
+            surfaces += top.scene.encode(&mut body).surfaces;
+            // Glyphs were missing (an atlas was reset): all of it again.
+            full = reset;
+            if reset && std::env::var_os("OXIDE_SERVE_DEBUG").is_some() {
+                eprintln!("serve: an atlas filled up and was reset (asked full: {asked_full})");
+            }
+            if write_message(&mut to, &body).is_err() {
+                break;
+            }
+            frames += 1;
+            bytes += body.len() + 4;
+            glyphs += g;
+            largest = largest.max(body.len() + 4);
+            paint_total += f64::from(paint_ms);
+        }
+        let secs = started.elapsed().as_secs_f64();
+        eprintln!(
+            "serve: {frames} frames in {secs:.1} s, {:.1} MB ({:.1} KB a frame on average, largest {:.1} KB; glyph pixels {:.1} MB), paint {:.2} ms a frame on average; surfaces not sent: {surfaces}",
+            bytes as f64 / 1e6,
+            bytes as f64 / frames.max(1) as f64 / 1e3,
+            largest as f64 / 1e3,
+            glyphs as f64 / 1e6,
+            paint_total / frames.max(1) as f64,
+        );
+        self.tops[0].view.will_exit();
     }
 
     fn snapshot(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {

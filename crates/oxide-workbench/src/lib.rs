@@ -4229,6 +4229,12 @@ impl Workbench {
             if let Ok(mut watcher) =
                 notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
                     let Ok(e) = e else { return };
+                    // Reads aren't changes: Linux's inotify reports a file
+                    // opened, so reading the themes again would be seen as
+                    // another change, every frame (D-893).
+                    if matches!(e.kind, notify::EventKind::Access(_)) {
+                        return;
+                    }
                     if e.paths.iter().any(|p| p.file_name() == name.as_deref()) {
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
                         w.wake();

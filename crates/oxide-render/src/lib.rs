@@ -10,6 +10,7 @@
 mod atlas;
 mod gpu;
 mod icon;
+pub mod remote;
 mod renderer;
 mod scene;
 pub mod shader_preview;

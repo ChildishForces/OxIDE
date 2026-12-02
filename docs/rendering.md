@@ -342,6 +342,10 @@ A shader file's live preview (`docs/shader-preview-plan.md`) is drawn off screen
   - **Errors** come back as `CompileError`s on their lines.
 - **Read back** into the `Surface` as RGBA8 (`Rgba8Unorm`, sRGB-encoded values as everywhere). A 1600×1200 sphere renders and reads back in a median 1.02 ms (worst 1.24) on an M-series GPU (the ignored `bench_a_frame`).
 
+## 7.2 Frames over a wire (`remote.rs`, D-893)
+
+ADR 0023's frame-streaming spike. `Scene::encode` / `decode` carry a scene's layers (quads, mask and colour sprites, backdrops) and groups; `TextSystem::encode_uploads` takes the glyph pixels queued for the atlases (then resets an atlas that filled up, as a renderer's `end_frame` does), and `decode_uploads` queues them at the same texels on the other side, so a client never rasterizes or allocates: the server's atlases are the truth. Surfaces aren't carried. A new primitive (§9) needs its fields added here too.
+
 ## 8. Limitations and planned work
 
 | Area | Today | Plan |

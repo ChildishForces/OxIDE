@@ -11554,6 +11554,40 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   
   Seen in a snapshot: a scratch project with a repository in `libs/parser` shows Changes ▸ oxide-roots-snap (main.rs) and parser (lib.rs), and Unversioned Files ▸ parser (notes.txt).
 
+### D-892 · Dev Containers: OxIDE's own implementation over `docker`; the split waits on a frame-streaming spike (user)
+
+- **What (Chris):** S18 brought forward ("Dev containers next please"), ahead of S16 and S17. ADR 0023 written: where OxIDE runs relative to the container (shared with S17), and how containers are built and run.
+- **How containers run:** OxIDE implements `devcontainer.json` itself (image, Dockerfile, Features, lifecycle commands; Compose later) and drives the `docker` CLI: option 1, Chris's choice. No Node, as in RustRover; works with Docker Desktop, OrbStack, Colima, remote contexts and Podman's compatible CLI.
+- **The split:** Chris asked "Can we create a headless workbench?" Measured: a model/view split means rewriting most of the workbench (944 of 3,713 functions take the widget tree; 564 direct `EditorView` reads). Streaming the host's frames from a headless OxIDE in the container avoids that (ADR 0023, A2). Chris chose a spike first, to measure it before choosing between A2 and the agent (B).
+- **Revisit:** when the spike reports (its numbers go in the next entry).
+
+### D-893 · The frame-streaming spike (ADR 0023, A2): results
+
+- **What:** `spikes/remote-spike`, with `oxide_render::remote` (scenes and atlas uploads over a wire), `oxide_ui::remote` (the messages), the host's serve mode (`OXIDE_SERVE=addr`) and `View::remote_key`. OxIDE runs headless in a Linux container (arm64, Debian bookworm; Xvfb and Mesa's software Vulkan stand in for a display and a GPU), and a window on the Mac draws its frames and sends input back. The scenario: the `axum-service` fixture with rust-analyzer; Go to File; typing 22 characters; opening `Cargo.lock`; 120 scroll steps of 24 px each way; idle. All over TCP through OrbStack's port forward on the same Mac.
+- **The Linux port:**
+  - The whole app builds for Linux unchanged (2 min 55 s from cold on 16 cores).
+  - It runs with Xvfb, `libxkbcommon-x11` and a Vulkan driver, and renders correctly there, text and icons included (a plain snapshot in the container).
+  - One Linux bug found and fixed: the settings watcher also watches the themes folder, and Linux's inotify reports *reads*. Reading the themes counted as a change, so the theme was applied again and everything repainted, every frame, at 21% CPU. Access events are now ignored, as `watch.rs` and `scratches.rs` already did.
+  - A production backend needs a mode with no display at all: `Cx` holds a winit window.
+- **Measured, Linux server (the run after the fix):**
+  - **Input to frame arrival:**
+    - keys: median 2.5 ms, p95 4.2, worst 9.9;
+    - scrolls: median 1.0 ms, p95 1.5;
+    - menu actions: about 8.5 ms.
+  - **Server paint:** median 0.7 ms a frame.
+  - **Frame sizes:**
+    - answering a key: median 39 KB (LZ4: 9.6 KB);
+    - answering a scroll step: median 90 KB (LZ4: 10 KB);
+    - the server's own frames (caret blink, a language server's results): median 1.8 KB.
+    - Overall: 753 frames in 78 s, 29 MB.
+    - LZ4 takes 0.1 ms a frame and divides sizes by 4 to 9.
+  - **Server, idle:** about 0.4% CPU (3 ticks in 8 s); 200 MB resident.
+  - **Binary:** 151 MB stripped (46 MB gzipped).
+- **Measured, Mac server** (same machine, no container): keys median 1.7 ms, scrolls 1.0 ms; 37 KB a frame on average.
+- **What the sizes are made of:** a scroll's damage is about 12% of the window (the strip scrolled in, the minimap, the scrollbar), but the minimap redraws whole as its viewport moves, about 900 of a scroll frame's 980 quads. Quads are 64 bytes and highly repetitive, which is why LZ4 does so well.
+- **Not measured:** a real network link (every key would add the round trip: 20 to 50 ms over a typical SSH link, where the agent option B would type locally); a live client window (the screen was locked, so the client ran headless and times stop at a frame's arrival, before its draw and present); the parts listed in the spike's README as not covered (secondary windows, menus, clipboard, dialogs, IME, the terminal's raw keys, accessibility).
+- **Reading:** for a container on the same machine, streaming adds about 2 to 3 ms to a keystroke and is cheap to carry (with LZ4, under 1 MB/s while scrolling continuously). It keeps OxIDE whole and runs everything next to the code. The cost moves into proxying the host's native parts and a no-display mode. SSH is where it would hurt.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
