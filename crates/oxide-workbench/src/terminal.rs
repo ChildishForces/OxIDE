@@ -397,6 +397,9 @@ pub struct Terminal {
     /// Sessions moved to editor tabs (S12), and their titles and spinners
     /// as last told.
     in_editor: Vec<Tab>,
+    /// Text for a program's session not open yet (D-913: a REPL's first
+    /// lines), by its title.
+    program_input: Vec<(String, String)>,
     editor_shown: Vec<(String, bool)>,
     /// When the shells were last asked whether they run a command.
     busy_checked: Option<std::time::Instant>,
@@ -861,6 +864,61 @@ impl Terminal {
         });
     }
 
+    /// Type `text` into the session titled `title` that runs a program
+    /// (D-913: a REPL's), as a paste then Enter: now if it's open, else
+    /// once it is. False if there's no such session, open or starting.
+    pub fn send_to_program(&mut self, tree: &mut WidgetTree, title: &str, text: &str) -> bool {
+        let open = self.program_view(title);
+        match open {
+            Some(view) => {
+                if let Some(v) = tree.get_mut_quiet::<TerminalView>(view) {
+                    v.paste_text(text);
+                    v.type_text("\r");
+                }
+                true
+            }
+            None if self
+                .starts
+                .iter()
+                .any(|s| matches!(&s.launch, Launch::Program { title: t, .. } if t == title)) =>
+            {
+                self.program_input
+                    .push((title.to_string(), text.to_string()));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The open session titled `title` running a program, its view.
+    pub fn program_view(&self, title: &str) -> Option<WidgetId> {
+        self.groups
+            .iter()
+            .flat_map(|g| g.tabs.iter())
+            .chain(self.in_editor.iter())
+            .find(|t| matches!(&t.launch, Launch::Program { title: x, .. } if x == title))
+            .map(|t| t.view)
+    }
+
+    /// Text waiting for its session to open (D-913), typed once it has.
+    fn flush_program_input(&mut self, tree: &mut WidgetTree) {
+        if self.program_input.is_empty() {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.program_input);
+        for (title, text) in waiting {
+            match self.program_view(&title) {
+                Some(view) => {
+                    if let Some(v) = tree.get_mut_quiet::<TerminalView>(view) {
+                        v.paste_text(&text);
+                        v.type_text("\r");
+                    }
+                }
+                None => self.program_input.push((title, text)),
+            }
+        }
+    }
+
     /// A session running `argv` (D-896), titled, on the next `sync`.
     pub fn request_program(&mut self, title: &str, argv: Vec<String>) {
         if !argv.is_empty() {
@@ -1025,6 +1083,7 @@ impl Terminal {
             self.request_new();
         }
         self.start_sessions(tree, cwd, wake, &mut out);
+        self.flush_program_input(tree);
         // The focus picks the current group.
         if let Some(f) = tree.focused()
             && let Some(g) = self

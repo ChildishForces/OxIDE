@@ -242,6 +242,14 @@ Right-click a Rust file that has tests, several of them, or a folder below, in t
 
 Debugging needs a single test binary: a configuration that builds several (a `tests` folder with several test targets, files from several targets) stops with RustRover's message, "More than one artifact was produced. Please specify `--bin`, `--lib`, `--test` or `--example` flag explicitly."
 
+## The Rust REPL
+
+**Tools ▸ Open REPL** ({{action:ide.openRepl}}) starts the Rust REPL, [evcxr](https://github.com/evcxr/evcxr), in a Terminal tab named **Rust REPL**, in the project's folder. Type Rust there and press Enter to run it; `:help` lists evcxr's own commands. When the project's crate has a library (`src/lib.rs`), it's added first (`:dep your-crate = { path = "…" }`), so `use your_crate::…` works.
+
+{{action:ide.sendToRepl}} (**Tools ▸ Send Selection to REPL**) sends the selected code, or the caret's line when nothing is selected, to the REPL and runs it, starting the REPL first if it isn't running.
+
+evcxr isn't part of Rust: if it isn't installed, the Terminal offers to install it (`cargo install evcxr_repl`, which takes a few minutes) and waits for you to press Enter; close the tab to leave it.
+
 ## Cargo in the Terminal
 
 The [Terminal](doc:terminal#command-completion)'s command completion knows `cargo` and `rustup`: their subcommands (`cargo build`, `cargo test`, `rustup update`…) with what each does, and, after `-`, their options (`--release`, `--package`, `--features`, `--workspace`…). This works in any project, Cargo or not.

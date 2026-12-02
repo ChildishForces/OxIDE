@@ -134,6 +134,9 @@ pub struct Contributions {
     pub gutter_toggles: Vec<GutterToggles>,
     /// Choices in the status bar (D-602: the target analysed for).
     pub status_choices: Vec<StatusChoice>,
+    /// Its REPLs (D-913: Rust's evcxr): Tools ▸ Open REPL starts one in a
+    /// Terminal session, and Send Selection to REPL types into it.
+    pub repls: Vec<Repl>,
     /// How the project builds (D-614): Build ▸ Build Project (⌘F9), from
     /// the settings (a profile chosen in them).
     pub build: Option<ProjectBuild>,
@@ -394,6 +397,29 @@ pub type Choose = Rc<dyn Fn(&mut Settings, &str)>;
 
 /// A status choice's rows, (value, label), and which is current.
 pub type Choices = (Vec<(String, String)>, Option<usize>);
+
+/// A REPL a profile offers (D-913), for its files: the session's title,
+/// and for the project's folder the program to run and the lines to type
+/// into it first (the project's crate made available), or why it can't
+/// start (its program missing: the message, and a command that installs
+/// it, to offer).
+#[derive(Clone)]
+pub struct Repl {
+    pub title: &'static str,
+    pub extensions: Vec<&'static str>,
+    pub start: ReplStart,
+}
+
+/// How a REPL starts for a project's folder: its program and arguments
+/// and the lines typed first, or why it can't.
+pub type ReplStart = fn(&Path) -> Result<(Vec<String>, Vec<String>), ReplMissing>;
+
+/// Why a REPL can't start, and what installs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplMissing {
+    pub message: String,
+    pub install: Option<Vec<String>>,
+}
 
 /// A choice in the status bar (D-602): its label from the settings, and
 /// what choosing changes.

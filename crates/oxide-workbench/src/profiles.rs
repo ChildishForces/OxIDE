@@ -235,6 +235,10 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.gutter_toggles.iter().cloned())
             .collect();
+        self.repls = parts
+            .iter()
+            .flat_map(|p| p.contributions.repls.iter().cloned())
+            .collect();
         self.status_choices = parts
             .iter()
             .flat_map(|p| p.contributions.status_choices.iter().cloned())

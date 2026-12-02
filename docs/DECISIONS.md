@@ -11991,6 +11991,26 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - Renaming `Cart` in `Cart.ts` to `Basket` renamed the file to `Basket.ts` and changed `import { Cart } from "./Cart"` to `import { Basket } from "./Basket"`.
     - Change Signature's dialog opened on `total` with its parameters.
 
+### D-913 · REPLs, and Rust's (evcxr) (S16)
+
+- **Platform:**
+  - **The contribution:** a profile can contribute a `Repl` (title, file extensions, and `start(root)` giving the program and the lines to type first, or a `ReplMissing` with a message and an install command).
+  - **Tools ▸ Open REPL:** starts it in a Terminal session titled as the REPL (`Terminal::request_program`), or brings it forward.
+  - **Tools ▸ Send Selection to REPL** (⌥⇧E, IntelliJ's Execute Selection in Console key): types the selection, or the caret's line, into it as a paste then Enter (`Terminal::send_to_program`). Text for a session still starting waits for it (`program_input`).
+  - **The REPL used:** the active file's profile's, by extension; Open REPL takes the first otherwise.
+  - **When the program is missing:** the status bar says so and a Terminal tab runs the install command.
+- **Rust's** (`tooling/rust/repl.rs`), as RustRover's Rust REPL:
+  - **The program:** `evcxr`, found on PATH or in `$CARGO_HOME/bin`, in the project's folder.
+  - **First line:** `:dep <crate> = { path = "<root>" }` when the root crate has a library (`[lib]` or `src/lib.rs`), so its items can be used.
+  - **Installing:** without evcxr, the tab asks before installing (`cargo install evcxr_repl`, which compiles for a few minutes): it waits for Enter, and closing the tab skips it.
+- **Not done:** an editor-like input with completion and highlighting (RustRover's console has one; here it's evcxr's own line editor); the project's dependencies for a binary-only crate (only a library is added).
+- **Checked:**
+  - **Test:** `the_library_crate_is_added_first`.
+  - **Live,** on a copy of `fixtures/axum-service`:
+    - without evcxr, Open REPL showed the status message and an Install tab with the prompt;
+    - with evcxr 0.23.0 installed into a scratch folder (`cargo install --root /tmp/...`, not your `~/.cargo`), Open REPL started "Rust REPL" with evcxr's welcome;
+    - Send Selection to REPL typed the caret's line (`use serde::…`) and evcxr ran it. It answered "unresolved import", as expected for a binary-only crate.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

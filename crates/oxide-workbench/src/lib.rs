@@ -308,6 +308,9 @@ pub mod workbench_actions {
     /// File ▸ Close Project (D-376): the window closes and the welcome
     /// screen opens.
     pub const CLOSE_PROJECT: Action = Action::new("ide.closeProject");
+    /// Tools ▸ Open REPL and Send Selection to REPL (D-913).
+    pub const OPEN_REPL: Action = Action::new("ide.openRepl");
+    pub const SEND_TO_REPL: Action = Action::new("ide.sendToRepl");
     /// File ▸ Manage IDE Settings ▸ Import Settings… (D-903).
     pub const IMPORT_SETTINGS: Action = Action::new("ide.importSettings");
     /// File ▸ Welcome Screen (D-568): the welcome screen in a window of
@@ -2484,6 +2487,8 @@ pub struct Workbench {
     /// Active profiles' gutter checkboxes and status bar choices (D-602).
     gutter_toggles: Vec<profile::GutterToggles>,
     status_choices: Vec<profile::StatusChoice>,
+    /// The active profiles' REPLs (D-913).
+    repls: Vec<profile::Repl>,
     /// The choices' labels and the settings' version they're for (D-729).
     status_labels: Option<(u64, Vec<String>)>,
     /// Languages' choices for the active file (D-906), their labels for
@@ -2925,6 +2930,8 @@ enum LaunchWait {
 pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (keys, action, title) in [
         ("cmd+w", CLOSE_TAB, "Close Tab"),
+        // IntelliJ's Execute Selection in Console key (D-913).
+        ("alt+shift+e", SEND_TO_REPL, "Send Selection to REPL"),
         ("cmd+shift+n", scratches::NEW_SCRATCH, "New Scratch File"),
         ("cmd+t", GIT_UPDATE_PROJECT, "Update Project…"),
         ("ctrl+r", run::RUN, "Run"),
@@ -3111,6 +3118,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CLONE_REPOSITORY, "Clone Repository…"),
         (CLOSE_PROJECT, "Close Project"),
         (IMPORT_SETTINGS, "Import Settings…"),
+        (OPEN_REPL, "Open REPL"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
@@ -4146,6 +4154,7 @@ impl Workbench {
             agent_env: Vec::new(),
             gutter_toggles: Vec::new(),
             status_choices: Vec::new(),
+            repls: Vec::new(),
             status_labels: None,
             file_status: Vec::new(),
             rename_files: Vec::new(),
@@ -17843,7 +17852,12 @@ impl Workbench {
                     at,
                     oxide_ui::kit::Menu::new(
                         "Tools",
-                        vec![MenuItem::Action(actions::SAVE_AS_LIVE_TEMPLATE)],
+                        vec![
+                            MenuItem::Action(actions::SAVE_AS_LIVE_TEMPLATE),
+                            MenuItem::Separator,
+                            MenuItem::Action(OPEN_REPL),
+                            MenuItem::Action(SEND_TO_REPL),
+                        ],
                     ),
                 );
             }
@@ -25901,6 +25915,60 @@ impl Workbench {
             self.close_asked = true;
             return true;
         }
+        // A REPL (D-913): the active file's profile's, else the first.
+        if *action == OPEN_REPL || *action == SEND_TO_REPL {
+            let path = self.editors.active().map(|d| d.path.clone());
+            let repl = path
+                .as_ref()
+                .and_then(|p| {
+                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    self.repls.iter().find(|r| r.extensions.contains(&ext))
+                })
+                .or_else(|| self.repls.first().filter(|_| *action == OPEN_REPL))
+                .cloned();
+            let Some(repl) = repl else {
+                self.notice = Some("No REPL for this project or file".into());
+                return true;
+            };
+            let text = (*action == SEND_TO_REPL)
+                .then(|| self.editors.active().map(|d| d.editor))
+                .flatten()
+                .and_then(|e| tree.get_mut_quiet::<EditorView>(e))
+                .map(|e| {
+                    let r = e.buffer.selected_range();
+                    if r.is_empty() {
+                        // No selection: the caret's line, as IntelliJ's.
+                        let (line, _) = e.buffer.char_to_line_col(e.buffer.caret());
+                        e.buffer.line(line)
+                    } else {
+                        e.buffer.rope().slice(r).to_string()
+                    }
+                });
+            if self.terminal.program_view(repl.title).is_none() {
+                match (repl.start)(&self.root_dir) {
+                    Ok((argv, first)) => {
+                        self.terminal.request_program(repl.title, argv);
+                        for line in first {
+                            self.terminal.send_to_program(tree, repl.title, &line);
+                        }
+                    }
+                    Err(missing) => {
+                        self.notice = Some(missing.message.clone());
+                        if let Some(install) = missing.install {
+                            self.terminal.request_program("Install", install);
+                            self.show_tool_window(tree, &Action::new("toolwindow.terminal"), true);
+                        }
+                        return true;
+                    }
+                }
+            }
+            if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+                self.terminal
+                    .send_to_program(tree, repl.title, t.trim_end());
+            }
+            self.show_tool_window(tree, &Action::new("toolwindow.terminal"), true);
+            return true;
+        }
         if *action == IMPORT_SETTINGS {
             let found = settings_import::sources();
             if found.is_empty() {
@@ -27468,6 +27536,7 @@ impl WindowDelegate for Workbench {
                 && self.agents.has_agents()
                 && self.editors.active().is_some_and(|d| d.path.is_file()))
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
+            || (*action == OPEN_REPL && !self.repls.is_empty())
             || actions::GOTO_BOOKMARK.iter().enumerate().any(|(n, a)| {
                 a == action
                     && self
@@ -27586,6 +27655,7 @@ impl WindowDelegate for Workbench {
                 || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::CHANGE_SIGNATURE
                 || *action == actions::INTRODUCE_PARAMETER
+                || (*action == SEND_TO_REPL && !self.repls.is_empty())
                 || *action == actions::MOVE
                 || *action == actions::RENAME
                 || *action == actions::REFORMAT_CODE

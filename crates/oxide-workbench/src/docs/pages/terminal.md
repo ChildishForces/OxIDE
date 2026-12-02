@@ -13,6 +13,10 @@ Show the Terminal tool window: if it has no session, one starts (or the sessions
 
 To open a terminal in a particular folder, right-click the folder (or a file in it) in the [Project view](doc:project-view) and choose **Open In ▸ Terminal**.
 
+## REPLs
+
+Where a language's tooling has a REPL, **Tools ▸ Open REPL** ({{action:ide.openRepl}}) starts it in a Terminal tab of its own, and {{action:ide.sendToRepl}} sends the editor's selection (or the caret's line) to it and runs it. Which REPL, and what it needs, is on the language's page.
+
 ## Sessions and tabs
 
 Each session is a tab in the Terminal window's header, named "Local", "Local (2)" and so on. A session started from the ⌄ menu is named after its shell ("zsh") or the host it connects to.
