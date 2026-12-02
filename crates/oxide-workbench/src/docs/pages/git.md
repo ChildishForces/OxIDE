@@ -443,7 +443,15 @@ On an editable right side, click » in the divider beside a change to put it bac
 
 ## Resolving merge conflicts
 
-When a merge, rebase, pull or similar leaves conflicts, the conflicted files are coloured in the Project view and listed in the Commit window. Open the merge tool with {{action:git.resolveConflicts}} (it opens the active file if it has conflicts, else the first one), or double-click a conflicted file in the Commit window.
+When a merge, rebase, pull, update or similar stops on conflicts, the **Conflicts** dialog opens. It says what stopped ("Merging branch feature into branch main") and lists every conflicted file with what each side did to it (modified, added or deleted). For the ticked files, or the selected one:
+
+- **Accept Yours** keeps your version (or deletes the file, if you deleted it);
+- **Accept Theirs** keeps theirs (or deletes it, if they did);
+- **Merge…** (or double-click a file) opens the merge tool; when you apply it, you come back to the list.
+
+**Resolve simple conflicts** resolves every file whose conflicts are simple: both sides changed the same lines, but different words in them, so the words of both can go in. The dialog closes when no conflicts are left, and a notification offers **Continue** or **Abort** for the merge, rebase or cherry-pick that stopped.
+
+Reopen it with {{action:git.resolveConflicts}}, or with **Resolve** on the **Merge Conflicts** node at the top of the Commit window, which lists the conflicted files; **Abort** next to it aborts the operation.
 
 The merge tool has three panes:
 
@@ -457,11 +465,19 @@ Each change is tinted and joined to the result: blue for changed, green for adde
 - click × to ignore that side;
 - for a conflict, take both sides (one after the other) or just one.
 
-The toolbar has **Previous** and **Next** change ({{keys:diff.previous}} and {{keys:diff.next}}), a count such as "2 changes · 1 conflict" ("All changes have been processed" when you're done), **Apply Non-Conflicting Changes**, **Accept Left** and **Accept Right** (the whole file), and **Apply**. Apply saves the result into the file, marks it as resolved in Git and closes the tab.
+Right-click a change in any pane for its menu: **Resolve using Left** or **Right** (take that side of a conflict and ignore the other), **Resolve Automatically** (a simple conflict, merged word by word), and **Accept** or **Ignore** each side.
+
+The toolbar has **Previous** and **Next** change ({{keys:diff.previous}} and {{keys:diff.next}}), then:
+
+- **Apply Non-Conflicting Changes** from the left side, from both, or from the right side;
+- **Resolve Simple Conflicts**: every conflict whose sides changed different words of the same lines;
+- **Compare Contents**: a diff of the left, the result or the right with the base, or of left with right.
+
+Then a count such as "2 changes · 1 conflict" ("All changes have been processed" when you're done), **Accept Left** and **Accept Right** (the whole file), and **Apply**. Apply saves the result into the file, marks it as resolved in Git and closes the tab. To take the changes that don't conflict as soon as the tool opens, turn on **Settings ▸ Tools ▸ Diff & Merge ▸ Automatically apply non-conflicting changes**.
 
 A conflict with no lines to merge asks instead: for a file one side deleted and the other changed, **Keep Modified** or **Delete**; for a binary file, **Accept Yours** or **Accept Theirs**.
 
-After resolving, finish the operation from the Branches popup (continue the rebase, for example) or commit from the Commit window.
+After resolving, finish the operation from the notification, the Branches popup (continue the rebase, for example) or commit from the Commit window.
 
 ## Annotate with Git Blame
 

@@ -45,6 +45,10 @@ icon!(arrow_down, "arrowDown.svg");
 icon!(revert_change, "revertChange.svg");
 // « (a merge: take theirs into the result, D-308).
 icon!(apply_change_left, "applyChangeLeft.svg");
+icon!(apply_not_conflicts, "applyNotConflicts.svg");
+icon!(apply_not_conflicts_left, "applyNotConflictsLeft.svg");
+icon!(apply_not_conflicts_right, "applyNotConflictsRight.svg");
+icon!(magic_resolve, "magicResolve.svg");
 // The Problems window's severities (D-309).
 icon!(problem_error, "problemError.svg");
 icon!(problem_warning, "problemWarning.svg");

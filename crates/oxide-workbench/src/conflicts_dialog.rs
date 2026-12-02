@@ -1,0 +1,242 @@
+//! Git ▸ Resolve Conflicts… (S15), IntelliJ's Conflicts dialog: what
+//! stopped ("Merging branch feature into branch main") and every file in
+//! conflict with what each side did to it; Accept Yours, Accept Theirs
+//! (for the ticked files, else the selected one) and Merge… (the merge
+//! tool for the selected one, coming back here when it's applied);
+//! Resolve simple conflicts for every file whose conflicts merge word by
+//! word. It opens by itself when a pull, merge, rebase or update stops on
+//! conflicts.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use oxide_git::merge::Conflicted;
+use oxide_ui::kit::taffy::{Dimension, Style};
+use oxide_ui::kit::widgets::{Dialog, Label, Link, ListView, Panel, StyledRow};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+
+/// What the dialog asks of the workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConflictsAsk {
+    /// Settle these files with your version (`true`) or theirs.
+    Accept(Vec<Conflicted>, bool),
+    /// The merge tool for this file.
+    Merge(Conflicted),
+    /// Resolve every simple conflict.
+    ResolveSimple,
+    Close,
+}
+
+#[derive(Default)]
+struct Shared {
+    files: Vec<Conflicted>,
+    ticked: BTreeSet<usize>,
+    selected: Option<usize>,
+    simple: bool,
+    merge: Option<usize>,
+}
+
+pub struct ConflictsDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    shared: Rc<RefCell<Shared>>,
+    list: Rc<Cell<Option<WidgetId>>>,
+}
+
+fn row(f: &Conflicted, ticked: bool) -> StyledRow {
+    let detail = format!("    Yours: {}  \u{b7}  Theirs: {}", f.ours, f.theirs);
+    let text = format!("{}{detail}", f.path);
+    StyledRow {
+        spans: vec![(
+            f.path.len()..text.len(),
+            oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
+        )],
+        text,
+        check: Some(ticked),
+        ..Default::default()
+    }
+}
+
+impl ConflictsDialog {
+    pub fn show(tree: &mut WidgetTree, heading: &str, files: Vec<Conflicted>) -> Self {
+        let shared = Rc::new(RefCell::new(Shared {
+            selected: (!files.is_empty()).then_some(0),
+            files,
+            ..Default::default()
+        }));
+        let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let (sh, l, heading) = (shared.clone(), list.clone(), heading.to_string());
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Conflicts",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                tree.add_child(
+                    body,
+                    Label::new(heading.clone()).color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                );
+                let frame = tree.add_child(
+                    body,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::length(620.0),
+                            height: Dimension::length(220.0),
+                        },
+                        ..Default::default()
+                    })
+                    .focus_frame(),
+                );
+                let (s1, s2, s3, s4) = (sh.clone(), sh.clone(), sh.clone(), sh.clone());
+                let n = sh.borrow().files.len();
+                let id = tree.add_child(
+                    frame,
+                    ListView::styled(n, move |i| {
+                        let s = s1.borrow();
+                        s.files
+                            .get(i)
+                            .map(|f| row(f, s.ticked.contains(&i)))
+                            .unwrap_or_default()
+                    })
+                    .labeled("Conflicted files")
+                    .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
+                    .on_check(move |cx, i| {
+                        let mut s = s3.borrow_mut();
+                        if !s.ticked.remove(&i) {
+                            s.ticked.insert(i);
+                        }
+                        cx.set_needs_display();
+                    })
+                    // Double-click or Enter: the merge tool, as Merge….
+                    .on_activate(move |_, i| s4.borrow_mut().merge = Some(i)),
+                );
+                if let Some(v) = tree.get_mut::<ListView>(id) {
+                    v.selected = (n > 0).then_some(0);
+                }
+                tree.set_focus(Some(id));
+                l.set(Some(id));
+                let s5 = sh.clone();
+                tree.add_child(
+                    body,
+                    Link::new("Resolve simple conflicts")
+                        .on_click(move |_| s5.borrow_mut().simple = true),
+                );
+            })),
+            &["Accept Yours", "Accept Theirs", "Merge…", "Close"],
+            2,
+            3,
+        );
+        Self {
+            overlay,
+            choice,
+            shared,
+            list,
+        }
+    }
+
+    /// The files again (after some were settled): ticks cleared, the
+    /// selection kept in range.
+    pub fn set_files(&mut self, tree: &mut WidgetTree, files: Vec<Conflicted>) {
+        let (n, sel) = {
+            let mut s = self.shared.borrow_mut();
+            s.files = files;
+            s.ticked.clear();
+            let n = s.files.len();
+            s.selected = s
+                .selected
+                .map(|i| i.min(n.saturating_sub(1)))
+                .filter(|_| n > 0);
+            (n, s.selected)
+        };
+        if let Some(id) = self.list.get()
+            && let Some(v) = tree.get_mut::<ListView>(id)
+        {
+            v.set_rows(n);
+            v.selected = sel;
+            v.refresh();
+        }
+    }
+
+    /// The ticked files, else the selected one.
+    fn targets(&self) -> Vec<Conflicted> {
+        let s = self.shared.borrow();
+        if s.ticked.is_empty() {
+            s.selected
+                .and_then(|i| s.files.get(i).cloned())
+                .into_iter()
+                .collect()
+        } else {
+            s.ticked
+                .iter()
+                .filter_map(|&i| s.files.get(i).cloned())
+                .collect()
+        }
+    }
+
+    /// Each frame: what's asked.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Vec<ConflictsAsk> {
+        let mut out = Vec::new();
+        let (simple, merge) = {
+            let mut s = self.shared.borrow_mut();
+            (std::mem::take(&mut s.simple), s.merge.take())
+        };
+        if simple {
+            out.push(ConflictsAsk::ResolveSimple);
+        }
+        if let Some(i) = merge {
+            let f = self.shared.borrow().files.get(i).cloned();
+            if let Some(f) = f {
+                tree.close_overlay(self.overlay);
+                out.push(ConflictsAsk::Merge(f));
+                return out;
+            }
+        }
+        let Some(c) = self.choice.take() else {
+            return out;
+        };
+        match c {
+            0 | 1 => {
+                let t = self.targets();
+                if !t.is_empty() {
+                    out.push(ConflictsAsk::Accept(t, c == 0));
+                }
+            }
+            2 => {
+                if let Some(f) = self.targets().into_iter().next() {
+                    tree.close_overlay(self.overlay);
+                    out.push(ConflictsAsk::Merge(f));
+                }
+            }
+            _ => {
+                tree.close_overlay(self.overlay);
+                out.push(ConflictsAsk::Close);
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn press_for_tests(&self, button: usize) {
+        self.choice.set(Some(button));
+    }
+
+    #[cfg(test)]
+    pub fn tick_for_tests(&self, i: usize) {
+        self.shared.borrow_mut().ticked.insert(i);
+    }
+
+    #[cfg(test)]
+    pub fn simple_for_tests(&self) {
+        self.shared.borrow_mut().simple = true;
+    }
+
+    #[cfg(test)]
+    pub fn files_for_tests(&self) -> Vec<String> {
+        self.shared
+            .borrow()
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect()
+    }
+}

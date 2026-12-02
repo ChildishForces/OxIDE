@@ -185,6 +185,11 @@ fn preserving<T>(
     r
 }
 
+/// The operation stopped part way (on conflicts, or to edit), if any.
+pub fn stopped(root: &Path) -> Option<Operation> {
+    operation_stopped(root)
+}
+
 fn operation_stopped(root: &Path) -> Option<Operation> {
     let dir = git(root, &["rev-parse", "--git-dir"]).ok()?;
     let dir = root.join(dir.trim());
@@ -193,6 +198,10 @@ fn operation_stopped(root: &Path) -> Option<Operation> {
         Some(Operation::Rebase)
     } else if has("MERGE_HEAD") {
         Some(Operation::Merge)
+    } else if has("CHERRY_PICK_HEAD") {
+        Some(Operation::CherryPick)
+    } else if has("REVERT_HEAD") {
+        Some(Operation::Revert)
     } else {
         None
     }

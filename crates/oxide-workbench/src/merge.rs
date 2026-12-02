@@ -59,9 +59,34 @@ struct Requests {
     chunk: Vec<(usize, Side, bool)>,
     next: bool,
     prev: bool,
-    non_conflicting: bool,
+    /// Apply Non-Conflicting Changes (S15): from one side, or (`None`)
+    /// both.
+    non_conflicting: Option<Option<Side>>,
+    /// Resolve Simple Conflicts (S15).
+    simple: bool,
+    /// Compare Contents' menu asked for, under its button (window px).
+    compare_at: Option<(f32, f32)>,
     accept: Option<Side>,
     apply: bool,
+}
+
+/// A menu open over the tab: its overlay, the row chosen, each row's act.
+type OpenMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<MenuAct>);
+
+/// What a merge's menus offer (S15): a chunk's resolutions, and Compare
+/// Contents' pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAct {
+    /// Take this side, ignore the other.
+    Using(usize, Side),
+    /// Take this side (a change, or one side of a conflict).
+    Accept(usize, Side),
+    Ignore(usize, Side),
+    /// Merged word by word.
+    Auto(usize),
+    /// Compare Contents: the left, the result or the right (0, 1, 2) with
+    /// the base, or (3) left with right.
+    Compare(usize),
 }
 
 /// What a chunk's sides have been through: done (taken or ignored), and
@@ -79,6 +104,14 @@ struct Done {
 pub enum MergeEffect {
     /// Write `text` to `path` and mark it resolved; then close the tab.
     Apply { path: PathBuf, text: String },
+    /// Compare Contents (S15): a diff of two of the versions.
+    Compare {
+        path: PathBuf,
+        old: String,
+        new: String,
+        old_title: String,
+        new_title: String,
+    },
 }
 
 /// An open merge.
@@ -111,6 +144,9 @@ pub struct MergeTab {
     dirty: bool,
     opened: bool,
     counter_text: String,
+    /// A menu open over the tab (a chunk's, or Compare Contents'): its
+    /// overlay, the answer, and what each row does.
+    menu: Option<OpenMenu>,
 }
 
 fn tint(c: &Chunk, side: Option<Side>) -> oxide_ui::theme::Token {
@@ -240,14 +276,20 @@ fn v_of(segs: &[Seg], row: f32, pane: usize) -> f32 {
 impl MergeTab {
     /// A merge of `path` (`rel`: as titled) from its three versions; the
     /// panes' highlighters from `highlight`.
+    /// With `auto_apply` (Settings ▸ Diff & Merge, S15), the changes that
+    /// don't conflict are taken at once.
     pub fn new(
         tree: &mut WidgetTree,
         path: PathBuf,
         rel: &str,
         sides: Sides,
         highlight: &dyn Fn() -> oxide_editor::Highlighter,
+        auto_apply: bool,
     ) -> Self {
         let requests: Rc<RefCell<Requests>> = Rc::default();
+        if auto_apply {
+            requests.borrow_mut().non_conflicting = Some(None);
+        }
         let container = tree.add(Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
@@ -299,6 +341,53 @@ impl MergeTab {
                 }
             }),
         );
+        // IntelliJ's: non-conflicting changes from the left, both or the
+        // right; Resolve Simple Conflicts; Compare Contents.
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            IconBar::new(vec![
+                (
+                    oxide_ui::icons::apply_not_conflicts_left().clone(),
+                    "Apply Non-Conflicting Changes from the Left Side".into(),
+                ),
+                (
+                    oxide_ui::icons::apply_not_conflicts().clone(),
+                    "Apply All Non-Conflicting Changes".into(),
+                ),
+                (
+                    oxide_ui::icons::apply_not_conflicts_right().clone(),
+                    "Apply Non-Conflicting Changes from the Right Side".into(),
+                ),
+                (
+                    oxide_ui::icons::magic_resolve().clone(),
+                    "Resolve Simple Conflicts".into(),
+                ),
+            ])
+            .groups(&[3, 1])
+            .on_click(move |_, i| {
+                let mut r = r.borrow_mut();
+                match i {
+                    0 => r.non_conflicting = Some(Some(Side::Ours)),
+                    1 => r.non_conflicting = Some(None),
+                    2 => r.non_conflicting = Some(Some(Side::Theirs)),
+                    _ => r.simple = true,
+                }
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            IconBar::new(vec![(
+                oxide_ui::icons::vcs_diff().clone(),
+                "Compare Contents".into(),
+            )])
+            .menu_mark(0)
+            .on_click(move |cx, _| {
+                let b = cx.bounds();
+                r.borrow_mut().compare_at = Some((b.x, b.y + b.h + 2.0));
+            }),
+        );
         let counter = tree.add_child(bar, Label::new("").color(theme::UI_TEXT_SECONDARY));
         tree.add_child(
             bar,
@@ -315,11 +404,6 @@ impl MergeTab {
             }
             tree.add_child(bar, b);
         };
-        button(
-            tree,
-            "Apply Non-Conflicting Changes",
-            Box::new(|r| r.non_conflicting = true),
-        );
         button(
             tree,
             "Accept Left",
@@ -440,6 +524,7 @@ impl MergeTab {
             dirty: true,
             opened: false,
             counter_text: String::new(),
+            menu: None,
         }
     }
 
@@ -514,7 +599,7 @@ impl MergeTab {
         for (k, side, ignore) in asked.chunk {
             self.resolve(tree, k, side, ignore);
         }
-        if asked.non_conflicting {
+        if let Some(from) = asked.non_conflicting {
             for k in 0..self.chunks.len() {
                 let c = &self.chunks[k];
                 if !c.is_conflict() && !self.done[k].resolved(c) {
@@ -523,9 +608,52 @@ impl MergeTab {
                     } else {
                         Side::Ours
                     };
-                    self.resolve(tree, k, side, false);
+                    if from.is_none_or(|f| f == side) {
+                        self.resolve(tree, k, side, false);
+                    }
                 }
             }
+        }
+        if asked.simple {
+            for k in 0..self.chunks.len() {
+                if self.chunks[k].is_conflict() && !self.done[k].resolved(&self.chunks[k]) {
+                    self.resolve_auto(tree, k);
+                }
+            }
+        }
+        if let Some(at) = asked.compare_at {
+            self.open_menu(
+                tree,
+                at,
+                vec![
+                    ("Compare Left with Base".into(), MenuAct::Compare(0)),
+                    ("Compare Result with Base".into(), MenuAct::Compare(1)),
+                    ("Compare Right with Base".into(), MenuAct::Compare(2)),
+                    ("Compare Left with Right".into(), MenuAct::Compare(3)),
+                ],
+            );
+        }
+        // A right-click in a pane: the chunk there's menu (S15).
+        for (pane, side) in [
+            (self.left, Some(Side::Ours)),
+            (self.center, None),
+            (self.right, Some(Side::Theirs)),
+        ] {
+            let Some((at, line)) = tree.get_mut_quiet::<EditorView>(pane).and_then(|e| {
+                let at = e.take_context_menu()?;
+                Some((at, e.buffer.char_to_line_col(e.buffer.caret()).0))
+            }) else {
+                continue;
+            };
+            if let Some(k) = self.chunk_at(line, side) {
+                let rows = self.chunk_menu(k);
+                if !rows.is_empty() {
+                    self.open_menu(tree, at, rows);
+                }
+            }
+        }
+        if let Some(e) = self.run_menu(tree) {
+            return Some(e);
         }
         if let Some(side) = asked.accept {
             let text = match side {
@@ -566,6 +694,167 @@ impl MergeTab {
         self.update_counter(tree);
         self.sync_scrolls(tree);
         None
+    }
+
+    /// The unresolved chunk at `line` of a pane (`None`: the result).
+    fn chunk_at(&self, line: usize, side: Option<Side>) -> Option<usize> {
+        self.unresolved().find(|&k| {
+            let r = match side {
+                Some(Side::Ours) => &self.chunks[k].ours,
+                Some(Side::Theirs) => &self.chunks[k].theirs,
+                None => &self.in_result[k],
+            };
+            r.contains(&line) || (r.is_empty() && r.start == line)
+        })
+    }
+
+    /// A chunk's menu (S15, IntelliJ's in the result): Resolve using Left
+    /// or Right and Resolve Automatically for a conflict; Accept or Ignore
+    /// a side's change.
+    fn chunk_menu(&self, k: usize) -> Vec<(String, MenuAct)> {
+        let (c, d) = (&self.chunks[k], self.done[k]);
+        let mut rows = Vec::new();
+        if c.is_conflict() {
+            if !d.ours && !d.theirs {
+                rows.push(("Resolve using Left".into(), MenuAct::Using(k, Side::Ours)));
+                rows.push((
+                    "Resolve using Right".into(),
+                    MenuAct::Using(k, Side::Theirs),
+                ));
+                if self.simple_text(k).is_some() {
+                    rows.push(("Resolve Automatically".into(), MenuAct::Auto(k)));
+                }
+            }
+            for (side, name) in [(Side::Ours, "Left"), (Side::Theirs, "Right")] {
+                let done = if side == Side::Ours { d.ours } else { d.theirs };
+                if !done {
+                    rows.push((format!("Accept {name}"), MenuAct::Accept(k, side)));
+                    rows.push((format!("Ignore {name}"), MenuAct::Ignore(k, side)));
+                }
+            }
+        } else {
+            let side = if c.kind == ChunkKind::Theirs {
+                Side::Theirs
+            } else {
+                Side::Ours
+            };
+            let name = if side == Side::Ours { "Left" } else { "Right" };
+            rows.push((format!("Accept {name}"), MenuAct::Accept(k, side)));
+            rows.push((format!("Ignore {name}"), MenuAct::Ignore(k, side)));
+        }
+        rows
+    }
+
+    fn open_menu(&mut self, tree: &mut WidgetTree, at: (f32, f32), rows: Vec<(String, MenuAct)>) {
+        if let Some((o, _, _)) = self.menu.take() {
+            tree.close_overlay(o);
+        }
+        let entries = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (t, _))| oxide_ui::kit::widgets::MenuRow::new(t.clone(), i).into())
+            .collect();
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let o = oxide_ui::kit::widgets::ContextMenu::show(tree, entries, at, chosen.clone());
+        self.menu = Some((o, chosen, rows.into_iter().map(|(_, a)| a).collect()));
+    }
+
+    /// A menu's row chosen: done.
+    fn run_menu(&mut self, tree: &mut WidgetTree) -> Option<MergeEffect> {
+        let (o, chosen, acts) = self.menu.take()?;
+        let Some(i) = chosen.get() else {
+            if tree.is_overlay(o) {
+                self.menu = Some((o, chosen, acts));
+            }
+            return None;
+        };
+        tree.close_overlay(o);
+        match *acts.get(i)? {
+            MenuAct::Using(k, side) => {
+                let other = if side == Side::Ours {
+                    Side::Theirs
+                } else {
+                    Side::Ours
+                };
+                self.resolve(tree, k, side, false);
+                self.resolve(tree, k, other, true);
+            }
+            MenuAct::Accept(k, side) => self.resolve(tree, k, side, false),
+            MenuAct::Ignore(k, side) => self.resolve(tree, k, side, true),
+            MenuAct::Auto(k) => self.resolve_auto(tree, k),
+            MenuAct::Compare(which) => return Some(self.compare(tree, which)),
+        }
+        None
+    }
+
+    /// Compare Contents: which pair, as a diff.
+    fn compare(&self, tree: &mut WidgetTree, which: usize) -> MergeEffect {
+        let result = tree
+            .get_mut_quiet::<EditorView>(self.center)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default();
+        let s = &self.sides;
+        let (old, new, ot, nt) = match which {
+            0 => (&s.base, &s.ours, "Base", "Your version"),
+            1 => (&s.base, &result, "Base", "Result"),
+            2 => (&s.base, &s.theirs, "Base", "Their version"),
+            _ => (&s.ours, &s.theirs, "Your version", "Their version"),
+        };
+        MergeEffect::Compare {
+            path: self.path.clone(),
+            old: old.clone(),
+            new: new.clone(),
+            old_title: ot.into(),
+            new_title: nt.into(),
+        }
+    }
+
+    /// A conflict merged word by word (Resolve Simple Conflicts), if it
+    /// can be.
+    fn simple_text(&self, k: usize) -> Option<String> {
+        let c = &self.chunks[k];
+        let slice = oxide_git::merge::slice;
+        oxide_git::merge::resolve_simple(
+            &slice(&self.sides.base, &c.base),
+            &slice(&self.sides.ours, &c.ours),
+            &slice(&self.sides.theirs, &c.theirs),
+        )
+    }
+
+    /// Resolve Automatically: the conflict's lines in the result become
+    /// its word-by-word merge, both sides done. One undo step.
+    fn resolve_auto(&mut self, tree: &mut WidgetTree, k: usize) {
+        let Some(text) = self.simple_text(k) else {
+            return;
+        };
+        let d = self.done[k];
+        if d.ours || d.theirs {
+            return;
+        }
+        let at = self.in_result[k].clone();
+        let Some(e) = tree.get_mut::<EditorView>(self.center) else {
+            return;
+        };
+        let (lines, len) = (e.buffer.line_count(), e.buffer.len_chars());
+        let char_at = |line: usize| {
+            if line >= lines {
+                len
+            } else {
+                e.buffer.line_col_to_char(line, 0)
+            }
+        };
+        let (start, end) = (char_at(at.start), char_at(at.end));
+        e.buffer.apply_edits(vec![(start..end, text)], start);
+        let f = tree.frame(self.center);
+        tree.invalidate(f);
+        self.locate(tree);
+        self.done[k] = Done {
+            ours: true,
+            theirs: true,
+            ours_taken: true,
+            theirs_taken: true,
+        };
+        self.dirty = true;
     }
 
     /// A chunk's side taken or ignored.
@@ -914,9 +1203,75 @@ mod tests {
             "f.txt",
             sides,
             &|| Box::new(|_| Vec::new()),
+            false,
         );
         assert_eq!(t.sync(&mut tree), None);
         (tree, t)
+    }
+
+    /// From one side only, Resolve Simple Conflicts, a chunk's menu
+    /// (S15), auto-apply and Compare Contents.
+    #[test]
+    fn one_sides_changes_simple_conflicts_and_the_chunk_menu() {
+        let (mut tree, mut t) = tab();
+        // Theirs' only: F; yours' B stays out.
+        ask(&t, |r| r.non_conflicting = Some(Some(Side::Theirs)));
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nd\ne\nF\ng\n");
+        // The conflict (D1 against D2, the same word) isn't simple.
+        ask(&t, |r| r.simple = true);
+        t.sync(&mut tree);
+        assert_eq!(t.counter_text, "1 change \u{b7} 1 conflict");
+        // Its menu: Resolve using Left takes D1 and ignores D2.
+        let k = t.chunks.iter().position(Chunk::is_conflict).unwrap();
+        let rows = t.chunk_menu(k);
+        assert_eq!(
+            rows[0],
+            (
+                "Resolve using Left".to_string(),
+                MenuAct::Using(k, Side::Ours)
+            )
+        );
+        assert!(
+            !rows.iter().any(|(_, a)| *a == MenuAct::Auto(k)),
+            "not simple"
+        );
+        t.open_menu(&mut tree, (0.0, 0.0), rows);
+        t.menu.as_ref().unwrap().1.set(Some(0));
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nD1\ne\nF\ng\n");
+        assert_eq!(t.counter_text, "1 change");
+        // Compare Contents: right with base.
+        t.open_menu(
+            &mut tree,
+            (0.0, 0.0),
+            vec![("x".into(), MenuAct::Compare(2))],
+        );
+        t.menu.as_ref().unwrap().1.set(Some(0));
+        assert!(matches!(
+            t.sync(&mut tree),
+            Some(MergeEffect::Compare { ref old, ref new, .. }) if old == BASE && new == THEIRS
+        ));
+        // A simple conflict, resolved at once; auto-apply takes the rest.
+        let mut tree = WidgetTree::new();
+        let sides = Sides {
+            base: "a\nf(x, y)\nz\n".into(),
+            ours: "A\ng(x, y)\nz\n".into(),
+            theirs: "a\nf(x, w)\nz\n".into(),
+        };
+        let mut t = MergeTab::new(
+            &mut tree,
+            PathBuf::from("/p/f.txt"),
+            "f.txt",
+            sides,
+            &|| Box::new(|_| Vec::new()),
+            true,
+        );
+        t.sync(&mut tree);
+        ask(&t, |r| r.simple = true);
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "A\ng(x, w)\nz\n");
+        assert_eq!(t.counter_text, "All changes have been processed");
     }
 
     fn result(tree: &mut WidgetTree, t: &MergeTab) -> String {
@@ -935,7 +1290,7 @@ mod tests {
         let (mut tree, mut t) = tab();
         assert_eq!(t.counter_text, "2 changes \u{b7} 1 conflict");
         assert_eq!(result(&mut tree, &t), BASE, "the result starts as the base");
-        ask(&t, |r| r.non_conflicting = true);
+        ask(&t, |r| r.non_conflicting = Some(None));
         assert_eq!(t.sync(&mut tree), None);
         assert_eq!(result(&mut tree, &t), "a\nB\nc\nd\ne\nF\ng\n");
         assert_eq!(t.counter_text, "1 conflict");
@@ -1020,9 +1375,14 @@ mod tests {
             ours: "a\nlet x = 2;\nz\n".into(),
             theirs: "a\nlet y = 1;\nz\n".into(),
         };
-        let mut t = MergeTab::new(&mut tree, PathBuf::from("/p/f.rs"), "f.rs", sides, &|| {
-            Box::new(|_| Vec::new())
-        });
+        let mut t = MergeTab::new(
+            &mut tree,
+            PathBuf::from("/p/f.rs"),
+            "f.rs",
+            sides,
+            &|| Box::new(|_| Vec::new()),
+            false,
+        );
         t.sync(&mut tree);
         let words = |tree: &mut WidgetTree, w| -> Vec<Range<usize>> {
             tree.get_mut_quiet::<EditorView>(w)

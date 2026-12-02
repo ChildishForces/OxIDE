@@ -54,6 +54,10 @@ pub enum Request {
     },
     /// Show Ignored Files (S15), IntelliJ's view option: on or off.
     ShowIgnored(bool),
+    /// The Merge Conflicts node's links (S15): the Conflicts dialog, and
+    /// Abort for the operation that stopped.
+    ResolveConflicts,
+    AbortOperation,
     /// An ignored file opened (it has no diff).
     Open(PathBuf),
 }
@@ -231,6 +235,15 @@ pub struct ChangesList {
     /// Which of them are folders (looked at when they arrive, not when
     /// drawn).
     ignored_dirs: std::collections::HashSet<PathBuf>,
+    /// The operation that stopped on conflicts ("Merge", "Rebase"): the
+    /// Merge Conflicts node offers to abort it (S15).
+    operation: Option<String>,
+    /// The Merge Conflicts node's links where last drawn (window px).
+    links: Vec<(Rect, Request)>,
+}
+
+fn is_conflicted(s: &FileStatus) -> bool {
+    s.kind == StatusKind::Conflicted
 }
 
 fn is_ignored(s: &FileStatus) -> bool {
@@ -262,6 +275,8 @@ impl ChangesList {
             shaped: Vec::new(),
             ignored: Vec::new(),
             ignored_dirs: Default::default(),
+            operation: None,
+            links: Vec::new(),
         };
         l.rebuild_rows();
         l
@@ -314,6 +329,35 @@ impl ChangesList {
         true
     }
 
+    /// Merge Conflicts' group (S15): shown first.
+    fn conflicts_group(&self) -> usize {
+        if self.staging {
+            UNMERGED
+        } else {
+            self.lists.borrow().names.len() + 2
+        }
+    }
+
+    /// Whether a row is Merge Conflicts or one of them: no checkbox (a
+    /// conflict is resolved, not committed).
+    fn row_conflicted(&self, row: usize) -> bool {
+        match self.rows.get(row) {
+            Some(Row::Group(g)) => *g == self.conflicts_group(),
+            Some(Row::File(i)) => self.entries[*i].group == self.conflicts_group(),
+            None => false,
+        }
+    }
+
+    /// The operation stopped on conflicts (its word), for Abort.
+    fn set_operation(&mut self, op: Option<String>) -> bool {
+        if self.operation == op {
+            return false;
+        }
+        self.operation = op;
+        self.shaped.iter_mut().for_each(|s| *s = None);
+        true
+    }
+
     /// Whether a row is Ignored Files or one of them: no checkbox, no
     /// Stage button, nothing to roll back.
     fn row_ignored(&self, row: usize) -> bool {
@@ -336,7 +380,9 @@ impl ChangesList {
             .iter()
             .filter(|f| !is_ignored(f))
             .map(|f| {
-                let group = if is_unversioned(f) {
+                let group = if is_conflicted(f) {
+                    unversioned + 2
+                } else if is_unversioned(f) {
                     unversioned
                 } else {
                     lists.list_of(&f.path)
@@ -347,7 +393,8 @@ impl ChangesList {
                         .entries
                         .iter()
                         .find(|e| e.status.path == f.path)
-                        .map_or(!is_unversioned(f) && group == active, |e| e.checked),
+                        .map_or(!is_unversioned(f) && group == active, |e| e.checked)
+                        && !is_conflicted(f),
                     partial: self
                         .entries
                         .iter()
@@ -435,7 +482,9 @@ impl ChangesList {
         let mut lists = self.lists.borrow_mut();
         let unversioned = lists.names.len();
         for e in &mut self.entries {
-            e.group = if is_ignored(&e.status) {
+            e.group = if is_conflicted(&e.status) {
+                unversioned + 2
+            } else if is_ignored(&e.status) {
                 unversioned + 1
             } else if is_unversioned(&e.status) {
                 unversioned
@@ -450,11 +499,14 @@ impl ChangesList {
     fn rebuild_rows(&mut self) {
         let mut rows = Vec::new();
         let lists = self.lists.borrow().names.len();
-        let groups = if self.staging { 5 } else { lists + 2 };
+        let groups = if self.staging { 5 } else { lists + 3 };
         if self.expanded.len() < groups {
             self.expanded.resize(groups, true);
         }
-        for g in 0..groups {
+        // Merge Conflicts first (S15), as IntelliJ's.
+        let first = self.conflicts_group();
+        let order = std::iter::once(first).chain((0..groups).filter(|&g| g != first));
+        for g in order {
             let members: Vec<usize> = (0..self.entries.len())
                 .filter(|&i| self.entries[i].group == g)
                 .collect();
@@ -573,7 +625,7 @@ impl ChangesList {
     /// Tick or untick a row; a partly ticked file is ticked whole (its
     /// selection cleared, `Request::Included`), as IntelliJ's.
     fn toggle(&mut self, row: usize) {
-        if self.row_ignored(row) {
+        if self.row_ignored(row) || self.row_conflicted(row) {
             return;
         }
         let mut included = Vec::new();
@@ -642,6 +694,14 @@ impl ChangesList {
             Row::Group(g) => {
                 let (n, _) = self.group_state(g);
                 let lists = self.lists.borrow();
+                // Merge Conflicts: its links in place of the count.
+                if g == self.conflicts_group() {
+                    return (
+                        "Merge Conflicts".to_string(),
+                        String::new(),
+                        theme::UI_TEXT.get(),
+                    );
+                }
                 let title = if g == self.ignored_group() {
                     "Ignored Files".to_string()
                 } else if self.staging {
@@ -727,6 +787,7 @@ impl Widget for ChangesList {
             cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
             return;
         }
+        self.links.clear();
         for row in 0..self.rows.len() {
             let y = b.y + row as f32 * ROW;
             if Some(row) == self.selected {
@@ -790,9 +851,10 @@ impl Widget for ChangesList {
                     cx.text
                         .paint_icon(cx.scene, icon, (btn.x + 1.0, btn.y + 1.0), 16.0, 1.0);
                 }
-            } else if self.row_ignored(row) {
-                // Ignored files are never committed: no checkbox (its
-                // place kept, so names line up).
+            } else if self.row_ignored(row) || self.row_conflicted(row) {
+                // Ignored files are never committed, conflicts are
+                // resolved first: no checkbox (its place kept, so names
+                // line up).
             } else if on || partial {
                 cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
                 let mark = if on { "✓" } else { "–" };
@@ -866,6 +928,35 @@ impl Widget for ChangesList {
             };
             cx.text
                 .paint_line(cx.scene, &line, (x, y + (ROW - line.height / s) / 2.0));
+            // Merge Conflicts' links (S15): Resolve, and Abort.
+            if let Row::Group(g) = self.rows[row]
+                && g == self.conflicts_group()
+            {
+                let mut lx = x + line.width / s + 12.0;
+                // Each link's words, longest first: the first that fits
+                // inside the list (none: it waits for a wider window).
+                let mut links = vec![(vec!["Resolve".to_string()], Request::ResolveConflicts)];
+                if let Some(op) = &self.operation {
+                    links.push((
+                        vec![format!("Abort {op}"), "Abort".to_string()],
+                        Request::AbortOperation,
+                    ));
+                }
+                for (words, req) in links {
+                    let Some(l) = words
+                        .iter()
+                        .map(|t| cx.text.shape_line(t, &[], theme::LINK.get(), &style, s))
+                        .find(|l| lx + l.width / s <= b.x + b.w - 4.0)
+                    else {
+                        break;
+                    };
+                    let ly = y + (ROW - l.height / s) / 2.0;
+                    cx.text.paint_line(cx.scene, &l, (lx, ly));
+                    let w = l.width / s;
+                    self.links.push((Rect::new(lx, y, w, ROW), req));
+                    lx += w + 12.0;
+                }
+            }
         }
     }
 
@@ -915,6 +1006,13 @@ impl Widget for ChangesList {
             Event::MouseDown {
                 pos, click_count, ..
             } => {
+                // A Merge Conflicts link (S15).
+                if let Some((_, req)) = self.links.iter().find(|(r, _)| {
+                    pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+                }) {
+                    self.requests.borrow_mut().push(req.clone());
+                    return true;
+                }
                 let Some(row) = self.row_at(pos.1, b) else {
                     return true;
                 };
@@ -1107,6 +1205,21 @@ impl Commit {
 
     pub fn show_ignored(&self) -> bool {
         self.show_ignored.get()
+    }
+
+    /// The operation stopped on conflicts (S15): the Merge Conflicts
+    /// node's Abort names it ("Merge", "Rebase").
+    pub fn set_operation(&self, tree: &mut WidgetTree, op: Option<String>) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut_quiet::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_operation(op))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+        }
     }
 
     /// The ignored files to show (Show Ignored Files, S15).
@@ -1761,6 +1874,30 @@ mod tests {
         // Untick the Changes group.
         l.toggle(0);
         assert_eq!(l.checked(), [PathBuf::from("/r/new.rs")]);
+    }
+
+    /// Merge Conflicts (S15): first, never ticked, with Resolve (and
+    /// Abort while an operation is stopped).
+    #[test]
+    fn conflicts_come_first_unticked() {
+        let mut l = ChangesList::new(
+            PathBuf::from("/r"),
+            Rc::default(),
+            Rc::new(|_| oxide_ui::icons::text().clone()),
+            Rc::default(),
+        );
+        l.set_status(&[
+            st("a.rs", StatusKind::Modified),
+            st("c.rs", StatusKind::Conflicted),
+        ]);
+        assert_eq!(l.label(0).0, "Merge Conflicts");
+        assert_eq!(l.label(1).0, "c.rs");
+        assert_eq!(l.label(2).0, "Changes");
+        assert_eq!(l.checked(), [PathBuf::from("/r/a.rs")]);
+        l.toggle(1);
+        assert_eq!(l.checked(), [PathBuf::from("/r/a.rs")], "not tickable");
+        assert!(l.set_operation(Some("Merge".into())));
+        assert!(!l.set_operation(Some("Merge".into())));
     }
 
     /// Show Ignored Files (S15): a group of their own after the others,

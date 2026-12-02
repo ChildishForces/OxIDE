@@ -1194,6 +1194,14 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .per_project(),
+        // IntelliJ's Tools ▸ Diff & Merge (S15).
+        SettingDef::bool(
+            "merge.auto_apply_non_conflicting",
+            "Automatically apply non-conflicting changes",
+            "Tools/Diff & Merge",
+            false,
+        )
+        .help("The merge tool takes every change that doesn't conflict as it opens, leaving only the conflicts."),
         // Actions on Save (D-593), IntelliJ's Tools ▸ Actions on Save:
         // on an explicit save (⌘S), per project.
         SettingDef::bool(

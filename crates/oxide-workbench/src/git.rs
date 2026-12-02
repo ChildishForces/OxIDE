@@ -149,6 +149,14 @@ pub enum Done {
     },
     /// The stashes (D-666), for Unstash Changes.
     StashList(Result<Vec<oxide_git::stash::Stash>, String>),
+    /// The files in conflict and what stopped (the Conflicts dialog,
+    /// S15): for the dialog to open with (`open`), or after a change it
+    /// asked for, with what to say (`note`).
+    Conflicts {
+        result: Result<(String, Vec<oxide_git::merge::Conflicted>), String>,
+        open: bool,
+        note: Option<String>,
+    },
     /// Update Project's result (S15).
     Updated(Result<oxide_git::branch_ops::Updated, String>),
     /// The remotes (Manage Remotes, S15): for the dialog to open with

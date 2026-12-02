@@ -43,6 +43,7 @@ mod commit_message;
 mod completion;
 pub mod components;
 pub mod components_page;
+mod conflicts_dialog;
 pub mod consent;
 pub mod console;
 pub mod coverage;
@@ -1369,6 +1370,14 @@ struct Area {
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
 /// A message's first line with text (git's errors run on).
+/// Whether git's message says the operation stopped on conflicts.
+fn stopped_on_conflicts(message: &str) -> bool {
+    message.contains("CONFLICT")
+        || message.contains("Resolve all conflicts")
+        || message.contains("fix conflicts")
+        || message.contains("could not apply")
+}
+
 fn first_line(s: &str) -> &str {
     s.lines()
         .find(|l| !l.trim().is_empty())
@@ -2060,6 +2069,10 @@ pub struct Workbench {
     op_dialog: Option<git_op_dialog::OpDialog>,
     /// Rebase…'s `--onto` for the interactive rebase it opened.
     rebase_onto: Option<String>,
+    /// Git ▸ Resolve Conflicts… (S15), open; and whether to come back to
+    /// it when a merge from it is applied.
+    conflicts_dialog: Option<conflicts_dialog::ConflictsDialog>,
+    conflicts_return: bool,
     /// Update Project's dialog (S15), open.
     update_dialog: Option<git_op_dialog::UpdateDialog>,
     /// Each update's commits, for its notification's View Commits (the
@@ -3710,6 +3723,8 @@ impl Workbench {
             op_dialog: None,
             rebase_onto: None,
             update_dialog: None,
+            conflicts_dialog: None,
+            conflicts_return: false,
             update_infos: Vec::new(),
             push_define: None,
             save_patch: None,
@@ -17946,6 +17961,15 @@ impl Workbench {
                     if !self.staging_on() {
                         self.commit.set_status(tree, &files);
                     }
+                    // Merge Conflicts' Abort names what stopped (S15).
+                    let op = self.git.branches.operation.map(|o| {
+                        let w = o.word();
+                        let mut c = w.chars();
+                        c.next()
+                            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                            .unwrap_or_default()
+                    });
+                    self.commit.set_operation(tree, op);
                     // The Git window's branches (D-428).
                     self.git_log
                         .set_branches(tree, &self.git.branches, &self.branch_memory);
@@ -18175,7 +18199,19 @@ impl Workbench {
                     head,
                     shelved,
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
-                git::Done::Updated(result) => self.updated(result),
+                git::Done::Updated(result) => {
+                    let conflicts = result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| stopped_on_conflicts(e));
+                    self.updated(result);
+                    if conflicts {
+                        self.open_conflicts();
+                    }
+                }
+                git::Done::Conflicts { result, open, note } => {
+                    self.conflicts_listed(tree, result, open, note)
+                }
                 git::Done::Remotes { result, open } => {
                     if open {
                         match result {
@@ -18288,6 +18324,16 @@ impl Workbench {
                     {
                         self.start_push(None, None, true);
                     }
+                    // Stopped on conflicts (S15): the Conflicts dialog, as
+                    // IntelliJ's; and back to it after a merge from it.
+                    if result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| stopped_on_conflicts(e))
+                        || (title == "Resolve Conflict" && self.conflicts_return)
+                    {
+                        self.open_conflicts();
+                    }
                     // Push's Define remote (S15): on to the push.
                     if title == "Define Remote"
                         && let Some(name) = self.push_define.take()
@@ -18329,6 +18375,7 @@ impl Workbench {
         self.run_remotes_dialog(tree);
         self.run_op_dialog(tree);
         self.run_update_dialog(tree);
+        self.run_conflicts_dialog(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -18420,8 +18467,19 @@ impl Workbench {
                 applied.push((m.container, e));
             }
         }
-        for (container, merge::MergeEffect::Apply { path, text }) in applied {
-            self.apply_merge(tree, container, path, text);
+        for (container, effect) in applied {
+            match effect {
+                merge::MergeEffect::Apply { path, text } => {
+                    self.apply_merge(tree, container, path, text)
+                }
+                merge::MergeEffect::Compare {
+                    path,
+                    old,
+                    new,
+                    old_title,
+                    new_title,
+                } => self.open_diff_texts(tree, &path, old, new, &old_title, &new_title),
+            }
         }
         if self.git.repo.is_none() {
             return;
@@ -18656,7 +18714,8 @@ impl Workbench {
             .to_string();
         let hl = &self.highlighter_for;
         let p = path.clone();
-        let tab = merge::MergeTab::new(tree, path.clone(), &rel, sides, &|| hl(&p));
+        let auto = self.settings.bool("merge.auto_apply_non_conflicting");
+        let tab = merge::MergeTab::new(tree, path.clone(), &rel, sides, &|| hl(&p), auto);
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -18869,6 +18928,20 @@ impl Workbench {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
                 commit::Request::ShowIgnored(on) => self.set_show_ignored(tree, on),
+                commit::Request::ResolveConflicts => self.open_conflicts(),
+                commit::Request::AbortOperation => {
+                    let op = self
+                        .git
+                        .repo
+                        .as_ref()
+                        .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
+                    if let Some(op) = op {
+                        let title = format!("Abort {}", op.word());
+                        self.git.run(&title, move |root| {
+                            oxide_git::branch_ops::abort_op(root, op)
+                        });
+                    }
+                }
                 commit::Request::Open(p) => {
                     if p.is_file() && self.open(tree, &p).is_ok() {
                         self.focus_editor(tree);
@@ -21607,6 +21680,164 @@ impl Workbench {
         self.update_project(tree);
     }
 
+    /// The Conflicts dialog (S15): the files in conflict read, then shown
+    /// (or "No conflicts to resolve").
+    fn open_conflicts(&mut self) {
+        self.git.spawn(|root| git::Done::Conflicts {
+            result: oxide_git::merge::conflicted(root)
+                .map(|c| (oxide_git::merge::heading(root), c)),
+            open: true,
+            note: None,
+        });
+    }
+
+    fn conflicts_listed(
+        &mut self,
+        tree: &mut WidgetTree,
+        result: Result<(String, Vec<oxide_git::merge::Conflicted>), String>,
+        open: bool,
+        note: Option<String>,
+    ) {
+        self.git.refresh();
+        if let Some(n) = note {
+            self.notice = Some(n);
+        }
+        let (heading, files) = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.notice = Some(format!("Can't list the conflicts: {}", first_line(&e)));
+                return;
+            }
+        };
+        if files.is_empty() {
+            if let Some(d) = self.conflicts_dialog.take() {
+                tree.close_overlay(d.overlay);
+            }
+            if self.conflicts_return || !open || self.git.branches.operation.is_some() {
+                self.conflicts_return = false;
+                self.all_conflicts_resolved();
+            } else {
+                self.notice = Some("No conflicts to resolve".into());
+            }
+            return;
+        }
+        match self.conflicts_dialog.as_mut() {
+            Some(d) => d.set_files(tree, files),
+            None if open => {
+                self.conflicts_dialog = Some(conflicts_dialog::ConflictsDialog::show(
+                    tree, &heading, files,
+                ));
+            }
+            None => {}
+        }
+    }
+
+    /// Every conflict resolved: say so, with Continue and Abort for the
+    /// operation that stopped (a notification's links).
+    fn all_conflicts_resolved(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        // The operation as last read: a merge that stopped is still one.
+        let op = self
+            .git
+            .repo
+            .as_ref()
+            .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
+        match op {
+            Some(op) => {
+                let w = op.word();
+                let text = format!("All conflicts resolved\nContinue the {w} when you're ready.");
+                self.notifications.post(
+                    &text,
+                    now,
+                    "operation",
+                    vec![format!("Continue {w}"), format!("Abort {w}")],
+                );
+                self.notice = Some(text);
+            }
+            None => self.notice = Some("All conflicts resolved".into()),
+        }
+    }
+
+    /// The Conflicts dialog's asks, each change off the UI thread and the
+    /// list read again after it.
+    fn run_conflicts_dialog(&mut self, tree: &mut WidgetTree) {
+        use conflicts_dialog::ConflictsAsk;
+        use oxide_git::merge::{self as m, Resolution};
+        let Some(d) = self.conflicts_dialog.as_mut() else {
+            return;
+        };
+        let asks = d.sync(tree);
+        if asks.is_empty() {
+            return;
+        }
+        let relist = |root: &Path, note: Option<String>| git::Done::Conflicts {
+            result: m::conflicted(root).map(|c| (m::heading(root), c)),
+            open: false,
+            note,
+        };
+        for ask in asks {
+            match ask {
+                ConflictsAsk::Accept(files, yours) => {
+                    self.save_everything(tree);
+                    self.git.spawn(move |root| {
+                        let mut errors = Vec::new();
+                        for f in &files {
+                            let side = if yours { f.ours } else { f.theirs };
+                            let how = match (side, yours) {
+                                ("Deleted", _) => Resolution::Delete,
+                                (_, true) => Resolution::Ours,
+                                (_, false) => Resolution::Theirs,
+                            };
+                            if let Err(e) = m::resolve(root, &root.join(&f.path), how) {
+                                errors.push(format!("{}: {}", f.path, first_line(&e)));
+                            }
+                        }
+                        let note = (!errors.is_empty())
+                            .then(|| format!("Can't resolve {}", errors.join("; ")));
+                        relist(root, note)
+                    });
+                }
+                ConflictsAsk::Merge(f) => {
+                    self.conflicts_dialog = None;
+                    self.conflicts_return = true;
+                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                        self.show_merge(tree, &root.join(&f.path));
+                    }
+                }
+                ConflictsAsk::ResolveSimple => {
+                    self.save_everything(tree);
+                    self.git.spawn(move |root| {
+                        let mut n = 0;
+                        for f in m::conflicted(root).unwrap_or_default() {
+                            let path = root.join(&f.path);
+                            let Ok(m::Conflict::Text(sides)) = m::conflict(root, &path) else {
+                                continue;
+                            };
+                            if let Some(text) = m::resolve_file(&sides)
+                                && std::fs::write(&path, text).is_ok()
+                                && m::mark_resolved(root, &path).is_ok()
+                            {
+                                n += 1;
+                            }
+                        }
+                        let note = match n {
+                            0 => "No simple conflicts to resolve".to_string(),
+                            1 => "Resolved 1 file's conflicts".to_string(),
+                            n => format!("Resolved {n} files' conflicts"),
+                        };
+                        relist(root, Some(note))
+                    });
+                }
+                ConflictsAsk::Close => {
+                    self.conflicts_dialog = None;
+                    self.conflicts_return = false;
+                }
+            }
+        }
+    }
+
     /// Update Project (⌘T, S15): its dialog, unless "Don't show again"
     /// was ticked; then the update.
     fn update_project(&mut self, tree: &mut WidgetTree) {
@@ -21706,7 +21937,26 @@ impl Workbench {
     /// A notification's link clicked (S15): Update Project's View
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
-        for (key, _) in self.notifications.take_clicked() {
+        for (key, link) in self.notifications.take_clicked() {
+            // All conflicts resolved (S15): Continue or Abort.
+            if key == "operation" {
+                let op = self
+                    .git
+                    .repo
+                    .as_ref()
+                    .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
+                if let Some(op) = op {
+                    use oxide_git::branch_ops as ops;
+                    if link == 0 {
+                        let title = format!("Continue {}", op.word());
+                        self.git.run(&title, move |root| ops::continue_op(root, op));
+                    } else {
+                        let title = format!("Abort {}", op.word());
+                        self.git.run(&title, move |root| ops::abort_op(root, op));
+                    }
+                }
+                continue;
+            }
             let Some((_, title, commits)) = self
                 .update_infos
                 .iter()
@@ -23824,22 +24074,7 @@ impl Workbench {
                 None => self.notice = Some("No file to show the history of".into()),
             }
         } else if *action == GIT_RESOLVE {
-            let active = self.editors.active().map(|d| d.path.clone());
-            let mut conflicted: Vec<PathBuf> = self
-                .git
-                .status
-                .iter()
-                .filter(|(_, k)| **k == oxide_git::StatusKind::Conflicted)
-                .map(|(p, _)| p.clone())
-                .collect();
-            conflicted.sort();
-            match active
-                .filter(|p| conflicted.contains(p))
-                .or_else(|| conflicted.first().cloned())
-            {
-                Some(p) => self.show_merge(tree, &p),
-                None => self.notice = Some("No conflicts to resolve".into()),
-            }
+            self.open_conflicts();
         } else if *action == notifications::CLEAR_ALL {
             self.notifications.store.borrow_mut().clear();
         } else if *action == GIT_BRANCHES {
@@ -27184,6 +27419,107 @@ mod tests {
         pump(&mut wb, &mut tree, &|_, _| {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A merge stopped on conflicts (S15): the Conflicts dialog opens by
+    /// itself; Resolve simple conflicts, Accept Theirs on a file deleted
+    /// there, Accept Yours; then "All conflicts resolved" with Continue.
+    #[test]
+    fn conflicts_dialog_resolves_and_continues() {
+        let dir = std::env::temp_dir().join(format!("oxide-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a);
+        g(&["init", "-q", "-b", "main"]).unwrap();
+        g(&["config", "user.email", "t@t"]).unwrap();
+        g(&["config", "user.name", "T"]).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        write("a.txt", "x = 1\n");
+        write("b.txt", "f(a, b)\n");
+        write("c.txt", "c\n");
+        g(&["add", "."]).unwrap();
+        g(&["commit", "-qm", "base"]).unwrap();
+        g(&["switch", "-q", "-c", "other"]).unwrap();
+        write("a.txt", "x = 2\n");
+        write("b.txt", "f(a, B)\n");
+        g(&["rm", "-q", "c.txt"]).unwrap();
+        g(&["commit", "-qam", "theirs"]).unwrap();
+        g(&["switch", "-q", "main"]).unwrap();
+        write("a.txt", "x = 3\n");
+        write("b.txt", "g(a, b)\n");
+        write("c.txt", "c changed\n");
+        g(&["commit", "-qam", "ours"]).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        // Merge… other: it stops, and the dialog opens.
+        wb.perform_action_without_cx(&mut tree, &GIT_MERGE);
+        oxide_ui::kit::view::flush(&mut tree);
+        let d = wb.op_dialog.as_ref().unwrap();
+        d.set_for_tests("target", "other");
+        d.confirm_for_tests();
+        wait(&mut wb, &mut tree, &|wb| wb.conflicts_dialog.is_some());
+        let files = |wb: &Workbench| wb.conflicts_dialog.as_ref().map(|d| d.files_for_tests());
+        assert_eq!(files(&wb).unwrap(), ["a.txt", "b.txt", "c.txt"]);
+        // b's is simple (different words).
+        wb.conflicts_dialog.as_ref().unwrap().simple_for_tests();
+        wait(&mut wb, &mut tree, &|wb| {
+            files(wb).is_some_and(|f| f.len() == 2)
+        });
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "g(a, B)\n"
+        );
+        // c: theirs deleted it; Accept Theirs deletes it.
+        let d = wb.conflicts_dialog.as_ref().unwrap();
+        d.tick_for_tests(1);
+        d.press_for_tests(1);
+        wait(&mut wb, &mut tree, &|wb| {
+            files(wb).is_some_and(|f| f == ["a.txt"])
+        });
+        assert!(!dir.join("c.txt").exists());
+        // a: Accept Yours; the dialog closes, all resolved.
+        wb.conflicts_dialog.as_ref().unwrap().press_for_tests(0);
+        wait(&mut wb, &mut tree, &|wb| wb.conflicts_dialog.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "x = 3\n"
+        );
+        let n = wb.notifications.store.borrow().items[0].clone();
+        assert_eq!(n.title, "All conflicts resolved");
+        assert_eq!(n.actions, ["Continue merge", "Abort merge"]);
+        // Continue: the merge commit made.
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push(("operation".into(), 0));
+        wb.run_notification_links(&mut tree);
+        wait(&mut wb, &mut tree, &|_| {
+            !dir.join(".git/MERGE_HEAD").exists()
+        });
+        assert_eq!(
+            g(&["rev-list", "--merges", "--count", "HEAD"]).unwrap(),
+            "1"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

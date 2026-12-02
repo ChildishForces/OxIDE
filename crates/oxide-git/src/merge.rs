@@ -115,6 +115,86 @@ pub fn mark_resolved(root: &Path, path: &Path) -> Result<(), String> {
     git(root, &["add", "--", &p]).map(|_| ())
 }
 
+/// A conflicted file for the Conflicts dialog (S15): its path (relative)
+/// and what each side did to it (`Modified`, `Added`, `Deleted`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflicted {
+    pub path: String,
+    pub ours: &'static str,
+    pub theirs: &'static str,
+}
+
+/// The files in conflict, from git's status (`UU`, `AA`, `DU`, `UD`,
+/// `AU`, `UA`, `DD`), sorted.
+pub fn conflicted(root: &Path) -> Result<Vec<Conflicted>, String> {
+    let out = crate::cli::git_unlogged(root, &["status", "--porcelain=v1", "-z"])?;
+    let word = |c: char| match c {
+        'A' => "Added",
+        'D' => "Deleted",
+        _ => "Modified",
+    };
+    let mut all: Vec<Conflicted> = out
+        .split('\0')
+        .filter_map(|e| {
+            let (code, path) = (e.get(..2)?, e.get(3..)?);
+            let mut c = code.chars();
+            let (x, y) = (c.next()?, c.next()?);
+            let unmerged = matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
+            unmerged.then(|| Conflicted {
+                path: path.to_string(),
+                ours: word(x),
+                theirs: word(y),
+            })
+        })
+        .collect();
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(all)
+}
+
+/// What stopped on conflicts, as the Conflicts dialog's heading says it
+/// (IntelliJ's "Merging branch feature into branch main").
+pub fn heading(root: &Path) -> String {
+    let dir = git(root, &["rev-parse", "--git-dir"])
+        .map(|d| root.join(d.trim()))
+        .unwrap_or_else(|_| root.join(".git"));
+    let current = git(root, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    for d in ["rebase-merge", "rebase-apply"] {
+        if let Some(name) = read(&format!("{d}/head-name")) {
+            let name = name.trim().trim_start_matches("refs/heads/").to_string();
+            let onto = read(&format!("{d}/onto"))
+                .and_then(|o| {
+                    git(
+                        root,
+                        &["name-rev", "--name-only", "--no-undefined", o.trim()],
+                    )
+                    .ok()
+                })
+                .map(|o| format!(" onto {}", o.trim()))
+                .unwrap_or_default();
+            return format!("Rebasing branch {name}{onto}");
+        }
+    }
+    if read("CHERRY_PICK_HEAD").is_some() {
+        return format!("Cherry-picking into branch {current}");
+    }
+    if read("REVERT_HEAD").is_some() {
+        return format!("Reverting on branch {current}");
+    }
+    if let Some(msg) = read("MERGE_MSG") {
+        let first = msg.lines().next().unwrap_or("").trim().to_string();
+        // "Merge branch 'x'", "Merge branch 'x' of url", "Merge remote-tracking branch 'origin/x'".
+        if let Some(from) = first.split('\'').nth(1) {
+            return format!("Merging branch {from} into branch {current}");
+        }
+    }
+    if current.is_empty() {
+        "Conflicts".into()
+    } else {
+        format!("Merging into branch {current}")
+    }
+}
+
 /// Who changed a chunk of the base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChunkKind {
@@ -226,9 +306,142 @@ pub fn slice(text: &str, r: &Range<usize>) -> String {
     lines(text)[r.clone()].concat()
 }
 
+/// Words, runs of spaces, line ends and single other characters: what
+/// Resolve Simple Conflicts merges by.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let class = |c: char| {
+        if c == '\n' {
+            0
+        } else if c.is_alphanumeric() || c == '_' {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            3
+        }
+    };
+    let mut last = None;
+    for c in text.chars() {
+        let k = class(c);
+        match out.last_mut() {
+            Some(t) if last == Some(k) && (k == 1 || k == 2) => t.push(c),
+            _ => out.push(c.to_string()),
+        }
+        last = Some(k);
+    }
+    out
+}
+
+/// `text` as one token a line, for the line merge to work on.
+fn token_lines(text: &str) -> String {
+    tokens(text)
+        .iter()
+        .map(|t| format!("{}\n", t.replace('\n', "\u{1}")))
+        .collect()
+}
+
+/// The merge of `ours` and `theirs` with `base` taking each side's
+/// changes (the side that changed; both's when they agree), or `None`
+/// where they conflict. Works on any merge's lines (tokens too).
+fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let cs = chunks(base, ours, theirs);
+    if cs.iter().any(Chunk::is_conflict) {
+        return None;
+    }
+    let (bl, ol, tl) = (lines(base), lines(ours), lines(theirs));
+    let mut out = String::new();
+    let mut at = 0;
+    for c in &cs {
+        out.push_str(&bl[at..c.base.start].concat());
+        match c.kind {
+            ChunkKind::Theirs => out.push_str(&tl[c.theirs.clone()].concat()),
+            _ => out.push_str(&ol[c.ours.clone()].concat()),
+        }
+        at = c.base.end;
+    }
+    out.push_str(&bl[at..].concat());
+    Some(out)
+}
+
+/// Resolve Simple Conflicts (S15), IntelliJ's: a conflict whose two sides
+/// changed the same lines in different places (different words) merged
+/// word by word; `None` when they changed the same words.
+pub fn resolve_simple(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let m = merged(&token_lines(base), &token_lines(ours), &token_lines(theirs))?;
+    Some(
+        m.split_inclusive('\n')
+            .map(|l| l.strip_suffix('\n').unwrap_or(l).replace('\u{1}', "\n"))
+            .collect(),
+    )
+}
+
+/// A whole file merged (the Conflicts dialog's Resolve All Simple
+/// Conflicts, S15): every change taken, each conflict resolved word by
+/// word; `None` if a conflict can't be.
+pub fn resolve_file(sides: &Sides) -> Option<String> {
+    let (base, ours, theirs) = (&sides.base, &sides.ours, &sides.theirs);
+    let cs = chunks(base, ours, theirs);
+    let (bl, ol, tl) = (lines(base), lines(ours), lines(theirs));
+    let mut out = String::new();
+    let mut at = 0;
+    for c in &cs {
+        out.push_str(&bl[at..c.base.start].concat());
+        let (o, t) = (ol[c.ours.clone()].concat(), tl[c.theirs.clone()].concat());
+        match c.kind {
+            ChunkKind::Theirs => out.push_str(&t),
+            ChunkKind::Ours | ChunkKind::Both => out.push_str(&o),
+            ChunkKind::Conflict => {
+                out.push_str(&resolve_simple(&bl[c.base.clone()].concat(), &o, &t)?);
+            }
+        }
+        at = c.base.end;
+    }
+    out.push_str(&bl[at..].concat());
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simple_conflicts_merge_word_by_word() {
+        // Both changed the line, different words: merged.
+        assert_eq!(
+            resolve_simple(
+                "let a = f(x, y);\n",
+                "let b = f(x, y);\n",
+                "let a = f(x, z);\n"
+            )
+            .as_deref(),
+            Some("let b = f(x, z);\n")
+        );
+        // The same word, differently: not simple.
+        assert_eq!(resolve_simple("a b\n", "a c\n", "a d\n"), None);
+        // Lines added on each side within the chunk, apart.
+        assert_eq!(
+            resolve_simple("x\ny\n", "x1\ny\n", "x\ny2\n").as_deref(),
+            Some("x1\ny2\n")
+        );
+        // A whole file: the other changes taken, the conflict merged.
+        let sides = Sides {
+            base: BASE.into(),
+            ours: "a\nB\nc\nd one\ne\nf\ng\n".into(),
+            theirs: "a\nb\nc\nd two\ne\nF\ng\n".into(),
+        };
+        // "d" became "d one" and "d two": the same place, not simple.
+        assert_eq!(resolve_file(&sides), None);
+        let sides = Sides {
+            base: "a\nfn f(x: u8) {}\nz\n".into(),
+            ours: "A\nfn g(x: u8) {}\nz\n".into(),
+            theirs: "a\nfn f(x: u16) {}\nZ\n".into(),
+        };
+        assert_eq!(
+            resolve_file(&sides).as_deref(),
+            Some("A\nfn g(x: u16) {}\nZ\n")
+        );
+    }
 
     const BASE: &str = "a\nb\nc\nd\ne\nf\ng\n";
 
@@ -326,6 +539,15 @@ mod tests {
                 ours: "changed\n".into()
             })
         );
+        assert_eq!(
+            conflicted(&dir).unwrap(),
+            [Conflicted {
+                path: "f.txt".into(),
+                ours: "Modified",
+                theirs: "Deleted"
+            }]
+        );
+        assert_eq!(heading(&dir), "Merging branch gone into branch main");
         resolve(&dir, &f, Resolution::Ours).unwrap();
         assert!(
             g(&["status", "--porcelain"]).is_empty()
