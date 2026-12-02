@@ -47,6 +47,14 @@ A shortcut needs ⌘, ⌃ or ⌥ (or a function key): a plain letter or digit ca
 
 If another action already had that shortcut, it's taken from that action, and the page says so: "Added", the shortcut, then "removed from" and that action's name.
 
+### Two-stroke shortcuts
+
+A two-stroke shortcut is two key presses in a row, such as ⌘K then ⌘C (written ⌘K, ⌘C). To add one, select the action, click **Add Two-Stroke Shortcut…**, press the first stroke, then the second. The first stroke needs ⌘, ⌃ or ⌥; the second can be a plain key.
+
+When you press a first stroke, the status bar says so and lists what it can finish ("⌘K pressed, waiting for the second stroke: …"). The next key press completes the shortcut. A key that finishes none of them, or Escape, cancels it, and so do a click and switching to another window.
+
+A keystroke that starts a two-stroke shortcut always waits for the second stroke, so an action that has that keystroke on its own can't be reached by it any more. The page warns you when that happens. Such a keystroke isn't shown as a menu item's shortcut either.
+
 ## Removing and resetting shortcuts
 
 - **Remove Shortcuts** takes every shortcut away from the selected action. It stays available from menus and Find Action.

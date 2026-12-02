@@ -52,7 +52,7 @@ pub fn entries(
             action: e.action.clone(),
             title: e.title.to_string(),
             shortcut: keymap
-                .keystrokes_for(&e.action)
+                .shortcuts_for(&e.action)
                 .first()
                 .map(|k| k.display_mac())
                 .unwrap_or_default(),

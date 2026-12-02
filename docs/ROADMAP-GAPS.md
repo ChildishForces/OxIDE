@@ -425,7 +425,7 @@ Done: D-869 to D-878.
 - [ ] Screen reader support (§1 Accessibility; Medium)
 - [ ] Keyboard focus for the main toolbar and status bar (§1 Accessibility; Medium)
 - [ ] Floating / undocked / windowed tool windows (§1 User interface; Medium)
-- [ ] Two-stroke (chord) shortcuts (§1 Configure keyboard shortcuts; Medium)
+- [x] Two-stroke (chord) shortcuts (§1 Configure keyboard shortcuts; Medium; D-901)
 - [x] Open at a line and column (`--line N --column M <file>`) (§1 Command-line interface; Medium; D-900)
 - [x] `--wait` (use the IDE as `$EDITOR` / `git commit` editor) (§1 Command-line interface; Medium; D-900)
 - [ ] Include non-project items (§3 Search Everywhere; Medium)

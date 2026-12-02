@@ -451,17 +451,139 @@ impl fmt::Display for Keystroke {
     }
 }
 
-/// Keystroke → actions, tried in order until one is handled.
+/// A shortcut: one keystroke, or two in a row (a two-stroke shortcut,
+/// IntelliJ's "second stroke": `cmd+k, cmd+c`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Shortcut {
+    pub first: Keystroke,
+    pub second: Option<Keystroke>,
+}
+
+impl Shortcut {
+    /// `"cmd+k"`, or two strokes apart by a comma: `"cmd+k, cmd+c"`. A
+    /// comma right after `+` is a key (`"alt+shift+,"`), not the break.
+    pub fn parse(s: &str) -> Option<Self> {
+        let bytes = s.as_bytes();
+        let split = (1..bytes.len()).find(|&i| bytes[i] == b',' && bytes[i - 1] != b'+');
+        let Some(i) = split else {
+            return Some(Keystroke::parse(s)?.into());
+        };
+        let second = &s[i + 1..];
+        if second.trim().is_empty() || Shortcut::parse(second)?.second.is_some() {
+            return None;
+        }
+        Some(Self {
+            first: Keystroke::parse(&s[..i])?,
+            second: Some(Keystroke::parse(second)?),
+        })
+    }
+
+    /// macOS menu notation, IntelliJ's for two strokes: `⌘K, ⌘C`.
+    pub fn display_mac(&self) -> String {
+        match &self.second {
+            Some(k) => format!("{}, {}", self.first.display_mac(), k.display_mac()),
+            None => self.first.display_mac(),
+        }
+    }
+}
+
+impl From<Keystroke> for Shortcut {
+    fn from(first: Keystroke) -> Self {
+        Self {
+            first,
+            second: None,
+        }
+    }
+}
+
+impl fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.second {
+            Some(k) => write!(f, "{}, {k}", self.first),
+            None => write!(f, "{}", self.first),
+        }
+    }
+}
+
+/// What a key press means, given the keymap and a first stroke waiting
+/// ([`Keymap::resolve`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Resolved {
+    /// Actions to try in order (none: the key isn't a command).
+    Actions(Vec<Action>),
+    /// The first stroke of a two-stroke shortcut: waiting for the second.
+    Waiting,
+    /// A second stroke that finishes nothing (or Escape): dropped.
+    Dropped,
+}
+
+/// Keystroke → actions, tried in order until one is handled; and
+/// two-stroke shortcuts.
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
     bindings: HashMap<Keystroke, Vec<Action>>,
+    chords: HashMap<(Keystroke, Keystroke), Vec<Action>>,
 }
 
 impl Keymap {
+    /// Bind a shortcut: one keystroke, or two (`"cmd+k, cmd+c"`).
     pub fn bind(&mut self, keystroke: &str, action: Action) {
-        let k =
-            Keystroke::parse(keystroke).unwrap_or_else(|| panic!("bad keystroke {keystroke:?}"));
-        self.bindings.entry(k).or_default().push(action);
+        let k = Shortcut::parse(keystroke).unwrap_or_else(|| panic!("bad keystroke {keystroke:?}"));
+        match k.second {
+            Some(second) => self
+                .chords
+                .entry((k.first, second))
+                .or_default()
+                .push(action),
+            None => self.bindings.entry(k.first).or_default().push(action),
+        }
+    }
+
+    /// Bind a parsed shortcut (once).
+    pub fn bind_shortcut(&mut self, k: Shortcut, action: Action) {
+        let v = match k.second {
+            Some(second) => self.chords.entry((k.first, second)).or_default(),
+            None => self.bindings.entry(k.first).or_default(),
+        };
+        if !v.contains(&action) {
+            v.push(action);
+        }
+    }
+
+    /// Whether `k` starts a two-stroke shortcut.
+    pub fn starts_chord(&self, k: &Keystroke) -> bool {
+        self.chords.keys().any(|(first, _)| first == k)
+    }
+
+    /// The two-stroke shortcuts starting with `first`: each second stroke
+    /// and its actions (for the hint while waiting).
+    pub fn chords_after(&self, first: &Keystroke) -> Vec<(Keystroke, Vec<Action>)> {
+        let mut v: Vec<(Keystroke, Vec<Action>)> = self
+            .chords
+            .iter()
+            .filter(|((f, _), _)| f == first)
+            .map(|((_, second), a)| (second.clone(), a.clone()))
+            .collect();
+        v.sort_by_key(|(k, _)| k.to_string());
+        v
+    }
+
+    /// What pressing `k` means, with `pending` the first stroke waiting
+    /// (updated). A keystroke that starts a two-stroke shortcut waits for
+    /// the second, even when it's bound alone too (IntelliJ's rule); a
+    /// second stroke that finishes none is dropped, as is Escape.
+    pub fn resolve(&self, pending: &mut Option<Keystroke>, k: &Keystroke) -> Resolved {
+        if let Some(first) = pending.take() {
+            return match self.chords.get(&(first, k.clone())) {
+                Some(a) => Resolved::Actions(a.clone()),
+                None => Resolved::Dropped,
+            };
+        }
+        if self.starts_chord(k) {
+            *pending = Some(k.clone());
+            return Resolved::Waiting;
+        }
+        Resolved::Actions(self.lookup(k).to_vec())
     }
 
     /// Bind `action` ahead of what `keystroke` already does (D-651: ⌃M's
@@ -494,6 +616,32 @@ impl Keymap {
             v.retain(|a| a != action);
         }
         self.bindings.retain(|_, v| !v.is_empty());
+        for v in self.chords.values_mut() {
+            v.retain(|a| a != action);
+        }
+        self.chords.retain(|_, v| !v.is_empty());
+    }
+
+    /// Every shortcut bound to `action`: its keystrokes, then its
+    /// two-stroke shortcuts (for Find Action and the Keymap page).
+    pub fn shortcuts_for(&self, action: &Action) -> Vec<Shortcut> {
+        let mut v: Vec<Shortcut> = self
+            .keystrokes_for(action)
+            .into_iter()
+            .map(Shortcut::from)
+            .collect();
+        let mut chords: Vec<Shortcut> = self
+            .chords
+            .iter()
+            .filter(|(_, a)| a.contains(action))
+            .map(|((f, s), _)| Shortcut {
+                first: f.clone(),
+                second: Some(s.clone()),
+            })
+            .collect();
+        chords.sort_by_key(|k| k.to_string());
+        v.extend(chords);
+        v
     }
 
     /// Actions bound to `k`.
@@ -903,6 +1051,73 @@ impl ActionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two-stroke shortcuts (D-901): parsed and shown as IntelliJ writes
+    /// them; the first stroke waits (even when bound alone too), the
+    /// second runs the shortcut's actions, and one that finishes nothing
+    /// (or Escape) is dropped.
+    #[test]
+    fn two_stroke_shortcuts_wait_for_their_second_stroke() {
+        let k = Shortcut::parse("cmd+k, cmd+c").unwrap();
+        assert_eq!(k.to_string(), "cmd+k, cmd+c");
+        assert_eq!(k.display_mac(), "⌘K, ⌘C");
+        assert_eq!(Shortcut::parse("cmd+k").unwrap().second, None);
+        assert_eq!(Shortcut::parse("cmd+k, c, d"), None);
+        // A comma as the key.
+        assert_eq!(Shortcut::parse("alt+shift+,").unwrap().first.key, ",");
+        let k = Shortcut::parse("cmd+k, cmd+,").unwrap();
+        assert_eq!(k.second.unwrap().key, ",");
+        let (comment, commit, find) = (
+            Action::new("comment"),
+            Action::new("commit"),
+            Action::new("find"),
+        );
+        let mut m = Keymap::default();
+        m.bind("cmd+k, cmd+c", comment.clone());
+        m.bind("cmd+k", commit.clone());
+        m.bind("cmd+f", find.clone());
+        let ks = |s: &str| Keystroke::parse(s).unwrap();
+        let mut pending = None;
+        assert_eq!(m.resolve(&mut pending, &ks("cmd+k")), Resolved::Waiting);
+        assert_eq!(pending, Some(ks("cmd+k")));
+        assert_eq!(
+            m.resolve(&mut pending, &ks("cmd+c")),
+            Resolved::Actions(vec![comment.clone()])
+        );
+        assert_eq!(pending, None);
+        // Not a second stroke of anything: dropped, then keys as usual.
+        m.resolve(&mut pending, &ks("cmd+k"));
+        assert_eq!(m.resolve(&mut pending, &ks("escape")), Resolved::Dropped);
+        assert_eq!(
+            m.resolve(&mut pending, &ks("cmd+f")),
+            Resolved::Actions(vec![find.clone()])
+        );
+        assert_eq!(
+            m.resolve(&mut pending, &ks("cmd+j")),
+            Resolved::Actions(Vec::new())
+        );
+        // Listed for the action, after its one-stroke shortcuts.
+        m.bind("ctrl+slash", comment.clone());
+        assert_eq!(
+            m.shortcuts_for(&comment),
+            [
+                Shortcut::parse("ctrl+slash").unwrap(),
+                Shortcut::parse("cmd+k, cmd+c").unwrap()
+            ]
+        );
+        assert_eq!(
+            m.chords_after(&ks("cmd+k")),
+            [(ks("cmd+c"), vec![comment.clone()])]
+        );
+        // Not a menu's key equivalent: the window must see it to wait.
+        assert_eq!(crate::kit::menu::menu_keystroke(&m, &commit), None);
+        m.unbind_action(&comment);
+        assert!(!m.starts_chord(&ks("cmd+k")));
+        assert_eq!(
+            crate::kit::menu::menu_keystroke(&m, &commit),
+            Some(ks("cmd+k"))
+        );
+    }
 
     #[test]
     fn parses_and_prints_keystrokes() {

@@ -340,12 +340,13 @@ impl MenuBar {
 /// The shortcut a menu item shows and answers to: the action's first
 /// keystroke that has Cmd or Ctrl. Plain keys (arrows, Backspace, Escape)
 /// are never key equivalents: the menu would take them before the editor
-/// and the input method see them.
+/// and the input method see them. Nor is one that starts a two-stroke
+/// shortcut: the window waits for its second stroke.
 pub fn menu_keystroke(keymap: &Keymap, action: &Action) -> Option<Keystroke> {
     keymap
         .keystrokes_for(action)
         .into_iter()
-        .find(|k| k.cmd || k.ctrl)
+        .find(|k| (k.cmd || k.ctrl) && !keymap.starts_chord(k))
 }
 
 /// What a menu item chosen by its key equivalent runs (D-851), in order:

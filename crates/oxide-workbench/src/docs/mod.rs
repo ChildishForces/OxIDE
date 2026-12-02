@@ -241,7 +241,7 @@ impl ActionTable {
         let mut actions = HashMap::new();
         for e in &registry.entries {
             let keys = keymap
-                .keystrokes_for(&e.action)
+                .shortcuts_for(&e.action)
                 .iter()
                 .map(|k| k.display_mac())
                 .collect();

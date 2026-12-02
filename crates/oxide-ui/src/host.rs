@@ -2582,6 +2582,9 @@ fn snapshot_step(
         // A menu item chosen by its key equivalent, as AppKit sends it
         // (D-851): what the item's keys are bound to ahead of it first.
         Some(("menukey", a)) => view.menu_item(cx, a, true),
+        // `key:cmd+k`: a key pressed, through the keymap as the window's
+        // keys are (two-stroke shortcuts too, D-901).
+        Some(("key", k)) => view.remote_key(cx, k, ""),
         // Typing goes to the window with focus (ADR 0013).
         Some(("text", t)) => {
             let e = WindowEvent::Ime(winit::event::Ime::Commit(t.to_string()));

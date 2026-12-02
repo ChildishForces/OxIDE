@@ -14,8 +14,8 @@ use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Button, Label, Panel, TextField, ui_style};
 use oxide_ui::kit::{
-    AccessCx, Action, DrawCx, Event, EventCx, Keymap, Keystroke, MeasureCx, Widget, WidgetId,
-    WidgetTree, actions,
+    AccessCx, Action, DrawCx, Event, EventCx, Keymap, Keystroke, MeasureCx, Shortcut, Widget,
+    WidgetId, WidgetTree, actions,
 };
 use oxide_ui::theme;
 
@@ -38,10 +38,10 @@ pub fn effective(
     defaults: &Keymap,
     overrides: &BTreeMap<String, Vec<String>>,
     action: &Action,
-) -> Vec<Keystroke> {
+) -> Vec<Shortcut> {
     match overrides.get(action.as_str()) {
-        Some(keys) => keys.iter().filter_map(|k| Keystroke::parse(k)).collect(),
-        None => defaults.keystrokes_for(action),
+        Some(keys) => keys.iter().filter_map(|k| Shortcut::parse(k)).collect(),
+        None => defaults.shortcuts_for(action),
     }
 }
 
@@ -50,8 +50,8 @@ pub fn apply(keymap: &mut Keymap, overrides: &BTreeMap<String, Vec<String>>) {
     for (action, keys) in overrides {
         let a = Action(action.clone().into());
         keymap.unbind_action(&a);
-        for k in keys.iter().filter_map(|k| Keystroke::parse(k)) {
-            keymap.bind_keystroke(k, a.clone());
+        for k in keys.iter().filter_map(|k| Shortcut::parse(k)) {
+            keymap.bind_shortcut(k, a.clone());
         }
     }
 }
@@ -62,7 +62,7 @@ pub fn assign(
     data: &KeymapData,
     overrides: &mut BTreeMap<String, Vec<String>>,
     action: &Action,
-    k: &Keystroke,
+    k: &Shortcut,
 ) -> Vec<String> {
     let mut taken = Vec::new();
     for (other, title) in &data.actions {
@@ -91,6 +91,41 @@ pub fn assign(
     taken
 }
 
+/// The actions a one-stroke shortcut can no longer reach because the same
+/// keystroke starts a two-stroke one (which waits for its second stroke):
+/// with `k` just given to `action`, those on the other side of the clash.
+pub fn shadowed(
+    data: &KeymapData,
+    overrides: &BTreeMap<String, Vec<String>>,
+    action: &Action,
+    k: &Shortcut,
+) -> Vec<String> {
+    data.actions
+        .iter()
+        .filter(|(other, _)| other != action)
+        .filter(|(other, _)| {
+            effective(&data.defaults, overrides, other).iter().any(|o| {
+                match (&k.second, &o.second) {
+                    // A two-stroke shortcut: actions on its first stroke alone.
+                    (Some(_), None) => o.first == k.first,
+                    // One stroke: actions with two-stroke shortcuts it starts.
+                    (None, Some(_)) => o.first == k.first,
+                    _ => false,
+                }
+            })
+        })
+        .map(|(_, title)| title.clone())
+        .collect()
+}
+
+/// Recording a shortcut on the page: one keystroke, or two in a row (the
+/// first kept until the second).
+#[derive(Clone, Debug, PartialEq)]
+struct Recording {
+    two: bool,
+    first: Option<Keystroke>,
+}
+
 /// The list: title, shortcuts (changed ones in blue, as IntelliJ).
 struct KeymapList {
     data: Rc<KeymapData>,
@@ -99,8 +134,8 @@ struct KeymapList {
     /// Indices into `data.actions` shown.
     rows: Vec<usize>,
     selected: Option<usize>,
-    /// Waiting for a keystroke to add to the selected action.
-    recording: bool,
+    /// Waiting for a shortcut to add to the selected action.
+    recording: Option<Recording>,
     shaped: Vec<Option<(f32, ShapedLine, ShapedLine)>>,
     /// A message for the page (what a new shortcut displaced).
     note: Rc<RefCell<Option<String>>>,
@@ -140,6 +175,61 @@ impl KeymapList {
         f(&self.data, &mut overrides);
         self.draft.borrow_mut().set_keymap(overrides);
         self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+}
+
+impl KeymapList {
+    /// A keystroke pressed while recording: the shortcut (or its first
+    /// stroke), added to the selected action; Escape stops.
+    fn record(&mut self, cx: &mut EventCx, k: Keystroke) -> bool {
+        if k.key == "escape" && !(k.cmd || k.ctrl || k.alt || k.shift) {
+            self.recording = None;
+            cx.set_needs_display();
+            return true;
+        }
+        let Some(rec) = self.recording.as_mut() else {
+            return true;
+        };
+        // The first stroke needs a modifier; a second may be a
+        // plain key (⌘K, C), as IntelliJ's second strokes may.
+        if rec.first.is_none() && !(k.cmd || k.ctrl || k.alt) && k.key.chars().count() == 1 {
+            *self.note.borrow_mut() = Some("A shortcut needs ⌘, ⌃ or ⌥ (or a function key)".into());
+            return true;
+        }
+        let shortcut = match (rec.two, rec.first.take()) {
+            (true, None) => {
+                rec.first = Some(k);
+                cx.set_needs_display();
+                return true;
+            }
+            (_, Some(first)) => Shortcut {
+                first,
+                second: Some(k),
+            },
+            (false, None) => Shortcut::from(k),
+        };
+        if let Some(a) = self.selected_action() {
+            let (mut taken, mut hidden) = (Vec::new(), Vec::new());
+            self.edit(|data, o| {
+                taken = assign(data, o, &a, &shortcut);
+                hidden = shadowed(data, o, &a, &shortcut);
+            });
+            let mut note = format!("Added {}", shortcut.display_mac());
+            if !taken.is_empty() {
+                note += &format!("; removed from {}", taken.join(", "));
+            }
+            if !hidden.is_empty() {
+                note += &format!(
+                    ". {} now waits for a second stroke, so {} can't be reached by it alone",
+                    shortcut.first.display_mac(),
+                    hidden.join(", ")
+                );
+            }
+            *self.note.borrow_mut() = Some(note);
+        }
+        self.recording = None;
+        cx.set_needs_display();
+        true
     }
 }
 
@@ -193,7 +283,7 @@ impl Widget for KeymapList {
                     let changed = overrides.contains_key(action.as_str());
                     let keys: Vec<String> = effective(&self.data.defaults, &overrides, action)
                         .iter()
-                        .map(Keystroke::display_mac)
+                        .map(Shortcut::display_mac)
                         .collect();
                     let color = if changed {
                         oxide_ui::theme::INFO
@@ -220,9 +310,14 @@ impl Widget for KeymapList {
             cx.text.paint_line(cx.scene, &t, (b.x + 8.0, ty));
             cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, &k, (b.x + b.w * 0.6, ty));
-            if self.recording && Some(r) == self.selected {
+            if let Some(rec) = self.recording.as_ref().filter(|_| Some(r) == self.selected) {
+                let hint = match (&rec.first, rec.two) {
+                    (Some(k), _) => format!("{}, then the second stroke…", k.display_mac()),
+                    (None, true) => "Press the first stroke…".to_string(),
+                    (None, false) => "Press a shortcut…".to_string(),
+                };
                 let hint = cx.text.shape_line(
-                    "Press a shortcut…",
+                    &hint,
                     &[],
                     oxide_ui::theme::NOTICE.get(),
                     &ui_style(13.0),
@@ -239,36 +334,11 @@ impl Widget for KeymapList {
             // Recording a shortcut: the one place a raw key event is
             // wanted for something other than text (ADR 0002's rule is
             // about commands, and this is choosing one).
-            Event::KeyDown(key) if self.recording => {
-                let Some(k) = Keystroke::from_event(key, cx.modifiers()) else {
-                    return true;
-                };
-                if k.key == "escape" && !(k.cmd || k.ctrl || k.alt || k.shift) {
-                    self.recording = false;
-                    cx.set_needs_display();
-                    return true;
+            Event::KeyDown(key) if self.recording.is_some() => {
+                match Keystroke::from_event(key, cx.modifiers()) {
+                    Some(k) => self.record(cx, k),
+                    None => true,
                 }
-                if !(k.cmd || k.ctrl || k.alt) && k.key.chars().count() == 1 {
-                    *self.note.borrow_mut() =
-                        Some("A shortcut needs ⌘, ⌃ or ⌥ (or a function key)".into());
-                    return true;
-                }
-                if let Some(a) = self.selected_action() {
-                    let mut taken = Vec::new();
-                    self.edit(|data, o| taken = assign(data, o, &a, &k));
-                    *self.note.borrow_mut() = Some(if taken.is_empty() {
-                        format!("Added {}", k.display_mac())
-                    } else {
-                        format!(
-                            "Added {}; removed from {}",
-                            k.display_mac(),
-                            taken.join(", ")
-                        )
-                    });
-                }
-                self.recording = false;
-                cx.set_needs_display();
-                true
             }
             Event::MouseDown { pos, .. } => {
                 let b = cx.bounds();
@@ -277,7 +347,7 @@ impl Widget for KeymapList {
                     let me = cx.id();
                     cx.focus(me);
                     self.selected = Some(i as usize);
-                    self.recording = false;
+                    self.recording = None;
                     cx.set_needs_display();
                 }
                 true
@@ -289,7 +359,7 @@ impl Widget for KeymapList {
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         // While recording, keys are the shortcut, not commands.
-        if self.recording {
+        if self.recording.is_some() {
             return true;
         }
         let n = self.rows.len();
@@ -309,8 +379,13 @@ impl Widget for KeymapList {
         true
     }
 
+    /// Keys the menu bar takes (⌘C) reach a recording here.
+    fn record_keystroke(&mut self, cx: &mut EventCx, keystroke: &Keystroke) -> bool {
+        self.recording.is_some() && self.record(cx, keystroke.clone())
+    }
+
     fn validate(&self, action: &Action) -> bool {
-        self.recording || *action == actions::MOVE_DOWN || *action == actions::MOVE_UP
+        self.recording.is_some() || *action == actions::MOVE_DOWN || *action == actions::MOVE_UP
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -374,6 +449,7 @@ impl KeymapPage {
         let requests: Rc<RefCell<Vec<&'static str>>> = Rc::default();
         for (title, what) in [
             ("Add Shortcut…", "add"),
+            ("Add Two-Stroke Shortcut…", "chord"),
             ("Remove Shortcuts", "remove"),
             ("Reset", "reset"),
         ] {
@@ -395,7 +471,7 @@ impl KeymapPage {
             query: String::new(),
             rows: Vec::new(),
             selected: None,
-            recording: false,
+            recording: None,
             shaped: Vec::new(),
             note: note.clone(),
         };
@@ -431,8 +507,11 @@ impl KeymapPage {
                     continue;
                 };
                 match r {
-                    "add" => {
-                        l.recording = true;
+                    "add" | "chord" => {
+                        l.recording = Some(Recording {
+                            two: r == "chord",
+                            first: None,
+                        });
                         focus_list = true;
                     }
                     "remove" => {
@@ -479,12 +558,42 @@ mod tests {
         }
     }
 
+    /// A two-stroke shortcut (D-901) is kept as `"cmd+k, cmd+c"`, applied
+    /// to the keymap, and names the actions its first stroke alone no
+    /// longer reaches.
+    #[test]
+    fn two_stroke_shortcuts_are_assigned_and_warn_of_clashes() {
+        let d = data();
+        let mut o = BTreeMap::new();
+        let goto = Action::new("editor.gotoLine");
+        let chord = Shortcut::parse("cmd+k, cmd+l").unwrap();
+        assert!(assign(&d, &mut o, &goto, &chord).is_empty());
+        assert_eq!(o["editor.gotoLine"], ["cmd+l", "cmd+k, cmd+l"]);
+        assert_eq!(shadowed(&d, &o, &goto, &chord), ["Commit…"]);
+        let mut km = d.defaults.clone();
+        apply(&mut km, &o);
+        let mut pending = None;
+        let ks = |s: &str| Keystroke::parse(s).unwrap();
+        assert_eq!(
+            km.resolve(&mut pending, &ks("cmd+k")),
+            oxide_ui::kit::Resolved::Waiting
+        );
+        assert_eq!(
+            km.resolve(&mut pending, &ks("cmd+l")),
+            oxide_ui::kit::Resolved::Actions(vec![goto.clone()])
+        );
+        // From the other side: giving Commit… ⌘K alone names Line/Column….
+        let commit = Action::new("git.commit");
+        let one = Shortcut::parse("cmd+k").unwrap();
+        assert_eq!(shadowed(&d, &o, &commit, &one), ["Line/Column…"]);
+    }
+
     #[test]
     fn a_shortcut_moves_from_the_action_that_had_it() {
         let d = data();
         let mut o = BTreeMap::new();
         let goto = Action::new("editor.gotoLine");
-        let taken = assign(&d, &mut o, &goto, &Keystroke::parse("cmd+k").unwrap());
+        let taken = assign(&d, &mut o, &goto, &Shortcut::parse("cmd+k").unwrap());
         assert_eq!(taken, ["Commit…"]);
         assert_eq!(o["git.commit"], Vec::<String>::new());
         assert_eq!(o["editor.gotoLine"], ["cmd+l", "cmd+k"]);

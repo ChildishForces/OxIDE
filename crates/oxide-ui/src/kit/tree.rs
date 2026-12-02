@@ -2211,6 +2211,19 @@ impl WidgetTree {
     /// overlays (deepest-first), then the first responder and its
     /// ancestors. Returns the widget that handled it. The window and its
     /// delegate come after this (see `KitWindow`).
+    /// Offer the focused widget a keystroke the menu bar took
+    /// ([`Widget::record_keystroke`]): whether it took it.
+    pub fn record_keystroke(&mut self, keystroke: &super::Keystroke) -> bool {
+        let Some(id) = self.focus else {
+            return false;
+        };
+        let taken = self
+            .call(id, |w, cx| w.record_keystroke(cx, keystroke))
+            .is_some_and(|(h, _)| h);
+        self.apply_focus();
+        taken
+    }
+
     pub fn perform_action(&mut self, action: &Action) -> Option<WidgetId> {
         let firsts: Vec<WidgetId> = self
             .overlays

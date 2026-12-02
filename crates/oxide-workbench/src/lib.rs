@@ -1807,6 +1807,8 @@ pub struct Workbench {
     /// Launches waiting (`--wait`) until these files close, or the window
     /// does when there are none: their tokens.
     waits: Vec<(Vec<PathBuf>, u64)>,
+    /// A two-stroke shortcut's first stroke waiting: what it can finish.
+    key_hint: Option<String>,
     highlighter_for: HighlighterFor,
     /// Tool windows to register as actions/keys/menu items in `install`.
     registered: Vec<(Action, String, Option<String>)>,
@@ -3781,6 +3783,7 @@ impl Workbench {
             status_segments: Vec::new(),
             handle,
             waits: Vec::new(),
+            key_hint: None,
             stripe_clicked,
             stripe_drags,
             dock_preview: None,
@@ -24694,6 +24697,8 @@ impl Workbench {
             },
             None => self.notice.clone(),
         };
+        // A two-stroke shortcut waiting for its second stroke says so.
+        let message = self.key_hint.clone().or(message);
         let crumbs = self.crumbs_now(tree);
         if let Some(b) = tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
             && b.crumbs() != crumbs.as_slice()
@@ -27729,6 +27734,11 @@ impl WindowDelegate for Workbench {
             return true;
         }
         self.agents.drop_file(tree, path, pos)
+    }
+
+    fn key_hint(&mut self, tree: &mut WidgetTree, hint: Option<String>) {
+        self.key_hint = hint;
+        self.update_status(tree);
     }
 
     fn open_request(&mut self, _tree: &mut WidgetTree, request: oxide_ui::OpenRequest) {

@@ -24,7 +24,9 @@ mod window;
 use std::any::Any;
 use std::time::Instant;
 
-pub use action::{Action, ActionInfo, ActionRegistry, Keymap, Keystroke, actions};
+pub use action::{
+    Action, ActionInfo, ActionRegistry, Keymap, Keystroke, Resolved, Shortcut, actions,
+};
 pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
 pub use native::{NativeLayer, PlacedLayer};
 pub use secondary::{SecondaryWindow, WinId, WindowFrame, WindowRequest, WindowSpec, WindowStyle};
@@ -633,6 +635,14 @@ pub trait Widget: Any {
 
     /// Can become first responder (keyboard focus, Tab loop).
     fn accepts_focus(&self) -> bool {
+        false
+    }
+
+    /// A keystroke the menu bar took as an item's key equivalent, offered
+    /// first to the focused widget (one recording a shortcut takes it: on
+    /// macOS such keys never arrive as key events). Return true if taken.
+    fn record_keystroke(&mut self, cx: &mut EventCx, keystroke: &Keystroke) -> bool {
+        let _ = (cx, keystroke);
         false
     }
 

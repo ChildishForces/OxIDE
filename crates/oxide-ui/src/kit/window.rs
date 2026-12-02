@@ -12,7 +12,9 @@ use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use super::menu::NativeMenu;
 use super::widgets::find_action::{self, FindActionEntry};
 use super::widgets::search_popup::SearchScope;
-use super::{Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, WidgetId, WidgetTree};
+use super::{
+    Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, Resolved, WidgetId, WidgetTree,
+};
 use crate::host::{Cx, PaintCx, View};
 
 /// App-level hooks: the window's delegate / controller.
@@ -96,6 +98,12 @@ pub trait WindowDelegate: 'static {
     ) -> bool {
         let _ = (tree, path, pos);
         false
+    }
+
+    /// A two-stroke shortcut's first stroke was pressed: what it waits for
+    /// (`Some`, for the status bar), or nothing waits any more (`None`).
+    fn key_hint(&mut self, tree: &mut WidgetTree, hint: Option<String>) {
+        let _ = (tree, hint);
     }
 
     /// Another launch asked this window to open files
@@ -235,6 +243,10 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     menu_keys: std::collections::HashMap<Action, Vec<Action>>,
     /// `OXIDE_LOG_ACTIONS=1`: print every action performed, and its source.
     log_actions: bool,
+    /// The first stroke of a two-stroke shortcut, waiting for the second;
+    /// and whether the delegate's hint for it is out of date.
+    chord: Option<Keystroke>,
+    chord_hint_stale: bool,
     last_click: Option<(Instant, (f32, f32), u8)>,
     buttons_down: u8,
     ime_allowed: bool,
@@ -343,6 +355,8 @@ impl<D: WindowDelegate> KitWindow<D> {
             native_menu: None,
             menu_keys: Default::default(),
             log_actions: std::env::var_os("OXIDE_LOG_ACTIONS").is_some(),
+            chord: None,
+            chord_hint_stale: false,
             last_click: None,
             buttons_down: 0,
             ime_allowed: false,
@@ -857,6 +871,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 }
             }
             WindowEvent::Focused(focused) => {
+                if !*focused {
+                    self.cancel_chord();
+                }
                 self.tree.set_window_focused(*focused);
                 self.delegate.window_focus_changed(&mut self.tree, *focused);
                 // Its menu bar is the app's while it has the keys (ADR 0022).
@@ -887,6 +904,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 let Some(pos) = cx.cursor else { return };
                 match state {
                     ElementState::Pressed => {
+                        self.cancel_chord();
                         self.buttons_down += 1;
                         let now = Instant::now();
                         let count = match self.last_click {
@@ -970,11 +988,16 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     if self.log_actions {
                         eprintln!("key {ks}");
                     }
-                    for action in self.keymap.lookup(&ks).to_vec() {
-                        if self.perform_action(cx, &action) {
-                            handled = true;
-                            break;
+                    match self.resolve_key(&ks) {
+                        Resolved::Actions(actions) => {
+                            for action in actions {
+                                if self.perform_action(cx, &action) {
+                                    handled = true;
+                                    break;
+                                }
+                            }
                         }
+                        Resolved::Waiting | Resolved::Dropped => handled = true,
                     }
                 }
                 if !handled {
@@ -1012,11 +1035,16 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn remote_key(&mut self, cx: &mut Cx, keystroke: &str, text: &str) {
         let mut handled = false;
         if let Some(ks) = Keystroke::parse(keystroke) {
-            for action in self.keymap.lookup(&ks).to_vec() {
-                if self.perform_action(cx, &action) {
-                    handled = true;
-                    break;
+            match self.resolve_key(&ks) {
+                Resolved::Actions(actions) => {
+                    for action in actions {
+                        if self.perform_action(cx, &action) {
+                            handled = true;
+                            break;
+                        }
+                    }
                 }
+                Resolved::Waiting | Resolved::Dropped => handled = true,
             }
         }
         if !handled && !text.is_empty() {
@@ -1039,10 +1067,40 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         if self.log_actions {
             eprintln!("menu {id}{}", if by_key { " (key)" } else { "" });
         }
-        let actions = match self.menu_keys.get(&action) {
-            Some(v) if by_key => v.clone(),
-            _ => vec![action],
-        };
+        // A widget recording a shortcut (the Keymap page) takes the keys
+        // the menu bar took.
+        if by_key && let Some(ks) = super::menu::menu_keystroke(&self.keymap, &action) {
+            let taken = match self.key_window() {
+                Some(win) => self
+                    .tree
+                    .window_mut(win)
+                    .is_some_and(|w| w.tree.record_keystroke(&ks)),
+                None => self.tree.record_keystroke(&ks),
+            };
+            if taken {
+                cx.request_redraw();
+                self.after_event(cx, true);
+                return;
+            }
+        }
+        // The second stroke of a two-stroke shortcut, taken by the menu
+        // bar as its key equivalent: the shortcut's, not the item's.
+        let pending = by_key && self.chord.is_some();
+        let actions =
+            if pending && let Some(ks) = super::menu::menu_keystroke(&self.keymap, &action) {
+                match self.resolve_key(&ks) {
+                    Resolved::Actions(a) => a,
+                    Resolved::Waiting | Resolved::Dropped => Vec::new(),
+                }
+            } else {
+                if !by_key {
+                    self.cancel_chord();
+                }
+                match self.menu_keys.get(&action) {
+                    Some(v) if by_key => v.clone(),
+                    _ => vec![action],
+                }
+            };
         // A secondary window with focus takes it first (ADR 0013).
         if let Some(win) = self.key_window()
             && let Some(i) = self.tree.windows.iter().position(|w| w.id == win)
@@ -1188,13 +1246,21 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     // Keystrokes the keymap knows are actions (below);
                     // the rest are typing.
                     let ks = Keystroke::from_event(key, w.tree.modifiers());
-                    let mapped: Vec<Action> = ks
-                        .map(|k| self.keymap.lookup(&k).to_vec())
-                        .unwrap_or_default();
-                    if mapped.is_empty() {
-                        w.tree.key_event(&Event::KeyDown(key.clone()));
-                    } else {
-                        actions.push((mapped, Some(key.clone())));
+                    let resolved = match &ks {
+                        Some(k) => {
+                            let was = self.chord.is_some();
+                            let r = self.keymap.resolve(&mut self.chord, k);
+                            self.chord_hint_stale |= was || r == Resolved::Waiting;
+                            r
+                        }
+                        None => Resolved::Actions(Vec::new()),
+                    };
+                    match resolved {
+                        Resolved::Actions(mapped) if mapped.is_empty() => {
+                            w.tree.key_event(&Event::KeyDown(key.clone()));
+                        }
+                        Resolved::Actions(mapped) => actions.push((mapped, Some(key.clone()))),
+                        Resolved::Waiting | Resolved::Dropped => {}
                     }
                 }
                 WindowEvent::Ime(ime) => {
@@ -1255,6 +1321,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         // The app's per-frame work (the delegate's `will_draw`) answers
         // what changed here: a main frame (cheap when nothing in the main
         // window changed).
+        self.show_chord_hint();
         cx.request_redraw();
         self.validate_menu();
     }
@@ -1507,7 +1574,57 @@ impl<D: WindowDelegate> KitWindow<D> {
     }
 
     /// Bookkeeping after anything that may have changed state.
+    /// What the key `ks` means (the keymap's, with a two-stroke
+    /// shortcut's first stroke kept between presses).
+    fn resolve_key(&mut self, ks: &Keystroke) -> Resolved {
+        let was = self.chord.is_some();
+        let r = self.keymap.resolve(&mut self.chord, ks);
+        self.chord_hint_stale |= was || r == Resolved::Waiting;
+        if self.log_actions && r == Resolved::Waiting {
+            eprintln!("key {ks}: waiting for the second stroke");
+        }
+        r
+    }
+
+    /// Stop waiting for a second stroke (a click, the window losing focus).
+    fn cancel_chord(&mut self) {
+        if self.chord.take().is_some() {
+            self.chord_hint_stale = true;
+        }
+    }
+
+    /// Tell the delegate what the first stroke waiting can finish
+    /// (IntelliJ's status bar hint), or that nothing waits any more.
+    fn show_chord_hint(&mut self) {
+        if !std::mem::take(&mut self.chord_hint_stale) {
+            return;
+        }
+        let hint = self.chord.as_ref().map(|first| {
+            let next: Vec<String> = self
+                .keymap
+                .chords_after(first)
+                .into_iter()
+                .filter_map(|(k, actions)| {
+                    let a = actions.first()?;
+                    let title = super::menu::menu_title(&self.registry, a);
+                    Some(format!(
+                        "{} {}",
+                        k.display_mac(),
+                        title.trim_end_matches('…')
+                    ))
+                })
+                .collect();
+            format!(
+                "{} pressed, waiting for the second stroke: {}",
+                first.display_mac(),
+                next.join(", ")
+            )
+        });
+        self.delegate.key_hint(&mut self.tree, hint);
+    }
+
     fn after_event(&mut self, cx: &mut Cx, handled: bool) {
+        self.show_chord_hint();
         // Declarative views whose state changed re-render now (ADR 0003),
         // before menus validate against the result.
         super::view::flush(&mut self.tree);

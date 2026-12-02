@@ -11704,6 +11704,21 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Live, with a scratch state folder:** `oxide --wait --line 2 b.txt` with no copy running started one and waited. A second `oxide --wait a.txt:3:6` handed over to the open window and waited too. File ▸ Close Project let both go.
   - **Not tried live:** closing the tab itself. The window wasn't frontmost (I don't send keys otherwise), and its tabs expose nothing to System Events, so the unit test covers that path.
 
+### D-901 · Two-stroke shortcuts (S16)
+
+- **What:** a shortcut may be two keystrokes in a row (IntelliJ's "second stroke"): `oxide_ui::kit::Shortcut`, written `"cmd+k, cmd+c"` in `settings.toml`'s keymap and `Keymap::bind`, shown `⌘K, ⌘C`. A comma right after `+` is the key itself (`alt+shift+,`), not the break; the first version split there and every window panicked on start, which the snapshot run caught.
+- **Resolving:** `Keymap::resolve(pending, keystroke)` gives the actions, `Waiting` (a first stroke) or `Dropped` (a second that finishes nothing, or Escape). A keystroke that starts any two-stroke shortcut waits even when it's also bound alone, as VS Code's keymap does: always waiting is predictable, and the Keymap page warns of the clash (`shadowed`). The pending stroke is kept by `KitWindow`, shared by its secondary windows and the remote path, and cancelled by a click or the window losing focus.
+- **The hint:** while a first stroke waits, the status bar lists what it can finish ("⌘K pressed, waiting for the second stroke: ⌘L Line/Column"), through `WindowDelegate::key_hint`.
+- **Menus:** on macOS the menu bar takes key equivalents before the window. So a keystroke that starts a two-stroke shortcut is never a menu item's key equivalent (`menu_keystroke`), and a second stroke the menu takes (⌘C as Copy's) is resolved in `menu_item(by_key)` as the shortcut's.
+- **Recording on the Keymap page:** Add Two-Stroke Shortcut… records two presses; the first needs a modifier, the second may be a plain key. Also fixed: keys the menu bar takes never reached the page while recording, so Add Shortcut… couldn't record ⌘C or any other menu item's keys. They now go to the focused widget first (`Widget::record_keystroke`, `WidgetTree::record_keystroke`) and the page takes them.
+- **Shown:** Find Action and the docs' `{{keys:…}}` list two-stroke shortcuts too (`Keymap::shortcuts_for`).
+- **Snapshots:** a `key:cmd+k` step presses a key through the keymap (`View::remote_key`).
+- **Checked:**
+  - **Tests:** `two_stroke_shortcuts_wait_for_their_second_stroke` (parsing, comma keys, resolving, listing, menu key equivalents) and `two_stroke_shortcuts_are_assigned_and_warn_of_clashes` (the page's overrides, applied, and the clash in both directions).
+  - **Snapshots,** with a scratch keymap of `editor.gotoLine = ["cmd+k, cmd+l"]`: `key:cmd+k` shows the hint in the status bar; `key:cmd+k;key:cmd+l` opens Go to Line and the hint goes.
+  - **Not checked live:** recording on the Keymap page with real key presses. That needs keys sent to a window, which I do only when it's frontmost, and it wasn't.
+- **No default two-stroke shortcuts:** OxIDE's default keymap gains none. They're for users' keymaps and the other predefined keymaps (next in S16).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
