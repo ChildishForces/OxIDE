@@ -129,6 +129,7 @@ pub(crate) fn plan(name: &str, fake: &Fake) -> (DebugPlan, AdapterSpec) {
             }),
             force_step_into: None,
             jump: None,
+            continue_threads: None,
         },
     )
 }
@@ -382,6 +383,92 @@ fn show_execution_point_goes_back_to_the_stopped_thread() {
     let fx = d.act(Request::ShowExecutionPoint);
     assert_eq!(fx, [Effect::Show(PathBuf::from("/tmp/app/main.rs"), 2)]);
     assert_eq!(d.session().map(|s| s.frame), Some(1));
+}
+
+/// Frozen threads (S22): Resume leaves them stopped: by DAP's
+/// `singleThread` for each other thread where the adapter has it, else by
+/// its console (its thread list, then its command for the others), else
+/// all of them, said so. The picker shows each thread's state.
+#[test]
+fn frozen_threads_stay_stopped() {
+    fn single(command: &str, args: &Value) -> Value {
+        match command {
+            "initialize" => json!({ "supportsSingleThreadExecutionRequests": true }),
+            _ => program(command, args),
+        }
+    }
+    fn listing(command: &str, args: &Value) -> Value {
+        match command {
+            "evaluate" if args["expression"] == "list" => {
+                json!({ "result": "thread #1: tid = 0x1\nthread #2: tid = 0x2\n" })
+            }
+            _ => program(command, args),
+        }
+    }
+    let wake = Waker::new(|| {});
+    let stop = |f: &Fake, d: &mut Debug| {
+        f.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+        poll_until(d, |d| d.session().is_some_and(|s| s.threads.len() == 2));
+        poll_until(d, |d| d.stopped_at().is_some());
+    };
+    // The worker frozen, by DAP.
+    let a = Fake::start(single);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    stop(&a, &mut d);
+    d.act(Request::Thread(1));
+    d.act(Request::FreezeThread);
+    assert!(d.session().unwrap().frozen.contains(&2));
+    d.act(Request::Resume);
+    poll_until(&mut d, |_| !a.requests("continue").is_empty());
+    assert_eq!(
+        a.requests("continue"),
+        [json!({ "threadId": 1, "singleThread": true })]
+    );
+    // By the console.
+    let b = Fake::start(listing);
+    let mut d = Debug::default();
+    let (p, mut s) = plan("B", &b);
+    s.continue_threads = Some(crate::language::ContinueThreads {
+        list: "list",
+        command: |l, ids| {
+            assert!(l.contains("thread #2"));
+            Some(format!("go {ids:?}"))
+        },
+    });
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "B"));
+    stop(&b, &mut d);
+    d.act(Request::Thread(1));
+    d.act(Request::FreezeThread);
+    d.act(Request::Resume);
+    poll_until(&mut d, |_| {
+        b.requests("evaluate")
+            .iter()
+            .any(|e| e["expression"] == "go [1]")
+    });
+    assert!(b.requests("continue").is_empty());
+    // Neither: all resumed, said so.
+    let c = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, s) = plan("C", &c);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "C"));
+    stop(&c, &mut d);
+    d.act(Request::Thread(1));
+    d.act(Request::FreezeThread);
+    let fx = d.act(Request::Resume);
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Notice(n) if n.contains("can't keep threads frozen")))
+    );
+    // Unfrozen again.
+    stop(&c, &mut d);
+    d.act(Request::Thread(1));
+    d.act(Request::FreezeThread);
+    assert!(d.session().unwrap().frozen.is_empty());
 }
 
 /// Evaluate's code fragment mode (S22): the field becomes a small

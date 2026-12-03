@@ -451,6 +451,12 @@ impl Language for Rust {
                 force_step_into: Some(force_step_into),
                 // LLDB's `thread jump` (S22): lldb-dap has no `goto` (a backtick: a command, not an expression).
                 jump: Some(|path, line| format!("`thread jump --file \"{}\" --line {}", path.display(), line + 1)),
+                // Frozen threads (S22): LLDB's `thread continue` with the
+                // others' indexes, from its `thread list`.
+                continue_threads: Some(oxide_workbench::language::ContinueThreads {
+                    list: "`thread list",
+                    command: lldb_continue,
+                }),
                 tune: Some(tune_debugger),
                 language: "rust",
                 extensions: vec!["rs"],
@@ -647,6 +653,8 @@ fn tune_debugger(s: &Settings, spec: &mut oxide_workbench::debug::AdapterSpec) {
         format!("tbreak {at}\njump {at}")
     });
     spec.force_step_into = None;
+    // GDB resumes a thread alone by DAP's `singleThread`, where it says so.
+    spec.continue_threads = None;
 }
 
 /// Force Step Into (S19) with lldb-dap: lldb's stepping filters lifted
@@ -1647,6 +1655,7 @@ mod intention_tests {
             console: None,
             force_step_into: None,
             jump: None,
+            continue_threads: None,
         };
         let mut lldb = spec();
         crate::tune_debugger(&s, &mut lldb);
@@ -1690,5 +1699,41 @@ mod intention_tests {
             );
             assert!(gdb.args[4].starts_with("add-auto-load-safe-path "));
         }
+    }
+}
+
+/// LLDB's `thread continue` for the threads of these ids (S22), from its
+/// `thread list` (`thread #2: tid = 0x7b942ad, …`): their indexes.
+fn lldb_continue(listing: &str, tids: &[i64]) -> Option<String> {
+    let idxs: Vec<String> = listing
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start_matches(['*', ' ']);
+            let rest = l.strip_prefix("thread #")?;
+            let (index, rest) = rest.split_once(':')?;
+            let hex = rest.trim().strip_prefix("tid = 0x")?;
+            let hex: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            let tid = i64::from_str_radix(&hex, 16).ok()?;
+            tids.contains(&tid).then(|| index.trim().to_string())
+        })
+        .collect();
+    (!idxs.is_empty()).then(|| format!("`thread continue {}", idxs.join(" ")))
+}
+
+#[cfg(test)]
+mod lldb_tests {
+    /// Frozen threads (S22): the indexes of the threads to continue.
+    #[test]
+    fn lldb_continues_threads_by_index() {
+        let listing = "Process 87142 stopped\n* thread #1: tid = 0x7b94104, 0x0000000100003048 app`main at main.rs:6:5, name = 'main'\n  thread #2: tid = 0x7b942ad, 0x0000000194104a10 libsystem_kernel.dylib`__mmap + 8, name = 'worker'\n";
+        assert_eq!(
+            super::lldb_continue(listing, &[0x7b942ad]).as_deref(),
+            Some("`thread continue 2")
+        );
+        assert_eq!(
+            super::lldb_continue(listing, &[0x7b94104, 0x7b942ad]).as_deref(),
+            Some("`thread continue 1 2")
+        );
+        assert_eq!(super::lldb_continue(listing, &[5]), None);
     }
 }

@@ -13566,6 +13566,7 @@ impl Workbench {
             console: a.console,
             force_step_into: a.force_step_into.map(|f| f(&self.settings)),
             jump: a.jump,
+            continue_threads: a.continue_threads,
         };
         // As the settings choose it (S22).
         if let Some(t) = a.tune {
@@ -13751,6 +13752,7 @@ impl Workbench {
             console: adapter.console,
             force_step_into: adapter.force_step_into.map(|f| f(&self.settings)),
             jump: adapter.jump,
+            continue_threads: adapter.continue_threads,
         };
         // As the settings choose it (S22).
         if let Some(t) = adapter.tune {
@@ -44113,6 +44115,7 @@ pub(crate) mod tests {
         wb.debug_adapters = vec![language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            continue_threads: None,
             tune: None,
             language: "test",
             extensions: vec!["txt"],
@@ -44146,6 +44149,7 @@ pub(crate) mod tests {
         wb.debug_adapters = vec![language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            continue_threads: None,
             tune: None,
             language: "test",
             extensions: vec!["txt"],
@@ -44253,6 +44257,7 @@ pub(crate) mod tests {
             language::DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                continue_threads: None,
                 tune: None,
                 language: "test",
                 extensions: Vec::new(),

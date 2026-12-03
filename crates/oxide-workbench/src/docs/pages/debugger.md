@@ -99,7 +99,9 @@ Within a session, **Threads & Variables**, **Console**, the debugger's own conso
 
 Each button is enabled only when it applies (stepping, for example, only while the program is stopped). The toolbar, the keys and the Run menu act on the session whose tab is shown.
 
-**Frames** lists the call stack of the stopped thread as `function:line, file`; hover over a frame for its full name. Click a frame, or use the arrow keys, to select it: the editor shows its line and the variables show its values. The picker above the list chooses another thread and shows its stack.
+**Frames** lists the call stack of the stopped thread as `function:line, file`; hover over a frame for its full name. Click a frame, or use the arrow keys, to select it: the editor shows its line and the variables show its values. The picker above the list chooses another thread and shows its stack. Each thread in it shows its state: why the stopped one stopped (Breakpoint, Step, Exception, Pause), **Suspended** for the others while the program is stopped, **Running** while it runs, or **Frozen**.
+
+To keep a thread stopped while the others run, as IntelliJ's Freeze does, show it in the picker, right-click the frames and choose **Freeze Thread**: Resume then runs the other threads and leaves it where it is. **Unfreeze Thread** lets it run again with the rest. A debugger that can resume threads one at a time does it itself; with LLDB, OxIDE uses its `thread continue` with the other threads. One that can't resumes them all and says so. Steps move the shown thread as before.
 
 **Variables** shows the selected frame's values as a tree of `name = value  type` rows: your watches first, then the local variables, then other scopes (such as globals or registers) as rows you can open. Click a row's chevron, double-click it, or press the right and left arrow keys to open and close it; its children are fetched when you open it.
 

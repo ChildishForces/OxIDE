@@ -12452,6 +12452,12 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Several Evaluate dialogs:** **Open in Window** opens the expression in an Inspect window (D-872: a window of its own, several at once, non-modal) with an expression field over its tree; Enter in it evaluates the new expression; each is evaluated again at every stop, as Inspect windows of an expression are. The popup itself stays one, as before.
 - **Checked:** tests with the fake adapter (two windows, each `evaluate`d; an empty expression opens none) and of the popup's modes with a widget tree (the editor with the text kept, Enter a new line and no evaluation, ⌘Enter evaluating, back to the field with both lines).
 
+### D-956 · S22: thread states, and freezing threads (L372)
+
+- **States:** the thread picker shows each thread's state after its name: the stop's reason for the thread that stopped (Breakpoint, Step, Exception…), Suspended for the others while stopped, Running while running, Frozen. DAP gives threads no state, so they're worked out from the stop (`Session::stop_reason`, `stopped_thread`).
+- **Freeze Thread / Unfreeze Thread** (the Frames' menu, for the shown thread; IntelliJ's): Resume with threads frozen resumes the others alone: each by DAP's `continue` with `singleThread` where the adapter says `supportsSingleThreadExecutionRequests`; else through its console (`DebugAdapter::continue_threads`: a listing command, then a command made from it for the threads to run): Rust's and Swift's lldb-dap (Xcode's doesn't say it supports `singleThread`) list with `` `thread list `` and resume with `` `thread continue <indexes> ``, LLDB's indexes found from the listing's `tid`s (lldb-dap's thread ids are the tids); else all of them, said so. Steps aren't changed: they move the shown thread as the adapter does. GDB's tuning drops LLDB's commands.
+- **Checked:** tests with the fake adapter (frozen by `singleThread`, by the console's two commands, and neither with its notice; unfrozen) and of LLDB's command from a real `thread list` of a two-thread Rust program (indexes 1 and 2 by their tids); and through Xcode's lldb-dap, stopped in that program, `` `thread continue 2 `` answered "Resuming thread: 2".
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

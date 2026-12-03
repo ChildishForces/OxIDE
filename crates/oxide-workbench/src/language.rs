@@ -488,6 +488,9 @@ pub struct DebugAdapter {
     /// `goto`: its console's command moving the stopped thread to a line
     /// (0-based) of a file, as CLion's LLDB `thread jump`.
     pub jump: Option<JumpCommand>,
+    /// Frozen threads (S22) where the adapter can't resume one alone by
+    /// DAP's `singleThread`.
+    pub continue_threads: Option<ContinueThreads>,
     /// The adapter as the settings choose it (S22: Rust's LLDB or GDB):
     /// its program, arguments, console, launch and commands adjusted once
     /// they're made from the fields above, when a session starts.
@@ -496,6 +499,15 @@ pub struct DebugAdapter {
 
 /// A console command moving the execution point (S22).
 pub type JumpCommand = fn(&std::path::Path, usize) -> String;
+
+/// Resuming some threads alone through an adapter's console (S22: frozen
+/// threads): the command listing the threads, and the command resuming
+/// those of these ids, from that listing (`None`: it can't).
+#[derive(Clone, Copy, Debug)]
+pub struct ContinueThreads {
+    pub list: &'static str,
+    pub command: fn(&str, &[i64]) -> Option<String>,
+}
 
 /// Console commands around a forced step into (S19), sent as DAP
 /// `evaluate` requests in the `repl` context.

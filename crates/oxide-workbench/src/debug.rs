@@ -934,6 +934,8 @@ enum Pending {
     Goto,
     /// The console's jump (S22), done: the stack read again.
     Jumped,
+    /// The debugger's thread list (S22), to resume these threads alone.
+    ThreadList(Vec<i64>),
     Other,
 }
 
@@ -1033,6 +1035,9 @@ pub struct AdapterSpec {
     /// Set Execution Point's console command (S22), if DAP's `goto` isn't
     /// there.
     pub jump: Option<crate::language::JumpCommand>,
+    /// Resuming some threads alone through the console (S22), if DAP's
+    /// `singleThread` isn't there.
+    pub continue_threads: Option<crate::language::ContinueThreads>,
 }
 
 pub struct Session {
@@ -1095,6 +1100,14 @@ pub struct Session {
     can_disassemble: bool,
     /// It jumps (`supportsGotoTargetsRequest`, S22: Set Execution Point).
     can_goto: bool,
+    /// It resumes a thread alone (`supportsSingleThreadExecutionRequests`,
+    /// S22: frozen threads stay stopped).
+    can_single_thread: bool,
+    /// Threads frozen (S22, IntelliJ's Freeze): Resume leaves them
+    /// stopped. And why the program stopped last (the stopped thread's
+    /// state in the picker).
+    pub frozen: std::collections::HashSet<i64>,
+    pub stop_reason: String,
     can_read_memory: bool,
     can_break_at_addresses: bool,
     can_step_instructions: bool,
@@ -1230,6 +1243,9 @@ impl Session {
             can_complete: false,
             can_disassemble: false,
             can_goto: false,
+            can_single_thread: false,
+            frozen: Default::default(),
+            stop_reason: String::new(),
             can_read_memory: false,
             can_break_at_addresses: false,
             can_step_instructions: false,
@@ -1872,6 +1888,7 @@ fn poll_session(
                         let says = |k: &str| body[k].as_bool() == Some(true);
                         s.can_disassemble = says("supportsDisassembleRequest");
                         s.can_goto = says("supportsGotoTargetsRequest");
+                        s.can_single_thread = says("supportsSingleThreadExecutionRequests");
                         s.can_read_memory = says("supportsReadMemoryRequest");
                         s.can_break_at_addresses = says("supportsInstructionBreakpoints");
                         s.can_step_instructions = says("supportsSteppingGranularity");
@@ -2057,6 +2074,22 @@ fn poll_session(
                         }
                     }
                     Pending::Goto => {}
+                    // Frozen threads (S22): the others continued by the
+                    // console's command, from its thread list.
+                    Pending::ThreadList(run) => {
+                        let listing = body["result"].as_str().unwrap_or_default().to_string();
+                        if let Some(c) = s
+                            .adapter
+                            .continue_threads
+                            .and_then(|f| (f.command)(&listing, &run))
+                        {
+                            s.send(
+                                "evaluate",
+                                protocol::evaluate(&c, None, protocol::EvalContext::Repl),
+                                Pending::Other,
+                            );
+                        }
+                    }
                     // The console's jump done (S22): the frames again, as
                     // after a stop.
                     Pending::Jumped => {
@@ -2267,6 +2300,7 @@ fn poll_session(
                     s.phase = Phase::Stopped;
                     s.thread = st.thread.or(s.thread);
                     s.stopped_thread = s.thread;
+                    s.stop_reason = st.reason.clone();
                     // The Memory View, as it is now (S14).
                     s.read_memory();
                     s.resumed();
@@ -2456,6 +2490,8 @@ pub enum Request {
     More,
     /// A view's tab dragged from one place to another (S22).
     MoveView(usize, usize),
+    /// Freeze or Unfreeze the shown thread (S22).
+    FreezeThread,
     MoreChosen(usize),
     /// Show Execution Point (⌥F10, S14): the stopped thread's top frame.
     ShowExecutionPoint,
@@ -4618,6 +4654,47 @@ impl Debug {
         };
         let t = s.thread_id();
         match req {
+            // Resume with threads frozen (S22): the others alone.
+            Request::Resume if s.phase == Phase::Stopped && !s.frozen.is_empty() => {
+                let run: Vec<i64> = s
+                    .threads
+                    .iter()
+                    .map(|th| th.id)
+                    .filter(|id| !s.frozen.contains(id))
+                    .collect();
+                if s.can_single_thread {
+                    for id in &run {
+                        s.send(
+                            "continue",
+                            json!({ "threadId": id, "singleThread": true }),
+                            Pending::Other,
+                        );
+                    }
+                } else if let Some(c) = s.adapter.continue_threads {
+                    s.send(
+                        "evaluate",
+                        protocol::evaluate(c.list, None, protocol::EvalContext::Repl),
+                        Pending::ThreadList(run),
+                    );
+                } else {
+                    out.push(Effect::Notice(
+                        "This debugger can't keep threads frozen: all of them resumed".into(),
+                    ));
+                    s.send("continue", protocol::thread_args(t), Pending::Other);
+                }
+                s.phase = Phase::Running;
+                s.resumed();
+                out.push(Effect::Resumed);
+            }
+            // Freeze or Unfreeze the shown thread (S22).
+            Request::FreezeThread => {
+                if let Some(id) = s.thread
+                    && !s.frozen.remove(&id)
+                {
+                    s.frozen.insert(id);
+                }
+                s.changed = true;
+            }
             Request::Resume | Request::StepOver | Request::StepInto | Request::StepOut
                 if s.phase == Phase::Stopped =>
             {
@@ -5785,15 +5862,41 @@ impl Debug {
             }
             let mut row = MenuRow::new("Copy Stack", 0);
             row.keys = "⌘C".into();
+            // Freeze or Unfreeze the thread (S22, IntelliJ's).
+            let frozen = self
+                .session()
+                .and_then(|s| s.thread.map(|t| s.frozen.contains(&t)))
+                .unwrap_or(false);
+            let freeze = MenuRow::new(
+                if frozen {
+                    "Unfreeze Thread"
+                } else {
+                    "Freeze Thread"
+                },
+                1,
+            );
             let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
-            let overlay = ContextMenu::show(tree, vec![MenuEntry::Item(row)], at, chosen.clone());
+            let overlay = ContextMenu::show(
+                tree,
+                vec![
+                    MenuEntry::Item(row),
+                    MenuEntry::Separator,
+                    MenuEntry::Item(freeze),
+                ],
+                at,
+                chosen.clone(),
+            );
             self.frames_menu = Some((overlay, chosen));
         }
         if let Some((menu, chosen)) = self.frames_menu.take() {
             match chosen.take() {
-                Some(_) => {
+                Some(i) => {
                     tree.close_overlay(menu);
-                    self.requests.borrow_mut().push(Request::CopyStack);
+                    self.requests.borrow_mut().push(if i == 1 {
+                        Request::FreezeThread
+                    } else {
+                        Request::CopyStack
+                    });
                 }
                 None if tree.is_overlay(menu) => self.frames_menu = Some((menu, chosen)),
                 None => {}
@@ -5978,15 +6081,32 @@ impl Debug {
             v.selected = v.selected.filter(|&i| i < v.rows.len());
         }
         // The thread picker: the threads, the shown one chosen.
+        // Each with its state (S22): why the stopped one stopped, frozen,
+        // or suspended with the rest.
+        let stopped = s.phase == Phase::Stopped;
         let names: Vec<String> = s
             .threads
             .iter()
             .map(|t| {
-                if t.name.is_empty() {
+                let name = if t.name.is_empty() {
                     format!("Thread {}", t.id)
                 } else {
                     t.name.clone()
-                }
+                };
+                let state = if s.frozen.contains(&t.id) {
+                    "Frozen".to_string()
+                } else if !stopped {
+                    "Running".into()
+                } else if Some(t.id) == s.stopped_thread && !s.stop_reason.is_empty() {
+                    let mut r = s.stop_reason.replace('_', " ");
+                    if let Some(c) = r.get_mut(..1) {
+                        c.make_ascii_uppercase();
+                    }
+                    r
+                } else {
+                    "Suspended".into()
+                };
+                format!("{name} · {state}")
             })
             .collect();
         let at = s

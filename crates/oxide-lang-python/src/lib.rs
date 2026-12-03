@@ -187,6 +187,7 @@ impl Language for Python {
             debug_adapters: vec![oxide_workbench::language::DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                continue_threads: None,
                 tune: None,
                 language: "python",
                 extensions: vec!["py"],
