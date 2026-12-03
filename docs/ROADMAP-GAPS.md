@@ -217,6 +217,8 @@
 - [x] **Force push (`--force-with-lease`) and protected branches** (§4 Push; High) (D-650)
 - [x] Push Rejected handling (§4 Push; Medium) (D-650)
 
+**Done** (D-650 to D-657).
+
 ### S8. VCS: history and compare
 
 **Goal:** A context menu on the log's commits, a file's history and a selection's history, comparing with a revision, branch or tag, comparing commits, getting a file from a revision, and blame's extras.
@@ -236,6 +238,8 @@
 - [x] Annotate Revision / Annotate Previous Revision / Hide Revision (§4 Blame; Medium)
 - [x] Get a previous revision of a file (§4 Undoing changes; Medium)
 - [x] New Tag (§4 Tags; Medium)
+
+**Done** (D-658 to D-662).
 
 ### S9. VCS: rewrite history, stash and patches
 
@@ -260,6 +264,8 @@
 - [x] Edit Commit Message (§4 Editing history; Medium)
 - [x] Fixup / Squash Into an earlier commit (§4 Editing history; Medium)
 - [x] Squash Commits (§4 Editing history; Medium)
+
+**Done** (D-663 to D-669).
 
 ### S10. Markdown
 
@@ -361,6 +367,8 @@ Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answer
 - [x] Spellchecking (§3 Natural languages; Medium) (D-725 to D-727)
 - [x] Project security (Safe Mode) (§5 JavaScript; Medium) (D-750)
 
+**Done** (D-710 to D-755; follow-ups D-815, D-818).
+
 ### S14. Debugger depth
 
 **Goal:** Muting breakpoints, rerunning, several sessions, Show Execution Point, not stepping into the standard library, Attach to Process, the LLDB console, memory and disassembly views, and coverage.
@@ -412,6 +420,8 @@ Done: D-869 to D-878.
 - [x] Pull Requests tool window (§4 GitHub integration; Medium) (D-888)
 - [x] PR code review (§4 GitHub integration; Medium) (D-890)
 
+**Done** (D-881 to D-891).
+
 ### S16. Workbench, keymaps and other languages
 
 **Goal:** More keymaps and chords, accessibility, floating tool windows, Search Everywhere's text tab, the CLI's `--line` and `--wait`, importing settings, and the other languages' gaps (JSON schemas, HTML, JS/TS tooling, Axum endpoints, a Rust REPL).
@@ -444,6 +454,8 @@ Done: D-869 to D-878.
 - [x] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium; D-914)
 - [x] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium; D-914)
 - [x] Endpoints tool window (§6 Axum / web framework endpoints; Medium; D-914)
+
+**Done** (D-900 to D-917).
 
 ### S17. Remote development
 
