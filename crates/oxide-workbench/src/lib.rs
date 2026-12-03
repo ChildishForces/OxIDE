@@ -3754,6 +3754,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CLOSE_PROJECT, "Close Project"),
         (IMPORT_SETTINGS, "Import Settings…"),
         (OPEN_REPL, "Open REPL"),
+        (debug::SET_EXECUTION_POINT, "Set Execution Point to Cursor"),
         (RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…"),
         (INVALIDATE_CACHES, "Invalidate Caches…"),
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
@@ -13554,6 +13555,7 @@ impl Workbench {
             offers_exceptions: !a.exception_filters.is_empty(),
             console: a.console,
             force_step_into: a.force_step_into.map(|f| f(&self.settings)),
+            jump: a.jump,
         };
         let Some(waker) = self.waker.clone() else {
             return;
@@ -13683,6 +13685,7 @@ impl Workbench {
             offers_exceptions: !adapter.exception_filters.is_empty(),
             console: adapter.console,
             force_step_into: adapter.force_step_into.map(|f| f(&self.settings)),
+            jump: adapter.jump,
         };
         let args = (at.args)(&p);
         let plan = profile::DebugPlan {
@@ -14455,6 +14458,16 @@ impl Workbench {
         let docs = self.all_docs();
         for (editor, path) in &docs {
             let f = tree.frame(*editor);
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            // The execution line dragged (S22): Set Execution Point there.
+            for line in e.take_execution_moves() {
+                if self.debug.stopped() {
+                    self.debug
+                        .push_request(debug::Request::SetExecutionPoint(path.clone(), line));
+                }
+            }
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
@@ -20905,6 +20918,7 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
                             MenuItem::Action(debug::FORCE_RUN_TO_CURSOR),
+                            MenuItem::Action(debug::SET_EXECUTION_POINT),
                             MenuItem::Action(debug::SHOW_EXECUTION_POINT),
                             MenuItem::Action(debug::SHOW_DISASSEMBLY),
                             MenuItem::Action(debug::EVALUATE),
@@ -32204,6 +32218,17 @@ impl Workbench {
             }
         } else if *action == debug::RUN_TO_CURSOR {
             self.run_to_cursor(tree);
+        } else if *action == debug::SET_EXECUTION_POINT {
+            // Set Execution Point to Cursor (S22).
+            match self.caret_place(tree) {
+                Some((path, line)) if self.debug.stopped() => {
+                    self.debug
+                        .push_request(debug::Request::SetExecutionPoint(path, line));
+                }
+                _ => {
+                    self.notice = Some("Set Execution Point needs the program stopped".into());
+                }
+            }
         } else if *action == debug::FORCE_RUN_TO_CURSOR {
             if let Some((path, line)) = self.caret_place(tree) {
                 self.debug.force(Some((&path, line)));
@@ -33166,6 +33191,7 @@ impl WindowDelegate for Workbench {
                 debug::EVALUATE,
                 debug::RUN_TO_CURSOR,
                 debug::FORCE_RUN_TO_CURSOR,
+                debug::SET_EXECUTION_POINT,
                 debug::FORCE_STEP_OVER,
                 debug::FORCE_STEP_INTO,
                 debug::QUICK_EVALUATE,
@@ -43882,6 +43908,7 @@ pub(crate) mod tests {
         let (mut tree, mut wb, dir) = bench();
         wb.debug_adapters = vec![language::DebugAdapter {
             force_step_into: None,
+            jump: None,
             language: "test",
             extensions: vec!["txt"],
             adapter_id: "test",
@@ -43987,6 +44014,7 @@ pub(crate) mod tests {
                        accepts: fn(&processes::ProcessInfo) -> bool| {
             language::DebugAdapter {
                 force_step_into: None,
+                jump: None,
                 language: "test",
                 extensions: Vec::new(),
                 adapter_id: id,

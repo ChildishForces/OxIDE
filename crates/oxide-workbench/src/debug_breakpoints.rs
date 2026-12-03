@@ -1098,6 +1098,7 @@ mod tests {
         bps.add(Path::new("/p/a.java"), 3, false);
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
+            jump: None,
             language: "jvm",
             extensions: vec!["java"],
             adapter_id: "x",
@@ -1156,6 +1157,7 @@ mod tests {
         let mut bps = Breakpoints::default();
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
+            jump: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",
@@ -1190,6 +1192,7 @@ mod tests {
         let mut bps = Breakpoints::default();
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
+            jump: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",

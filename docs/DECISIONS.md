@@ -12412,6 +12412,12 @@ Supersedes the Rust profile's "Sync when Cargo.toml changes" (D-160), which sync
 - **Not IntelliJ's:** its files are its XML exports, importable from anywhere (Import Tests from File); ours are JSON in the data folder only.
 - **Checked:** tests of the store (twelve runs kept as ten, newest first, read back with counts, failures and outputs) and of opening one in the Run window (a history tab, ended, no program, its tree and console as saved).
 
+### D-950 · S22: Set Execution Point to Cursor, and dragging the execution line (L380)
+
+- **What:** **Set Execution Point to Cursor** (the Run menu, after Force Run to Cursor; no keys, as CLion's): while stopped, the selected thread goes on from the caret's line, the code between not run. Dragging the execution line's number in the gutter does the same where it's let go (a fainter highlight follows the mouse); pressed and let go without moving, it's still a click on the number (a breakpoint).
+- **How:** DAP's `gotoTargets` (the line, 1-based) then `goto` (the first target, on the thread) where the adapter says `supportsGotoTargetsRequest`; it reports the new place as a `stopped` event. Neither lldb-dap here (Xcode's, swiftly's) supports it, so a debug adapter may give a console command instead (`DebugAdapter::jump`): Rust's and Swift's send LLDB's `` `thread jump --file F --line N `` as a `repl` evaluate (the backtick makes it a command), then OxIDE reads the stack again, since no stop is reported. Neither: "This debugger can't set the execution point".
+- **Checked:** tests against the fake adapter (`gotoTargets` with the 1-based line, then `goto` with the target and thread; the console's command and the stack read again; the notice without either) and of the editor's drag with mouse events (the line let go on, and a press without moving staying a click); and LLDB's command through Xcode's lldb-dap on a small Rust program: stopped at line 3, `thread jump --line 5`, the next stack trace at line 5.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

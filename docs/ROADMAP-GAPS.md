@@ -773,7 +773,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Evaluate dialog: multiline code fragments, several non-modal dialogs (§2, L376, medium): Still one field evaluated as you type (debugger.md "Evaluate Expression"); no code-fragment mode or multiple dialogs
 - [ ] A Watches tab and dragging expressions from the editor (§2, L378, medium; moved from S19, D-924): Add, Edit, Duplicate, Remove and Remove All Watches exist (D-872, D-924); still no separate Watches tab or drag from the editor
 - [ ] Inline values that change colour; field popup; inline watches (§2, L377, medium): Inline values on first mentioning line only; no changed-value colouring, no popup from the hint, no inline watches
-- [ ] Set Execution Point to Cursor (§2, L380, medium): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
+- [x] Set Execution Point to Cursor (§2, L380, medium; D-950): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
 - [ ] Attach to an Unstarted Process (§2, L389, medium): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
 - [ ] Debug window layout and toolbar customisation (§2, L393, medium): Tabs and toolbar are fixed; no show/hide/move tabs, restore layout or toolbar customisation
 - [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks

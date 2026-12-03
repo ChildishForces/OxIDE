@@ -3,7 +3,7 @@ id: debugger
 title: Debugger
 group: Run and debug
 order: 62
-summary: Debugging your programs and tests: breakpoints and their conditions, muting them, several sessions as tabs, the Debug tool window's frames, variables (and their menu: Inspect, copy, compare, jump to source) and watches, the debugger's console, Memory View and disassembly, stepping, Show Execution Point, Run to Cursor, Evaluate Expression, Rerun and inline values.
+summary: Debugging your programs and tests: breakpoints and their conditions, muting them, several sessions as tabs, the Debug tool window's frames, variables (and their menu: Inspect, copy, compare, jump to source) and watches, the debugger's console, Memory View and disassembly, stepping, Show Execution Point, Run to Cursor, Set Execution Point, Evaluate Expression, Rerun and inline values.
 ---
 OxIDE debugs programs through the debug adapter your language provides. You set breakpoints in the editor, start a debug session from a ▶ or a run configuration, and step through the code in the **Debug** tool window. The keys and layout follow IntelliJ's.
 
@@ -168,6 +168,10 @@ Close the tab to stop following.
 ## Run to Cursor
 
 {{action:debug.runToCursor}} lets the program run on until it reaches the line with the caret, then stops there, without adding a breakpoint you'd have to remove. If a breakpoint comes first, it stops there; {{action:debug.forceRunToCursor}} runs past every breakpoint on the way.
+
+## Set Execution Point
+
+While the program is stopped, **Run ▸ Set Execution Point to Cursor** ({{action:debug.setExecutionPoint}}) moves the stopped thread to the caret's line without running the code in between, as CLion's does: it goes on from there when you step or resume. You can also drag the highlighted line's number in the gutter to another line; a lighter highlight follows the mouse, and the execution point moves where you let go. (A click on the number without dragging still adds a breakpoint.) Debuggers that support DAP's jump requests do it themselves; for LLDB, OxIDE uses its `thread jump` command. Skipping code can leave the program in a state it couldn't otherwise reach, such as variables never set.
 
 ## Debugger settings
 

@@ -168,6 +168,9 @@ pub const STEP_OUT: Action = Action::new("debug.stepOut");
 pub const FORCE_STEP_OVER: Action = Action::new("debug.forceStepOver");
 pub const FORCE_STEP_INTO: Action = Action::new("debug.forceStepInto");
 pub const FORCE_RUN_TO_CURSOR: Action = Action::new("debug.forceRunToCursor");
+/// Set Execution Point to Cursor (S22): the stopped thread goes on from
+/// the caret's line, the code between not run (DAP's `goto`).
+pub const SET_EXECUTION_POINT: Action = Action::new("debug.setExecutionPoint");
 /// Quick Evaluate Expression (⌥⌘F8, S19): the selection's or the caret's
 /// expression's value in a popup.
 pub const QUICK_EVALUATE: Action = Action::new("debug.quickEvaluate");
@@ -876,6 +879,12 @@ enum Pending {
     /// `i`'s value.
     LogStack,
     LogEval(usize),
+    /// Set Execution Point (S22): where a line's code can be jumped to,
+    /// then the jump.
+    GotoTargets,
+    Goto,
+    /// The console's jump (S22), done: the stack read again.
+    Jumped,
     Other,
 }
 
@@ -972,6 +981,9 @@ pub struct AdapterSpec {
     pub console: Option<crate::language::DebugConsole>,
     /// Force Step Into's console commands (S19), if it needs any.
     pub force_step_into: Option<crate::language::ForceStepInto>,
+    /// Set Execution Point's console command (S22), if DAP's `goto` isn't
+    /// there.
+    pub jump: Option<crate::language::JumpCommand>,
 }
 
 pub struct Session {
@@ -1032,6 +1044,8 @@ pub struct Session {
     /// (`supportsInstructionBreakpoints`) and steps by instruction
     /// (`supportsSteppingGranularity`) (S14).
     can_disassemble: bool,
+    /// It jumps (`supportsGotoTargetsRequest`, S22: Set Execution Point).
+    can_goto: bool,
     can_read_memory: bool,
     can_break_at_addresses: bool,
     can_step_instructions: bool,
@@ -1166,6 +1180,7 @@ impl Session {
             repl: String::new(),
             can_complete: false,
             can_disassemble: false,
+            can_goto: false,
             can_read_memory: false,
             can_break_at_addresses: false,
             can_step_instructions: false,
@@ -1807,6 +1822,7 @@ fn poll_session(
                         s.can_complete = body["supportsCompletionsRequest"].as_bool() == Some(true);
                         let says = |k: &str| body[k].as_bool() == Some(true);
                         s.can_disassemble = says("supportsDisassembleRequest");
+                        s.can_goto = says("supportsGotoTargetsRequest");
                         s.can_read_memory = says("supportsReadMemoryRequest");
                         s.can_break_at_addresses = says("supportsInstructionBreakpoints");
                         s.can_step_instructions = says("supportsSteppingGranularity");
@@ -1973,6 +1989,31 @@ fn poll_session(
                         s.changed = true;
                     }
                     Pending::SetVariable(..) => {}
+                    // Set Execution Point (S22): the first target jumped
+                    // to; the adapter stops there and says so.
+                    Pending::GotoTargets => {
+                        match body["targets"].as_array().and_then(|t| t.first()) {
+                            Some(target) => {
+                                let id = target["id"].clone();
+                                let t = s.thread_id();
+                                s.send(
+                                    "goto",
+                                    json!({ "threadId": t, "targetId": id }),
+                                    Pending::Goto,
+                                );
+                            }
+                            None => out.push(Effect::Notice(
+                                "No code on that line to set the execution point to".into(),
+                            )),
+                        }
+                    }
+                    Pending::Goto => {}
+                    // The console's jump done (S22): the frames again, as
+                    // after a stop.
+                    Pending::Jumped => {
+                        let t = s.thread_id();
+                        s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
+                    }
                     Pending::Reload => {
                         s.reloading = None;
                         let n = body["reloaded"].as_u64().unwrap_or(0);
@@ -2347,6 +2388,9 @@ pub enum Request {
     /// The toolbar's Run to Cursor, Evaluate and View Breakpoints: the
     /// workbench does them (it knows the caret).
     RunToCursor,
+    /// Set Execution Point (S22): the stopped thread to go on from this
+    /// line of this file (0-based), its code not run.
+    SetExecutionPoint(PathBuf, usize),
     ShowEvaluate,
     ShowBreakpoints,
     /// Set Value on the frame tree's row, its value's place (D-476).
@@ -4349,6 +4393,31 @@ impl Debug {
             }
             Request::Pause if s.phase == Phase::Running => {
                 s.send("pause", protocol::thread_args(t), Pending::Other);
+            }
+            // Set Execution Point (S22): the line's jump targets first.
+            Request::SetExecutionPoint(path, line) if s.phase == Phase::Stopped => {
+                if let (false, Some(jump)) = (s.can_goto, s.adapter.jump) {
+                    // Its console's jump, then the stack read again (no
+                    // stop is reported for it).
+                    s.send(
+                        "evaluate",
+                        protocol::evaluate(&jump(&path, line), None, protocol::EvalContext::Repl),
+                        Pending::Jumped,
+                    );
+                } else if !s.can_goto {
+                    out.push(Effect::Notice(
+                        "This debugger can't set the execution point".into(),
+                    ));
+                } else {
+                    s.send(
+                        "gotoTargets",
+                        json!({
+                            "source": { "path": path.display().to_string() },
+                            "line": line + 1,
+                        }),
+                        Pending::GotoTargets,
+                    );
+                }
             }
             Request::Stop => {
                 self.stop();

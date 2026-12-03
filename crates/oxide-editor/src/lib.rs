@@ -882,6 +882,11 @@ pub struct EditorView {
     alt_press: Option<usize>,
     alt_clicks: Vec<usize>,
     execution_line: Option<usize>,
+    /// The execution line's number dragged (S22: Set Execution Point by
+    /// dragging): from, and the line it's over now; and the lines it was
+    /// let go on, for the owner.
+    exec_drag: Option<(usize, usize)>,
+    exec_moves: Vec<usize>,
     debug_values: Vec<(usize, String)>,
     /// The related places of the error at the caret (S21), by start.
     related: Vec<RelatedMark>,
@@ -2823,6 +2828,8 @@ impl EditorView {
             alt_press: None,
             alt_clicks: Vec::new(),
             execution_line: None,
+            exec_drag: None,
+            exec_moves: Vec::new(),
             debug_values: Vec::new(),
             related: Vec::new(),
             pasted: Vec::new(),
@@ -4095,6 +4102,23 @@ impl EditorView {
     /// ⌥-clicks in the text since the last call (S19): their places.
     pub fn take_alt_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.alt_clicks)
+    }
+
+    /// Lines the execution line was dragged to since the last call (S22):
+    /// the owner sets the execution point there.
+    pub fn take_execution_moves(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.exec_moves)
+    }
+
+    /// A drag of the execution line's number, as the mouse would (owners'
+    /// tests): from its line to `to`, let go.
+    #[doc(hidden)]
+    pub fn drag_execution_for_tests(&mut self, to: usize) {
+        if let Some(from) = self.execution_line
+            && from != to
+        {
+            self.exec_moves.push(to);
+        }
     }
 
     pub fn take_gutter_clicks(&mut self) -> Vec<GutterClick> {
@@ -6962,6 +6986,18 @@ impl Widget for EditorView {
                     self.fold_shown,
                 );
             }
+            // Where the execution line is being dragged to (S22): its
+            // colour, fainter.
+            if let Some((from, to)) = self.exec_drag
+                && to == line
+                && from != line
+            {
+                let c = EXECUTION_LINE.get();
+                cx.scene.quad(Quad::fill(
+                    Rect::new(bounds.x, y, bounds.w - self.right_w(), self.line_h),
+                    oxide_render::Color { a: c.a * 0.5, ..c },
+                ));
+            }
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
                 cx.scene.quad(Quad::fill(
@@ -8200,6 +8236,57 @@ impl Widget for EditorView {
                 self.drag_thumb(pos.1);
                 true
             }
+            // The execution line's number pressed (S22): dragged, it
+            // sets the execution point where it's let go.
+            Event::MouseDown { pos, button, .. }
+                if *button == winit::event::MouseButton::Left
+                    && self.in_numbers(*pos)
+                    && self.sticky_at(*pos).is_none()
+                    && self.execution_line.is_some_and(|l| {
+                        l == self.line_of_row(
+                            ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize,
+                        )
+                    })
+                    && !cx.modifiers().shift_key()
+                    && !cx.modifiers().alt_key() =>
+            {
+                let l = self.execution_line.unwrap_or(0);
+                self.exec_drag = Some((l, l));
+                true
+            }
+            Event::MouseDragged { pos } if self.exec_drag.is_some() => {
+                let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+                let to = self
+                    .line_of_row(row)
+                    .min(self.buffer.line_count().saturating_sub(1));
+                if let Some((from, at)) = self.exec_drag
+                    && at != to
+                {
+                    cx.set_needs_display_in(self.row_rect(at));
+                    cx.set_needs_display_in(self.row_rect(to));
+                    self.exec_drag = Some((from, to));
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.exec_drag.is_some() => {
+                if let Some((from, to)) = self.exec_drag.take() {
+                    cx.set_needs_display_in(self.row_rect(to));
+                    if to != from {
+                        self.exec_moves.push(to);
+                    } else {
+                        // Not dragged: a click on its number, as any.
+                        self.gutter_clicks.push(GutterClick {
+                            line: from,
+                            right: false,
+                            middle: false,
+                            shift: false,
+                            alt: false,
+                        });
+                        cx.set_needs_display_in(self.row_rect(from));
+                    }
+                }
+                true
+            }
             // A click on a line number: a breakpoint (D-167).
             Event::MouseDown { pos, button, .. }
                 if self.in_numbers(*pos) && self.sticky_at(*pos).is_none() =>
@@ -9277,6 +9364,34 @@ mod tests {
         assert_eq!(e.scroll_y, 0.0, "the first line in sight");
         e.reveal_caret();
         assert_eq!(e.scroll_y, 0.0, "it stays");
+    }
+
+    /// The execution line's number dragged (S22): the line let go on is
+    /// the owner's to set the execution point to; pressed without moving,
+    /// it's a click on its number as any (a breakpoint).
+    #[test]
+    fn the_execution_line_drags() {
+        use winit::event::MouseButton;
+        let text: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_execution_line(Some(3));
+        let row = |e: &EditorView, l: usize| e.row_rect(l);
+        let r3 = row(e, 3);
+        let r7 = row(e, 7);
+        let x = e.bounds.x + 10.0;
+        tree.mouse_down((x, r3.y + r3.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_moved((x, r7.y + r7.h / 2.0));
+        tree.mouse_up((x, r7.y + r7.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.take_execution_moves(), [7]);
+        assert!(e.take_gutter_clicks().is_empty());
+        // Pressed and let go: a click.
+        tree.mouse_down((x, r3.y + r3.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_up((x, r3.y + r3.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.take_execution_moves().is_empty());
+        assert_eq!(e.take_gutter_clicks().len(), 1);
     }
 
     /// The scrollbar drags (D-146): grabbed thumbs follow the mouse,

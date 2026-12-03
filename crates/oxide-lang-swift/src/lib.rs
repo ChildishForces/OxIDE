@@ -146,6 +146,8 @@ impl Language for Swift {
             }],
             debug_adapters: vec![DebugAdapter {
                 force_step_into: None,
+                // LLDB's `thread jump` (S22): lldb-dap has no `goto` (a backtick: a command, not an expression).
+                jump: Some(|path, line| format!("`thread jump --file \"{}\" --line {}", path.display(), line + 1)),
                 language: "swift",
                 extensions: vec!["swift"],
                 adapter_id: "lldb-dap",

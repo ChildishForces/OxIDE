@@ -356,6 +356,7 @@ impl Language for TypeScript {
             // reached over TCP; each plan names it.
             debug_adapters: vec![oxide_workbench::language::DebugAdapter {
                 force_step_into: None,
+                jump: None,
                 language: "typescript",
                 extensions: all.clone(),
                 adapter_id: "pwa-node",

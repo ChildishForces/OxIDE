@@ -128,6 +128,7 @@ pub(crate) fn plan(name: &str, fake: &Fake) -> (DebugPlan, AdapterSpec) {
                 prompt: "(test) ",
             }),
             force_step_into: None,
+            jump: None,
         },
     )
 }
@@ -381,6 +382,76 @@ fn show_execution_point_goes_back_to_the_stopped_thread() {
     let fx = d.act(Request::ShowExecutionPoint);
     assert_eq!(fx, [Effect::Show(PathBuf::from("/tmp/app/main.rs"), 2)]);
     assert_eq!(d.session().map(|s| s.frame), Some(1));
+}
+
+/// Set Execution Point (S22): DAP's `gotoTargets` then `goto` where the
+/// adapter has them; else its console's jump, then the stack again.
+#[test]
+fn the_execution_point_is_set_by_goto_or_the_console() {
+    fn with_goto(command: &str, args: &Value) -> Value {
+        match command {
+            "initialize" => json!({ "supportsGotoTargetsRequest": true }),
+            "gotoTargets" => json!({ "targets": [{ "id": 77, "label": "line", "line": 5 }] }),
+            _ => program(command, args),
+        }
+    }
+    let a = Fake::start(with_goto);
+    let mut d = Debug::default();
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    d.act(Request::SetExecutionPoint(
+        PathBuf::from("/tmp/app/main.rs"),
+        4,
+    ));
+    poll_until(&mut d, |_| !a.requests("goto").is_empty());
+    let asked = a.requests("gotoTargets");
+    assert_eq!(asked[0]["source"]["path"], "/tmp/app/main.rs");
+    assert_eq!(asked[0]["line"], 5, "1-based");
+    assert_eq!(
+        a.requests("goto")[0],
+        json!({ "threadId": 1, "targetId": 77 })
+    );
+    // Without `goto`: the console's command, then the frames again.
+    let b = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, mut s) = plan("B", &b);
+    s.jump = Some(|path, line| format!("jump {} {}", path.display(), line + 1));
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "B"));
+    b.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    let traces = b.requests("stackTrace").len();
+    d.act(Request::SetExecutionPoint(
+        PathBuf::from("/tmp/app/main.rs"),
+        4,
+    ));
+    poll_until(&mut d, |_| b.requests("stackTrace").len() > traces);
+    assert!(
+        b.requests("evaluate")
+            .iter()
+            .any(|e| e["expression"] == "jump /tmp/app/main.rs 5" && e["context"] == "repl")
+    );
+    assert!(b.requests("gotoTargets").is_empty());
+    assert!(b.requests("stackTrace").len() > traces, "the frames again");
+    // Neither: said so.
+    let c = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, s) = plan("C", &c);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "C"));
+    c.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    let fx = d.act(Request::SetExecutionPoint(
+        PathBuf::from("/tmp/app/main.rs"),
+        4,
+    ));
+    assert!(fx.contains(&Effect::Notice(
+        "This debugger can't set the execution point".into()
+    )));
 }
 
 /// The source the `rich` program stops in (a real file, for the editor).

@@ -484,7 +484,14 @@ pub struct DebugAdapter {
     /// the lack of debug information) would skip; `None`: a plain step
     /// into, as it has none.
     pub force_step_into: Option<fn(&crate::settings::Settings) -> ForceStepInto>,
+    /// Set Execution Point (S22) where the adapter can't jump by DAP's
+    /// `goto`: its console's command moving the stopped thread to a line
+    /// (0-based) of a file, as CLion's LLDB `thread jump`.
+    pub jump: Option<JumpCommand>,
 }
+
+/// A console command moving the execution point (S22).
+pub type JumpCommand = fn(&std::path::Path, usize) -> String;
 
 /// Console commands around a forced step into (S19), sent as DAP
 /// `evaluate` requests in the `repl` context.

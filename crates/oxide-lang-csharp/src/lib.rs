@@ -350,6 +350,7 @@ impl Language for CSharp {
             // input and output in VS Code's protocol.
             debug_adapters: vec![DebugAdapter {
                 force_step_into: None,
+                jump: None,
                 language: "csharp",
                 extensions: EXTENSIONS.to_vec(),
                 adapter_id: "coreclr",
