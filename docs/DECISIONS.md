@@ -12331,6 +12331,15 @@ Built as Chris chose in D-932.
 - **Not built:** a quick-start gesture. IntelliJ's double-Ctrl gesture belongs to Run Anything here (D-618), and Voice Input has no default key, as in IntelliJ; Settings ▸ Keymap can give it one.
 - **Revisit:** Metal or Accelerate if bigger models are too slow; Windows' and Linux' system dictation if they gain an API to start it.
 
+### D-940 · S21: a problem's related places, and so a borrow's lifetime (L98)
+
+RustRover draws a variable's lifetime when you click it on a borrow error. OxIDE does it from what the compiler already says, in the platform, for any language.
+
+- **The source:** rustc's labelled secondary spans ("immutable borrow occurs here", "immutable borrow later used here", "`x` dropped here while still borrowed"), which rust-analyzer sends as LSP `relatedInformation` on the check's diagnostics, and also as hints at each place pointing back. `oxide-lsp` now asks for it (`relatedInformation: true`) and keeps it (`Diagnostic::related`: each place's file, range and message). Working the regions out ourselves (MIR, Polonius) was not considered: rustc's spans are the borrow checker's own answer.
+- **What's drawn:** while the active editor's caret is on a problem with places in its file, or on one of those places (a hint leads to the problem it points to), `EditorView::set_related` marks them: the problem's own place outlined, the others highlighted with their note after the line's end (after a debug value and the line's problem), and a 1.5 px bracket in the gap between the gutter and the text from the first line to the last, with a tick at each place. Two new theme colours (`editor.related`, `editor.related_text`) in Dark, Light and High Contrast. Worked out only when the caret, the text or the problems change (`related_seen`), so a frame does nothing.
+- **Not RustRover's exactly:** it needs no click (the caret on the error is enough), and what's drawn is the compiler's places rather than a continuous line through every row of the lifetime: the bracket stands for the span between them.
+- **Checked:** unit tests for decoding `relatedInformation`, for choosing the marks (on the error, on a place, on a problem without places, another file's places), and three new editor-spike damage steps (marked, one left, gone): 0 differing pixels. A headless snapshot of a scratch Cargo project with rustc's E0502 (`v.push(4)` while `&v[0]` is held and used after), real rust-analyzer and `cargo check`, the caret clicked onto the error: line 3's borrow marked "← immutable borrow occurs here", line 4's `v.push(4)` outlined, line 5's `first` marked "← immutable borrow later used here", the bracket from line 3 to 5.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -128,6 +128,10 @@ They all apply per project. The status bar shows the linter (**Clippy**, or **Cl
 
 With Clippy, the [inspection profile](doc:inspections) adds to the arguments: a lint that's off by default but turned on there (a pedantic or restriction lint) is passed as `-W lint`, and one that's on by default but turned off as `-A lint` (a profile's settings in scopes can't be said on a command line: only its setting for everywhere counts). Cargo Check gets none: `cargo check` has no place for them.
 
+### A borrow's lifetime
+
+When the check finds a borrow error (``cannot borrow `v` as mutable because it is also borrowed as immutable``, ``borrowed value does not live long enough``, a use after a move), put the caret on the error, or on any place it names, to see the borrow's lifetime: where it's borrowed, where the conflicting borrow or move is (outlined), and where it's used later, each with the compiler's note at the end of its line, and a bracket in the margin spanning them. See [a problem's related places](doc:problems#a-problems-related-places).
+
 ## The Cargo tool window
 
 The Cargo tool window is on the right-hand side of the window. Open it from its button on the right-hand stripe, from **View ▸ Tool Windows ▸ Cargo**, or with {{action:toolwindow.cargo}}. It works like RustRover's Cargo window and shows your workspace as a tree:

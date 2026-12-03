@@ -259,6 +259,10 @@ tokens! {
     /// Uses of the symbol at the caret (D-586): reads, and writes.
     EDITOR_USAGE = "editor.usage";
     EDITOR_USAGE_WRITE = "editor.usage_write";
+    /// An error's related places (S21): each place's background, and its
+    /// label and the bracket joining them.
+    EDITOR_RELATED = "editor.related";
+    EDITOR_RELATED_TEXT = "editor.related_text";
     /// Whitespace shown, the right margin, and the line over a function
     /// (D-589).
     EDITOR_WHITESPACE = "editor.whitespace";

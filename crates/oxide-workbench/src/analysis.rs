@@ -4595,6 +4595,7 @@ mod tests {
                 unnecessary,
                 deprecated,
                 href: None,
+                related: Vec::new(),
             }
         };
         let rows = mark_rows(

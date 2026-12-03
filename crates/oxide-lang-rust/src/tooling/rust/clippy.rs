@@ -90,6 +90,7 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             href: None,
+            related: Vec::new(),
         };
         assert_eq!(id_of(&d).as_deref(), Some("clippy::len_zero"));
         d.source = Some("rustc".into());

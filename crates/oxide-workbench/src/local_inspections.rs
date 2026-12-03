@@ -316,6 +316,7 @@ impl LocalRunner {
                         unnecessary: false,
                         deprecated: false,
                         href: None,
+                        related: Vec::new(),
                     });
                     fixes.push(LocalFixes {
                         range: f.range,

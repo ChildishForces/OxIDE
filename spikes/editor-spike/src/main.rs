@@ -2156,7 +2156,7 @@ mod verify {
             oxide_editor::BreakpointMark { id, line, kind }
         }
         type DebugStep = fn(&mut EditorView, usize) -> Vec<oxide_render::Rect>;
-        let debug_steps: [(&str, DebugStep); 7] = [
+        let debug_steps: [(&str, DebugStep); 10] = [
             ("a breakpoint", |e, l| {
                 e.set_breakpoints(vec![bp(1, l - 2, oxide_editor::BreakpointKind::Line)])
             }),
@@ -2186,6 +2186,34 @@ mod verify {
                 r.extend(e.set_debug_values(Vec::new()));
                 r
             }),
+            // An error's related places (S21): marked, labelled, joined.
+            ("an error's related places", |e, l| {
+                let at = |line: usize| e.buffer.rope().line_to_char(line);
+                let (a, b) = (at(l - 2), at(l - 1));
+                // Within the line, however short.
+                let b_end = (b + 2).min(at(l).saturating_sub(1)).max(b);
+                e.set_related(vec![
+                    oxide_editor::RelatedMark {
+                        range: a + 1..a + 3,
+                        label: "borrowed here".into(),
+                        primary: false,
+                    },
+                    oxide_editor::RelatedMark {
+                        range: b..b_end,
+                        label: String::new(),
+                        primary: true,
+                    },
+                ])
+            }),
+            ("one related place left", |e, l| {
+                let a = e.buffer.rope().line_to_char(l - 2);
+                e.set_related(vec![oxide_editor::RelatedMark {
+                    range: a + 1..a + 3,
+                    label: "used later here".into(),
+                    primary: true,
+                }])
+            }),
+            ("the related places go", |e, _| e.set_related(Vec::new())),
         ];
         for (name, f) in debug_steps {
             steps.push((

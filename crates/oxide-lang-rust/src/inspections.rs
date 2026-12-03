@@ -608,6 +608,7 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             href: None,
+            related: Vec::new(),
         };
         assert_eq!(id_of(&d("E0308")).as_deref(), Some(ERRORS));
         assert_eq!(id_of(&d("tool::lint")).as_deref(), Some("tool::lint"));

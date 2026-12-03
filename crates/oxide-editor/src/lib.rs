@@ -34,6 +34,15 @@ pub struct HintPart {
     pub icon: Option<oxide_render::Icon>,
 }
 
+/// One of an error's related places (S21): where it is (chars), what the
+/// compiler says of it, and whether it's the error's own place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelatedMark {
+    pub range: Range<usize>,
+    pub label: String,
+    pub primary: bool,
+}
+
 /// Between hint pieces on their row, and from an icon to its text.
 const HINT_GAP: f32 = 14.0;
 const HINT_ICON: f32 = 12.0;
@@ -852,6 +861,8 @@ pub struct EditorView {
     alt_clicks: Vec<usize>,
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
+    /// The related places of the error at the caret (S21), by start.
+    related: Vec<RelatedMark>,
     /// Markers over pasted code (D-601), for `take_pasted`.
     pasted: Vec<usize>,
     annotation_w: f32,
@@ -2789,6 +2800,7 @@ impl EditorView {
             alt_clicks: Vec::new(),
             execution_line: None,
             debug_values: Vec::new(),
+            related: Vec::new(),
             pasted: Vec::new(),
             annotation_w: 0.0,
             annotation_full: 0.0,
@@ -3999,6 +4011,38 @@ impl EditorView {
         }
         let on = self.diagnostics.iter().filter(|d| d.line == line);
         on.clone().find(|d| d.error).or_else(|| on.clone().next())
+    }
+
+    /// The places related to the error at the caret (S21: a borrow and
+    /// where it's used later): each highlighted with its label at the end
+    /// of its line, a bracket in the margin from the first to the last.
+    /// Returns the rows to repaint.
+    pub fn set_related(&mut self, mut marks: Vec<RelatedMark>) -> Vec<Rect> {
+        marks.sort_by_key(|m| (m.range.start, m.range.end));
+        if marks == self.related {
+            return Vec::new();
+        }
+        let mut rows: Vec<Rect> = Vec::new();
+        for set in [&self.related, &marks] {
+            if let Some((a, b)) = self.related_lines(set) {
+                rows.extend((a..=b).map(|l| self.row_rect(l)));
+            }
+        }
+        self.related = marks;
+        rows
+    }
+
+    pub fn related(&self) -> &[RelatedMark] {
+        &self.related
+    }
+
+    /// The first and last lines `marks` are on.
+    fn related_lines(&self, marks: &[RelatedMark]) -> Option<(usize, usize)> {
+        let len = self.buffer.len_chars();
+        let line = |c: usize| self.buffer.char_to_line_col(c.min(len)).0;
+        let first = marks.iter().map(|m| line(m.range.start)).min()?;
+        let last = marks.iter().map(|m| line(m.range.end)).max()?;
+        Some((first, last))
     }
 
     /// Values at the end of lines while stopped (`x = 42`). Returns the
@@ -7261,6 +7305,57 @@ impl Widget for EditorView {
                 }
             }
 
+            // An error's related places (S21), under the text, and the
+            // bracket joining them in the margin.
+            if let Some((first, last)) = self.related_lines(&self.related)
+                && (first..=last).contains(&line)
+            {
+                let color = theme::EDITOR_RELATED_TEXT.get();
+                let bx = self.bounds.x + self.gutter_width() + 2.0;
+                let top = if line == first && sub == 0 {
+                    y + self.line_h / 2.0
+                } else {
+                    y
+                };
+                let bottom = if line == last && segment.is_none_or(|(.., l)| l) {
+                    y + self.line_h / 2.0
+                } else {
+                    y + self.line_h
+                };
+                cx.scene.quad(Quad::fill(
+                    Rect::new(bx, top, 1.5, (bottom - top).max(1.0)),
+                    color,
+                ));
+                let line_end = line_start + line_len;
+                for m in self
+                    .related
+                    .iter()
+                    .filter(|m| m.range.start <= line_end && m.range.end >= line_start)
+                {
+                    if sub == 0 && self.buffer.char_to_line_col(m.range.start).0 == line {
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(bx, y + self.line_h / 2.0 - 0.75, 4.5, 1.5),
+                            color,
+                        ));
+                    }
+                    let c0 = m.range.start.saturating_sub(line_start).min(line_len);
+                    let c1 = m.range.end.saturating_sub(line_start).min(line_len);
+                    let x0 =
+                        shaped_plain.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
+                    let x1 =
+                        shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
+                    let mut q = Quad::fill(
+                        Rect::new(text_x + x0, y + 1.0, (x1 - x0).max(2.0), self.line_h - 2.0),
+                        theme::EDITOR_RELATED.get(),
+                    )
+                    .rounded(2.0);
+                    if m.primary {
+                        q = q.border(1.0, color);
+                    }
+                    cx.scene.quad(q);
+                }
+            }
+
             // Find matches, under the selection and text.
             if !self.search.is_empty() {
                 let line_end = line_start + line_len;
@@ -7447,6 +7542,47 @@ impl Widget for EditorView {
                     &shaped_m,
                     (text_x + shaped.width / s + after + 3.0 * self.char_w, y),
                 );
+            }
+            // The labels of the related places on this line (S21), after
+            // the debug value and the problem.
+            if !self.related.is_empty() && sub == 0 {
+                let labels: Vec<&str> = self
+                    .related
+                    .iter()
+                    .filter(|m| {
+                        !m.label.is_empty() && self.buffer.char_to_line_col(m.range.start).0 == line
+                    })
+                    .map(|m| m.label.as_str())
+                    .collect();
+                if !labels.is_empty() {
+                    let chars = |t: &str| t.chars().count() as f32 + 3.0;
+                    let after = self
+                        .debug_values
+                        .iter()
+                        .find(|(l, _)| *l == line)
+                        .map_or(0.0, |(_, v)| chars(v))
+                        + self.inline_problem(line).map_or(0.0, |d| {
+                            chars(d.message.lines().next().unwrap_or("").trim())
+                        });
+                    let text = format!("← {}", labels.join(" · "));
+                    let style = SpanStyle {
+                        color: theme::EDITOR_RELATED_TEXT.get(),
+                        italic: true,
+                        ..Default::default()
+                    };
+                    let shaped_l = cx.text.shape_line_styled(
+                        &text,
+                        &[(0..text.len(), style)],
+                        theme::EDITOR_RELATED_TEXT.get(),
+                        &self.style,
+                        s,
+                    );
+                    cx.text.paint_line(
+                        cx.scene,
+                        &shaped_l,
+                        (text_x + shaped.width / s + (after + 3.0) * self.char_w, y),
+                    );
+                }
             }
             // The placeholder, while there's no text (D-154).
             if line == 0

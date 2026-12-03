@@ -720,7 +720,7 @@ Low gaps placed here by S19 (D-918):
 **Goal:** the medium and large Low gaps of §1 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
 - [x] Welcome screen "Customize" pane (§1, L86, medium; D-934): Welcome screen now has Import Settings… (D-903, getting-started.md:61) besides recent projects/New/Open/Clone, but still no Customize pane (theme, Sync with OS, accessibility, keymap) and no "All settings" for new-project defaults. Customize on the welcome screen: theme and Sync with OS, Zoom IDE, accessibility, keymap, Import Settings and All settings (the Settings window; its project-built pages need a project window)
-- [ ] Borrow-checker lifetime visualisation (§1, L98, large): Nothing draws a variable's lifetime on a borrow error; only rustc/clippy diagnostics and Apply Fix exist (profile-rust.md:304)
+- [x] Borrow-checker lifetime visualisation (§1, L98, large) (D-940): Nothing draws a variable's lifetime on a borrow error; only rustc/clippy diagnostics and Apply Fix exist (profile-rust.md:304)
 - [x] Share in Playground (§1, L101, medium; D-937): No Playground/Gist posting anywhere; only the GitHub token scope `gist` is requested (github_dialogs.rs:43)
 - [x] Agent authorisation and provider chooser (§1, L111, medium; D-937): ACP `authMethods` are parsed (oxide-acp/src/lib.rs:49) but never used; no per-agent auth source, API key entry or Test Connection UI
 - [x] Voice input and quick-start gesture (§1, L112, medium) (D-939; no gesture: double Ctrl is Run Anything's): No dictation/speech input; double Ctrl is taken by Run Anything (oxide-ui kit/window.rs:847, D-618), so no AI quick-start gesture

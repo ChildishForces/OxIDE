@@ -98,6 +98,31 @@ fn diagnostics_decode_tags_and_explanations() {
     assert!(!d.deprecated && !d.unnecessary);
 }
 
+/// The places a problem involves (S21): each with its file and label; a
+/// place in a URI that isn't a file is left out.
+#[test]
+fn diagnostics_decode_related_places() {
+    let r =
+        json!({ "start": { "line": 2, "character": 12 }, "end": { "line": 2, "character": 14 } });
+    let d = diagnostic(&json!({
+        "range": r, "severity": 1, "message": "cannot borrow `v` as mutable",
+        "relatedInformation": [
+            { "location": { "uri": "file:///p/src/main.rs", "range": r },
+              "message": "immutable borrow occurs here" },
+            { "location": { "uri": "untitled:x", "range": r }, "message": "elsewhere" },
+        ],
+    }));
+    assert_eq!(d.related.len(), 1);
+    assert_eq!(d.related[0].path, std::path::Path::new("/p/src/main.rs"));
+    assert_eq!(d.related[0].range.start.character, 12);
+    assert_eq!(d.related[0].message, "immutable borrow occurs here");
+    assert!(
+        diagnostic(&json!({ "range": r, "message": "m" }))
+            .related
+            .is_empty()
+    );
+}
+
 #[test]
 fn completion_results_decode_lists_and_edits() {
     let result = json!({

@@ -160,6 +160,7 @@ pub fn results_from_json(
                     unnecessary: false,
                     deprecated: false,
                     href: None,
+                    related: Vec::new(),
                 },
                 excluded: false,
             }
@@ -225,6 +226,7 @@ mod tests {
                     unnecessary: false,
                     deprecated: false,
                     href: None,
+                    related: Vec::new(),
                 },
                 excluded: false,
             }],

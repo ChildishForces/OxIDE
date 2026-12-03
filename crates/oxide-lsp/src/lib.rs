@@ -78,6 +78,17 @@ pub struct Diagnostic {
     pub deprecated: bool,
     /// A page explaining the problem (`codeDescription.href`).
     pub href: Option<String>,
+    /// Other places the problem involves, each with what the server says
+    /// of it (`relatedInformation`: a borrow, where it's used later).
+    pub related: Vec<Related>,
+}
+
+/// A place a diagnostic involves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Related {
+    pub path: PathBuf,
+    pub range: Range,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1073,6 +1084,18 @@ fn diagnostic(v: &Value) -> Diagnostic {
         unnecessary: tagged(v, 1),
         deprecated: tagged(v, 2),
         href: v["codeDescription"]["href"].as_str().map(str::to_string),
+        related: v["relatedInformation"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some(Related {
+                    path: uri_to_path(r["location"]["uri"].as_str()?)?,
+                    range: range(&r["location"]["range"]),
+                    message: r["message"].as_str().unwrap_or("").to_string(),
+                })
+            })
+            .collect(),
     }
 }
 
@@ -1362,6 +1385,8 @@ impl LspClient {
                             "versionSupport": true,
                             "tagSupport": { "valueSet": [1, 2] },
                             "codeDescriptionSupport": true,
+                            // The places a problem involves (S21).
+                            "relatedInformation": true,
                         },
                         // Pull diagnostics after each change; rust-analyzer
                         // doesn't push them for edits (D-068).

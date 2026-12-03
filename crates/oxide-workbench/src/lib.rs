@@ -126,6 +126,7 @@ mod pull_requests;
 mod push_dialog;
 mod rebase_dialog;
 pub mod reformat_dialog;
+pub mod related;
 mod remotes_dialog;
 mod rename;
 mod required_plugins;
@@ -2490,6 +2491,11 @@ pub struct Workbench {
     /// Usage highlights (D-586): the editor, version and caret last
     /// looked at, and the editor and version the shown ones are for.
     usages_seen: Option<(WidgetId, u64, usize)>,
+    /// The error's related places (S21): the editor, its text's version,
+    /// the caret and the problems they were found for; and the editor
+    /// showing some.
+    related_seen: Option<(WidgetId, u64, usize, usize, *const oxide_lsp::Diagnostic)>,
+    related_shown: Option<WidgetId>,
     usages_shown: Option<(WidgetId, u64)>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
@@ -4651,6 +4657,8 @@ impl Workbench {
             usages,
             usages_for: None,
             usages_seen: None,
+            related_seen: None,
+            related_shown: None,
             usages_shown: None,
             problems,
             structure,
@@ -18772,6 +18780,59 @@ impl Workbench {
         }
     }
 
+    /// The related places of the problem at the active editor's caret
+    /// (S21): worked out when the caret, the text or its problems change.
+    fn run_related(&mut self, tree: &mut WidgetTree, active: Option<WidgetId>) {
+        if let Some(shown) = self.related_shown.filter(|s| Some(*s) != active) {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(shown) {
+                for r in e.set_related(Vec::new()) {
+                    tree.invalidate(r);
+                }
+            }
+            self.related_shown = None;
+        }
+        let Some(editor) = active else {
+            self.related_seen = None;
+            return;
+        };
+        let diags = self.analysis.diagnostics_of(editor);
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let caret = e.buffer.caret();
+        let key = (
+            editor,
+            e.buffer.version(),
+            caret,
+            diags.len(),
+            diags.as_ptr(),
+        );
+        if self.related_seen == Some(key) {
+            return;
+        }
+        self.related_seen = Some(key);
+        let Some(path) = self.editors.active().map(|d| d.path.clone()) else {
+            return;
+        };
+        let at = e.buffer.utf16_position(caret);
+        let marks: Vec<oxide_editor::RelatedMark> = related::marks(diags, at, &path)
+            .into_iter()
+            .map(|(r, label, primary)| {
+                let c = |p: oxide_lsp::Position| e.buffer.char_at_utf16(p.line, p.character);
+                oxide_editor::RelatedMark {
+                    range: c(r.start)..c(r.end),
+                    label,
+                    primary,
+                }
+            })
+            .collect();
+        let any = !marks.is_empty();
+        for r in e.set_related(marks) {
+            tree.invalidate(r);
+        }
+        self.related_shown = any.then_some(editor);
+    }
+
     /// Hover docs and Quick Documentation, and Parameter Info. `synced`:
     /// this frame's edits have just been sent to the servers.
     fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
@@ -18779,6 +18840,7 @@ impl Workbench {
         self.call_hierarchy.sync(tree, &mut self.analysis);
         let active = self.editors.active().map(|d| d.editor);
         self.run_usage_highlights(tree, active, synced);
+        self.run_related(tree, active);
         // While stopped, resting on an expression shows its value instead
         // of documentation (D-179).
         // ⌥-click: Quick Evaluate there (S19).
@@ -30888,6 +30950,7 @@ impl Workbench {
                     unnecessary: false,
                     deprecated: false,
                     href: None,
+                    related: Vec::new(),
                 })
                 .collect();
             self.analysis.set_inspected(tree, id, diags);
@@ -33563,6 +33626,7 @@ impl WindowDelegate for Workbench {
                         unnecessary: false,
                         deprecated: false,
                         href: None,
+                        related: Vec::new(),
                     }
                 })
                 .collect();
@@ -40858,6 +40922,7 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             href: None,
+            related: Vec::new(),
         };
         use oxide_lsp::Severity::*;
         let mut mismatch = d(

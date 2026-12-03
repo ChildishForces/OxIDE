@@ -49,6 +49,10 @@ The buttons down the window's left side:
 
 Type in the **Filter problems** field above the list to keep only the problems whose message or file path contains the text (any case). Matches are highlighted. A file whose path matches keeps all its problems.
 
+## A problem's related places
+
+Some problems involve more than one place: the language server names the others, each with what it says of it. While the caret is on such a problem (or on one of its places), the editor marks them all in the file: the problem's own place outlined, each other place highlighted with its note at the end of its line (`← immutable borrow occurs here`), and a bracket in the left margin joins them from the first line to the last. Move the caret off the problem and they go.
+
 ## Tips
 
 - If problems stop updating, the language server may have stopped or be busy. Click the `{}` button in the status bar (or choose **Window ▸ Show Language Services**) to see each server's state, and use **Restart** there, or {{action:ide.restartLanguageServers}}, if one is stuck.

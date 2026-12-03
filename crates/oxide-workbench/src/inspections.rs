@@ -1162,6 +1162,7 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             href: None,
+            related: Vec::new(),
         }
     }
 
