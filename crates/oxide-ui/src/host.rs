@@ -328,6 +328,9 @@ pub enum Opened {
 pub struct OpenRequest {
     pub files: Vec<(std::path::PathBuf, Option<(u32, u32)>)>,
     pub wait: Option<u64>,
+    /// A command for the window (S21): `diff` and its files, `merge` and
+    /// its; empty for none.
+    pub command: Vec<String>,
 }
 
 /// An app of several top-level windows (ADR 0022): makes the windows views

@@ -26,6 +26,7 @@ mod attachments;
 mod auto_import;
 mod background;
 pub mod bar_focus;
+mod batch;
 mod branch_widget;
 mod branches;
 mod breadcrumbs;
@@ -126,6 +127,7 @@ mod rebase_dialog;
 pub mod reformat_dialog;
 mod remotes_dialog;
 mod rename;
+mod required_plugins;
 mod review_notes;
 mod run;
 pub mod run_configs;
@@ -142,6 +144,7 @@ pub mod services_window;
 pub mod settings;
 mod settings_dialog;
 pub mod settings_import;
+mod settings_zip;
 pub mod shader_pane;
 pub mod sounds;
 pub mod spell;
@@ -367,6 +370,9 @@ pub mod workbench_actions {
     /// File ▸ Welcome Screen (D-568): the welcome screen in a window of
     /// its own, this project left open.
     pub const SHOW_WELCOME: Action = Action::new("ide.showWelcome");
+    /// Keep the project's settings in `.oxide/settings.toml` (S21), or
+    /// back in its private state.
+    pub const SHARE_PROJECT_SETTINGS: Action = Action::new("ide.shareProjectSettings");
     /// Jump to Navigation Bar (S21, ⌥Home): the last crumb's popup.
     pub const JUMP_TO_NAV_BAR: Action = Action::new("ide.jumpToNavigationBar");
 }
@@ -915,6 +921,12 @@ enum PatchAnswer {
     ImportScheme(PathBuf),
     /// A keymap's file chosen to import (S21).
     ImportKeymap(PathBuf),
+    /// Settings exported (S21): the zip, saved there.
+    SaveBytes(PathBuf, Vec<u8>),
+    /// A settings zip chosen to import (S21).
+    ImportSettingsZip(PathBuf),
+    /// `oxide inspect`'s results chosen to view (S21).
+    OfflineInspections(PathBuf),
     Apply(PathBuf),
 }
 
@@ -2365,6 +2377,12 @@ pub struct Workbench {
     live_templates_problem: Rc<RefCell<Option<String>>>,
     component_jobs: components::Jobs,
     restart_asked: bool,
+    /// Plugins' Apply Now (S21): the window built again.
+    reload_asked: bool,
+    /// The project's required plugins checked (S21), and those turned off
+    /// to turn on.
+    required_checked: bool,
+    required_off: Vec<String>,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
@@ -2783,6 +2801,17 @@ pub struct Workbench {
     error_count: Option<(u64, usize)>,
     /// Open files' EditorConfig (S21), read as each opens.
     editorconfig: RefCell<std::collections::HashMap<PathBuf, editorconfig::Style>>,
+    /// `oxide diff` and `merge` asked for (S21): the command and the
+    /// launch waiting on it; and the merges' outputs (not git's: no file
+    /// is marked resolved).
+    cli_commands: Vec<(Vec<String>, Option<u64>)>,
+    cli_merges: std::collections::HashSet<PathBuf>,
+    /// `oxide format` or `inspect` running (S21), Inspect Code's results
+    /// for it, its scope, and (tests) the status it ended with.
+    batch: Option<batch::Batch>,
+    batch_results: Option<inspect_code::InspectionResults>,
+    batch_inspect_scope: Option<inspect_code::InspectScope>,
+    batch_exit: Option<i32>,
     /// The caret's line as line status sounds last saw it (S21).
     sound_line: Option<(WidgetId, usize)>,
     /// The focus was in the Terminal last frame (S21: save on switching).
@@ -2845,6 +2874,14 @@ pub struct Workbench {
     import_scheme: bool,
     /// The Keymap page's Import… asked for its file (S21).
     import_keymap: bool,
+    /// Export Settings / Import Settings from ZIP (S21): its dialog, and
+    /// the zip being imported (none: exporting); a zip to save, and
+    /// Import's file asked for.
+    settings_zip: Option<(settings_zip::PartsDialog, Option<Vec<u8>>)>,
+    save_bytes: Option<(Vec<u8>, String)>,
+    import_settings_zip: bool,
+    /// View Offline Inspection Results asked for its file (S21).
+    view_offline: bool,
     patch_answers: Rc<RefCell<Vec<PatchAnswer>>>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
@@ -3653,6 +3690,15 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
         (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
         (POWER_SAVE_MODE, "Power Save Mode"),
+        (settings_zip::EXPORT_SETTINGS, "Export Settings…"),
+        (
+            SHARE_PROJECT_SETTINGS,
+            "Share Project Settings through Version Control",
+        ),
+        (
+            settings_zip::IMPORT_SETTINGS_ZIP,
+            "Import Settings from ZIP…",
+        ),
         (debug::COPY_STACK, "Copy Stack"),
         (OPEN_URL_SOURCE, "Open Source Code from URL…"),
         (debug::VIEW_AS_HEX, "View as Hex"),
@@ -4526,6 +4572,9 @@ impl Workbench {
             request_popup: None,
             component_jobs: Default::default(),
             restart_asked: false,
+            reload_asked: false,
+            required_checked: false,
+            required_off: Vec::new(),
             chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
@@ -4733,6 +4782,12 @@ impl Workbench {
             error_count: None,
             terminal_focused: false,
             sound_line: None,
+            cli_commands: Vec::new(),
+            cli_merges: Default::default(),
+            batch: None,
+            batch_results: None,
+            batch_inspect_scope: None,
+            batch_exit: None,
             editorconfig: RefCell::default(),
             conflicts_return: false,
             update_infos: Vec::new(),
@@ -4747,6 +4802,10 @@ impl Workbench {
             open_patch: false,
             import_scheme: false,
             import_keymap: false,
+            settings_zip: None,
+            save_bytes: None,
+            import_settings_zip: false,
+            view_offline: false,
             patch_answers: Rc::default(),
             pending_chain: None,
 
@@ -5265,6 +5324,10 @@ impl Workbench {
             // again with every open project (ADR 0022).
             if asked == Some(plugins_page::PageOutcome::Restart) {
                 self.restart_asked = true;
+            }
+            // Apply Now (S21): this window built again in its place.
+            if asked == Some(plugins_page::PageOutcome::Apply) {
+                self.reload_asked = true;
             }
         }
         let Some(outcome) = outcome else { return };
@@ -9284,6 +9347,47 @@ impl Workbench {
 
     /// Open Source Code from URL's answer (S19): the page fetched off
     /// the UI thread through OxIDE's HTTP client.
+    /// Export Settings' and Import Settings from ZIP's parts (S21).
+    fn run_settings_zip(&mut self, tree: &mut WidgetTree) {
+        let Some((d, bytes)) = self.settings_zip.as_mut() else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else { return };
+        let bytes = bytes.take();
+        self.settings_zip = None;
+        let Some(parts) = answer.filter(|p| !p.is_empty()) else {
+            return;
+        };
+        let Some(data) = state::data_dir() else {
+            self.notice = Some("No data folder".into());
+            return;
+        };
+        match bytes {
+            // Export: what's saved now, zipped, then where to put it.
+            None => {
+                self.save_settings();
+                match settings_zip::export(&data, &parts) {
+                    Ok(z) => self.save_bytes = Some((z, "oxide-settings.zip".into())),
+                    Err(e) => self.notice = Some(format!("Can't export the settings: {e}")),
+                }
+            }
+            // Import: written, then read again.
+            Some(z) => match settings_zip::import(&z, &data, &parts) {
+                Ok(n) => {
+                    self.settings.load(&data.join("settings.toml"));
+                    themes::reload();
+                    keymap_page::reload_user();
+                    self.apply_theme(tree, true);
+                    self.notice = Some(format!(
+                        "Imported {n} settings file{}",
+                        if n == 1 { "" } else { "s" }
+                    ));
+                }
+                Err(e) => self.notice = Some(format!("Can't import the settings: {e}")),
+            },
+        }
+    }
+
     /// HTTP Proxy's Set Password… and Check Connection… answers (S21).
     fn run_proxy_dialog(&mut self, tree: &mut WidgetTree) {
         let Some((d, checking)) = self.proxy_dialog.as_mut() else {
@@ -9362,6 +9466,217 @@ impl Workbench {
             entries.push(MenuEntry::Item(row));
         }
         self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// `oxide diff a b [c]` and `oxide merge local remote base output`
+    /// (S21), from the command line (as git's difftool and mergetool use
+    /// them): a diff of the files (a three-file diff as two: the first
+    /// with the second, the second with the third), or the merge view
+    /// writing the output, the launch waiting until its tab closes.
+    fn run_cli_commands(&mut self, tree: &mut WidgetTree) {
+        for (command, wait) in std::mem::take(&mut self.cli_commands) {
+            let files: Vec<PathBuf> = command[1..].iter().map(PathBuf::from).collect();
+            let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+            let name = |p: &Path| {
+                p.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            };
+            match command[0].as_str() {
+                "diff" if files.len() >= 2 => {
+                    for pair in files.windows(2).take(2) {
+                        let (a, b) = (&pair[0], &pair[1]);
+                        self.open_diff_texts(tree, b, read(a), read(b), &name(a), &name(b));
+                    }
+                    if let Some(token) = wait {
+                        oxide_ui::instance::release(token);
+                    }
+                }
+                "merge" if files.len() >= 3 => {
+                    // local remote base [output]: the output is the local
+                    // file when it isn't given.
+                    let output = files.get(3).unwrap_or(&files[0]).clone();
+                    let sides = oxide_git::merge::Sides {
+                        ours: read(&files[0]),
+                        theirs: read(&files[1]),
+                        base: read(&files[2]),
+                    };
+                    self.cli_merges.insert(output.clone());
+                    self.open_merge(tree, output.clone(), sides);
+                    if let Some(token) = wait {
+                        let title = output.with_file_name(format!("Merge: {}", name(&output)));
+                        self.wait_on(vec![title], token);
+                    }
+                }
+                // `oxide format` (S21): the files, one at a time.
+                "format" => match batch::format_files(&command[1..]) {
+                    Ok(queue) => {
+                        println!("Formatting {} file(s)…", queue.len());
+                        self.batch = Some(batch::Batch::Format {
+                            queue: queue.into_iter().rev().collect(),
+                            current: None,
+                            failed: 0,
+                            done: 0,
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("oxide format: {e}");
+                        self.end_batch(2);
+                    }
+                },
+                // `oxide inspect` (S21): Inspect Code over the project or
+                // a folder in it, with the default profile.
+                "inspect" if !files.is_empty() => {
+                    let scope = match files.get(1) {
+                        Some(d) => inspect_code::InspectScope::Directory(d.clone()),
+                        None => inspect_code::InspectScope::Project,
+                    };
+                    println!("Inspecting {}…", self.root_dir.display());
+                    self.batch = Some(batch::Batch::Inspect {
+                        output: files[0].clone(),
+                        started: false,
+                    });
+                    self.batch_inspect_scope = Some(scope);
+                }
+                cmd => {
+                    self.notice = Some(format!("oxide {cmd}: {} files given", files.len()));
+                    if let Some(token) = wait {
+                        oxide_ui::instance::release(token);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `oxide format` and `inspect` (S21), a step each frame: the next
+    /// file's Reformat (through the IDE's own tool) and its answer; the
+    /// inspection started, then its results written. Done, the process
+    /// ends with the status.
+    fn run_batch(&mut self, tree: &mut WidgetTree) {
+        let Some(b) = self.batch.as_mut() else { return };
+        match b {
+            batch::Batch::Format {
+                queue,
+                current,
+                failed,
+                done,
+            } => {
+                if let Some((path, rx)) = current {
+                    let Ok(v) = rx.try_recv() else { return };
+                    let msg = v["content"][0]["text"].as_str().unwrap_or("").to_string();
+                    if v["isError"] == true {
+                        *failed += 1;
+                        eprintln!("{}: {msg}", path.display());
+                    } else {
+                        *done += 1;
+                        println!("{}: {msg}", path.display());
+                    }
+                    *current = None;
+                }
+                let Some(next) = queue.pop() else {
+                    let (n, f) = (*done, *failed);
+                    println!("Formatted {n} file(s), {f} failed");
+                    self.end_batch(i32::from(f > 0));
+                    return;
+                };
+                let id = u64::MAX - (*done + *failed) as u64;
+                let (tx, rx) = std::sync::mpsc::channel();
+                *current = Some((next.clone(), rx));
+                self.remote_replies.borrow_mut().insert(id, tx);
+                let call = agent_tools::ToolCall {
+                    from: agent_tools::Caller::Remote(id),
+                    id: serde_json::json!(id),
+                    name: "reformat_file".into(),
+                    arguments: serde_json::json!({ "path": next.to_string_lossy() }),
+                };
+                self.run_ide_tool(tree, call);
+            }
+            batch::Batch::Inspect { output, started } => {
+                if !*started {
+                    *started = true;
+                    let scope = self
+                        .batch_inspect_scope
+                        .take()
+                        .unwrap_or(inspect_code::InspectScope::Project);
+                    self.start_inspection(
+                        tree,
+                        inspect_code::InspectRequest {
+                            scope,
+                            tests: true,
+                            profile: crate::inspections::PROJECT_DEFAULT.into(),
+                            only: None,
+                            cleanup: false,
+                            then_save: None,
+                        },
+                    );
+                    return;
+                }
+                let Some(results) = self.batch_results.take() else {
+                    return;
+                };
+                let output = output.clone();
+                let v = batch::results_json(&self.root_dir, &results);
+                let file = output.join("inspections.json");
+                let written = std::fs::create_dir_all(&output).and_then(|()| {
+                    std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap_or_default())
+                });
+                match written {
+                    Ok(()) => {
+                        println!(
+                            "{} problem(s); written to {}",
+                            results.items.len(),
+                            file.display()
+                        );
+                        self.end_batch(0);
+                    }
+                    Err(e) => {
+                        eprintln!("oxide inspect: can't write {}: {e}", output.display());
+                        self.end_batch(2);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A batch command done: the process ends with `code` (a test keeps
+    /// it instead).
+    fn end_batch(&mut self, code: i32) {
+        self.batch = None;
+        if cfg!(test) {
+            self.batch_exit = Some(code);
+        } else {
+            std::process::exit(code);
+        }
+    }
+
+    /// The project's required plugins (S21), checked once: a notification
+    /// for those not installed or turned off.
+    fn check_required_plugins(&mut self) {
+        if self.required_checked || !self.persist {
+            return;
+        }
+        let Some(m) = &self.plugin_manager else {
+            return;
+        };
+        self.required_checked = true;
+        let req = required_plugins::required(&self.root_dir);
+        if req.is_empty() {
+            return;
+        }
+        let (absent, off) = required_plugins::missing(&req, &m.list());
+        let Some(text) = required_plugins::notice(&absent, &off) else {
+            return;
+        };
+        self.required_off = off.iter().map(|(id, _)| id.clone()).collect();
+        let actions = if off.is_empty() {
+            vec!["Open Plugins".to_string()]
+        } else {
+            vec!["Turn Them On".to_string(), "Open Plugins".to_string()]
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.notifications
+            .post(&text, now, "required_plugins", actions);
     }
 
     /// Line status sounds (S21): the caret came to another line of the
@@ -18524,6 +18839,9 @@ impl Workbench {
         // (D-692), for the servers.
         all.extend(self.check_docs.iter().cloned());
         all.extend(self.tool_doc_list());
+        // And Inspect Code's (S21): their servers check them too, not
+        // only OxIDE's own inspections.
+        all.extend(self.inspection_docs());
         self.primaries
             .retain(|path, e| all.iter().any(|(v, p)| v == e && p == path));
         for (v, p) in &all {
@@ -18954,6 +19272,14 @@ impl Workbench {
             }
         }
         ws.settings = self.settings.project_values();
+        // Shared through version control (S21): written there too.
+        if settings::shared_file(&self.root_dir).exists()
+            && settings::read_shared(&self.root_dir)
+                .and_then(Result::ok)
+                .is_none_or(|v| v != ws.settings)
+        {
+            let _ = settings::write_shared(&self.root_dir, &ws.settings);
+        }
         // Tool windows moved (D-241).
         ws.anchors = self
             .moved
@@ -19079,6 +19405,12 @@ impl Workbench {
             return;
         };
         self.settings.set_project_values(ws.settings.clone());
+        // Shared through version control (S21): the project's file wins.
+        match settings::read_shared(&self.root_dir) {
+            Some(Ok(v)) => self.settings.set_project_values(v),
+            Some(Err(e)) => self.notice = Some(format!("Can't read the project's settings: {e}")),
+            None => {}
+        }
         self.terminal.restore(&ws.terminal);
         let frame = |key: &str| {
             ws.windows[key].as_array().and_then(|a| {
@@ -20082,6 +20414,9 @@ impl Workbench {
                         "Manage IDE Settings",
                         vec![
                             MenuItem::Action(IMPORT_SETTINGS),
+                            MenuItem::Action(settings_zip::IMPORT_SETTINGS_ZIP),
+                            MenuItem::Action(settings_zip::EXPORT_SETTINGS),
+                            MenuItem::Action(SHARE_PROJECT_SETTINGS),
                             MenuItem::Action(RESTORE_DEFAULT_SETTINGS),
                         ],
                     )),
@@ -20668,6 +21003,50 @@ impl Workbench {
                 let words = page.replace('/', " ");
                 self.context_help(tree, &words);
             }
+            return Some(true);
+        }
+        if *action == SHARE_PROJECT_SETTINGS {
+            let file = settings::shared_file(&self.root_dir);
+            if file.exists() {
+                // Back to this computer's own state: kept there already.
+                match std::fs::remove_file(&file) {
+                    Ok(()) => {
+                        self.notice =
+                            Some("The project's settings are kept on this computer only".into())
+                    }
+                    Err(e) => self.notice = Some(format!("Can't remove {}: {e}", file.display())),
+                }
+            } else {
+                match settings::write_shared(&self.root_dir, &self.settings.project_values()) {
+                    Ok(()) => {
+                        self.notice = Some(
+                            "The project's settings are in .oxide/settings.toml: commit it to share them"
+                                .into(),
+                        )
+                    }
+                    Err(e) => self.notice = Some(format!("Can't write {}: {e}", file.display())),
+                }
+            }
+            return Some(true);
+        }
+        if *action == settings_zip::EXPORT_SETTINGS {
+            self.settings_zip = Some((
+                settings_zip::PartsDialog::show(
+                    tree,
+                    "Export Settings",
+                    "Export",
+                    settings_zip::Part::ALL.to_vec(),
+                ),
+                None,
+            ));
+            return Some(true);
+        }
+        if *action == actions::VIEW_OFFLINE_INSPECTIONS {
+            self.view_offline = true;
+            return Some(true);
+        }
+        if *action == settings_zip::IMPORT_SETTINGS_ZIP {
+            self.import_settings_zip = true;
             return Some(true);
         }
         if *action == JUMP_TO_NAV_BAR {
@@ -21851,6 +22230,11 @@ impl Workbench {
     /// waiting launch is let go once they've all closed (or this window
     /// has, when it named none).
     pub fn open_request(&mut self, request: oxide_ui::OpenRequest) {
+        // `oxide diff` or `merge` (S21): done on the next frame.
+        if !request.command.is_empty() {
+            self.cli_commands.push((request.command, request.wait));
+            return;
+        }
         for (path, at) in &request.files {
             match at {
                 Some(at) => self.handle.open_at(path.clone(), *at),
@@ -23692,9 +24076,13 @@ impl Workbench {
             self.notice = Some(format!("Can't write {}: {e}", path.display()));
             return;
         }
-        self.git.run("Resolve Conflict", move |root| {
-            oxide_git::merge::mark_resolved(root, &path).map(|_| String::new())
-        });
+        // `oxide merge`'s output (S21): written, nothing marked in git
+        // (git's mergetool does that).
+        if !self.cli_merges.remove(&path) {
+            self.git.run("Resolve Conflict", move |root| {
+                oxide_git::merge::mark_resolved(root, &path).map(|_| String::new())
+            });
+        }
         self.close_tab(tree, container);
         self.merges.retain(|m| m.container != container);
     }
@@ -26844,6 +27232,42 @@ impl Workbench {
                 Ok(()) => self.notice = Some(format!("Exported to {}", path.display())),
                 Err(e) => self.notice = Some(format!("Can't export: {e}")),
             },
+            PatchAnswer::SaveBytes(path, bytes) => match std::fs::write(&path, bytes) {
+                Ok(()) => self.notice = Some(format!("Settings exported to {}", path.display())),
+                Err(e) => self.notice = Some(format!("Can't export the settings: {e}")),
+            },
+            PatchAnswer::OfflineInspections(path) => {
+                let read = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                    .and_then(|v| batch::results_from_json(&self.root_dir, &v));
+                match read {
+                    Ok(r) => {
+                        self.problems.show_inspection(r);
+                        self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
+                    }
+                    Err(e) => self.notice = Some(format!("Can't read the results: {e}")),
+                }
+            }
+            PatchAnswer::ImportSettingsZip(path) => {
+                let read = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| settings_zip::parts_in(&b).map(|p| (b, p)));
+                match read {
+                    Ok((bytes, parts)) => {
+                        self.settings_zip = Some((
+                            settings_zip::PartsDialog::show(
+                                tree,
+                                "Import Settings from ZIP",
+                                "Import",
+                                parts,
+                            ),
+                            Some(bytes),
+                        ));
+                    }
+                    Err(e) => self.notice = Some(format!("Can't import the settings: {e}")),
+                }
+            }
             PatchAnswer::ImportKeymap(path) => {
                 let read = std::fs::read_to_string(&path)
                     .map_err(|e| e.to_string())
@@ -28508,6 +28932,24 @@ impl Workbench {
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
             // S19: a background fetch's conflicts, a commit's message.
+            // Required plugins (S21): turned on (the window built again),
+            // or the Plugins page.
+            if key == "required_plugins" {
+                if link == 0 && !self.required_off.is_empty() {
+                    if let Some(m) = &self.plugin_manager {
+                        for id in std::mem::take(&mut self.required_off) {
+                            if let Err(e) = m.set_enabled(&id, true) {
+                                self.notice = Some(format!("Can't turn on {id}: {e}"));
+                            }
+                        }
+                    }
+                    self.reload_asked = true;
+                } else {
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    self.settings_dialog.select_page(tree, "Plugins");
+                }
+                continue;
+            }
             if key == "power_save" {
                 if self.settings.bool(settings::POWER_SAVE) {
                     self.perform_action_without_cx(tree, &POWER_SAVE_MODE);
@@ -31979,6 +32421,7 @@ impl WindowDelegate for Workbench {
             || *action == bar_focus::FOCUS_TITLE_BAR
             || *action == bar_focus::FOCUS_STATUS_BAR
             || *action == JUMP_TO_NAV_BAR
+            || *action == actions::VIEW_OFFLINE_INSPECTIONS
             || (*action == JUMP_TO_LAST_TOOL_WINDOW && self.last_tool_window.is_some())
             || *action == VCS_OPERATIONS
             || (*action == TOGGLE_READ_ONLY && self.editors.active().is_some())
@@ -32348,6 +32791,18 @@ impl WindowDelegate for Workbench {
         if std::mem::take(&mut self.restart_asked) {
             cx.relaunch(vec!["--reopen".into()]);
         }
+        // Plugins applied (S21): saved, then this window made again for
+        // the project, the plugins read again.
+        if std::mem::take(&mut self.reload_asked) {
+            self.save_everything(tree);
+            if self.persist {
+                self.save_state(tree);
+            }
+            cx.open_window_here(vec![
+                self.root_dir.to_string_lossy().into_owned(),
+                "--reload".into(),
+            ]);
+        }
         // File ▸ Close Project (D-376, ADR 0022): this window closes,
         // saved as on quitting; the welcome screen shows if it was the
         // last.
@@ -32377,6 +32832,39 @@ impl WindowDelegate for Workbench {
             oxide_ui::choose_save_file(&cx.window, "Save", &name, move |path| {
                 if let Some(p) = path {
                     answers.borrow_mut().push(PatchAnswer::Save(p, text));
+                    waker.wake();
+                }
+            });
+        }
+        if std::mem::take(&mut self.view_offline) {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Open", &["json"], move |paths| {
+                answers.borrow_mut().extend(
+                    paths
+                        .into_iter()
+                        .take(1)
+                        .map(PatchAnswer::OfflineInspections),
+                );
+                waker.wake();
+            });
+        }
+        if std::mem::take(&mut self.import_settings_zip) {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Import", &["zip"], move |paths| {
+                answers.borrow_mut().extend(
+                    paths
+                        .into_iter()
+                        .take(1)
+                        .map(PatchAnswer::ImportSettingsZip),
+                );
+                waker.wake();
+            });
+        }
+        if let Some((bytes, name)) = self.save_bytes.take() {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_save_file(&cx.window, "Export", &name, move |path| {
+                if let Some(p) = path {
+                    answers.borrow_mut().push(PatchAnswer::SaveBytes(p, bytes));
                     waker.wake();
                 }
             });
@@ -32713,6 +33201,10 @@ impl WindowDelegate for Workbench {
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
+        self.run_settings_zip(tree);
+        self.run_cli_commands(tree);
+        self.run_batch(tree);
+        self.check_required_plugins();
         // External Tools' questions, and the tools that ended (D-818).
         self.run_tool_asks(tree);
         self.poll_tool_runs(tree);
@@ -40442,6 +40934,7 @@ mod tests {
         wb.open_request(oxide_ui::OpenRequest {
             files: vec![(a.clone(), Some((1, 0))), (b.clone(), None)],
             wait: Some(1),
+            ..Default::default()
         });
         wb.wait_on(Vec::new(), 2);
         let gotos: Vec<Goto> = wb.handle.goto_queue.borrow_mut().drain(..).collect();
@@ -41730,6 +42223,115 @@ mod tests {
         tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
         wb.run_crumbs(&mut tree);
         assert_eq!(wb.editors.active().unwrap().path, dir.join("sub/d.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `oxide inspect` (S21): Inspect Code over the project, its
+    /// problems written as JSON, read back as offline results.
+    #[test]
+    fn command_line_inspect_writes_results() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(wb.batch_exit, Some(0));
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let problems = v["problems"].as_array().unwrap();
+        assert!(!problems.is_empty());
+        assert!(problems.iter().any(|p| p["file"] == "a.txt"));
+        let back = batch::results_from_json(&dir, &v).unwrap();
+        assert_eq!(back.items.len(), problems.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `oxide diff` and `merge` (S21): a diff of the files; the merge
+    /// view writing the output, with nothing marked in git.
+    #[test]
+    fn command_line_diff_and_merge() {
+        let (mut tree, mut wb, dir) = bench();
+        let f = |n: &str, t: &str| {
+            let p = dir.join(n);
+            std::fs::write(&p, t).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let (l, r, b) = (
+            f("l.txt", "a\nL\n"),
+            f("r.txt", "a\nR\n"),
+            f("b.txt", "a\nB\n"),
+        );
+        let before = wb.editors.docs.len();
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["diff".into(), l.clone(), r.clone()],
+            ..Default::default()
+        });
+        wb.run_cli_commands(&mut tree);
+        assert_eq!(wb.editors.docs.len(), before + 1, "a diff tab");
+        let out = dir.join("out.txt");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["merge".into(), l, r, b, out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        wb.run_cli_commands(&mut tree);
+        assert_eq!(wb.merges.len(), 1);
+        assert!(wb.cli_merges.contains(&out));
+        let c = wb.merges[0].container;
+        wb.apply_merge(&mut tree, c, out.clone(), "a\nmerged\n".into());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nmerged\n");
+        assert!(wb.merges.is_empty() && wb.cli_merges.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Export Settings and Import Settings from ZIP (S21): the parts
+    /// chosen, zipped for saving; a zip's parts written and read again.
+    #[test]
+    fn settings_export_and_import() {
+        let (mut tree, mut wb, dir) = bench();
+        let data = state::data_dir().unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        if !data.join("settings.toml").exists() {
+            std::fs::write(data.join("settings.toml"), "").unwrap();
+        }
+        wb.perform_action_without_cx(&mut tree, &settings_zip::EXPORT_SETTINGS);
+        wb.settings_zip.as_ref().unwrap().0.press_for_tests(0);
+        wb.run_settings_zip(&mut tree);
+        let (zip, name) = wb.save_bytes.take().expect("a zip to save");
+        assert_eq!(name, "oxide-settings.zip");
+        assert!(
+            settings_zip::parts_in(&zip)
+                .unwrap()
+                .contains(&settings_zip::Part::Settings)
+        );
+        // A zip from elsewhere: its settings read at once.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            other.join("settings.toml"),
+            "[editor]\nline_numbers = false\n",
+        )
+        .unwrap();
+        let theirs = settings_zip::export(&other, &[settings_zip::Part::Settings]).unwrap();
+        let file = dir.join("theirs.zip");
+        std::fs::write(&file, theirs).unwrap();
+        wb.patch_answer(&mut tree, PatchAnswer::ImportSettingsZip(file));
+        wb.settings_zip.as_ref().unwrap().0.press_for_tests(0);
+        wb.run_settings_zip(&mut tree);
+        assert!(!wb.settings.bool("editor.line_numbers"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

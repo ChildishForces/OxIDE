@@ -56,6 +56,38 @@ git config --global core.editor "oxide --wait"
 
 Closing every tab of those files lets the command finish (saving them first, as closing a tab always does). With a folder and no files, it waits until that project's window closes. If OxIDE isn't running, `--wait` starts it and waits on it; OxIDE stays open afterwards.
 
+### Comparing and merging from the command line
+
+```sh
+oxide diff old.txt new.txt
+oxide merge local.rs remote.rs base.rs merged.rs
+```
+
+- **`oxide diff A B`** opens OxIDE's diff viewer with the two files, in the newest project's window. With three files, it opens two diffs: the first with the second, and the second with the third.
+- **`oxide merge LOCAL REMOTE BASE OUTPUT`** opens the merge view with your version, theirs and the common base, and waits until you apply the result (written to OUTPUT, or to LOCAL when there's no fourth file) or close the tab. Nothing is marked resolved in Git: that's the calling program's part.
+
+To use them as Git's tools:
+
+```sh
+git config --global diff.tool oxide
+git config --global difftool.oxide.cmd 'oxide diff "$LOCAL" "$REMOTE"'
+git config --global merge.tool oxide
+git config --global mergetool.oxide.cmd 'oxide merge "$LOCAL" "$REMOTE" "$BASE" "$MERGED"'
+git config --global mergetool.oxide.trustExitCode false
+```
+
+### Formatting and inspecting without a window
+
+These run OxIDE without opening a window, do their work and exit:
+
+```sh
+oxide format -r -m '*.rs,*.toml' src
+oxide inspect ~/code/my-service /tmp/results -d src
+```
+
+- **`oxide format [-r] [-m MASKS] PATH…`** reformats each file as Code ▸ Reformat Code does (its language server or formatter, the project's settings and `.editorconfig`) and saves it. A folder needs `-r`; `-m` takes the file name patterns to include, separated by commas. Each file's outcome is printed, and the exit status is 1 if any couldn't be formatted.
+- **`oxide inspect PROJECT OUTPUT [-d FOLDER]`** runs Inspect Code with the project's default inspection profile, over the project or a folder in it, waiting for its language servers, and writes the problems to `OUTPUT/inspections.json` (each with its file, line, column, level, inspection and message). **Code ▸ View Offline Inspection Results…** opens such a file in the Problems window.
+
 ## The welcome screen
 
 **Customize**, beside **Projects** on the welcome screen's left, has the settings a new install wants first, without opening a project: the **Color theme** (and **Sync with OS**), **Accessibility** (**Zoom IDE**, red-green colours, contrast scrollbars, screen reader support), the **Keymap**, then **Import Settings…** and **All settings…**, which opens the Settings window. Changes are saved at once and apply to every window. The Settings window's Keymap, Plugins and Color Scheme pages need a project's window.
@@ -171,6 +203,14 @@ You don't have to remember where a command lives:
 
 - **Find Action** ({{action:ide.findAction}}, also **Help ▸ Find Action…**) finds any command by name. Type part of its title and press Enter to run it. The list shows each command's shortcut, so it's also a good way to learn them.
 - **Search Everywhere**: press Shift twice to open {{action:ide.searchEverywhere}}. It searches classes, files, symbols and actions together, with a tab for each. See [Search Everywhere](doc:search-everywhere).
+
+## Your settings on another computer
+
+**File ▸ Manage IDE Settings ▸ Export Settings…** saves OxIDE's settings in a zip: choose **Settings** (every page's options, your shortcut changes and live templates), **Your themes** and **Your keymaps**. **Import Settings from ZIP…** reads one back: it lists what the zip has, and the parts you choose replace OxIDE's (themes and keymaps of the same names are replaced, others kept). They apply at once.
+
+## Sharing a project's settings
+
+A project's own settings (those that can differ per project, such as its indents, or what's formatted) are kept on this computer. **File ▸ Manage IDE Settings ▸ Share Project Settings through Version Control** writes them to `.oxide/settings.toml` in the project instead: commit it and everyone who opens the project gets them, and changes you make are written there. Choose it again to keep them on this computer only (the file is removed).
 
 ## Power Save Mode
 

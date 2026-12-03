@@ -2948,6 +2948,14 @@ impl Analysis {
     /// Whether `editor`'s problems are in (D-652, Analyze code before a
     /// commit): its server is idle and, if it's asked for them, has
     /// answered for the text as it is. `None`: no server for the file.
+    /// Whether a language server is still starting (S21: Inspect Code
+    /// waits for it to take its files).
+    pub fn any_starting(&self) -> bool {
+        self.servers
+            .iter()
+            .any(|s| s.client.is_some() && s.progress.as_deref() == Some("starting"))
+    }
+
     pub fn diagnostics_ready(&self, editor: WidgetId) -> Option<bool> {
         let d = self.docs.get(&self.primary(editor))?;
         let s = &self.servers[d.server];

@@ -30,11 +30,30 @@ fn languages() -> Vec<Box<dyn Language>> {
     all
 }
 
-/// The installed plugins (ADR 0018), read once.
+static PLUGINS: std::sync::Mutex<Option<Vec<oxide_plugins::Plugin>>> = std::sync::Mutex::new(None);
+
+/// The plugins found again (S21: the Plugins page's Apply Now), and what
+/// they give the whole app (keymaps, themes) set again.
+fn reload_plugins() {
+    if let Ok(mut p) = PLUGINS.lock() {
+        *p = None;
+    }
+    oxide_workbench::keymap_page::set_presets(
+        oxide_keymaps::keymaps()
+            .into_iter()
+            .chain(oxide_plugins::keymaps(&plugins()))
+            .collect(),
+    );
+    oxide_workbench::themes::set_plugin_themes(oxide_plugins::themes(&plugins()));
+}
+
+/// The installed plugins (ADR 0018), read once (again after
+/// [`reload_plugins`]).
 fn plugins() -> Vec<oxide_plugins::Plugin> {
-    static PLUGINS: std::sync::OnceLock<Vec<oxide_plugins::Plugin>> = std::sync::OnceLock::new();
     PLUGINS
-        .get_or_init(|| {
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| {
             let mut plugins = oxide_plugins::discover(
                 &oxide_plugins::search_dirs(),
                 &oxide_plugins::State::load(),
@@ -335,6 +354,11 @@ fn main() {
         }
         return;
     }
+    // `oxide format` and `oxide inspect` (S21): the project's window run
+    // headless, handed the command; it ends the process when done.
+    if let Some(cmd) = all.get(1).filter(|a| *a == "format" || *a == "inspect") {
+        std::process::exit(run_batch(cmd, &all[2..]));
+    }
     // The documentation as an MCP server for agents outside the IDE
     // (D-431): `oxide mcp`, over stdin and stdout; no window.
     if all.get(1).is_some_and(|a| a == "mcp") {
@@ -466,6 +490,89 @@ fn main() {
     oxide_ui::run_app(app, view, options);
 }
 
+/// `oxide format [-r] [-m MASKS] PATH…` and `oxide inspect PROJECT
+/// OUTPUT [-d FOLDER]` (S21): the project's window run without one (as a
+/// snapshot runs), the command handed to it; the workbench ends the
+/// process with its status. Here only when the arguments are wrong.
+fn run_batch(cmd: &str, rest: &[String]) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let abs = |a: &str| {
+        std::fs::canonicalize(a)
+            .unwrap_or_else(|_| cwd.join(a))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut command = vec![cmd.to_string()];
+    let root: PathBuf;
+    if cmd == "format" {
+        let mut first = None;
+        let mut it = rest.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-m" | "-mask" => {
+                    command.push(a.clone());
+                    if let Some(m) = it.next() {
+                        command.push(m.clone());
+                    }
+                }
+                a if a.starts_with('-') => command.push(a.to_string()),
+                a => {
+                    let p = abs(a);
+                    first.get_or_insert_with(|| p.clone());
+                    command.push(p);
+                }
+            }
+        }
+        let Some(first) = first else {
+            eprintln!("usage: oxide format [-r] [-m *.rs,*.toml] PATH…");
+            return 2;
+        };
+        let first = PathBuf::from(first);
+        root = if first.is_dir() {
+            first
+        } else {
+            first.parent().map(PathBuf::from).unwrap_or(cwd.clone())
+        };
+    } else {
+        let (Some(project), Some(output)) = (rest.first(), rest.get(1)) else {
+            eprintln!("usage: oxide inspect PROJECT OUTPUT [-d FOLDER]");
+            return 2;
+        };
+        root = PathBuf::from(abs(project));
+        command.push(abs(output));
+        if let Some(i) = rest.iter().position(|a| a == "-d")
+            && let Some(d) = rest.get(i + 1)
+        {
+            command.push(abs(d));
+        }
+    }
+    // Headless: frames run until the workbench ends the process (an hour
+    // at most).
+    if std::env::var_os("OXIDE_SNAPSHOT_WAIT").is_none() {
+        // SAFETY: before any thread starts.
+        unsafe { std::env::set_var("OXIDE_SNAPSHOT_WAIT", "3600") };
+    }
+    let root = project_root(&root);
+    let request = oxide_ui::OpenRequest {
+        command,
+        ..Default::default()
+    };
+    let snapshot = std::env::temp_dir().join(format!("oxide-batch-{}.png", std::process::id()));
+    let mut app = OxideApp {
+        snapshot: true,
+        projects: std::collections::HashMap::new(),
+        welcome: None,
+        last_was_welcome: false,
+        socket: None,
+        reopened: Vec::new(),
+    };
+    app.projects.insert(1, root.clone());
+    let (view, options) = project_window(&root, request, Some(snapshot), false);
+    oxide_ui::run_app(app, view, options);
+    eprintln!("oxide {cmd}: didn't finish");
+    1
+}
+
 /// What a command line asks for: folders and files, the welcome screen,
 /// a snapshot.
 #[derive(Debug, Default, PartialEq)]
@@ -484,21 +591,52 @@ struct Start {
     reopen: bool,
     /// Run as a copy of its own, not handing over to a running one.
     new_instance: bool,
+    /// Build the project's window again though it's open (S21).
+    reload: bool,
+    /// `oxide diff a b [c]` or `oxide merge local remote base output`
+    /// (S21): the command and its files' whole paths.
+    command: Vec<String>,
 }
 
 impl Start {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
-        let mut args = args.into_iter();
+        let args = args.into_iter();
         let mut start = Start::default();
         // `--line` and `--column` for the next file (1-based).
         let (mut line, mut column) = (None::<u32>, None::<u32>);
         let number = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
+        let mut args = args.peekable();
+        // `diff` and `merge` (S21): their files, whole (a merge's output
+        // may not exist yet); a merge waits until it's done.
+        if let Some(cmd) = args.next_if(|a| a == "diff" || a == "merge") {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let mut files: Vec<String> = Vec::new();
+            for a in args.by_ref() {
+                match a.as_str() {
+                    oxide_ui::instance::WAIT => start.wait = true,
+                    a if a.starts_with(oxide_ui::instance::WAIT_TOKEN) => {
+                        start.wait_token = a[oxide_ui::instance::WAIT_TOKEN.len()..].parse().ok();
+                    }
+                    a => files.push(
+                        std::fs::canonicalize(a)
+                            .unwrap_or_else(|_| cwd.join(a))
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                }
+            }
+            start.wait |= cmd == "merge";
+            start.command = std::iter::once(cmd).chain(files).collect();
+            return start;
+        }
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--snapshot" => start.snapshot = args.next().map(PathBuf::from),
                 // The welcome screen, not a project (Close Project, D-376).
                 "--welcome" => start.welcome = true,
                 "--reopen" => start.reopen = true,
+                // A window built again (S21: plugins applied).
+                "--reload" => start.reload = true,
                 "--new-instance" => start.new_instance = true,
                 // Third-party plugins off for this run (S19): read by
                 // `plugins()`.
@@ -543,6 +681,14 @@ impl Start {
     /// running, whose folder isn't this launch's).
     fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
+        // A command first, with its files (S21).
+        if !self.command.is_empty() {
+            args.extend(self.command.iter().cloned());
+            if self.wait {
+                args.push(oxide_ui::instance::WAIT.into());
+            }
+            return args;
+        }
         for p in &self.paths {
             if let Some((_, (l, c))) = self.positions.iter().find(|(q, _)| q == p) {
                 args.extend([
@@ -577,6 +723,7 @@ impl Start {
                 })
                 .collect(),
             wait: self.wait_token,
+            command: self.command.clone(),
         }
     }
 }
@@ -692,6 +839,24 @@ impl oxide_ui::App for OxideApp {
             }
         }
         let start = Start::parse(args.iter().cloned());
+        // `oxide diff` and `merge` (S21): in the newest project's window,
+        // else one for the first file's folder.
+        if !start.command.is_empty() {
+            let request = start.request();
+            if let Some(&w) = self.projects.keys().max() {
+                return oxide_ui::Opened::Show(w, request);
+            }
+            let first = start
+                .command
+                .get(1)
+                .map(PathBuf::from)
+                .and_then(|p| p.parent().map(PathBuf::from))
+                .unwrap_or_default();
+            let root = project_root(&first);
+            self.projects.insert(id, root);
+            let (view, options) = project_window(&first, request, None, !self.snapshot);
+            return oxide_ui::Opened::New(view, options);
+        }
         if start.welcome || start.paths.is_empty() {
             // Nothing to wait on: the launch is let go.
             if let Some(token) = start.wait_token {
@@ -707,7 +872,11 @@ impl oxide_ui::App for OxideApp {
         let first = start.paths[0].clone();
         let root = project_root(&first);
         let request = start.request();
-        if let Some((&open, _)) = self.projects.iter().find(|(_, r)| **r == root) {
+        // Plugins applied (S21): read again, the window made anew (the
+        // host closes the one it replaces).
+        if start.reload {
+            reload_plugins();
+        } else if let Some((&open, _)) = self.projects.iter().find(|(_, r)| **r == root) {
             return oxide_ui::Opened::Show(open, request);
         }
         self.projects.insert(id, root);
@@ -952,7 +1121,14 @@ fn project_window(
             wb.handle().open_at(file.clone(), *at);
         }
     }
-    if let Some(token) = request.wait {
+    if !request.command.is_empty() {
+        // `oxide diff`, `merge`, `format`, `inspect` (S21): the window's.
+        wb.open_request(oxide_ui::OpenRequest {
+            command: request.command,
+            wait: request.wait,
+            ..Default::default()
+        });
+    } else if let Some(token) = request.wait {
         wb.wait_on(request.files.into_iter().map(|(p, _)| p).collect(), token);
     }
     let name = root.file_name().map_or_else(
@@ -1064,6 +1240,24 @@ mod tests {
         assert_eq!(split_position(":3"), None);
         assert_eq!(split_position("x:3"), Some(("x", 3, 1)));
         assert_eq!(split_position("x:y:3"), Some(("x:y", 3, 1)));
+        // `diff` and `merge` (S21): their files whole, a merge waiting;
+        // handed over the same.
+        let d = Start::parse(["diff".into(), s(&a), s(&b)]);
+        assert_eq!(
+            d.command,
+            ["diff".to_string(), s(&canon(&a)), s(&canon(&b))]
+        );
+        assert!(!d.wait && d.paths.is_empty());
+        let m = Start::parse(["merge".into(), s(&a), s(&b), s(&c), s(&dir.join("out.rs"))]);
+        assert!(m.wait);
+        assert_eq!(m.command.len(), 5);
+        assert_eq!(
+            m.command[4],
+            s(&dir.join("out.rs")),
+            "not there yet: whole anyway"
+        );
+        assert_eq!(Start::parse(m.args()), m);
+        assert_eq!(m.request().command, m.command);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

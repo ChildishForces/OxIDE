@@ -56,6 +56,7 @@ enum Req {
     /// Enable All or Disable All (S19).
     All(bool),
     Restart,
+    Apply,
     Reveal(PathBuf),
 }
 
@@ -64,6 +65,9 @@ enum Req {
 pub enum PageOutcome {
     /// Restart OxIDE on the same project.
     Restart,
+    /// Apply the changes now (S21): the window built again with the
+    /// plugins as they are.
+    Apply,
 }
 
 /// Remove's question on screen: the plugin, the dialog, the answer.
@@ -156,14 +160,22 @@ impl PluginsPage {
         if self.changed {
             tree.add_child(
                 bar,
-                Label::new("Changes apply when OxIDE restarts.").color(theme::UI_TEXT_SECONDARY),
+                Label::new(
+                    "Apply Now reloads this window with them; other windows when they open again.",
+                )
+                .color(theme::UI_TEXT_SECONDARY),
             );
             let r = self.reqs.clone();
             tree.add_child(
                 bar,
-                Button::new("Restart OxIDE")
+                Button::new("Apply Now")
                     .default_button()
-                    .on_click(move |_| r.borrow_mut().push(Req::Restart)),
+                    .on_click(move |_| r.borrow_mut().push(Req::Apply)),
+            );
+            let r = self.reqs.clone();
+            tree.add_child(
+                bar,
+                Button::new("Restart OxIDE").on_click(move |_| r.borrow_mut().push(Req::Restart)),
             );
         }
         if let Some((text, error)) = &self.status {
@@ -357,6 +369,7 @@ impl PluginsPage {
                     }
                 }
                 Req::Restart => out = Some(PageOutcome::Restart),
+                Req::Apply => out = Some(PageOutcome::Apply),
                 Req::Reveal(folder) => {
                     oxide_ui::reveal_in_file_manager(&folder);
                 }
@@ -465,6 +478,7 @@ mod tests {
         let mut text = Vec::new();
         labels(&mut tree, root, &mut text);
         assert!(text.contains(&"[Restart OxIDE]".to_string()), "{text:?}");
+        assert!(text.contains(&"[Apply Now]".to_string()), "{text:?}");
 
         page.reqs
             .borrow_mut()
@@ -491,5 +505,8 @@ mod tests {
             page.sync(&mut tree, &fake, || {}),
             Some(PageOutcome::Restart)
         );
+        // Apply Now (S21): the window built again.
+        page.reqs.borrow_mut().push(Req::Apply);
+        assert_eq!(page.sync(&mut tree, &fake, || {}), Some(PageOutcome::Apply));
     }
 }

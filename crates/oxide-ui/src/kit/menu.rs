@@ -300,6 +300,7 @@ impl MenuBar {
                         A(CODE_CLEANUP),
                         A(SILENT_CLEANUP),
                         A(RUN_INSPECTION),
+                        A(VIEW_OFFLINE_INSPECTIONS),
                         Sep,
                         A(COMMENT_LINE),
                         A(COMMENT_BLOCK),

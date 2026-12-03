@@ -751,6 +751,68 @@ impl Settings {
     }
 }
 
+/// The project's shared settings (S21): `.oxide/settings.toml` in its
+/// folder, where version control shares them. When it's there, the
+/// project's settings are read from it and written to it.
+pub fn shared_file(root: &Path) -> PathBuf {
+    root.join(".oxide").join("settings.toml")
+}
+
+/// Read a project's shared settings: its keys flattened (`[editor]` and
+/// `indent.size = 2` is `editor.indent.size`); `None` if there's no file.
+pub fn read_shared(root: &Path) -> Option<Result<BTreeMap<String, Value>, String>> {
+    let text = std::fs::read_to_string(shared_file(root)).ok()?;
+    Some(
+        text.parse::<toml::Table>()
+            .map_err(|e| format!("{}: {e}", shared_file(root).display()))
+            .map(|t| {
+                let mut out = BTreeMap::new();
+                flatten_toml("", &toml::Value::Table(t), &mut out);
+                out
+            }),
+    )
+}
+
+fn flatten_toml(prefix: &str, v: &toml::Value, out: &mut BTreeMap<String, Value>) {
+    match v {
+        toml::Value::Table(t) => {
+            for (k, v) in t {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                flatten_toml(&key, v, out);
+            }
+        }
+        other => {
+            if let Ok(j) = serde_json::to_value(other) {
+                out.insert(prefix.to_string(), j);
+            }
+        }
+    }
+}
+
+/// Write a project's shared settings, each key as written in
+/// `settings.toml` (`"editor.indent.size" = 2`).
+pub fn write_shared(root: &Path, values: &BTreeMap<String, Value>) -> std::io::Result<()> {
+    let mut t = toml::Table::new();
+    for (k, v) in values {
+        if let Ok(tv) = toml::Value::try_from(v) {
+            t.insert(k.clone(), tv);
+        }
+    }
+    let file = shared_file(root);
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let text = format!(
+        "# This project's settings (OxIDE), shared through version control.\n{}",
+        toml::to_string(&t).unwrap_or_default()
+    );
+    std::fs::write(file, text)
+}
+
 /// Opened with no folder, reopen the last project (else the welcome
 /// screen, D-376).
 pub const STARTUP_REOPEN: &str = "system.reopen_last_project";
@@ -2323,6 +2385,36 @@ pub fn platform() -> Vec<SettingDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shared project settings (S21): written as `settings.toml` writes
+    /// keys, read back flat, nested tables too; only the project's own
+    /// keys are adopted.
+    #[test]
+    fn shared_project_settings_round_trip() {
+        let root = std::env::temp_dir().join(format!("oxide-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(read_shared(&root).is_none());
+        let mut v = BTreeMap::new();
+        v.insert("editor.indent.size".to_string(), Value::from(2));
+        write_shared(&root, &v).unwrap();
+        assert_eq!(read_shared(&root).unwrap().unwrap(), v);
+        std::fs::write(
+            shared_file(&root),
+            "[editor.indent]\nsize = 8\n\n[editor]\nminimap = true\n",
+        )
+        .unwrap();
+        let read = read_shared(&root).unwrap().unwrap();
+        assert_eq!(read["editor.indent.size"], Value::from(8));
+        let mut s = Settings::new(platform());
+        s.set_project_values(read);
+        assert_eq!(s.int("editor.indent.size"), 8);
+        assert!(
+            !s.project_values().contains_key("editor.minimap"),
+            "not a project setting"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!(

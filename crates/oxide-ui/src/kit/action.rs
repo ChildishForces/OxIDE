@@ -364,6 +364,8 @@ pub mod actions {
     /// Code ▸ Inspect Code…, Code Cleanup…, Silent Code Cleanup and Run
     /// Inspection by Name… (⌥⇧⌘I; D-712, D-713).
     pub const INSPECT_CODE: Action = Action::new("ide.inspectCode");
+    /// Results `oxide inspect` wrote, opened (S21).
+    pub const VIEW_OFFLINE_INSPECTIONS: Action = Action::new("ide.viewOfflineInspections");
     pub const CODE_CLEANUP: Action = Action::new("ide.codeCleanup");
     pub const SILENT_CLEANUP: Action = Action::new("ide.silentCodeCleanup");
     pub const RUN_INSPECTION: Action = Action::new("ide.runInspection");
@@ -1355,6 +1357,7 @@ impl ActionRegistry {
             (ERROR_DESCRIPTION, "Error Description"),
             (REFORMAT_FILE, "Reformat File…"),
             (INSPECT_CODE, "Inspect Code…"),
+            (VIEW_OFFLINE_INSPECTIONS, "View Offline Inspection Results…"),
             (CODE_CLEANUP, "Code Cleanup…"),
             (SILENT_CLEANUP, "Silent Code Cleanup"),
             (RUN_INSPECTION, "Run Inspection by Name…"),

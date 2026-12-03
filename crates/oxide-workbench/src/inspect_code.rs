@@ -769,7 +769,9 @@ impl Workbench {
                         .iter()
                         .all(|(e, _)| match self.analysis.diagnostics_ready(*e) {
                             Some(_) => self.analysis.settled(*e),
-                            None => waited >= OPEN_WAIT,
+                            // A server still starting (a cold one, S21)
+                            // takes the file once it's up: waited for.
+                            None => waited >= OPEN_WAIT && !self.analysis.any_starting(),
                         });
                 if !ready && waited < SERVER_WAIT {
                     self.wake_inspection_later(tree);
@@ -829,6 +831,10 @@ impl Workbench {
                     return true;
                 }
                 let results = self.inspection_results(tree, run);
+                // `oxide inspect` (S21) takes them.
+                if matches!(self.batch, Some(crate::batch::Batch::Inspect { .. })) {
+                    self.batch_results = Some(results.clone());
+                }
                 let n = results.items.len();
                 self.problems.show_inspection(results);
                 self.show_tool_window(

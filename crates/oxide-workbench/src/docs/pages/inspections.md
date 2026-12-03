@@ -96,6 +96,10 @@ The tree lists each inspection (its groups and name, and how many problems), eac
 
 **View Options** (the eye) has **Group by Severity** (a node per severity above the inspections), **Group by Directory** (a node per folder between an inspection and its files) and **Show Excluded** (excluded problems shown struck through rather than hidden).
 
+### Offline results
+
+**Code ▸ View Offline Inspection Results…** opens the results `oxide inspect` wrote (`inspections.json`) in the Problems window, as if Inspect Code had just run. See [Formatting and inspecting without a window](doc:getting-started#formatting-and-inspecting-without-a-window).
+
 ## Code Cleanup
 
 Some inspections are **cleanup** inspections: their fixes are safe to apply without asking (removing an unused import, a needless `return`). The inspections page says so under the selected one.

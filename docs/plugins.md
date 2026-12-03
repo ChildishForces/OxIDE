@@ -270,7 +270,15 @@ The page lists every plugin found, with:
 - Show in Finder;
 - Remove, for installed plugins: it deletes the folder and forgets what the user allowed it to run.
 
-Install from Disk… takes a `.oxideplugin` file, replacing an installed plugin with the same id. **Enable All** and **Disable All** turn every plugin on or off. Changes apply when OxIDE restarts, and the page offers Restart OxIDE. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
+Install from Disk… takes a `.oxideplugin` file, replacing an installed plugin with the same id. **Enable All** and **Disable All** turn every plugin on or off. Changes apply once you click **Apply Now**, which builds the window again with the plugins as they are (other windows take them when they open again), or **Restart OxIDE**.
+
+A project can name the plugins it needs in `.oxide/plugins.toml`, committed with it:
+
+```toml
+required = ["zig", "gleam"]
+```
+
+When it opens, a notification names those that aren't installed or are turned off, with **Turn Them On** (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
 
 ## Not yet (later versions)
 
