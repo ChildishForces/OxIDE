@@ -1016,6 +1016,9 @@ pub const CAMEL_HUMPS: &str = "editor.smart_keys.camel_humps";
 pub const CAMEL_HUMPS_DOUBLE_CLICK: &str = "editor.mouse.camel_humps_double_click";
 /// Dragging selected text in the editor (S22, S23).
 pub const TEXT_DRAG_AND_DROP: &str = "editor.mouse.drag_and_drop";
+/// The folding outline and its arrows (S23).
+pub const FOLD_OUTLINE: &str = "editor.folding.outline";
+pub const FOLD_ARROWS: &str = "editor.folding.arrows";
 /// Intentions given actions for their shortcuts (S23), by title.
 pub const INTENTION_ACTIONS: &str = "keymap.intention_actions";
 
@@ -1448,17 +1451,29 @@ pub fn platform() -> Vec<SettingDef> {
         // General ▸ Appearance.
         SettingDef::bool("editor.line_numbers", "Show line numbers", "Editor/General", true),
         SettingDef::bool("editor.whitespace", "Show whitespaces", "Editor/General", false),
-        // Editor ▸ General ▸ Code Folding ▸ Fold by default (S21).
-        SettingDef::bool("editor.fold_default.imports", "Imports", "Editor/General", true)
-            .section("Code Folding")
+        // Editor ▸ General ▸ Code Folding (S21, its own page S23).
+        SettingDef::bool(FOLD_OUTLINE, "Show code folding outline", "Editor/Code Folding", true)
+            .section("General")
+            .help("The column of fold arrows in the gutter. Off, blocks still fold from the keyboard and the Folding menu, and a folded block's chip still opens it."),
+        SettingDef::choice(
+            FOLD_ARROWS,
+            "Show fold arrows",
+            "Editor/Code Folding",
+            &[("hover", "On mouse hover"), ("always", "Always")],
+            "hover",
+        )
+        .section("General")
+        .help("A folded block's arrow always shows; the arrows of blocks you can fold show while the mouse is over the gutter, or always."),
+        SettingDef::bool("editor.fold_default.imports", "Imports", "Editor/Code Folding", true)
+            .section("Fold by Default")
             .help("What a file opens with folded, the first time (afterwards, as you left it). Where the file's language server says which ranges are which."),
-        SettingDef::bool("editor.fold_default.header", "File header", "Editor/General", true)
-            .section("Code Folding")
+        SettingDef::bool("editor.fold_default.header", "File header", "Editor/Code Folding", true)
+            .section("Fold by Default")
             .help("A comment at the top of the file (a license, for example)."),
-        SettingDef::bool("editor.fold_default.comments", "Documentation comments", "Editor/General", false)
-            .section("Code Folding"),
-        SettingDef::bool("editor.fold_default.regions", "Custom folding regions", "Editor/General", false)
-            .section("Code Folding")
+        SettingDef::bool("editor.fold_default.comments", "Documentation comments", "Editor/Code Folding", false)
+            .section("Fold by Default"),
+        SettingDef::bool("editor.fold_default.regions", "Custom folding regions", "Editor/Code Folding", false)
+            .section("Fold by Default")
             .help("Regions you mark with comments, such as `// region` and `// endregion`."),
         // IntelliJ's Color Scheme ▸ Language Defaults ▸ Semantic
         // highlighting (S21).
@@ -1476,6 +1491,13 @@ pub fn platform() -> Vec<SettingDef> {
             "Editor/General",
             true,
         ),
+        SettingDef::bool(
+            "editor.special_chars",
+            "Show special characters",
+            "Editor/General",
+            true,
+        )
+        .help("Characters that show nothing or look like a space (zero-width spaces and joiners, text direction marks and overrides, non-breaking spaces, a byte order mark) are drawn as small chips with their names, such as ZWSP or RLO, so they can't hide in the text."),
         SettingDef::bool(
             "editor.method_separators",
             "Show method separators",
@@ -2587,6 +2609,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.whitespace", "Appearance"),
         ("editor.semantic_highlighting", "Appearance"),
         ("editor.inline_problems", "Appearance"),
+        ("editor.special_chars", "Appearance"),
         ("editor.method_separators", "Appearance"),
         ("editor.right_margin.show", "Appearance"),
         ("editor.right_margin", "Appearance"),

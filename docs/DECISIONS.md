@@ -12506,6 +12506,30 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **The setting** (`editor.mouse.drag_and_drop`, on): off, a press in the selection starts a new selection, as IntelliJ's.
 - **Checked:** tests of a drop into another file's editor copied and moved, and none off any editor; the editor's `drop_text` (inserted and selected; not off the text); and a press in the selection with dragging off selecting anew.
 
+### D-963 · S23: special characters shown as named chips (L457)
+
+- **What:** IntelliJ's rendering of invisible characters with their abbreviated names: zero-width spaces and joiners, direction marks, embeddings, overrides and isolates, odd spaces (NBSP, NNBSP), the soft hyphen, line and paragraph separators, the byte order mark and a few more (`inlay::SPECIAL_CHARS`, 24 of them). Each is drawn as a chip in the inlay hints' colours, its name in it (`ZWSP`, `RLO`…). Setting **Show special characters** (Editor ▸ General ▸ Appearance, `editor.special_chars`, on).
+- **How:** in the display line, as tabs are (D-150): the start of the name is an insert before the character and the rest is written over the character's own bytes, so a name's columns are its letters and positions after it don't move (`Display::build`; a name shorter than the character's UTF-8 bytes, `WJ`, is padded with a space). The chip's range is the insert plus those bytes (`Insert::chip`); a click inside maps to the character, the caret steps over it as one character, and the text's syntax colour doesn't reach it. A bonus: a direction override no longer reorders the text after it on screen, which is what makes it dangerous in code (Trojan Source).
+- **Chips apart:** a chip's background stays inside its cells (inset 1 px) where a hint's is padded out, so neighbours (`RLO` `LRI`) read as two.
+- **Not done:** IntelliJ also tints some of these characters' backgrounds in strings; the chip covers that.
+- **Checked:** a unit test of the display line (names, positions both ways, a click inside, the chip's colour, off); a snapshot of a file with NBSP, ZWSP, RLO+LRI and a tab before a ZWSP.
+
+### D-964 · S23: folding settings: the outline, arrows always, red folds (L462)
+
+- **A Code Folding page** (Settings ▸ Editor ▸ Code Folding, IntelliJ's Editor ▸ General ▸ Code Folding): the four Fold by Default options (S21) move there from the General page, under **Fold by Default**, with two new ones under **General**: **Show code folding outline** (`editor.folding.outline`, on) and **Show fold arrows**, On mouse hover or Always (`editor.folding.arrows`, hover). Keys of the moved settings are unchanged.
+- **The editor:** `Visuals::fold_arrows` (`FoldArrows::Hover`, `Always`, `Off`). Always draws the blocks' ▾ arrows at full strength without the hover's fade (`fold_opacity`); Off drops the arrows' column from the gutter (`fold_w` 0) and the arrows with it, a folded block's chip still opening it.
+- **A folded block with an error inside** (IntelliJ's): its chip's text and outline in the error colour. A problem coming or going inside a collapsed fold repaints the fold's first row.
+- **Not done:** more fold-by-default kinds (IntelliJ's method bodies, one-line methods, closures): the language servers' folding ranges only say comment, imports or region, so they'd need each language's own fold kinds; a later language-side gap.
+- **Checked:** an editor test (hover hidden, always shown, no outline narrowing the gutter by the arrows' column, the chip's row repainted for an error inside); snapshots of a Rust file with an error in a folded function (the chip red) and the arrows always shown.
+
+### D-965 · S23: editor tabs in windows of their own (L469)
+
+- **What:** IntelliJ's Open in New Window (⇧F4, after the Variables' Jump to Type Source on the same key), Move Tab to New Window (the tab's menu) and a tab dragged out of the IDE's window, which moves it into a new window where it was let go.
+- **How:** a window holds an editor group, one of `other_groups`, so saving, the language servers (its views are aliases, as a split's), Find, closing and tab drags between groups all work as for a split. As D-917's floating tool windows, the group is in an overlay of the main tree in a window of its own (`OverlayWindow::Detached`), its frame a `FloatFrame` (resized by its edges), with a header (the active file's name; dragged, it moves the window; × closes the group's tabs, saving them, and the window). Its last tab closed, or its group otherwise dropped, the window goes with it (`drop_group` asks `close_editor_window` first, unless the group is split inside the window).
+- **Found on the way:** dropping a group emptied by a tab drag (or Unsplit) took the IDE window's island away when it wasn't in a split (only reachable now, with a window as the other group). Groups now go only when `group_can_go`: a split's or a window's, never the IDE window's last.
+- **Not done here:** windows reopening with the project: their remembering goes with the split arrangement's (L471, below). As D-917, the window's title bar is OxIDE's header, not a native one.
+- **Checked:** a test (another view in a window's current group, typing shared, the header's drag moving the window by the mouse's distance, Unsplit refused for the IDE window's group, Move Tab moving a.txt out, × saving and closing the window while the IDE's view stays); snapshots in-window and with `OXIDE_OVERLAY_WINDOWS=1` (a window of its own, 720×520, with its header and tab bar), `OXIDE_VERIFY_LAYOUT=panic` quiet.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

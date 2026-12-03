@@ -2880,7 +2880,6 @@ mod tests {
                 "Code Completion",
                 "Editor Tabs",
                 "Intentions",
-                "Code Folding",
                 "Mouse Control",
                 "Auto Import",
                 "Highlight on Caret Movement",

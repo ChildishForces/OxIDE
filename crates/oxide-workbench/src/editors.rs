@@ -458,6 +458,9 @@ pub enum TabMenu {
     CopyFileName,
     SplitRight,
     SplitMoveRight,
+    /// A window of its own (S23).
+    OpenInNewWindow,
+    MoveToNewWindow,
     SplitDown,
     SplitMoveDown,
     Reveal,

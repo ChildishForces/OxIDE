@@ -97,12 +97,12 @@ Folding hides a block so you see the code around it. The commands are in **Code 
 | {{action:editor.collapseSelection}} | folds the selected lines under the first of them |
 | {{action:editor.gotoCustomRegion}} | lists the file's custom regions, to go to one |
 
-- **The gutter:** with the mouse over the gutter, ▾ marks every block you can fold; click it to fold. A folded block shows ▸; click it to unfold.
+- **The gutter:** with the mouse over the gutter, ▾ marks every block you can fold; click it to fold. A folded block shows ▸; click it to unfold. **Settings ▸ Editor ▸ Code Folding ▸ Show fold arrows** can show the ▾ arrows **Always** instead, and turning off **Show code folding outline** removes the arrows' column (blocks still fold from the keyboard and the **Folding** menu).
 - **What folds:** blocks that span lines, runs of comments and imports, and anything else the language or its language server marks as foldable. So do **custom regions**: a comment starting `region` (with a name after it, if you like) and a later one starting `endregion`, such as `// region Helpers` … `// endregion`; regions nest. C#'s `#region` and NetBeans' `<editor-fold desc="…">` work too. A multi-line signature stays in view: a block folds from its opening line.
-- **A folded block** shows as a chip on its first line, such as `{...}`. Click the chip to unfold it.
+- **A folded block** shows as a chip on its first line, such as `{...}`. Click the chip to unfold it. If there's an error inside, the chip turns red.
 - **Moving past folds:** ↑, ↓ and the page keys skip over folded lines; ← and → jump across a fold. A caret that lands inside a fold some other way (a search, a go-to) opens it.
 - **Remembered:** folds are kept per file, and reopening a file folds the same blocks again.
-- **Folded by default:** the first time a file opens, **Settings ▸ Editor ▸ General ▸ Code Folding** folds its **Imports** and **File header** (a comment at its top, such as a license; both on by default), its **Documentation comments** and its **Custom folding regions** (both off). This works where the file's language server says which blocks are which; a block holding the caret stays open. After that, the file opens as you left it.
+- **Folded by default:** the first time a file opens, **Settings ▸ Editor ▸ Code Folding ▸ Fold by Default** folds its **Imports** and **File header** (a comment at its top, such as a license; both on by default), its **Documentation comments** and its **Custom folding regions** (both off). This works where the file's language server says which blocks are which; a block holding the caret stays open. After that, the file opens as you left it.
 
 ## Soft wrap
 
@@ -208,6 +208,10 @@ Split the editor to see two files side by side, or two parts of the same file:
 - **Closing a group:** **Window ▸ Unsplit** ({{action:editor.unsplit}}), or close its last tab. With more than one group, each tab bar has a button at its right that closes all of its tabs.
 - **Resizing:** drag the gap between groups. Splits can nest: split a group again to divide it further.
 - Diff, merge and agent chat tabs can't show twice, so splitting one moves it to the new group.
+
+### A tab in a window of its own
+
+**Open in New Window** ({{action:editor.openInNewWindow}}, also in the tab's menu) shows the current file in a window of its own, beside the IDE's: another view of it, as a split is, so the text and undo history stay shared. **Move Tab to New Window** (the tab's menu) moves the tab there instead, and dragging a tab out of the IDE's window and letting go does the same where you let go. The window holds an editor group like any other: open more files in it, drag tabs between it and the IDE's window, split it. Drag its header to move it and its edges to resize it; the × in its header closes its tabs (saving them) and the window. Closing its last tab closes it too.
 
 The tabs in each group are remembered with the project; the arrangement of splits isn't yet.
 

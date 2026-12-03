@@ -791,9 +791,9 @@ Low gaps placed here by S19 (D-918):
 - [x] Assign a shortcut to an intention (§3, L570, medium; moved from S19, D-920; D-960): most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action of its own
 - [x] CamelHumps caret movement and double-click selection (§3, L454, medium; D-961): Camel humps are used only by the fuzzy matcher (oxide-ui/src/fuzzy.rs); word moves and double-click have no hump mode or setting
 - [x] Drag and drop text (§3, L455, medium; D-962): No drag-to-move/copy of a selection in the editor; dragging always starts a new selection
-- [ ] Show hidden (special) characters (§3, L457, medium): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)
-- [ ] Folding settings (§3, L462, medium): Fold arrows still show on hover only (editor.md:88), no Code Folding settings page for default folds, and no red error fold
-- [ ] Detach a tab into its own window (§3, L469, large): D-917 floats tool windows only; editor tabs still can't be dragged out or opened in a window of their own
+- [x] Show hidden (special) characters (§3, L457, medium; D-963): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)
+- [x] Folding settings (§3, L462, medium; D-964): Fold arrows still show on hover only (editor.md:88), no Code Folding settings page for default folds, and no red error fold
+- [x] Detach a tab into its own window (§3, L469, large; D-965): D-917 floats tool windows only; editor tabs still can't be dragged out or opened in a window of their own
 - [ ] Tab layout options (§3, L470, medium): One fixed tab bar; no placement, multiple rows, sorting, new-tab position or close-button settings in settings.rs
 - [ ] More split commands (§3, L471, medium): Split Right/Down, Split and Move, Unsplit, Next and Previous Splitter and dragging tabs onto groups exist (editor.md "Splitting the editor"); no Open in Right Split from the Project view, Move To/Open In Opposite Group, Unsplit All, drag-to-edge split or Stretch Editor, and the split arrangement isn't remembered
 - [ ] Switcher (§3, L472, medium): Recent Files (⌘E) covers files only (search-everywhere.md "Recent Files"); no held ⌃Tab Switcher listing tool windows with Backspace to close

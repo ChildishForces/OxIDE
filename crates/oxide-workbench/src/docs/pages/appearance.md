@@ -160,6 +160,7 @@ In **Settings ▸ Editor ▸ General**:
 | **Caret blinks** | on | Whether the editor's caret blinks. |
 | **Show line numbers** | on | The numbers in the editor's gutter. |
 | **Show whitespaces** | off | A faint dot for each space and a line for each tab. |
+| **Show special characters** | on | Characters that show nothing or look like a space are drawn as small chips with their names: `ZWSP` (zero-width space), `ZWJ` and `ZWNJ` (joiners), `NBSP` (non-breaking space), `SHY` (soft hyphen), `LRM`, `RLM`, `LRO`, `RLO`, `LRI`, `RLI`, `FSI`, `PDI` and the like (text direction marks, which could otherwise reorder what you see), `ZWNBSP` (a byte order mark), `WJ` and others. The caret steps over a chip as over one character. |
 | **Show the problem at the caret after its line** | on | The message of the error or warning on the caret's line, written after the line. See [Problems in the editor](doc:code-actions#problems-in-the-editor). |
 | **Show method separators** | off | A line over each function and type, where the file's language has a grammar. |
 | **Show the right margin** | on | A vertical guide at **Right margin (columns)** (120). |

@@ -324,6 +324,22 @@ pub struct Visuals {
     pub zoom_gestures: bool,
     /// The caret line's problem drawn after the line (D-598).
     pub inline_problems: bool,
+    /// Zero-width, direction and other invisible characters drawn as
+    /// chips with their names (S23).
+    pub special_chars: bool,
+    /// The fold arrows in the gutter (S23, IntelliJ's Code Folding page).
+    pub fold_arrows: FoldArrows,
+}
+
+/// When the gutter shows the arrows of blocks that can fold (S23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FoldArrows {
+    /// While the mouse is over the gutter; a folded block's always.
+    #[default]
+    Hover,
+    Always,
+    /// No folding outline: no arrows, and no column for them.
+    Off,
 }
 
 impl Default for Visuals {
@@ -334,6 +350,8 @@ impl Default for Visuals {
             right_margin: None,
             zoom_gestures: false,
             inline_problems: true,
+            special_chars: true,
+            fold_arrows: FoldArrows::Hover,
         }
     }
 }
@@ -1192,10 +1210,20 @@ impl EditorView {
 
     /// The fold markers' column width: editors whose text has blocks.
     fn fold_w(&self) -> f32 {
-        if self.gutter && self.scopes.is_some() {
+        if self.gutter && self.scopes.is_some() && self.visuals.fold_arrows != FoldArrows::Off {
             FOLD_W
         } else {
             0.0
+        }
+    }
+
+    /// How shown the fold arrows of blocks that can fold are: always
+    /// (S23), else as the gutter hover's fade has them.
+    fn fold_opacity(&self) -> f32 {
+        if self.visuals.fold_arrows == FoldArrows::Always {
+            1.0
+        } else {
+            self.fold_shown
         }
     }
 
@@ -1881,7 +1909,12 @@ impl EditorView {
         }
         fades.retain(|f| f.1 > 0.0 || Some(f.0) == hover);
         self.dot_fades = fades;
-        let target = if self.gutter_hover { 1.0 } else { 0.0 };
+        let always = self.visuals.fold_arrows == FoldArrows::Always;
+        let target = if self.gutter_hover || always {
+            1.0
+        } else {
+            0.0
+        };
         if self.fold_shown != target {
             self.fold_shown = toward(self.fold_shown, target, GUTTER_FADE);
             moving |= self.fold_shown != target;
@@ -1900,6 +1933,11 @@ impl EditorView {
     /// show or hide (each marker's cell repainted, not the column).
     fn set_gutter_hover(&mut self, cx: &mut EventCx, over: bool) {
         if over == self.gutter_hover || self.scopes.is_none() || !self.gutter {
+            return;
+        }
+        // Always shown, or never (S23): nothing fades.
+        if self.visuals.fold_arrows != FoldArrows::Hover {
+            self.gutter_hover = over;
             return;
         }
         self.gutter_hover = over;
@@ -3196,7 +3234,11 @@ impl EditorView {
     fn display(&self, line: usize) -> inlay::Display {
         let text = self.buffer.line(line);
         let tabs = text.contains('\t');
-        if self.inlays.is_empty() && self.extra_inlays.is_empty() && !tabs {
+        // Special characters as chips (S23).
+        let specials = self.visuals.special_chars
+            && !text.is_ascii()
+            && text.chars().any(|c| inlay::special_name(c).is_some());
+        if self.inlays.is_empty() && self.extra_inlays.is_empty() && !tabs && !specials {
             return inlay::Display::default();
         }
         let version = self.buffer.version();
@@ -3209,10 +3251,10 @@ impl EditorView {
             .and_then(|(_, by_line)| by_line.get(&line).cloned())
             .unwrap_or_default();
         drop(index);
-        if tabs {
+        if tabs || specials {
             // Tabs to the file's tab stops (D-150).
             let width = self.buffer.format().indent.width;
-            return inlay::Display::with_tabs(&text, inserts, width);
+            return inlay::Display::build(&text, inserts, width, specials);
         }
         if inserts.is_empty() {
             return inlay::Display::default();
@@ -3339,6 +3381,13 @@ impl EditorView {
             .filter(|l| old.get(l) != new.get(l))
             .collect();
         let mut rects: Vec<Rect> = changed.iter().map(|&l| self.row_rect(l)).collect();
+        // A folded block with a changed line: its chip, red with an error
+        // inside (S23).
+        for f in self.collapsed() {
+            if changed.iter().any(|&l| l > f.1 && l <= f.2) {
+                rects.push(self.row_rect(f.1));
+            }
+        }
         // Only the error-stripe marks for those lines, not the whole track:
         // a full-height track rect would merge with every row rect.
         rects.extend(changed.iter().map(|&l| self.stripe_mark(l)));
@@ -4814,6 +4863,12 @@ impl EditorView {
         }
         self.visuals = visuals;
         self.numbers.clear();
+        // Fold arrows always (S23): shown without the mouse.
+        self.fold_shown = match self.visuals.fold_arrows {
+            FoldArrows::Always => 1.0,
+            _ if self.gutter_hover => 1.0,
+            _ => 0.0,
+        };
         true
     }
 
@@ -7126,7 +7181,7 @@ impl Widget for EditorView {
         let collapsed_at: HashMap<usize, usize> =
             self.collapsed().iter().map(|f| (f.1, f.2)).collect();
         let block_starts: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
-            (Some(a), Some(b)) if fold_w > 0.0 && self.fold_shown > 0.0 => self
+            (Some(a), Some(b)) if fold_w > 0.0 && self.fold_opacity() > 0.0 => self
                 .blocks_in(a.1..b.1 + 1)
                 .into_iter()
                 .map(|b| b.0)
@@ -7142,7 +7197,7 @@ impl Widget for EditorView {
             .map(|d| (d.first, d))
             .collect();
         let raw_docs: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
-            (Some(a), Some(b)) if self.gutter && self.fold_shown > 0.0 => self
+            (Some(a), Some(b)) if self.gutter && self.fold_opacity() > 0.0 => self
                 .doc_blocks_in(a.1..b.1 + 1)
                 .into_iter()
                 .map(|d| d.0)
@@ -7225,7 +7280,7 @@ impl Widget for EditorView {
                     oxide_ui::icons::doc_read(),
                     at,
                     14.0,
-                    self.fold_shown,
+                    self.fold_opacity(),
                 );
             }
             // Where the execution line is being dragged to (S22): its
@@ -7492,7 +7547,9 @@ impl Widget for EditorView {
             }
             // A fold marker: a collapsed fold's always, a block's while the
             // mouse is over the gutter (D-212).
-            let fold = if collapsed_at.contains_key(&line) {
+            let fold = if fold_w == 0.0 {
+                None
+            } else if collapsed_at.contains_key(&line) {
                 Some(oxide_ui::icons::chevron_right())
             } else if block_starts.contains(&line) {
                 Some(oxide_ui::icons::chevron_down())
@@ -7513,7 +7570,7 @@ impl Widget for EditorView {
                 let opacity = if collapsed_at.contains_key(&line) {
                     1.0
                 } else {
-                    self.fold_shown
+                    self.fold_opacity()
                 };
                 cx.text.paint_icon(cx.scene, icon, at, 12.0, opacity);
             }
@@ -7846,12 +7903,15 @@ impl Widget for EditorView {
                 None => shaped_plain,
             };
             // Hint backgrounds, under their text.
-            for (r, _) in disp.label_ranges() {
+            for (r, i) in disp.label_ranges() {
                 let x0 = text_x + shaped.x_for_byte(r.start) / s;
                 let x1 = text_x + shaped.x_for_byte(r.end) / s;
+                // A special character's chip within its own cells, apart
+                // from a neighbour's (S23); a hint's padded out.
+                let pad = if i.chip > 0 { -1.0 } else { 2.0 };
                 cx.scene.quad(
                     Quad::fill(
-                        Rect::new(x0 - 2.0, y + 2.0, x1 - x0 + 4.0, self.line_h - 4.0),
+                        Rect::new(x0 - pad, y + 2.0, x1 - x0 + 2.0 * pad, self.line_h - 4.0),
                         inlay::HINT_BG.get(),
                     )
                     .rounded(3.0),
@@ -7901,17 +7961,29 @@ impl Widget for EditorView {
                     open.map(|(_, c)| c.to_string()).unwrap_or_default(),
                     close.unwrap_or_default()
                 );
-                let chip = cx
-                    .text
-                    .shape_line(&label, &[], inlay::HINT_TEXT.get(), &self.style, s);
+                // An error inside it (S23, IntelliJ's): the chip in the
+                // error's colour, outlined.
+                let last = collapsed_at.get(&line).copied().unwrap_or(line);
+                let error = self
+                    .diagnostics
+                    .iter()
+                    .any(|d| (d.error || d.runtime) && d.line > line && d.line <= last);
+                let text_color = if error {
+                    ERROR.get()
+                } else {
+                    inlay::HINT_TEXT.get()
+                };
+                let chip = cx.text.shape_line(&label, &[], text_color, &self.style, s);
                 let w = chip.width / s + 6.0;
-                cx.scene.quad(
-                    Quad::fill(
-                        Rect::new(x0 - 1.0, y + 2.0, w, self.line_h - 4.0),
-                        inlay::HINT_BG.get(),
-                    )
-                    .rounded(3.0),
-                );
+                let mut bg = Quad::fill(
+                    Rect::new(x0 - 1.0, y + 2.0, w, self.line_h - 4.0),
+                    inlay::HINT_BG.get(),
+                )
+                .rounded(3.0);
+                if error {
+                    bg = bg.border(1.0, ERROR.get());
+                }
+                cx.scene.quad(bg);
                 cx.text.paint_line(cx.scene, &chip, (x0 + 2.0, y));
             }
             // Debug values at the end of the line (D-167), in parts (S22):
@@ -10878,6 +10950,8 @@ mod tests {
             right_margin: Some(80),
             zoom_gestures: false,
             inline_problems: true,
+            special_chars: true,
+            fold_arrows: FoldArrows::Hover,
         };
         assert!(e.set_visuals(v.clone()));
         assert!(!e.set_visuals(v.clone()), "once");
@@ -11629,6 +11703,39 @@ text
         tree.perform_action(&EXPAND_REGION);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.row_count(), 9, "fn a open, its inner block still folded");
+    }
+
+    /// Code Folding's settings (S23): the arrows always, or no outline;
+    /// an error inside a folded block repaints its chip.
+    #[test]
+    fn fold_arrows_and_error_folds() {
+        let (mut tree, id) = folding_tree();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let with_outline = e.gutter_width();
+        assert_eq!(e.fold_shown, 0.0, "on hover: hidden");
+        e.set_visuals(Visuals {
+            fold_arrows: FoldArrows::Always,
+            ..Visuals::default()
+        });
+        assert_eq!(e.fold_shown, 1.0, "always: shown");
+        e.set_visuals(Visuals {
+            fold_arrows: FoldArrows::Off,
+            ..Visuals::default()
+        });
+        assert_eq!(e.gutter_width(), with_outline - FOLD_W, "no outline");
+        e.set_visuals(Visuals::default());
+        e.collapse(6, 8);
+        let chip_row = e.row_rect(6);
+        let rects = e.set_diagnostics(vec![EditorDiagnostic {
+            line: 7,
+            start: 0,
+            end: 1,
+            message: "broken".into(),
+            error: true,
+            runtime: false,
+            look: Look::default(),
+        }]);
+        assert!(rects.contains(&chip_row), "the folded line's chip");
     }
 
     #[test]
