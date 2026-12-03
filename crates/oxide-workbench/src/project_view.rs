@@ -2203,6 +2203,46 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// A profile's rows (S22): in their submenu, on files by their ending
+    /// and on folders, each run its way.
+    #[test]
+    fn profile_rows_go_in_their_submenu() {
+        use crate::profile::{FileAction, FileRun};
+        use oxide_ui::kit::Action;
+        let (mut tree, mut wb, dir) = bench("profile-rows");
+        let src = dir.join("src");
+        let main = src.join("main.rs");
+        let row = |names, title, run| FileAction {
+            names,
+            title,
+            prefix: "",
+            submenu: Some("Tool"),
+            run: Some(run),
+        };
+        let cmd = Action::new("tool.share");
+        wb.file_actions = vec![
+            row(vec!["*.rs"], "Format It", FileRun::Reformat),
+            row(
+                vec!["*.rs", "/"],
+                "Whole Project",
+                FileRun::Action(Action::new("tool.all")),
+            ),
+            row(vec!["*.rs"], "Share", FileRun::Command(cmd.clone())),
+        ];
+        assert!(wb.file_actions[1].applies("x", true) && !wb.file_actions[0].applies("x", true));
+        assert!(!wb.file_actions[0].applies("main.rsx", false));
+        wb.show_project_menu(&mut tree, &main, (10.0, 10.0));
+        let acts = menu_acts(&wb);
+        assert!(acts.contains(&CtxAct::Project(Act::Format(vec![main.clone()], true))));
+        assert!(acts.contains(&CtxAct::Action(Action::new("tool.all"))));
+        assert!(acts.contains(&CtxAct::FileCommand(main.clone(), cmd)));
+        wb.show_project_menu(&mut tree, &src, (10.0, 10.0));
+        let acts = menu_acts(&wb);
+        assert!(acts.contains(&CtxAct::Action(Action::new("tool.all"))));
+        assert!(!acts.iter().any(|a| matches!(a, CtxAct::FileCommand(..))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The context menu's rows (D-733, D-734) for a folder and a file,
     /// and what they do: bookmarks on files (a badge in the tree), Copy…
     /// asks a name, Override File Type changes what the file is, Reload

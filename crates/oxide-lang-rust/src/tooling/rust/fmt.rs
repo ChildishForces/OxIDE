@@ -148,7 +148,7 @@ impl BackgroundTask for CargoFmt {
     }
 
     fn settings_changed(&mut self, settings: &Settings) {
-        self.extra = settings.text("rust.rustfmt.extra_args");
+        self.extra = super::code_style::rustfmt_extra(settings).join(" ");
         self.env = oxide_workbench::settings::project_env(settings);
     }
 
@@ -176,11 +176,7 @@ pub fn commit_check() -> oxide_workbench::profile::CommitCheck {
         title: "Run rustfmt",
         setting: "rust.commit.rustfmt",
         prepare: std::rc::Rc::new(|settings: &Settings, _root: &std::path::Path| {
-            let extra: Vec<String> = settings
-                .text("rust.rustfmt.extra_args")
-                .split_whitespace()
-                .map(str::to_string)
-                .collect();
+            let extra = super::code_style::rustfmt_extra(settings);
             Box::new(move |files: &[PathBuf]| rustfmt_files(files, &extra))
         }),
     }

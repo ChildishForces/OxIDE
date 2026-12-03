@@ -51,6 +51,9 @@ pub const SETTINGS_HELP: Action = Action::new("ide.settingsHelp");
 
 thread_local! {
     static HELP_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The previews shown (S22): bumped when the draft changes, so they're
+    /// worked out again.
+    static PREVIEWS: RefCell<Vec<State<u64>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The page Help was asked for, once.
@@ -506,6 +509,43 @@ impl Component for Row {
                 .padding(2.0)
                 .boxed();
             }
+            Kind::Preview(preview) => {
+                // Worked out again when the draft changes (S22).
+                let tick: State<u64> = cx.state(|| 0);
+                PREVIEWS.with(|p| {
+                    let mut p = p.borrow_mut();
+                    if !p.contains(&tick) {
+                        p.push(tick);
+                    }
+                });
+                let _ = tick.get();
+                let t = {
+                    let s = self.draft.0.borrow();
+                    (preview.0)(&s, s.root())
+                };
+                // A line a label, tabs shown as the editor's whitespace
+                // marks show them.
+                let lines: Vec<AnyView> = t
+                    .lines()
+                    .map(|l| {
+                        let l = l.replace('\t', "→   ");
+                        label(if l.is_empty() { " ".to_string() } else { l })
+                            .mono()
+                            .color(TEXT)
+                            .boxed()
+                    })
+                    .collect();
+                return oxide_ui::vstack![
+                    label(format!("{}:", d.title)).color(TEXT),
+                    view::vstack(lines)
+                        .spacing(0.0)
+                        .alignment(view::Alignment::Leading),
+                ]
+                .spacing(6.0)
+                .alignment(view::Alignment::Stretch)
+                .padding(2.0)
+                .boxed();
+            }
             Kind::Button(action) => {
                 let a = action.clone();
                 let help = (!d.help.is_empty()).then(|| {
@@ -535,7 +575,7 @@ impl Component for Row {
             Kind::Int { .. } => text.get().trim().parse::<i64>().ok().map(Value::from),
             Kind::Text | Kind::Choice(_) | Kind::Computed(_) => Some(Value::from(text.get())),
             Kind::List(_) => Some(Value::from(list.get())),
-            Kind::Info(_) | Kind::Button(_) => None,
+            Kind::Info(_) | Kind::Button(_) | Kind::Preview(_) => None,
         };
         let invalid = value.is_none();
         if let Some(v) = value {
@@ -826,6 +866,9 @@ enum Req {
     Forward,
     Reset,
     Scope(Scope),
+    /// Copy to This project / Copy to Global (S22, IntelliJ's scheme
+    /// copies): the page's values into the other scope, which is shown.
+    CopyScope,
     Outcome(Outcome),
     /// ? (S21): the documentation for the page shown.
     Help,
@@ -1629,6 +1672,8 @@ struct Open {
     breadcrumb: WidgetId,
     reset: WidgetId,
     scope_switch: WidgetId,
+    /// Copy to This project / Copy to Global (S22).
+    copy_scope: WidgetId,
     scope_note: WidgetId,
     back: WidgetId,
     forward: WidgetId,
@@ -1914,6 +1959,11 @@ impl SettingsDialog {
             },
         );
         tree.set_hidden(scope_switch, true);
+        let copy_scope = tree.add_child(
+            header,
+            Link::new("Copy to This project", Req::CopyScope, &reqs),
+        );
+        tree.set_hidden(copy_scope, true);
         let nav = tree.add_child(header, panel(row_style(2.0)));
         let back = tree.add_child(
             nav,
@@ -2061,6 +2111,7 @@ impl SettingsDialog {
             breadcrumb,
             reset,
             scope_switch,
+            copy_scope,
             scope_note,
             back,
             forward,
@@ -2290,6 +2341,17 @@ impl SettingsDialog {
                 Req::Scope(s) => {
                     o.scopes.insert(o.current.clone(), s);
                 }
+                Req::CopyScope => {
+                    let from = Self::scope_of(o, &o.current).unwrap_or(Scope::Global);
+                    let page = o.current.clone();
+                    o.draft.0.borrow_mut().copy_page(&page, from);
+                    let to = match from {
+                        Scope::Global => Scope::Project,
+                        Scope::Project => Scope::Global,
+                    };
+                    o.scopes.insert(page, to);
+                    o.resets += 1;
+                }
                 // A problem stops Apply and OK (D-647), IntelliJ's.
                 Req::Outcome(x @ (Outcome::Apply | Outcome::Ok)) => {
                     let problem = self.validator.as_ref().and_then(|v| v(&o.draft.0.borrow()));
@@ -2323,6 +2385,14 @@ impl SettingsDialog {
         let scope = Self::scope_of(o, &o.current);
         // The tree, its edited pages blue.
         let version = o.draft.0.borrow().version();
+        // A value changed: the page's previews again (S22).
+        if o.dirty_for.is_some_and(|v| v != version) {
+            PREVIEWS.with(|p| {
+                for t in p.borrow().iter() {
+                    t.set(version);
+                }
+            });
+        }
         let dirty: Option<HashSet<String>> = (o.dirty_for != Some(version)).then(|| {
             o.dirty_for = Some(version);
             let s = o.draft.0.borrow();
@@ -2352,6 +2422,21 @@ impl SettingsDialog {
         }
         if tree.is_hidden(o.scope_switch) != scope.is_none() {
             tree.set_hidden(o.scope_switch, scope.is_none());
+            tree.set_hidden(o.copy_scope, scope.is_none());
+        }
+        // Copy to the other scope (S22).
+        let copy = match scope {
+            Some(Scope::Project) => "Copy to Global",
+            _ => "Copy to This project",
+        };
+        if tree
+            .get_mut_quiet::<Link>(o.copy_scope)
+            .is_some_and(|l| l.text != copy)
+            && let Some(l) = tree.get_mut::<Link>(o.copy_scope)
+        {
+            l.text = copy.into();
+            let f = tree.frame(o.copy_scope);
+            tree.invalidate(f);
         }
         if let (Some(s), Some(w)) = (scope, tree.get_mut_quiet::<ScopeSwitch>(o.scope_switch))
             && w.scope != s
@@ -2404,6 +2489,7 @@ impl SettingsDialog {
         if o.shown.as_ref() != Some(&want) {
             o.shown = Some(want);
             if let Some(p) = o.page.take() {
+                PREVIEWS.with(|p| p.borrow_mut().clear());
                 p.remove(tree);
             }
             if let Some(g) = o.group.take() {
@@ -2591,6 +2677,7 @@ impl SettingsDialog {
                     }
                     secs.retain(|(_, v)| !v.is_empty());
                 }
+                PREVIEWS.with(|p| p.borrow_mut().clear());
                 o.page = Some(view::host(
                     tree,
                     o.doc,
@@ -2628,6 +2715,7 @@ impl SettingsDialog {
             if let Some(t) = main.window_tree(o.win)
                 && let Some(p) = o.page
             {
+                PREVIEWS.with(|p| p.borrow_mut().clear());
                 p.remove(t);
             }
             main.close_window(o.win);

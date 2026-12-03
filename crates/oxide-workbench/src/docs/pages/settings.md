@@ -82,6 +82,8 @@ On a page with such settings, while a project is open, the header has a **Global
 
 A note under the header says where your edits will be saved. The switch starts on **This project** if the project already has its own values on that page.
 
+Beside the switch, **Copy to This project** (on Global) or **Copy to Global** (on This project) copies the page's values to the other side and shows it, as IntelliJ's code style schemes' Copy to Project and Copy to IDE do. Copying to Global takes the values the project uses, its own and those it inherits. Nothing is saved until you click **Apply** or **OK**.
+
 Project values are kept with OxIDE's remembered state for the project, in its data folder, not in the project's own files, so they aren't committed with your code.
 
 ## Restoring the defaults

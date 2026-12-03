@@ -46,6 +46,26 @@ pub enum Kind {
     /// `;`-separated text value (as such settings were written before) is
     /// read as its parts.
     List(oxide_ui::kit::widgets::ListItems),
+    /// Text worked out from the page's values as they're edited, shown in
+    /// the editor's font (S22: a code style's preview); never stored.
+    Preview(Preview),
+}
+
+/// Whether a kind's value is stored (not text worked out, a button).
+fn is_stored(k: &Kind) -> bool {
+    !matches!(k, Kind::Info(_) | Kind::Button(_) | Kind::Preview(_))
+}
+
+/// Works out a [`Kind::Preview`]'s text from the settings being edited
+/// (the dialog's draft) and the project's folder. Runs on the UI thread
+/// when a value changes: it must be quick.
+#[derive(Clone, Copy, Debug)]
+pub struct Preview(pub fn(&Settings, Option<&Path>) -> String);
+
+impl PartialEq for Preview {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
 }
 
 /// Works out a [`Kind::Info`] setting's text, given the project's folder
@@ -194,6 +214,19 @@ impl SettingDef {
         Self {
             kind: Kind::List(items),
             default: Value::Array(Vec::new()),
+            ..Self::text(key, title, page, "")
+        }
+    }
+
+    /// A preview of the page's values (S22), worked out as they change.
+    pub fn preview(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        text: fn(&Settings, Option<&Path>) -> String,
+    ) -> Self {
+        Self {
+            kind: Kind::Preview(Preview(text)),
             ..Self::text(key, title, page, "")
         }
     }
@@ -609,6 +642,32 @@ impl Settings {
     }
 
     /// Put back `other`'s values for the settings on `page` (Reset).
+    /// IntelliJ's Copy to Project / Copy to IDE (S22): a page's values a
+    /// project can have, as `from` has them (a project's inherited ones
+    /// included), set in the other scope.
+    pub fn copy_page(&mut self, page: &str, from: Scope) {
+        let keys: Vec<&'static str> = self
+            .defs
+            .iter()
+            .filter(|d| d.page == page && d.project && is_stored(&d.kind))
+            .map(|d| d.key)
+            .collect();
+        for k in keys {
+            let v = match from {
+                Scope::Project => self
+                    .get_in(k, Scope::Project)
+                    .or_else(|| self.get_in(k, Scope::Global)),
+                Scope::Global => self.get_in(k, Scope::Global),
+            };
+            let to = match from {
+                Scope::Project => Scope::Global,
+                Scope::Global => Scope::Project,
+            };
+            let v = v.or_else(|| self.def(k).map(|d| d.default.clone()));
+            self.set(k, v, to);
+        }
+    }
+
     pub fn reset_page(&mut self, other: &Settings, page: &str) {
         let keys: Vec<&'static str> = self
             .defs
@@ -2627,5 +2686,28 @@ mod tests {
         t.load(&f);
         assert_eq!(t.keymap(), k);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Copy to This project and Copy to Global (S22): the page's values
+    /// a project may have, inherited ones too.
+    #[test]
+    fn a_page_is_copied_to_the_other_scope() {
+        let mut s = Settings::default();
+        s.declare(vec![
+            SettingDef::int("p.size", "Size", "P", 4, 1, 16).per_project(),
+            SettingDef::bool("p.tabs", "Tabs", "P", false).per_project(),
+            SettingDef::bool("p.global_only", "Global only", "P", false),
+            SettingDef::int("q.other", "Other", "Q", 1, 1, 9).per_project(),
+        ]);
+        s.set("p.size", Some(Value::from(2)), Scope::Global);
+        s.copy_page("P", Scope::Global);
+        assert_eq!(s.get_in("p.size", Scope::Project), Some(Value::from(2)));
+        assert_eq!(s.get_in("p.tabs", Scope::Project), Some(Value::Bool(false)));
+        assert_eq!(s.get_in("p.global_only", Scope::Project), None);
+        assert_eq!(s.get_in("q.other", Scope::Project), None);
+        s.set("p.tabs", Some(Value::Bool(true)), Scope::Project);
+        s.copy_page("P", Scope::Project);
+        assert!(s.bool("p.tabs"));
+        assert_eq!(s.get_in("p.tabs", Scope::Global), Some(Value::Bool(true)));
     }
 }

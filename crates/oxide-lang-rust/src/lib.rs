@@ -381,7 +381,7 @@ impl Language for Rust {
                     PAGE,
                     "",
                 )
-                .help("Given to rustfmt when it formats (⌥⌘L, Reformat File, saving) and to Reformat Cargo Project, e.g. `--config max_width=80`.")
+                .help("Given to rustfmt when it formats (⌥⌘L, Reformat File, saving) and to Reformat Cargo Project, e.g. `--unstable-features`. Its options (max_width…) are on Editor ▸ Code Style ▸ Rust.")
                 .section("Rustfmt"),
                 // RustRover's Settings ▸ Build, Execution, Deployment ▸
                 // Debugger ▸ Rust (D-635): the debugger, and Break on
@@ -409,7 +409,11 @@ impl Language for Rust {
                 )
                 .help("Step Into goes past the standard library's functions to your code (lldb's `step-avoid-regexp`); applies to sessions started after it's changed.")
                 .section("Stepping"),
-            ],
+            ]
+            .into_iter()
+            // Code Style ▸ Rust (S22): rustfmt's options.
+            .chain(tooling::rust::code_style::settings())
+            .collect(),
             server_config: vec![ServerConfig {
                 language: "rust",
                 apply: configure,
@@ -644,12 +648,8 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
             },
         }),
     );
-    // rustfmt's extra arguments (D-593).
-    let extra: Vec<String> = s
-        .text("rust.rustfmt.extra_args")
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    // rustfmt's extra arguments (D-593), and the code style's (S22).
+    let extra = tooling::rust::code_style::rustfmt_extra(s);
     oxide_workbench::language::merge(
         &mut server.settings,
         &json!({ "rustfmt": { "extraArgs": extra } }),

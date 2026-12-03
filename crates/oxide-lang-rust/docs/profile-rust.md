@@ -20,6 +20,7 @@ While the profile is active:
 - the `target` folder is excluded from the project;
 - `Cargo.toml` and `Cargo.lock` get Cargo's icons in the Project view and on editor tabs;
 - with **File Nesting** on (the Project view's **Options ▸ Appearance**), `Cargo.lock` shows under the `Cargo.toml` beside it;
+- the Project view's right-click menu has RustRover's **Rust ▸**: on a Rust file, **Reformat File with Rustfmt**, **Reformat Cargo Project with Rustfmt**, **Share in Playground** (the whole file; see [Share in Playground](#share-in-playground)) and **Rust REPL**; on a folder or a `Cargo.toml`, the project's reformat and the REPL;
 - in each package (a folder with a `Cargo.toml`), `src` and `examples` are marked as source folders, and `tests` and `benches` as test source folders, in the [Project view](doc:project-view).
 
 ## rust-analyzer
@@ -448,7 +449,8 @@ A project with a `criticalup.toml` uses the [Ferrocene](https://ferrocene.dev) t
 
 Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on save all use rustfmt, through rust-analyzer, with your project's `rustfmt.toml`.
 
-- **Additional arguments** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Rustfmt** are given to rustfmt each time, for example `--config max_width=80`.
+- **Settings ▸ Editor ▸ Code Style ▸ Rust** is RustRover's Rust code style page, as rustfmt's options: **Hard wrap at** (`max_width`), **Width heuristics**, **Function parameters**, **Use tab character**, **Indent**, **Line separator**, **Sort imports**, **Sort mod declarations**, **Field init shorthand**, **Try shorthand**, **Comma after a match arm's block**, **Merge derives** and **Explicit extern "C"**. Each says **As rustfmt.toml says** (or 0) until you set it; what you set is given to rustfmt as `--config` everywhere it formats, over the project's `rustfmt.toml`. The **Preview** at the top shows a sample formatted by your rustfmt with the page's values as you change them, and with the project's `rustfmt.toml`. Set them for all projects (**Global**) or for this one (**This project**), and copy between the two with the link beside the switch.
+- **Additional arguments** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Rustfmt** are given to rustfmt each time too, for example `--unstable-features`.
 - **Reformat Cargo Project with Rustfmt** ({{action:cargo.fmt}}, in Find Action) runs `cargo fmt --all` in the project, with those arguments, and shows its output in the Build tool window. Open files show the changes as they happen on disk.
 - **Optimize Imports** ({{keys:editor.optimizeImports}}) removes unused imports with rust-analyzer's quick fix; rustfmt sorts the imports when it reformats.
 - **Run rustfmt** before a commit: tick it in the Commit window's **Commit Options** (the gear), or turn on **Settings ▸ Version Control ▸ Commit ▸ Run rustfmt**. Each Rust file being committed is formatted with rustfmt, using its package's edition and the additional arguments. If rustfmt fails, OxIDE shows its message and asks whether to commit anyway. See [Commit checks](doc:git#commit-checks).

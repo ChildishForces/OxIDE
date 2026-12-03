@@ -199,9 +199,42 @@ pub type RunEnv = fn(&Settings) -> Vec<(String, String)>;
 /// profile's task handles it in `perform`).
 #[derive(Clone, Debug)]
 pub struct FileAction {
+    /// The files it's for: names (`Cargo.toml`), or `*` and an ending
+    /// (`*.rs`); `/` for any folder.
     pub names: Vec<&'static str>,
     pub title: &'static str,
     pub prefix: &'static str,
+    /// A submenu it goes in (S22: RustRover's Rust ▸), else the menu.
+    pub submenu: Option<&'static str>,
+    /// What it does instead of performing `prefix` and the path (S22).
+    pub run: Option<FileRun>,
+}
+
+impl FileAction {
+    /// For `name`, a folder or not.
+    pub fn applies(&self, name: &str, is_dir: bool) -> bool {
+        self.names.iter().any(|n| {
+            if is_dir {
+                *n == "/"
+            } else if let Some(end) = n.strip_prefix('*') {
+                name.ends_with(end)
+            } else {
+                *n == name
+            }
+        })
+    }
+}
+
+/// A Project view row's work other than its prefix's (S22).
+#[derive(Clone, Debug)]
+pub enum FileRun {
+    /// An action, as from the menus (Reformat Cargo Project).
+    Action(Action),
+    /// A language's editor command on the whole file, opened (Share in
+    /// Playground).
+    Command(Action),
+    /// Reformat Code on the file (the language's formatter).
+    Reformat,
 }
 
 /// A file a task asks the user to choose (D-753), with the window's file

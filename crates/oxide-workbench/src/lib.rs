@@ -1047,6 +1047,8 @@ enum SelectedAct {
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
+    /// A language's editor command on a file (S22).
+    FileCommand(PathBuf, Action),
     /// A status bar widget turned on or off (S21).
     StatusWidget(&'static str),
     /// A worktree row's menu's (S19).
@@ -7783,23 +7785,47 @@ impl Workbench {
         }
         // The profiles' rows for this file (D-753): Attach Cargo Project
         // on a `Cargo.toml`.
+        // S22: in a submenu of theirs (Rust ▸), on files by their ending
+        // and on folders, running an action, an editor command or
+        // Reformat Code.
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let file_rows: Vec<(&'static str, Action)> = self
+        let is_dir = path.is_dir();
+        let file_rows: Vec<(Option<&'static str>, &'static str, CtxAct)> = self
             .file_actions
             .iter()
-            .filter(|f| one && path.is_file() && f.names.contains(&name))
+            .filter(|f| one && f.applies(name, is_dir))
             .map(|f| {
-                (
-                    f.title,
-                    Action(format!("{}{}", f.prefix, path.display()).into()),
-                )
+                let act = match &f.run {
+                    None => {
+                        CtxAct::Action(Action(format!("{}{}", f.prefix, path.display()).into()))
+                    }
+                    Some(profile::FileRun::Action(a)) => CtxAct::Action(a.clone()),
+                    Some(profile::FileRun::Command(a)) => {
+                        CtxAct::FileCommand(path.to_path_buf(), a.clone())
+                    }
+                    Some(profile::FileRun::Reformat) => {
+                        CtxAct::Project(project_view::Act::Format(vec![path.to_path_buf()], true))
+                    }
+                };
+                (f.submenu, f.title, act)
             })
             .collect();
         if !file_rows.is_empty() {
             entries.push(MenuEntry::Separator);
-            for (title, a) in file_rows {
-                acts.push(CtxAct::Action(a));
-                entries.push(MenuRow::new(title, acts.len() - 1).into());
+            let mut subs: Vec<(&'static str, Vec<MenuEntry>)> = Vec::new();
+            for (sub, title, act) in file_rows {
+                acts.push(act);
+                let row: MenuEntry = MenuRow::new(title, acts.len() - 1).into();
+                match sub {
+                    None => entries.push(row),
+                    Some(s) => match subs.iter_mut().find(|(n, _)| *n == s) {
+                        Some((_, rows)) => rows.push(row),
+                        None => subs.push((s, vec![row])),
+                    },
+                }
+            }
+            for (s, rows) in subs {
+                entries.push(MenuRow::submenu(s, rows).into());
             }
         }
         entries.push(MenuEntry::Separator);
@@ -8306,6 +8332,14 @@ impl Workbench {
             CtxAct::Action(a) => {
                 if tree.perform_action(&a).is_none() {
                     self.perform_action_without_cx(tree, &a);
+                }
+            }
+            // A language's editor command on a file from the Project
+            // view (S22: Share in Playground): opened, then run on it.
+            CtxAct::FileCommand(path, a) => {
+                self.open_and_focus(tree, &path, None);
+                if let Some(id) = self.commands.find(&a, &path) {
+                    self.run_editor_command(tree, id, None);
                 }
             }
             CtxAct::NewFile(dir) => {

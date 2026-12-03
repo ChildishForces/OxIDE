@@ -12,6 +12,7 @@
 mod cargo_options;
 pub(crate) mod cargo_toml;
 mod clippy;
+pub mod code_style;
 mod crates_io;
 mod diagrams;
 mod features;
@@ -469,11 +470,7 @@ impl LanguageProfile for RustProfile {
             // New ▸ Cargo Crate (D-752).
             new_items: vec![new_crate::item()],
             // A Cargo.toml's Attach Cargo Project (D-753).
-            file_actions: vec![oxide_workbench::profile::FileAction {
-                names: vec!["Cargo.toml"],
-                title: "Attach Cargo Project",
-                prefix: ATTACH_PREFIX,
-            }],
+            file_actions: file_actions(),
             // The toolchain chosen, for everything run (D-754).
             run_env: Some(toolchain::run_env),
             // Its packages and dependencies, for agents (D-692).
@@ -1263,6 +1260,48 @@ pub const LINT_ON_FLY: &str = "cargo.check_on_save";
 pub const ATTACH: Action = Action::new("cargo.attachProject");
 pub const DETACH: Action = Action::new("cargo.detachProject");
 pub const ATTACH_PREFIX: &str = "cargo.attachProject:";
+
+/// The Project view's rows (D-753, S22): a Cargo.toml's Attach Cargo
+/// Project, and RustRover's Rust ▸ on Rust files and folders.
+pub fn file_actions() -> Vec<oxide_workbench::profile::FileAction> {
+    use oxide_workbench::profile::{FileAction, FileRun};
+    let rust = |names: Vec<&'static str>, title, run| FileAction {
+        names,
+        title,
+        prefix: "",
+        submenu: Some("Rust"),
+        run: Some(run),
+    };
+    vec![
+        FileAction {
+            names: vec!["Cargo.toml"],
+            title: "Attach Cargo Project",
+            prefix: ATTACH_PREFIX,
+            submenu: None,
+            run: None,
+        },
+        rust(
+            vec!["*.rs"],
+            "Reformat File with Rustfmt",
+            FileRun::Reformat,
+        ),
+        rust(
+            vec!["*.rs", "/", "Cargo.toml"],
+            "Reformat Cargo Project with Rustfmt",
+            FileRun::Action(fmt::FMT),
+        ),
+        rust(
+            vec!["*.rs"],
+            "Share in Playground",
+            FileRun::Command(crate::playground::SHARE),
+        ),
+        rust(
+            vec!["*.rs", "/", "Cargo.toml"],
+            "Rust REPL",
+            FileRun::Action(oxide_workbench::workbench_actions::OPEN_REPL),
+        ),
+    ]
+}
 /// The banner's Attach file to module (D-752).
 pub const ATTACH_FILE_PREFIX: &str = "rust.attachFile:";
 
