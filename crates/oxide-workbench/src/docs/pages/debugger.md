@@ -38,6 +38,9 @@ With the mouse, as in IntelliJ:
 - **⌥-click** a breakpoint to turn it off or on without removing it.
 - **Middle-click** a breakpoint to remove it. With **Remove breakpoint: Click with middle mouse button** on the Debugger settings page, a plain click turns a breakpoint off and on instead, so only the middle button removes one.
 - With **Click line number to perform run to cursor** on, a click on a line number while the program is stopped runs to that line (see [Run to Cursor](#run-to-cursor)) instead of adding a breakpoint.
+- **Drag** a breakpoint to another line to move it there, with its condition and other options; hold **⌥** while you let go to copy it instead. It doesn't go onto a line that has one already.
+
+With the caret on a breakpoint's line, {{keys:editor.showIntentionActions}} offers **Disable Breakpoint** (or **Enable Breakpoint**), **Remove Breakpoint** and **Edit Breakpoint…**, as IntelliJ's intentions do. The Bookmarks list ({{action:ide.showBookmarks}}) shows your breakpoints after your bookmarks.
 
 ### Mute Breakpoints
 
@@ -71,6 +74,8 @@ What a breakpoint logs goes to the Console tab, with the program's output. A bre
 ### View Breakpoints
 
 {{action:debug.viewBreakpoints}} lists every breakpoint by file and line, each with a checkbox to turn it on or off, beside the same options as the popup. **Remove** (or Delete) removes the selected breakpoint, and **Go to Source** (or a double-click) shows it in the editor.
+
+Give a breakpoint a **Description** to say what it's for: it's shown beside it in the list and in Bookmarks. Put breakpoints in a **Group** by typing the group's name: the list shows each group first, under a header whose checkbox turns all of its breakpoints off, or on again.
 
 ### Exception breakpoints
 

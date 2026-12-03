@@ -10550,7 +10550,17 @@ impl Workbench {
         self.sync_bookmarks(tree);
         let mut marks = self.bookmarks.clone();
         marks.sort();
-        if marks.is_empty() {
+        // The breakpoints too (S22, as IntelliJ's Bookmarks lists them).
+        let mut bps: Vec<debug::Breakpoint> = self
+            .debug
+            .breakpoints
+            .list
+            .iter()
+            .filter(|b| !b.temporary)
+            .cloned()
+            .collect();
+        bps.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        if marks.is_empty() && bps.is_empty() {
             return;
         }
         let open: Vec<(WidgetId, PathBuf)> = self.all_docs();
@@ -10606,10 +10616,41 @@ impl Workbench {
                 }
             })
             .collect();
-        let targets = marks
+        let mut rows = rows;
+        let mut targets: Vec<(PathBuf, Option<usize>)> = marks
             .into_iter()
             .map(|(p, l)| (p, (l != project_view::WHOLE).then_some(l)))
             .collect();
+        for b in bps {
+            let code = open
+                .iter()
+                .find(|(_, q)| *q == b.path)
+                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                .map(|e| e.buffer.line(b.line))
+                .or_else(|| {
+                    oxide_text::read_text(&b.path)
+                        .ok()
+                        .and_then(|(t, _)| t.lines().nth(b.line).map(str::to_string))
+                })
+                .unwrap_or_default();
+            let name = b
+                .path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let mut detail = String::from("Breakpoint");
+            if !b.enabled {
+                detail.push_str(" (disabled)");
+            }
+            if !b.description.is_empty() {
+                detail = format!("{detail} · {}", b.description);
+            }
+            rows.push(list_popup::Row {
+                name: format!("{name}:{}", b.line + 1),
+                detail: format!("{detail} · {}", code.trim()),
+                icon: Some(oxide_ui::icons::run_view_breakpoints().clone()),
+            });
+            targets.push((b.path.clone(), Some(b.line)));
+        }
         self.show_list(tree, "Bookmarks", rows, 0, targets);
     }
 
@@ -12253,6 +12294,11 @@ impl Workbench {
         } else {
             Vec::new()
         };
+        // A breakpoint on the caret's line (S22, IntelliJ's breakpoint
+        // intentions): turn it off or on, remove it, edit it.
+        if matches!(what, Ask::Context { .. }) {
+            commands.extend(self.breakpoint_commands(tree, editor));
+        }
         // The inspections' fixes and options at the caret (D-710).
         let problem_commands = if matches!(what, Ask::Context { .. }) {
             self.problem_commands(tree, editor)
@@ -14564,6 +14610,16 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
+            // A breakpoint dragged (S22): moved, or copied with ⌥.
+            let moves = e.take_breakpoint_moves();
+            for (from, to, copy) in moves {
+                if self.debug.breakpoints.move_to(path, from, to, copy) {
+                    self.debug.breakpoints_changed(path);
+                }
+            }
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
             // The execution line dragged (S22): Set Execution Point there.
             for line in e.take_execution_moves() {
                 if self.debug.stopped() {
@@ -15465,10 +15521,85 @@ impl Workbench {
         out
     }
 
+    /// The ⌥⏎ rows for a breakpoint on the caret's line (S22).
+    fn breakpoint_commands(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+    ) -> Vec<intentions::Command> {
+        let Some(path) = self.path_of(editor) else {
+            return Vec::new();
+        };
+        let Some(line) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)
+        else {
+            return Vec::new();
+        };
+        let Some(b) = self.debug.breakpoints.at(&path, line).cloned() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (title, act, preview) in [
+            (
+                if b.enabled {
+                    "Disable Breakpoint"
+                } else {
+                    "Enable Breakpoint"
+                },
+                BreakpointAct::Toggle,
+                "Turns the breakpoint on this line off or on, keeping it.",
+            ),
+            (
+                "Remove Breakpoint",
+                BreakpointAct::Remove,
+                "Removes the breakpoint on this line.",
+            ),
+            (
+                "Edit Breakpoint…",
+                BreakpointAct::Edit,
+                "Its condition, hit count, logging and the rest.",
+            ),
+        ] {
+            out.push(intentions::Command {
+                title: title.into(),
+                icon: Some(oxide_ui::icons::run_view_breakpoints().clone()),
+                preview: preview.into(),
+                tag: self.ctx_commands.len(),
+            });
+            self.ctx_commands
+                .push(CtxCommand::Breakpoint(path.clone(), line, act));
+        }
+        out
+    }
+
     /// One of the workbench's own rows chosen in the ⌥⏎ or Surround With
     /// list.
     fn run_ctx_command(&mut self, tree: &mut WidgetTree, tag: usize) {
         match self.ctx_commands.get(tag).cloned() {
+            Some(CtxCommand::Breakpoint(path, line, act)) => {
+                let Some(id) = self.debug.breakpoints.at(&path, line).map(|b| b.id) else {
+                    return;
+                };
+                match act {
+                    BreakpointAct::Toggle => {
+                        if let Some(b) = self.debug.breakpoints.get_mut(id) {
+                            b.enabled = !b.enabled;
+                            b.verified = None;
+                        }
+                        self.debug.breakpoints_changed(&path);
+                    }
+                    // It's there: removed, whatever the file's debugger.
+                    BreakpointAct::Remove => {
+                        self.debug.breakpoints.toggle(&path, line);
+                        self.debug.breakpoints_changed(&path);
+                        for f in std::mem::take(&mut self.debug.breakpoints.waiting_freed) {
+                            self.debug.breakpoints_changed(&f);
+                        }
+                    }
+                    BreakpointAct::Edit => self.bp_ui.show_dialog(tree, Some(id)),
+                }
+            }
             Some(CtxCommand::TestFix(fix)) => self.apply_test_fix(tree, fix),
             // Surround With's live templates (D-646).
             Some(CtxCommand::LiveTemplate(editor, i)) => {
@@ -34341,12 +34472,22 @@ struct CtxActions {
 #[derive(Clone)]
 enum CtxCommand {
     TestFix(TestFix),
+    /// A breakpoint's ⌥⏎ row (S22): its place and what to do.
+    Breakpoint(PathBuf, usize, BreakpointAct),
     /// Surround with this live template (D-646).
     LiveTemplate(WidgetId, usize),
     /// Surround With's last row: Settings at Live Templates.
     ConfigureLiveTemplates,
     /// A problem's fix or option (D-710).
     Inspection(inspect::InspectionCommand),
+}
+
+/// What a breakpoint's ⌥⏎ row does (S22).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BreakpointAct {
+    Toggle,
+    Remove,
+    Edit,
 }
 
 #[derive(Clone)]
@@ -44154,6 +44295,38 @@ pub(crate) mod tests {
             Some("frame variable")
         );
         wb.debug.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A breakpoint's ⌥⏎ rows (S22): Disable, Remove and Edit, each doing
+    /// what it says; none on a line without one.
+    #[test]
+    fn a_breakpoints_line_offers_its_intentions() {
+        let (mut tree, mut wb, dir) = bench();
+        let file = dir.join("bp.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        assert!(wb.breakpoint_commands(&mut tree, editor).is_empty());
+        wb.debug.breakpoints.add(&file, 0, false);
+        wb.ctx_commands.clear();
+        let rows = wb.breakpoint_commands(&mut tree, editor);
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Disable Breakpoint",
+                "Remove Breakpoint",
+                "Edit Breakpoint…"
+            ]
+        );
+        wb.run_ctx_command(&mut tree, rows[0].tag);
+        assert!(!wb.debug.breakpoints.at(&file, 0).unwrap().enabled);
+        wb.ctx_commands.clear();
+        let rows = wb.breakpoint_commands(&mut tree, editor);
+        assert_eq!(rows[0].title, "Enable Breakpoint");
+        wb.run_ctx_command(&mut tree, rows[1].tag);
+        assert!(wb.debug.breakpoints.at(&file, 0).is_none(), "removed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

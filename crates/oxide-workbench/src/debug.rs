@@ -336,6 +336,10 @@ pub struct Breakpoint {
     /// Placed by its file's name, not its path (S19): code built
     /// elsewhere (another checkout, a container) still stops.
     pub file_name_only: bool,
+    /// What it's for (S22, IntelliJ's breakpoint description), and the
+    /// group it's listed in (empty: by its file).
+    pub description: String,
+    pub group: String,
 }
 
 impl Breakpoint {
@@ -357,6 +361,8 @@ impl Breakpoint {
             remove_once_hit: false,
             after: None,
             file_name_only: false,
+            description: String::new(),
+            group: String::new(),
         }
     }
 
@@ -568,6 +574,34 @@ impl Breakpoints {
         self.list.iter_mut().find(|b| b.id == id)
     }
 
+    /// The breakpoint at `from` dragged to `to` (S22): moved there, or a
+    /// copy of it with all its settings. Not onto another one; whether it
+    /// was done.
+    pub fn move_to(&mut self, path: &Path, from: usize, to: usize, copy: bool) -> bool {
+        if from == to || self.at(path, to).is_some() {
+            return false;
+        }
+        let Some(i) = self
+            .list
+            .iter()
+            .position(|b| b.path == path && b.line == from)
+        else {
+            return false;
+        };
+        if copy {
+            self.next += 1;
+            let mut b = self.list[i].clone();
+            b.id = self.next;
+            b.line = to;
+            b.verified = None;
+            self.list.push(b);
+        } else {
+            self.list[i].line = to;
+            self.list[i].verified = None;
+        }
+        true
+    }
+
     pub fn at(&self, path: &Path, line: usize) -> Option<&Breakpoint> {
         self.list
             .iter()
@@ -619,6 +653,12 @@ impl Breakpoints {
                             v[k] = json!(true);
                         }
                     }
+                    // Its description and group (S22), when set.
+                    for (k, t) in [("description", &b.description), ("group", &b.group)] {
+                        if !t.is_empty() {
+                            v[k] = json!(t);
+                        }
+                    }
                     // The one it waits for, by place (ids are made anew).
                     if let Some(m) = b.after.and_then(|m| self.list.iter().find(|x| x.id == m)) {
                         v["after"] = json!({ "path": rel(&m.path), "line": m.line });
@@ -651,6 +691,8 @@ impl Breakpoints {
                 n.log_stack = on("log_stack");
                 n.remove_once_hit = on("remove_once_hit");
                 n.file_name_only = on("file_name_only");
+                n.description = text("description").unwrap_or_default();
+                n.group = text("group").unwrap_or_default();
             }
             if let (Some(p), Some(l)) = (b["after"]["path"].as_str(), b["after"]["line"].as_u64()) {
                 afters.push((id, root.join(p), l as usize));
@@ -7428,6 +7470,39 @@ pub(crate) mod session_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Breakpoints dragged (S22): moved, or copied with their settings;
+    /// never onto another; their description and group kept.
+    #[test]
+    fn breakpoints_move_copy_and_keep_their_notes() {
+        let root = Path::new("/p");
+        let f = root.join("a.rs");
+        let mut bps = Breakpoints::default();
+        let id = bps.add(&f, 3, false);
+        bps.add(&f, 9, false);
+        if let Some(b) = bps.get_mut(id) {
+            b.condition = Some("x > 1".into());
+            b.description = "the parser".into();
+            b.group = "Parsing".into();
+        }
+        assert!(!bps.move_to(&f, 3, 9, false), "onto another");
+        assert!(bps.move_to(&f, 3, 5, false));
+        assert!(bps.at(&f, 3).is_none() && bps.at(&f, 5).is_some());
+        assert!(bps.move_to(&f, 5, 7, true));
+        let copy = bps.at(&f, 7).unwrap();
+        assert_eq!(copy.condition.as_deref(), Some("x > 1"));
+        assert_ne!(copy.id, id);
+        assert!(bps.at(&f, 5).is_some(), "the original stays");
+        let json = bps.to_json(root);
+        let mut back = Breakpoints::default();
+        back.load(&json, root);
+        let b = back.at(&f, 5).unwrap();
+        assert_eq!(
+            (b.description.as_str(), b.group.as_str()),
+            ("the parser", "Parsing")
+        );
+        assert_eq!(back.at(&f, 9).unwrap().group, "");
+    }
 
     #[test]
     fn inline_values_go_where_each_local_first_shows_in_the_function() {

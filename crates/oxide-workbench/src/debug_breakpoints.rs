@@ -78,6 +78,8 @@ impl Component for Form {
         let remove: State<bool> = cx.state(|| b.remove_once_hit);
         let after: State<String> = cx.state(|| b.after.map(|a| a.to_string()).unwrap_or_default());
         let by_name: State<bool> = cx.state(|| b.file_name_only);
+        let description: State<String> = cx.state(|| b.description.clone());
+        let group: State<String> = cx.state(|| b.group.clone());
         // Into the draft as they change.
         if let Some(d) = self.draft.0.borrow_mut().as_mut() {
             let some = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_string());
@@ -92,6 +94,8 @@ impl Component for Form {
                 d.remove_once_hit = remove.get();
                 d.after = after.get().parse().ok();
                 d.file_name_only = by_name.get();
+                d.description = description.get().trim().to_string();
+                d.group = group.get().trim().to_string();
             } else if logs.get() != b.log.is_some() {
                 // The popup's: logging instead of stopping, or stopping.
                 d.suspend = !logs.get();
@@ -132,6 +136,19 @@ impl Component for Form {
         );
         oxide_ui::vstack![
             toggle("Enabled", enabled),
+            // IntelliJ's description and group (S22).
+            row(
+                "Description",
+                text_field("What it's for", description)
+                    .width(FIELD_W)
+                    .boxed()
+            ),
+            row(
+                "Group",
+                text_field("None: listed with its file", group)
+                    .width(FIELD_W)
+                    .boxed()
+            ),
             toggle("Suspend", suspend),
             row(
                 "Condition",
@@ -180,6 +197,7 @@ fn form_fields(
     &Option<String>,
     [bool; 5],
     Option<u64>,
+    (&String, &String),
 ) {
     (
         b.enabled,
@@ -194,6 +212,7 @@ fn form_fields(
             b.file_name_only,
         ],
         b.after,
+        (&b.description, &b.group),
     )
 }
 
@@ -489,11 +508,45 @@ fn row_of(b: &Breakpoint, root: &Path) -> (u64, bool, String, String) {
                 .into_owned()
         })
         .unwrap_or_default();
-    (b.id, b.enabled, format!("{file}:{}", b.line + 1), dir)
+    // Its description before its folder (S22); a grouped one indented.
+    let detail = if b.description.is_empty() {
+        dir
+    } else {
+        format!("{} · {dir}", b.description)
+    };
+    let indent = if b.group.is_empty() { "" } else { "    " };
+    (
+        b.id,
+        b.enabled,
+        format!("{indent}{file}:{}", b.line + 1),
+        detail,
+    )
 }
 
 /// Exception breakpoints' rows' ids: from here, by index (D-476).
 const EXCEPTION_ROW: u64 = 1 << 62;
+/// Groups' header rows' ids (S22): from here, by index in `groups_of`.
+const GROUP_ROW: u64 = 1 << 61;
+
+/// The breakpoints' groups, by name.
+fn groups_of(bps: &Breakpoints) -> Vec<String> {
+    let mut g: Vec<String> = bps
+        .list
+        .iter()
+        .filter(|b| !b.group.is_empty())
+        .map(|b| b.group.clone())
+        .collect();
+    g.sort();
+    g.dedup();
+    g
+}
+
+/// The group a header row is, if it is one.
+fn group_of_row(id: u64) -> Option<usize> {
+    (GROUP_ROW..EXCEPTION_ROW)
+        .contains(&id)
+        .then(|| (id - GROUP_ROW) as usize)
+}
 
 /// The exception breakpoint a row is, if it is one.
 fn exception_of(id: u64) -> Option<usize> {
@@ -504,8 +557,37 @@ fn exception_of(id: u64) -> Option<usize> {
 /// exception breakpoints.
 fn rows(bps: &Breakpoints, root: &Path) -> Vec<(u64, bool, String, String)> {
     let mut v: Vec<&Breakpoint> = bps.list.iter().filter(|b| !b.temporary).collect();
-    v.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
-    let mut out: Vec<_> = v.into_iter().map(|b| row_of(b, root)).collect();
+    // Grouped ones first, each group under its header (S22), then the
+    // rest by file and line.
+    v.sort_by(|a, b| {
+        (a.group.is_empty(), &a.group, &a.path, a.line).cmp(&(
+            b.group.is_empty(),
+            &b.group,
+            &b.path,
+            b.line,
+        ))
+    });
+    let groups = groups_of(bps);
+    let mut out: Vec<_> = Vec::new();
+    let mut last: Option<&str> = None;
+    for b in v {
+        if !b.group.is_empty() && last != Some(b.group.as_str()) {
+            let i = groups.iter().position(|g| *g == b.group).unwrap_or(0);
+            let on = bps
+                .list
+                .iter()
+                .filter(|x| x.group == b.group)
+                .any(|x| x.enabled);
+            out.push((
+                GROUP_ROW + i as u64,
+                on,
+                format!("▾ {}", b.group),
+                String::new(),
+            ));
+        }
+        last = Some(b.group.as_str());
+        out.push(row_of(b, root));
+    }
     // Those a setting turns on and off are on its page instead (D-635).
     out.extend(
         bps.exceptions
@@ -917,6 +999,30 @@ impl BreakpointsUi {
         }
         for e in events {
             match e {
+                // A group's header (S22): its breakpoints on, or all off.
+                ListEvent::Toggle(id) if group_of_row(id).is_some() => {
+                    let groups = groups_of(bps);
+                    if let Some(g) = group_of_row(id).and_then(|i| groups.get(i)).cloned() {
+                        let on = !bps.list.iter().filter(|b| b.group == g).any(|b| b.enabled);
+                        let ids: Vec<u64> = bps
+                            .list
+                            .iter()
+                            .filter(|b| b.group == g)
+                            .map(|b| b.id)
+                            .collect();
+                        for id in ids {
+                            let files = related(bps, id, None);
+                            if let Some(b) = bps.get_mut(id) {
+                                b.enabled = on;
+                                b.verified = None;
+                            }
+                            out.extend(files);
+                        }
+                        if let Some(d) = &mut self.dialog {
+                            d.shown = None;
+                        }
+                    }
+                }
                 ListEvent::Toggle(id) if exception_of(id).is_some() => {
                     let i = exception_of(id).unwrap_or(0);
                     let on = bps.exceptions.get(i).is_some_and(|e| !e.enabled);

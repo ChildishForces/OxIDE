@@ -12467,6 +12467,15 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **D-946's verifier steps, corrected:** they typed a line under the floating button and deleted it, which left the caret where a later step's direct `set_caret` then repainted nothing, and that step panicked unseen (the run was read for its differing pixels only). They're scrolls under the button now (1 px down, a row back, 20 px down), and the whole run passes: 0 differing pixels, no panic.
 - **Checked:** tests with the fake adapter (a local changing between two stops marked, the other not; an inline watch evaluated and shown at its line, then removed), of the editor's clicks (the second part reported, past the parts nothing) and editor-spike's new step (a changed value drawn: 0 differing pixels).
 
+### D-958 · S22: breakpoint conveniences: dragging, descriptions, groups, ⌥⏎ and Bookmarks (L363)
+
+- **Dragging** (IntelliJ's): a breakpoint's dot pressed in the gutter and dragged moves it to the line let go on, a fainter dot of its kind showing where (`EditorView::take_breakpoint_moves`); ⌥ held copies it, with its settings (`Breakpoints::move_to`). Never onto a line with one. A press without a drag is still a click on the number (⌥-click still turns it off and on); the execution line's drag (D-950) comes first on its own line.
+- **Descriptions and groups:** each breakpoint has a description and a group (View Breakpoints' form, kept in the workspace state). The list shows grouped breakpoints first, under a header row per group whose checkbox turns the whole group off, or on; a description shows before the breakpoint's folder.
+- **⌥⏎ on a breakpoint's line:** Disable (or Enable) Breakpoint, Remove Breakpoint and Edit Breakpoint… (View Breakpoints at it), as IntelliJ's breakpoint intentions; removing doesn't need the file's debugger.
+- **Bookmarks:** the Bookmarks list shows the breakpoints after the bookmarks (`file:line`, Breakpoint, disabled, the description, the line's code), as IntelliJ's Bookmarks window lists them.
+- **Already there:** middle-click removing and ⌥-click disabling (S19).
+- **Checked:** tests of moving and copying (settings kept, never onto another, the original left by a copy), the description and group through the JSON, the editor's drag (moved; a press a click), and the ⌥⏎ rows (titles, Disable then Enable, Remove).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

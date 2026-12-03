@@ -768,7 +768,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Reload policy and Load Cargo Changes button (§2, L318, medium; D-946): Still only "Sync when Cargo.toml changes" on/off (tooling/rust/mod.rs:202); no External-changes-only option and no floating Load Cargo Changes button when off
 - [x] Configuration templates (edit defaults per type) (§2, L334, medium; D-947): No per-type default values editable in Edit Configurations
 - [x] Remote Debug configuration (gdbserver / lldb-server / debugserver) (§2, L346, medium; D-953): No remote-stub configuration (symbol file, sysroot, path mappings); only Attach to Process locally (D-877)
-- [ ] Breakpoint management conveniences (§2, L363, medium): No drag to move/copy, groups, descriptions, Alt+Enter intentions, Bookmarks-window listing or middle/Alt-click disable (View Breakpoints and Enabled checkbox only)
+- [x] Breakpoint management conveniences (§2, L363, medium; D-958): No drag to move/copy, groups, descriptions, Alt+Enter intentions, Bookmarks-window listing or middle/Alt-click disable (View Breakpoints and Enabled checkbox only)
 - [x] Thread states and freezing threads (§2, L372, medium; D-956): Thread picker above Frames only (debugger.md); no state icons and no freeze/unfreeze
 - [x] Evaluate dialog: multiline code fragments, several non-modal dialogs (§2, L376, medium; D-955): Still one field evaluated as you type (debugger.md "Evaluate Expression"); no code-fragment mode or multiple dialogs
 - [x] A Watches tab and dragging expressions from the editor (§2, L378, medium; moved from S19, D-924; D-954): Add, Edit, Duplicate, Remove and Remove All Watches exist (D-872, D-924); still no separate Watches tab or drag from the editor

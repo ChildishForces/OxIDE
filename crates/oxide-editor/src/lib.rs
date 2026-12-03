@@ -923,6 +923,11 @@ pub struct EditorView {
     /// let go on, for the owner.
     exec_drag: Option<(usize, usize)>,
     exec_moves: Vec<usize>,
+    /// A breakpoint's dot dragged (S22, IntelliJ's): from its line, the
+    /// line it's over, ⌥ held (a copy); and the moves let go, for the
+    /// owner (from, to, copy).
+    bp_drag: Option<(usize, usize, bool)>,
+    bp_moves: Vec<(usize, usize, bool)>,
     /// The selection dragged (S22, IntelliJ's drag and drop of text):
     /// pressed in it, then moved; dropped in the text it moves (⌥ copies),
     /// dropped elsewhere it's the owner's (a watch).
@@ -2876,6 +2881,8 @@ impl EditorView {
             execution_line: None,
             exec_drag: None,
             exec_moves: Vec::new(),
+            bp_drag: None,
+            bp_moves: Vec::new(),
             text_drag: None,
             text_drops: Vec::new(),
             debug_values: Vec::new(),
@@ -4158,6 +4165,11 @@ impl EditorView {
     /// the owner sets the execution point there.
     pub fn take_execution_moves(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.exec_moves)
+    }
+
+    /// Breakpoints dragged since the last call (S22): (from, to, copied).
+    pub fn take_breakpoint_moves(&mut self) -> Vec<(usize, usize, bool)> {
+        std::mem::take(&mut self.bp_moves)
     }
 
     /// A drag of the execution line's number, as the mouse would (owners'
@@ -7238,7 +7250,19 @@ impl Widget for EditorView {
                 .breakpoints
                 .iter()
                 .find(|m| m.line == line)
-                .map(|m| m.kind);
+                .map(|m| m.kind)
+                // Where a dragged one would go (S22): its kind there.
+                .or_else(|| {
+                    let (from, to, _) = self.bp_drag?;
+                    (to == line && from != line)
+                        .then(|| {
+                            self.breakpoints
+                                .iter()
+                                .find(|m| m.line == from)
+                                .map(|m| m.kind)
+                        })
+                        .flatten()
+                });
             let numbers_end = bounds.x + gutter - fold_w - self.number_right();
             let fade = self
                 .dot_fades
@@ -8445,6 +8469,58 @@ impl Widget for EditorView {
                             middle: false,
                             shift: false,
                             alt: false,
+                        });
+                        cx.set_needs_display_in(self.row_rect(from));
+                    }
+                }
+                true
+            }
+            // A breakpoint's dot pressed (S22): dragged, it moves (⌥: a
+            // copy) where it's let go; else a click on its number.
+            Event::MouseDown { pos, button, .. }
+                if *button == winit::event::MouseButton::Left
+                    && self.in_numbers(*pos)
+                    && self.sticky_at(*pos).is_none()
+                    && !cx.modifiers().shift_key()
+                    && {
+                        let l = self.line_of_row(
+                            ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize,
+                        );
+                        self.breakpoints.iter().any(|m| m.line == l)
+                    } =>
+            {
+                let l = self
+                    .line_of_row(((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize);
+                self.bp_drag = Some((l, l, cx.modifiers().alt_key()));
+                true
+            }
+            Event::MouseDragged { pos } if self.bp_drag.is_some() => {
+                let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+                let to = self
+                    .line_of_row(row)
+                    .min(self.buffer.line_count().saturating_sub(1));
+                if let Some((from, at, copy)) = self.bp_drag
+                    && at != to
+                {
+                    cx.set_needs_display_in(self.row_rect(at));
+                    cx.set_needs_display_in(self.row_rect(to));
+                    self.bp_drag = Some((from, to, copy));
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.bp_drag.is_some() => {
+                if let Some((from, to, copy)) = self.bp_drag.take() {
+                    cx.set_needs_display_in(self.row_rect(to));
+                    if to != from {
+                        self.bp_moves.push((from, to, copy));
+                    } else {
+                        // Not dragged: a click on its number, as any.
+                        self.gutter_clicks.push(GutterClick {
+                            line: from,
+                            right: false,
+                            middle: false,
+                            shift: false,
+                            alt: copy,
                         });
                         cx.set_needs_display_in(self.row_rect(from));
                     }
@@ -9693,6 +9769,34 @@ mod tests {
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.buffer.sel.is_empty());
         assert_eq!(e.buffer.caret(), 2);
+    }
+
+    /// A breakpoint's dot dragged (S22): moved where it's let go, ⌥ a
+    /// copy; pressed and let go, a click on its number.
+    #[test]
+    fn a_breakpoint_drags() {
+        use winit::event::MouseButton;
+        let text: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_breakpoints(vec![BreakpointMark {
+            id: 1,
+            line: 2,
+            kind: BreakpointKind::Line,
+        }]);
+        let (r2, r6) = (e.row_rect(2), e.row_rect(6));
+        let x = e.bounds.x + 10.0;
+        tree.mouse_down((x, r2.y + r2.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_moved((x, r6.y + r6.h / 2.0));
+        tree.mouse_up((x, r6.y + r6.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.take_breakpoint_moves(), [(2, 6, false)]);
+        assert!(e.take_gutter_clicks().is_empty());
+        tree.mouse_down((x, r2.y + r2.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_up((x, r2.y + r2.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.take_breakpoint_moves().is_empty());
+        assert_eq!(e.take_gutter_clicks().len(), 1);
     }
 
     /// The execution line's number dragged (S22): the line let go on is
