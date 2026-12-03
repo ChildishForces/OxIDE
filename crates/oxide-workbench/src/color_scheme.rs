@@ -12,6 +12,48 @@ use std::path::{Path, PathBuf};
 use oxide_render::Color;
 use oxide_ui::theme::{SyntaxStyle, Theme};
 
+/// IntelliJ's `.icls` colour schemes (S21), read and written by the app's
+/// importer (`oxide-import`): a scheme's text as a theme's TOML (its name
+/// the fallback), and a theme as a scheme's text.
+pub struct Icls {
+    pub to_theme: fn(&str, &str) -> Result<String, String>,
+    pub from_theme: fn(&Theme) -> String,
+}
+
+thread_local! {
+    static ICLS: std::cell::Cell<Option<&'static Icls>> = const { std::cell::Cell::new(None) };
+}
+
+/// The app's `.icls` converters.
+pub fn set_icls(icls: &'static Icls) {
+    ICLS.with(|c| c.set(Some(icls)));
+}
+
+pub fn icls() -> Option<&'static Icls> {
+    ICLS.with(|c| c.get())
+}
+
+/// Import a scheme's file (`.icls`, or a theme's `.toml`) into `dir`:
+/// the theme's name.
+pub fn import(path: &Path, dir: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let stem = path.file_stem().map_or_else(
+        || "Imported".to_string(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    let toml = if path.extension().is_some_and(|e| e == "toml") {
+        text
+    } else {
+        let icls = icls().ok_or("IntelliJ schemes can't be read here")?;
+        (icls.to_theme)(&text, &stem)?
+    };
+    let (theme, _) = Theme::parse(&toml, &stem, oxide_ui::theme::builtin)?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = file_for(dir, &theme.name);
+    std::fs::write(&file, toml).map_err(|e| e.to_string())?;
+    Ok(theme.name)
+}
+
 /// `#rrggbb`, or `#rrggbbaa` when it isn't opaque.
 pub fn hex(c: Color) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -195,6 +237,32 @@ pub fn overrides(path: &Path, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Import Scheme (S21): a theme's file copied in under its name; an
+    /// `.icls` through the app's converter.
+    #[test]
+    fn schemes_import() {
+        let dir = std::env::temp_dir().join(format!("oxide-scheme-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("mine.toml");
+        std::fs::write(&src, "name = \"Mine\"\nextends = \"Dark\"\n").unwrap();
+        let themes = dir.join("themes");
+        assert_eq!(import(&src, &themes).unwrap(), "Mine");
+        assert!(themes.join("mine.toml").exists());
+        static ICLS: Icls = Icls {
+            to_theme: |_, name| Ok(format!("name = {name:?}\nextends = \"Light\"\n")),
+            from_theme: |t| t.name.clone(),
+        };
+        set_icls(&ICLS);
+        let src = dir.join("Classic.icls");
+        std::fs::write(&src, "<scheme/>").unwrap();
+        assert_eq!(import(&src, &themes).unwrap(), "Classic");
+        let bad = dir.join("bad.toml");
+        std::fs::write(&bad, "name = 3").unwrap();
+        assert!(import(&bad, &themes).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oxide-scheme-{tag}-{}", std::process::id()));

@@ -129,17 +129,29 @@ pub struct InlayHint {
 /// Decode a `textDocument/foldingRange` result: (start line, end line),
 /// sorted, those spanning lines only.
 pub fn folding_ranges(v: &Value) -> Vec<(u32, u32)> {
-    let mut out: Vec<(u32, u32)> = v.as_array().map_or_else(Vec::new, |a| {
+    let mut out: Vec<(u32, u32)> = folding_ranges_with_kinds(v)
+        .into_iter()
+        .map(|(a, b, _)| (a, b))
+        .collect();
+    out.dedup();
+    out
+}
+
+/// As [`folding_ranges`], each with its kind when the server gives one
+/// (`comment`, `imports`, `region`; S21's folding defaults).
+pub fn folding_ranges_with_kinds(v: &Value) -> Vec<(u32, u32, Option<String>)> {
+    let mut out: Vec<(u32, u32, Option<String>)> = v.as_array().map_or_else(Vec::new, |a| {
         a.iter()
             .filter_map(|r| {
                 let a = r["startLine"].as_u64()? as u32;
                 let b = r["endLine"].as_u64()? as u32;
-                (b > a).then_some((a, b))
+                let kind = r["kind"].as_str().map(String::from);
+                (b > a).then_some((a, b, kind))
             })
             .collect()
     });
-    out.sort_unstable();
-    out.dedup();
+    out.sort();
+    out.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1);
     out
 }
 
@@ -775,6 +787,8 @@ pub enum LspEvent {
         uri: String,
         version: i64,
         ranges: Vec<(u32, u32)>,
+        /// Those with a kind (S21): (start, end, kind).
+        kinds: Vec<(u32, u32, String)>,
     },
     /// The server asked us to fetch inlay hints again
     /// (`workspace/inlayHint/refresh`, e.g. after indexing).
@@ -2268,6 +2282,10 @@ fn handle(
                         uri,
                         version,
                         ranges: folding_ranges(result),
+                        kinds: folding_ranges_with_kinds(result)
+                            .into_iter()
+                            .filter_map(|(a, b, k)| Some((a, b, k?)))
+                            .collect(),
                     })
                 }
                 Pending::PrepareRename => Some(LspEvent::PrepareRename {

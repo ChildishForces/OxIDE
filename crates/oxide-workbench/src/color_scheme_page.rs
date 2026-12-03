@@ -35,6 +35,10 @@ pub enum Ask {
     Rename(String),
     Delete,
     RestoreDefaults,
+    /// Import Scheme… (S21): an `.icls` or a theme's file, chosen.
+    Import,
+    /// Export Scheme… (S21): the scheme as an `.icls`.
+    Export,
     /// A colour key's colour (`editor.selection`), or the base's (`None`).
     Color(String, Option<Color>),
     /// A capture's style, or the base's (`None`).
@@ -211,6 +215,8 @@ impl ColorSchemePage {
             ("Duplicate…", Ask::Duplicate),
             ("Restore Defaults", Ask::RestoreDefaults),
             ("Delete", Ask::Delete),
+            ("Import Scheme…", Ask::Import),
+            ("Export Scheme…", Ask::Export),
         ] {
             let p = push(&reqs);
             let b = tree.add_child(

@@ -7,6 +7,7 @@
 //! or "Reopen projects on startup" off), and after File ▸ Close
 //! Project.
 
+pub mod customize;
 pub mod dialogs;
 pub mod recent;
 
@@ -49,6 +50,14 @@ pub struct Welcome {
     /// Import Settings (D-903), while open.
     import: Option<crate::settings_import::ImportSettingsDialog>,
     search: WidgetId,
+    /// The Customize pane (S21), the Projects pane's parts, and the tab
+    /// asked for (`true`: Customize).
+    customize: customize::Customize,
+    projects: Vec<WidgetId>,
+    tab: Rc<std::cell::Cell<Option<bool>>>,
+    /// The global settings, as Customize and All settings… change them.
+    settings: crate::settings::Settings,
+    settings_dialog: crate::settings_dialog::SettingsDialog,
     /// What to do once a project is ready: by default, open it in another
     /// instance and quit (tests swap it out).
     pub opener: Opener,
@@ -76,6 +85,15 @@ fn import_settings(
     }
     theme::set_current(crate::themes::find(&settings.text("appearance.theme")));
     crate::settings_import::summary(&source.name, n, keymap, &imported.skipped)
+}
+
+/// The global settings, from the data folder's file.
+fn global_settings() -> crate::settings::Settings {
+    let mut settings = crate::settings::Settings::new(crate::settings::platform());
+    if let Some(dir) = crate::state::data_dir() {
+        settings.load(&dir.join("settings.toml"));
+    }
+    settings
 }
 
 fn px(v: f32) -> LengthPercentage {
@@ -138,6 +156,25 @@ impl Welcome {
                 .size(12.0)
                 .color(theme::UI_TEXT_SECONDARY),
         );
+        // Its tabs (S21): Projects and Customize.
+        tree.add_child(
+            side,
+            Panel::new(Style {
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::length(18.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let tab: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
+        for (title, customize) in [("Projects", false), ("Customize", true)] {
+            let t = tab.clone();
+            tree.add_child(
+                side,
+                oxide_ui::kit::widgets::Link::new(title).on_click(move |_| t.set(Some(customize))),
+            );
+        }
         // At the foot: Import Settings… (D-903), as IntelliJ's welcome
         // screen offers it.
         tree.add_child(
@@ -233,8 +270,15 @@ impl Welcome {
                 .color(theme::UI_TEXT_SECONDARY)
                 .elide(),
         );
+        let settings = global_settings();
+        let customize = customize::Customize::build(tree, main, &settings);
         tree.set_focus(Some(search));
         Self {
+            customize,
+            projects: vec![head, list, status],
+            tab,
+            settings,
+            settings_dialog: Default::default(),
             list,
             status,
             requests,
@@ -296,6 +340,16 @@ impl Welcome {
         }
     }
 
+    /// The global settings changed here (S21): saved, the theme applied.
+    fn settings_changed(&mut self, tree: &mut WidgetTree) {
+        if let Err(e) = self.settings.save() {
+            self.say(tree, format!("Can't save settings: {e}"));
+        }
+        customize::apply_theme(&self.settings);
+        tree.theme_changed();
+        tree.invalidate_all();
+    }
+
     fn row_menu(&mut self, tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) {
         self.menu = Some(RowMenu::show(tree, path, at));
     }
@@ -321,6 +375,10 @@ impl WindowDelegate for Welcome {
         }
         if *action == OPEN_PROJECT {
             self.open_asked = true;
+            return true;
+        }
+        if *action == customize::ALL_SETTINGS {
+            self.settings_dialog.show(tree, &self.settings, false);
             return true;
         }
         if *action == IMPORT_SETTINGS {
@@ -352,10 +410,32 @@ impl WindowDelegate for Welcome {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
-        TITLES.iter().any(|(a, _)| a == action)
+        TITLES.iter().any(|(a, _)| a == action) || *action == customize::ALL_SETTINGS
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        // Projects or Customize (S21).
+        if let Some(c) = self.tab.take() {
+            for w in &self.projects {
+                tree.set_hidden(*w, c);
+            }
+            tree.set_hidden(self.customize.pane, !c);
+            tree.set_needs_layout();
+        }
+        if self.customize.sync(&mut self.settings) {
+            self.settings_changed(tree);
+        }
+        // All settings… (S21): its answer adopted and saved.
+        let (outcome, _) = self.settings_dialog.poll(tree);
+        if let Some(o) = outcome
+            && o != crate::settings_dialog::Outcome::Cancel
+            && let Some(draft) = self.settings_dialog.draft()
+        {
+            let draft = draft.borrow().clone();
+            if self.settings.adopt(&draft) {
+                self.settings_changed(tree);
+            }
+        }
         if let Some(q) = self.query.borrow_mut().take()
             && let Some(l) = tree.get_mut::<RecentList>(self.list)
         {

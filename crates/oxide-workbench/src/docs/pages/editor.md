@@ -101,6 +101,7 @@ Folding hides a block so you see the code around it. The commands are in **Code 
 - **A folded block** shows as a chip on its first line, such as `{...}`. Click the chip to unfold it.
 - **Moving past folds:** ↑, ↓ and the page keys skip over folded lines; ← and → jump across a fold. A caret that lands inside a fold some other way (a search, a go-to) opens it.
 - **Remembered:** folds are kept per file, and reopening a file folds the same blocks again.
+- **Folded by default:** the first time a file opens, **Settings ▸ Editor ▸ General ▸ Code Folding** folds its **Imports** and **File header** (a comment at its top, such as a license; both on by default), its **Documentation comments** and its **Custom folding regions** (both off). This works where the file's language server says which blocks are which; a block holding the caret stays open. After that, the file opens as you left it.
 
 ## Soft wrap
 
@@ -169,6 +170,19 @@ The right of the status bar shows the current file's format. Each part is a butt
 - **Indent** (`4 spaces`): detected when the file opens: tabs if most indented lines start with a tab, otherwise the most common step of 2, 4 or 8 spaces. Choose another to change how Tab, Enter and Backspace indent in this file; this doesn't change the file's text.
 
 New files, and files whose indent can't be detected, use **Settings ▸ Editor ▸ Code Style ▸ Indents** (**Indent with**, **Indent size**, and **Detect and use existing file indents**). These settings can differ per project.
+
+**By language** on the same page gives a language its own indent, one entry per line: the file extension (or a file's whole name), a colon, then `tabs` or `spaces` and the size, such as `go: tabs 4`, `md: spaces 2` or `Makefile: tabs 8`.
+
+### EditorConfig
+
+With **Enable EditorConfig support** on (the default), a project's [`.editorconfig`](https://editorconfig.org) files set a file's style, over the settings above. OxIDE reads the `.editorconfig` in the file's folder and those above it, nearer ones winning, up to one that says `root = true`, and applies:
+
+- `indent_style`, `indent_size` (or `tab`) and `tab_width`: the indent, over detection too;
+- `trim_trailing_whitespace`: whether trailing spaces go when the file is saved;
+- `insert_final_newline`: whether the file ends with a line break when it's saved (`false` takes any away);
+- `max_line_length`: the file's right margin.
+
+`end_of_line` and `charset` don't change a file that already exists: OxIDE keeps its line separator and encoding. A file's `.editorconfig` is read when it opens.
 
 ## Editor tabs
 

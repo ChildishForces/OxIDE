@@ -116,6 +116,12 @@ impl Store {
         key: &str,
         actions: Vec<String>,
     ) {
+        // Its sound (S21), as its level says.
+        crate::sounds::event(match level {
+            Level::Error => crate::sounds::SoundEvent::NotificationError,
+            Level::Warning => crate::sounds::SoundEvent::NotificationWarning,
+            Level::Info => crate::sounds::SoundEvent::NotificationInfo,
+        });
         self.next += 1;
         self.items.insert(
             0,

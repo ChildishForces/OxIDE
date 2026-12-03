@@ -87,6 +87,25 @@ pub fn capture_color(name: &str) -> Option<Color> {
     capture_style(name).and_then(|h| h.color)
 }
 
+/// How many colours semantic highlighting (S21) has: the theme's
+/// `variable.rainbow.1` to `.8`.
+pub const RAINBOW: usize = 8;
+
+/// A local's colour from its name (S21, IntelliJ's semantic
+/// highlighting): the same name always the same one of the theme's
+/// [`RAINBOW`] colours.
+pub fn rainbow(name: &str) -> Color {
+    // FNV-1a, stable across runs.
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    let key = format!("variable.rainbow.{}", (h as usize % RAINBOW) + 1);
+    capture_style(&key)
+        .and_then(|h| h.color)
+        .unwrap_or_else(|| oxide_ui::theme::TEXT.get())
+}
+
 /// The capture's style; `None` for names with no style (default text).
 pub fn capture_style(name: &str) -> Option<Highlight> {
     let mut n = name;
@@ -109,6 +128,22 @@ pub fn capture_style(name: &str) -> Option<Highlight> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Semantic highlighting's colours (S21): the same name, the same one
+    /// of the theme's eight; different names spread over them.
+    #[test]
+    fn rainbow_colours_follow_the_name() {
+        assert_eq!(rainbow("count"), rainbow("count"));
+        let key = |c: Color| [c.r, c.g, c.b].map(|v| (v * 255.0) as u32);
+        let all: std::collections::HashSet<[u32; 3]> = [
+            "a", "b", "count", "total", "i", "j", "x", "value", "name", "path",
+        ]
+        .iter()
+        .map(|n| key(rainbow(n)))
+        .collect();
+        assert!(all.len() >= 4, "{}", all.len());
+        assert!(!all.contains(&key(oxide_ui::theme::TEXT.get())));
+    }
 
     #[test]
     fn longer_names_fall_back_to_their_prefix() {

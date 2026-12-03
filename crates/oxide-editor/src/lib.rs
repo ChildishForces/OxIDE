@@ -684,6 +684,9 @@ pub struct EditorView {
     icons_w: f32,
     /// Tooltips for some of them, by line (D-482).
     marker_tips: Vec<((usize, usize), String)>,
+    /// The gutter icon the keyboard is on (S21: Focus Gutter): its line
+    /// and place on the line.
+    gutter_focus: Option<(usize, usize)>,
     /// A right-click in the text, for the owner's context menu (D-244):
     /// where (window px).
     context_menu: Option<(f32, f32)>,
@@ -714,6 +717,9 @@ pub struct EditorView {
     /// Saving strips trailing spaces (D-593): off every line or only the
     /// changed ones, and whether the carets' lines keep theirs.
     strip_on_save: Option<(bool, bool)>,
+    /// EditorConfig's final newline and margin (S21).
+    final_newline: Option<bool>,
+    margin_override: Option<usize>,
     /// ⌘S is the owner's (Save All, with Actions on Save; D-593), not this
     /// editor's alone.
     owner_saves: bool,
@@ -771,6 +777,9 @@ pub struct EditorView {
     scroll_sink: Option<std::rc::Rc<std::cell::Cell<f32>>>,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
+    /// The folding defaults were applied, or remembered folds stand for
+    /// them (S21).
+    defaults_folded: bool,
     /// Custom folding regions (D-590), for the text's version they were
     /// found in.
     regions: std::cell::RefCell<Option<(u64, Vec<Region>)>>,
@@ -1128,8 +1137,26 @@ impl EditorView {
     /// Folds remembered for this file (D-214): collapsed once the text's
     /// blocks are known, those that still match one.
     pub fn restore_folds(&mut self, folds: Vec<(usize, usize)>) {
+        // Remembered folds stand for the defaults (S21).
+        self.defaults_folded |= !folds.is_empty();
         self.pending_folds = folds;
         self.pending_tries = 0;
+    }
+
+    /// Fold these by default (S21: Code Folding's options), once, the
+    /// first time a file's ranges arrive, unless it has remembered folds
+    /// or the caret is inside one.
+    pub fn fold_by_default(&mut self, ranges: &[(usize, usize)]) {
+        if self.defaults_folded {
+            return;
+        }
+        self.defaults_folded = true;
+        let caret = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        for &(a, b) in ranges {
+            if !(a < caret && caret <= b) {
+                self.collapse(a, b);
+            }
+        }
     }
 
     /// Apply remembered folds once blocks are known (a parse may still be
@@ -2448,6 +2475,91 @@ impl EditorView {
         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0).intersect(&self.content_rect())
     }
 
+    /// Focus Gutter's keys (S21): `None` when it isn't the gutter's (the
+    /// keyboard isn't in the gutter, or the key leaves it); else whether
+    /// it was handled.
+    fn gutter_command(&mut self, action: &Action) -> Option<bool> {
+        use oxide_ui::kit::actions::*;
+        let items: Vec<(usize, usize)> = self.placed_markers().map(|(l, i, _)| (l, i)).collect();
+        if *action == FOCUS_GUTTER {
+            let caret = self.buffer.char_to_line_col(self.buffer.caret()).0;
+            self.gutter_focus = items
+                .iter()
+                .find(|(l, _)| *l >= caret)
+                .or(items.first())
+                .copied();
+            if let Some((l, _)) = self.gutter_focus {
+                self.reveal_line(l);
+            } else {
+                self.status = Some("No icons in the gutter".into());
+            }
+            return Some(true);
+        }
+        let at = self.gutter_focus?;
+        if !items.contains(&at) {
+            self.gutter_focus = None;
+            return None;
+        }
+        let next = if *action == MOVE_DOWN {
+            items.iter().find(|(l, _)| *l > at.0).copied()
+        } else if *action == MOVE_UP {
+            let line = items.iter().rev().find(|(l, _)| *l < at.0).map(|(l, _)| *l);
+            line.map(|line| (line, 0))
+        } else if *action == MOVE_RIGHT {
+            items
+                .iter()
+                .find(|&&(l, i)| l == at.0 && i == at.1 + 1)
+                .copied()
+        } else if *action == MOVE_LEFT {
+            at.1.checked_sub(1).map(|i| (at.0, i))
+        } else if *action == INSERT_NEWLINE {
+            self.marker_clicks.push(at);
+            self.gutter_focus = None;
+            return Some(true);
+        } else if *action == CANCEL {
+            self.gutter_focus = None;
+            return Some(true);
+        } else {
+            // Anything else: back to the text, which handles it.
+            self.gutter_focus = None;
+            return None;
+        };
+        if let Some(n) = next {
+            self.gutter_focus = Some(n);
+            self.reveal_line(n.0);
+        }
+        Some(true)
+    }
+
+    /// What the gutter's focused icon says (its tooltip), for screen
+    /// readers.
+    fn gutter_focus_text(&self) -> Option<String> {
+        let at = self.gutter_focus?;
+        Some(self.marker_tips.iter().find(|(k, _)| *k == at).map_or_else(
+            || format!("Gutter icon on line {}", at.0 + 1),
+            |(_, t)| format!("{} (line {})", t, at.0 + 1),
+        ))
+    }
+
+    /// The gutter icon the keyboard is on (S21), if any.
+    pub fn gutter_focus(&self) -> Option<(usize, usize)> {
+        self.gutter_focus
+    }
+
+    /// Scroll so `line` shows, as the caret's is revealed.
+    fn reveal_line(&mut self, line: usize) {
+        let top = self.row_of(line) as f32 * self.line_h;
+        let margin = (self.line_h * 2.0)
+            .min(((self.bounds.h - self.line_h) / 2.0).max(0.0))
+            .floor();
+        if top < self.scroll_y + margin {
+            self.scroll_y = (top - margin).max(0.0);
+        } else if top + self.line_h > self.scroll_y + self.bounds.h - margin {
+            self.scroll_y = top + self.line_h - self.bounds.h + margin;
+        }
+        self.scroll_y = self.snap(self.scroll_y.clamp(0.0, self.max_scroll_y()));
+    }
+
     /// The gutter icons clicked since the last call: (line, which icon on
     /// the line, from 0 at the left).
     pub fn take_marker_clicks(&mut self) -> Vec<(usize, usize)> {
@@ -2610,6 +2722,8 @@ impl EditorView {
             gutter: true,
             visuals: Visuals::default(),
             strip_on_save: None,
+            final_newline: None,
+            margin_override: None,
             owner_saves: false,
             separators: Vec::new(),
             font_zoom: None,
@@ -2635,6 +2749,7 @@ impl EditorView {
             line_bgs_in_gutter: false,
             scroll_sink: None,
             fold_ranges: Vec::new(),
+            defaults_folded: false,
             regions: Default::default(),
             pending_folds: Vec::new(),
             pending_tries: 0,
@@ -2664,6 +2779,7 @@ impl EditorView {
             pending_swap: None,
             gutter_clicks: Vec::new(),
             marker_tips: Vec::new(),
+            gutter_focus: None,
             read_only: false,
             scroll_past_end: true,
             bars: Scrollbars::new(true, false),
@@ -4280,7 +4396,11 @@ impl EditorView {
 
     /// What the text shows besides itself (D-589). Returns whether it
     /// changed (repaint the editor then).
-    pub fn set_visuals(&mut self, visuals: Visuals) -> bool {
+    pub fn set_visuals(&mut self, mut visuals: Visuals) -> bool {
+        // The file's own margin (S21: EditorConfig's max_line_length).
+        if let Some(m) = self.margin_override {
+            visuals.right_margin = Some(m);
+        }
         if self.visuals == visuals {
             return false;
         }
@@ -4298,6 +4418,23 @@ impl EditorView {
 
     /// Whether saving strips trailing spaces (D-593): `Some((all,
     /// keep_caret_lines))`, or not at all.
+    /// The file's own right margin (S21: EditorConfig's
+    /// `max_line_length`), over the setting's.
+    pub fn set_margin_override(&mut self, column: Option<usize>) {
+        self.margin_override = column;
+        if let Some(m) = column {
+            self.visuals.right_margin = Some(m);
+            self.numbers.clear();
+        }
+    }
+
+    /// End the file with a line break when it's saved (`Some(true)`), or
+    /// without one (`Some(false)`; S21: EditorConfig's
+    /// `insert_final_newline`).
+    pub fn set_final_newline(&mut self, final_newline: Option<bool>) {
+        self.final_newline = final_newline;
+    }
+
     pub fn set_strip_on_save(&mut self, strip: Option<(bool, bool)>) {
         self.strip_on_save = strip;
     }
@@ -5815,6 +5952,10 @@ impl EditorView {
         if let Some((all, keep)) = self.strip_on_save {
             self.buffer.strip_trailing_spaces(all, keep);
         }
+        // With or without a final line break, as EditorConfig says (S21).
+        if let Some(on) = self.final_newline {
+            self.buffer.set_final_newline(on);
+        }
         // In the file's own line separator and encoding (D-146).
         let bytes = oxide_text::encode(&self.buffer.text(), &self.buffer.format());
         let written = if SAFE_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6964,6 +7105,18 @@ impl Widget for EditorView {
                 let r = self.marker_rect_at(line, i);
                 let at = ((r.x * s).round() / s, (r.y * s).round() / s);
                 cx.text.paint_icon(cx.scene, &icon, at, 14.0, 1.0);
+                // The keyboard's icon (S21: Focus Gutter), as a focused
+                // control's border (D-276).
+                if self.gutter_focus == Some((line, i)) {
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0),
+                            Color::TRANSPARENT,
+                        )
+                        .rounded(3.0)
+                        .border(2.0, theme::FOCUS_RING.get()),
+                    );
+                }
             }
 
             cx.scene.push_clip(text_clip);
@@ -7593,6 +7746,10 @@ impl Widget for EditorView {
         let before = self.state();
         let edited_line = before.caret_line;
         let folds = self.fold_generation;
+        // A click leaves the gutter's keyboard focus (S21).
+        if matches!(event, Event::MouseDown { .. }) && self.gutter_focus.take().is_some() {
+            cx.set_needs_display();
+        }
         let handled = match event {
             // Typing is the owner's in a read-only editor.
             Event::Ime(_) | Event::KeyDown(_) if self.read_only => false,
@@ -7626,6 +7783,19 @@ impl Widget for EditorView {
             Event::KeyDown(key) => {
                 if self.preedit.is_some() {
                     return false; // the input method owns the keyboard
+                }
+                // In the gutter (S21): Space clicks the icon; typing
+                // goes back to the text.
+                if let Some(at) = self.gutter_focus.take() {
+                    cx.set_needs_display();
+                    cx.accessibility_changed();
+                    if matches!(
+                        key.logical_key,
+                        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space)
+                    ) {
+                        self.marker_clicks.push(at);
+                        return true;
+                    }
                 }
                 self.blink_epoch = Instant::now();
                 self.key(cx, key)
@@ -8079,6 +8249,9 @@ impl Widget for EditorView {
                 true
             }
             Event::FocusGained | Event::FocusLost => {
+                if self.gutter_focus.take().is_some() {
+                    cx.set_needs_display();
+                }
                 self.blink_epoch = Instant::now();
                 // Caret and selection color depend on focus.
                 cx.set_needs_display_in(self.row_rect(before.caret_line));
@@ -8108,6 +8281,13 @@ impl Widget for EditorView {
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if self.preedit.is_some() {
             return false; // the input method owns the keyboard
+        }
+        // Focus Gutter (S21): the keys move among its icons.
+        self.bounds = cx.bounds();
+        if let Some(handled) = self.gutter_command(action) {
+            cx.set_needs_display();
+            cx.accessibility_changed();
+            return handled;
         }
         // A composer: Enter sends, ⇧Enter starts a line (D-260).
         if self.submit_on_enter
@@ -8339,6 +8519,10 @@ impl Widget for EditorView {
                 .as_ref()
                 .map_or("Editor".to_string(), |p| p.display().to_string()),
         );
+        // In the gutter (S21): the icon's tooltip is what's read.
+        if let Some(text) = self.gutter_focus_text() {
+            cx.node.set_description(text);
+        }
     }
 
     oxide_ui::impl_as_any!();
@@ -8642,6 +8826,83 @@ mod tests {
         let before = e.state();
         e.command(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
         assert!(e.state() != before, "selection grew again on the same line");
+    }
+
+    /// Folding defaults (S21): applied once, not over remembered folds,
+    /// and never around the caret.
+    #[test]
+    fn default_folds_apply_once() {
+        let text: String = (0..12).map(|i| format!("line {i}\n")).collect();
+        let mut e = EditorView::new(&text, None, Box::new(|_| Vec::new()));
+        e.fold_by_default(&[(0, 2), (5, 8)]);
+        assert_eq!(e.collapsed_lines(), [(0, 2), (5, 8)]);
+        // Once: later ranges don't fold again.
+        e.expand_all();
+        e.fold_by_default(&[(0, 2)]);
+        assert!(e.collapsed_lines().is_empty());
+        // Remembered folds stand for them; the caret's range stays open.
+        let mut e = EditorView::new(&text, None, Box::new(|_| Vec::new()));
+        e.restore_folds(vec![(5, 8)]);
+        e.fold_by_default(&[(0, 2)]);
+        assert!(e.collapsed_lines().is_empty());
+        let mut e = EditorView::new(&text, None, Box::new(|_| Vec::new()));
+        let at = e.buffer.line_col_to_char(6, 0);
+        e.buffer.set_caret(at, false);
+        e.fold_by_default(&[(0, 2), (5, 8)]);
+        assert_eq!(e.collapsed_lines(), [(0, 2)]);
+    }
+
+    /// Focus Gutter (S21): the keys move among the gutter's icons, Enter
+    /// clicks one, Esc and other keys go back to the text.
+    #[test]
+    fn the_keyboard_moves_through_the_gutter() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("a\nb\nc\nd\ne\n");
+        tree.set_focus(Some(id));
+        let mut ts = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 2.0, &mut ts);
+        let icon = oxide_ui::icons::bookmark().clone();
+        {
+            let e = tree.get_mut::<EditorView>(id).unwrap();
+            e.set_gutter_markers(vec![
+                (1, icon.clone()),
+                (1, icon.clone()),
+                (3, icon.clone()),
+            ]);
+            e.set_gutter_marker_tips(vec![((3, 0), "Run 'main'".into())]);
+        }
+        let focus = |tree: &mut oxide_ui::kit::WidgetTree| {
+            tree.get_mut::<EditorView>(id).unwrap().gutter_focus()
+        };
+        tree.perform_action(&FOCUS_GUTTER);
+        assert_eq!(focus(&mut tree), Some((1, 0)));
+        tree.perform_action(&MOVE_RIGHT);
+        assert_eq!(focus(&mut tree), Some((1, 1)));
+        tree.perform_action(&MOVE_RIGHT);
+        assert_eq!(focus(&mut tree), Some((1, 1)), "the line's last");
+        tree.perform_action(&MOVE_DOWN);
+        assert_eq!(focus(&mut tree), Some((3, 0)));
+        assert_eq!(
+            tree.get_mut::<EditorView>(id)
+                .unwrap()
+                .gutter_focus_text()
+                .as_deref(),
+            Some("Run 'main' (line 4)")
+        );
+        tree.perform_action(&MOVE_UP);
+        assert_eq!(focus(&mut tree), Some((1, 0)));
+        tree.perform_action(&MOVE_DOWN);
+        tree.perform_action(&INSERT_NEWLINE);
+        assert_eq!(focus(&mut tree), None);
+        assert_eq!(
+            tree.get_mut::<EditorView>(id).unwrap().take_marker_clicks(),
+            [(3, 0)]
+        );
+        // Esc leaves; the caret didn't move.
+        tree.perform_action(&FOCUS_GUTTER);
+        tree.perform_action(&CANCEL);
+        assert_eq!(focus(&mut tree), None);
+        assert_eq!(tree.get_mut::<EditorView>(id).unwrap().buffer.caret(), 0);
     }
 
     /// A smooth mouse wheel's tiny deltas scroll the editor: the pixel

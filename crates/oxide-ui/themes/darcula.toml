@@ -1,0 +1,44 @@
+# Darcula (S21): IntelliJ's classic dark theme, greyer than Dark's
+# Islands, with its panels in #3c3f41 and the editor in #2b2b2b. Extends
+# Dark: what isn't set here is Dark's.
+
+name = "Darcula"
+extends = "Dark"
+dark = true
+
+[ui]
+background = "#2b2b2b"
+shell = "#3c3f41"
+panel = "#3c3f41"
+popup = "#3c3f41"
+menu = "#3c3f41"
+dialog = "#3c3f41"
+card = "#45494a"
+code_block = "#2b2b2b"
+fill = "#4c5052"
+fill_strong = "#5b5f61"
+fill_subtle = "#45494a"
+fill_control = "#45494a"
+border = "#555555"
+separator = "#323232"
+border_strong = "#515151"
+popup_border = "#5b5b5b"
+menu_border = "#515151"
+line = "#515151"
+text = "#bbbbbb"
+text_label = "#bbbbbb"
+text_secondary = "#8c8c8c"
+selection = "#2f65ca"
+tree_selection = "#0d293e"
+list_selection = "#0d293e"
+
+[tabs]
+selected = "#4e5254"
+selected_border = "#515151"
+hover = "#45494a"
+
+[editor]
+gutter = "#313335"
+current_line = "#323232"
+line_number = "#606366"
+selection = "#214283"

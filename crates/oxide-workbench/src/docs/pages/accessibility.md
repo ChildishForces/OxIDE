@@ -31,7 +31,21 @@ A blue frame shows which widget has the focus, and a screen reader reads its nam
 
 Clicking anywhere else ends it too. On a Mac keyboard without Page Up and Page Down keys, press Fn with ↑ or ↓ for them. To use other keys, change these actions on the [Keymap](doc:keymap) page.
 
+## The gutter from the keyboard
+
+{{action:editor.focusGutter}} (IntelliJ's **Focus Gutter**) moves the keyboard into the editor's gutter, to its first icon at or after the caret's line: run and debug markers, implementation markers, the bulb and the like. A ring marks the icon.
+
+- ↑ and ↓ go to the previous or next line with icons; ← and → go between a line's icons.
+- Enter or Space does what clicking the icon does (a run marker's menu, for example).
+- Esc goes back to the text, as do typing and clicking.
+
+A screen reader reads the icon's tooltip and its line.
+
 ## Seeing more
+
+- **High Contrast** (Settings ▸ Appearance & Behavior ▸ Appearance, or the gear's **Theme ▸**): black and white with strong borders and bright colours.
+- **Adjust colors for red-green vision deficiency** (Settings ▸ Appearance & Behavior ▸ Accessibility): in every theme, what's green (added lines and files, passing results) becomes blue, and what's modified becomes violet, so added, modified and deleted stay distinct.
+- **Use contrast scrollbars** (the same page): scrollbars drawn stronger against the background.
 
 - **Zoom IDE** and the UI font make everything larger (see [Zoom IDE and the UI font](doc:appearance#zoom-ide-and-the-ui-font)).
 - {{action:editor.increaseFontSize}} and {{action:editor.decreaseFontSize}} change the editor's font size, as the mouse wheel and a pinch can (see [Zooming the editor font](doc:appearance#zooming-the-editor-font)).

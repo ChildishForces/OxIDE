@@ -33,10 +33,23 @@ pub enum SoundEvent {
     TestsFailed,
     /// The debugger stopped at a breakpoint or an exception (not a step).
     DebuggerStopped,
+    /// The caret came to a line with an error, a warning, a breakpoint,
+    /// a change since the last commit, or a folded region (S21,
+    /// IntelliJ's line status sounds).
+    LineError,
+    LineWarning,
+    LineBreakpoint,
+    LineChange,
+    LineFold,
+    /// A notification was shown: an error, a warning, or for information
+    /// (S21).
+    NotificationError,
+    NotificationWarning,
+    NotificationInfo,
 }
 
 impl SoundEvent {
-    pub const ALL: [SoundEvent; 9] = [
+    pub const ALL: [SoundEvent; 17] = [
         SoundEvent::AgentFinished,
         SoundEvent::AgentNeedsInput,
         SoundEvent::AgentPlanReady,
@@ -46,7 +59,27 @@ impl SoundEvent {
         SoundEvent::TestsPassed,
         SoundEvent::TestsFailed,
         SoundEvent::DebuggerStopped,
+        SoundEvent::LineError,
+        SoundEvent::LineWarning,
+        SoundEvent::LineBreakpoint,
+        SoundEvent::LineChange,
+        SoundEvent::LineFold,
+        SoundEvent::NotificationError,
+        SoundEvent::NotificationWarning,
+        SoundEvent::NotificationInfo,
     ];
+
+    /// About the caret's line: played while working in the window too.
+    pub fn is_line(self) -> bool {
+        matches!(
+            self,
+            SoundEvent::LineError
+                | SoundEvent::LineWarning
+                | SoundEvent::LineBreakpoint
+                | SoundEvent::LineChange
+                | SoundEvent::LineFold
+        )
+    }
 
     /// Its setting's key.
     pub fn key(self) -> &'static str {
@@ -62,6 +95,14 @@ impl SoundEvent {
             SoundEvent::TestsPassed => "sounds.tests_passed",
             SoundEvent::TestsFailed => "sounds.tests_failed",
             SoundEvent::DebuggerStopped => "sounds.debugger_stopped",
+            SoundEvent::LineError => "sounds.line_error",
+            SoundEvent::LineWarning => "sounds.line_warning",
+            SoundEvent::LineBreakpoint => "sounds.line_breakpoint",
+            SoundEvent::LineChange => "sounds.line_change",
+            SoundEvent::LineFold => "sounds.line_fold",
+            SoundEvent::NotificationError => "sounds.notification_error",
+            SoundEvent::NotificationWarning => "sounds.notification_warning",
+            SoundEvent::NotificationInfo => "sounds.notification_info",
         }
     }
 
@@ -86,6 +127,23 @@ impl SoundEvent {
             SoundEvent::TestsPassed => "Tests passed",
             SoundEvent::TestsFailed => "Tests failed",
             SoundEvent::DebuggerStopped => "Debugger stopped at a breakpoint or exception",
+            SoundEvent::LineError => "The caret's line has an error",
+            SoundEvent::LineWarning => "The caret's line has a warning",
+            SoundEvent::LineBreakpoint => "The caret's line has a breakpoint",
+            SoundEvent::LineChange => "The caret's line has a change",
+            SoundEvent::LineFold => "The caret's line is a folded region",
+            SoundEvent::NotificationError => "An error notification",
+            SoundEvent::NotificationWarning => "A warning notification",
+            SoundEvent::NotificationInfo => "Another notification",
+        }
+    }
+
+    /// Its section on the Sounds page.
+    fn section(self) -> &'static str {
+        if self.is_line() {
+            "Line status: play a sound when"
+        } else {
+            "Play a sound when"
         }
     }
 }
@@ -135,7 +193,7 @@ pub fn settings() -> Vec<SettingDef> {
                 choices
             };
             SettingDef::choice_with(e.key(), e.title(), PAGE, options, e.default())
-                .section("Play a sound when")
+                .section(e.section())
         })
         .collect();
     defs[0] = defs[0]
@@ -175,7 +233,16 @@ fn screen_reader_sound(e: SoundEvent) -> Option<&'static str> {
         SoundEvent::DebuggerStopped => Some("Ping"),
         SoundEvent::AgentFinished => Some("Hero"),
         SoundEvent::AgentNeedsInput => Some("Tink"),
-        SoundEvent::AgentPlanReady | SoundEvent::AgentQuestion => None,
+        SoundEvent::LineError => Some("Basso"),
+        SoundEvent::LineWarning => Some("Funk"),
+        SoundEvent::LineBreakpoint => Some("Pop"),
+        SoundEvent::LineChange => Some("Tink"),
+        SoundEvent::LineFold => Some("Morse"),
+        SoundEvent::AgentPlanReady
+        | SoundEvent::AgentQuestion
+        | SoundEvent::NotificationError
+        | SoundEvent::NotificationWarning
+        | SoundEvent::NotificationInfo => None,
     }
 }
 
@@ -249,8 +316,12 @@ impl Sounds {
     /// Play what's pending as `settings` say (`focused`: the window is in
     /// front).
     pub fn play_pending(&mut self, settings: &Settings, focused: bool) {
-        let events = take();
-        if events.is_empty() || (focused && settings.bool(ONLY_IN_BACKGROUND)) {
+        let mut events = take();
+        // Line status sounds are for working in the window.
+        if focused && settings.bool(ONLY_IN_BACKGROUND) {
+            events.retain(|e| e.is_line());
+        }
+        if events.is_empty() {
             return;
         }
         let volume = settings.int(VOLUME) as f32 / 100.0;
@@ -304,6 +375,32 @@ mod tests {
         event(SoundEvent::TestsFailed);
         assert_eq!(take(), [SoundEvent::AgentFinished, SoundEvent::TestsFailed]);
         assert!(take().is_empty());
+    }
+
+    /// Line status sounds (S21) play while working in the window, even
+    /// with "only in the background"; others wait for it.
+    #[test]
+    fn line_sounds_play_in_front() {
+        take();
+        assert!(SoundEvent::LineError.is_line() && !SoundEvent::NotificationError.is_line());
+        let mut s = Settings::new(settings());
+        s.set(
+            ONLY_IN_BACKGROUND,
+            Some(true.into()),
+            crate::settings::Scope::Global,
+        );
+        event(SoundEvent::NotificationInfo);
+        event(SoundEvent::LineFold);
+        let mut events = take();
+        events.retain(|e| e.is_line());
+        assert_eq!(events, [SoundEvent::LineFold]);
+        let sections: Vec<&str> = settings()
+            .into_iter()
+            .filter(|d| d.key.starts_with("sounds.line_"))
+            .map(|d| d.section)
+            .collect();
+        assert_eq!(sections.len(), 5);
+        assert!(sections.iter().all(|s| s.starts_with("Line status")));
     }
 
     #[test]

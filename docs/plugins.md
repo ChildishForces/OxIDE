@@ -196,6 +196,16 @@ name = "My Editor"          # shown in the list
 
 Shortcuts are written as the keymap writes them (`cmd`, `ctrl`, `alt`, `shift`, then the key); two strokes are separated by a comma. Action ids are in the actions reference in OxIDE's documentation (Help ▸ OxIDE Documentation). A file that doesn't read is left out, and the reason printed.
 
+### Themes
+
+A plugin can offer themes, which show in **Settings ▸ Appearance & Behavior ▸ Appearance**'s list after the built-in ones (S21). List their files in the manifest:
+
+```toml
+themes = ["themes/solarized.toml"]
+```
+
+Each file is a theme as a user writes one in the `themes` folder (see Appearance in OxIDE's documentation): usually `name = "…"`, `extends = "Dark"` (or another built-in) and the keys it changes. A user's theme of the same name takes its place; a file that doesn't load is left out and the reason printed.
+
 ## Code: a WebAssembly component
 
 Code implements the world `plugin` in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.0.0`):

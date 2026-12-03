@@ -1,0 +1,39 @@
+# Adjust colours for red-green vision deficiency (S21), over a light
+# theme: what's green becomes blue, and what's modified violet.
+
+[ui]
+success = "#1f6fbf"
+positive = "#1f6fbf"
+progress_ok = "#1f6fbf"
+search_match = "#c5dcf2"
+
+[editor]
+change_added = "#7fb2e6"
+change_modified = "#b59ae6"
+coverage_full = "#7fb2e6"
+typo = "#4f86c6"
+
+[vcs]
+added = "#0b5cad"
+modified = "#6b3fb3"
+
+[diff]
+added = "#c6dcf5"
+added_word = "#a8c8ee"
+stripe_added = "#a8c8ee"
+modified = "#e1d6f5"
+modified_word = "#cbb9ee"
+stripe_modified = "#cbb9ee"
+
+[agent]
+added = "#1f6fbf"
+diff_added = "rgba(31, 111, 191, 0.12)"
+diff_added_text = "#1a5a9a"
+file_new = "#0b5cad"
+file_modified = "#6b3fb3"
+
+[console]
+green = "#0b5cad"
+
+[syntax]
+"diff.plus" = "#0b5cad"

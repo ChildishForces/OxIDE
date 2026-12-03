@@ -87,6 +87,11 @@ impl Theme {
         self.syntax.get(name).copied()
     }
 
+    /// A colour key's colour (`editor.caret`), if it's a key.
+    pub fn color(&self, key: &str) -> Option<Color> {
+        super::Token::from_key(key).map(|t| self.colors[t.0 as usize])
+    }
+
     /// Every capture name the theme styles, sorted (the colour scheme
     /// editor's syntax rows, D-592).
     pub fn syntax_names(&self) -> Vec<String> {
@@ -456,7 +461,56 @@ fn parse_rgb(s: &str) -> Option<u32> {
 const BUILTIN_SOURCES: &[(&str, &str)] = &[
     ("Dark", include_str!("../../themes/dark.toml")),
     ("Light", include_str!("../../themes/light.toml")),
+    // S21: IntelliJ's other bundled themes, each extending one above.
+    ("Darcula", include_str!("../../themes/darcula.toml")),
+    (
+        "IntelliJ Light",
+        include_str!("../../themes/intellij_light.toml"),
+    ),
+    (
+        "High Contrast",
+        include_str!("../../themes/high_contrast.toml"),
+    ),
 ];
+
+/// Accessibility's adjustments (S21), laid over whichever theme is
+/// chosen: its dark or light version.
+const RED_GREEN: (&str, &str) = (
+    include_str!("../../themes/overlays/red_green_dark.toml"),
+    include_str!("../../themes/overlays/red_green_light.toml"),
+);
+const CONTRAST_SCROLLBARS: (&str, &str) = (
+    include_str!("../../themes/overlays/contrast_scrollbars_dark.toml"),
+    include_str!("../../themes/overlays/contrast_scrollbars_light.toml"),
+);
+
+/// `base` with the accessibility adjustments asked for laid over it:
+/// colours for red-green vision deficiency, and contrast scrollbars.
+/// Still named as `base` is.
+pub fn adjusted(base: Theme, red_green: bool, contrast_scrollbars: bool) -> Theme {
+    let mut t = base;
+    for (on, (dark, light)) in [
+        (red_green, RED_GREEN),
+        (contrast_scrollbars, CONTRAST_SCROLLBARS),
+    ] {
+        if !on {
+            continue;
+        }
+        let src = if t.dark { dark } else { light };
+        // `extends` names a theme the closure gives: the one so far.
+        let src = format!("extends = \"base\"\n{src}");
+        let parsed = Theme::parse(&src, &t.name, |n| (n == "base").then_some(&t));
+        match parsed {
+            Ok((mut next, _)) => {
+                next.name = t.name.clone();
+                next.path = t.path.clone();
+                t = next;
+            }
+            Err(e) => debug_assert!(false, "accessibility overlay: {e}"),
+        }
+    }
+    t
+}
 
 /// The built-in themes (Dark first), parsed once.
 pub fn builtins() -> &'static [Theme] {
@@ -539,13 +593,55 @@ mod tests {
 
     #[test]
     fn every_builtin_sets_every_key_without_warnings() {
+        // Dark and Light set every key; the others (S21) extend them.
         for (name, src) in BUILTIN_SOURCES {
-            let (_, warnings) = Theme::parse(src, name, |_| None).unwrap();
+            let (_, warnings) = Theme::parse(src, name, builtin).unwrap();
             assert!(warnings.is_empty(), "{name}: {warnings:#?}");
+        }
+        assert_eq!(
+            builtins()
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Dark",
+                "Light",
+                "Darcula",
+                "IntelliJ Light",
+                "High Contrast"
+            ]
+        );
+        assert!(builtin("High Contrast").unwrap().dark && !builtin("IntelliJ Light").unwrap().dark);
+        // The accessibility overlays parse over both kinds, warning-free.
+        for (dark, light) in [RED_GREEN, CONTRAST_SCROLLBARS] {
+            for (src, base) in [(dark, "Dark"), (light, "Light")] {
+                let src = format!("extends = \"{base}\"\n{src}");
+                let (_, w) = Theme::parse(&src, "x", builtin).unwrap();
+                assert!(w.is_empty(), "{w:#?}");
+            }
         }
         assert_eq!(builtins()[0].name, "Dark");
         assert!(builtins()[0].dark);
         assert!(!builtin("Light").unwrap().dark);
+    }
+
+    /// Accessibility's adjustments (S21): laid over the theme, its name
+    /// kept; added's green becomes blue, the scrollbars stronger.
+    #[test]
+    fn adjustments_lay_over_the_theme() {
+        use super::super::{SCROLLBAR, VCS_ADDED};
+        let dark = builtin("Dark").unwrap().clone();
+        let same = adjusted(dark.clone(), false, false);
+        assert_eq!(same.colors, dark.colors);
+        let t = adjusted(dark.clone(), true, true);
+        assert_eq!(t.name, "Dark");
+        assert_eq!(t.colors[VCS_ADDED.0 as usize], Color::hex(0x5a9bd8));
+        assert_ne!(
+            t.colors[SCROLLBAR.0 as usize],
+            dark.colors[SCROLLBAR.0 as usize]
+        );
+        let light = adjusted(builtin("Light").unwrap().clone(), true, false);
+        assert_eq!(light.colors[VCS_ADDED.0 as usize], Color::hex(0x0b5cad));
     }
 
     #[test]

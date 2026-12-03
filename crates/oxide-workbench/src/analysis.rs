@@ -53,7 +53,9 @@ struct Server {
     ready_after: Option<f32>,
     legend: Option<SemanticLegend>,
     /// Styles by (token type, modifier bits), as the profile maps them.
-    captures: HashMap<(u32, u32), Option<Highlight>>,
+    /// Each (type, modifiers)'s look, and whether it's a local or a
+    /// parameter (semantic highlighting's colours, S21).
+    captures: HashMap<(u32, u32), Option<(Highlight, bool)>>,
 }
 
 impl Server {
@@ -422,6 +424,29 @@ pub type HighlightResult = (WidgetId, u64, usize, Vec<(Range<usize>, bool)>);
 pub type HoverResult = (WidgetId, usize, Option<String>, Option<Range<usize>>);
 
 /// Fresh semantic tokens for an editor, as styled byte ranges per row.
+/// Editor ▸ General ▸ Code Folding ▸ Fold by default (S21): what a file
+/// opens with folded, by the language server's kinds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FoldDefaults {
+    pub imports: bool,
+    pub header: bool,
+    pub comments: bool,
+    pub regions: bool,
+}
+
+impl FoldDefaults {
+    /// Whether a range of `kind` folds (`first`: it starts the file).
+    pub fn folds(&self, kind: &str, first: bool) -> bool {
+        match kind {
+            "imports" => self.imports,
+            "comment" if first => self.header,
+            "comment" => self.comments,
+            "region" => self.regions,
+            _ => false,
+        }
+    }
+}
+
 pub struct SemanticUpdate {
     pub editor: WidgetId,
     pub rows: Vec<Vec<(Range<usize>, Highlight)>>,
@@ -755,6 +780,14 @@ pub struct Analysis {
     /// Typing opens completion (D-590); off, only ⌃Space does (and typing
     /// refines a lookup already open).
     pub auto_completion: bool,
+    /// Power Save Mode (S21): no diagnostics asked of servers after edits
+    /// (what they push still shows).
+    pub power_save: bool,
+    /// What folds when a file opens (S21).
+    pub fold_defaults: FoldDefaults,
+    /// Semantic highlighting (S21): each local's and parameter's own
+    /// colour, from its name.
+    pub rainbow: bool,
     /// Profiles' completion in their files (D-720), what they answered
     /// (editor, version, caret, items), the request asked of them and
     /// whether it took over (`None`: not answered yet), and the server's
@@ -998,6 +1031,9 @@ impl Analysis {
             resuppressed: Default::default(),
             inlay_hints: true,
             auto_completion: true,
+            power_save: false,
+            fold_defaults: FoldDefaults::default(),
+            rainbow: false,
             completion_sources: Vec::new(),
             source_done: std::sync::mpsc::channel(),
             source_asked: None,
@@ -1535,6 +1571,7 @@ impl Analysis {
                 continue;
             };
             doc.sent_version = editor.buffer.version();
+            let power_save = self.power_save;
             let servers = &self.servers;
             let specs = &self.specs;
             let send = |d: &mut Doc| {
@@ -1556,7 +1593,7 @@ impl Analysis {
                 let wanted = specs[servers[d.server].spec]
                     .companion
                     .is_none_or(|c| c.diagnostics);
-                d.pull = (wanted && c.supports("diagnosticProvider"))
+                d.pull = (wanted && !power_save && c.supports("diagnosticProvider"))
                     .then(|| c.pull_diagnostics(&d.uri, d.doc_version));
             };
             send(doc);
@@ -1876,6 +1913,9 @@ impl Analysis {
         let Some(c) = &self.servers[server].client else {
             return;
         };
+        if self.power_save {
+            return;
+        }
         if self.specs[self.servers[server].spec]
             .companion
             .is_some_and(|c| !c.diagnostics)
@@ -3171,6 +3211,7 @@ impl Analysis {
                 uri,
                 version,
                 ranges,
+                kinds,
             } => {
                 let Some((&id, doc)) = self
                     .docs
@@ -3197,9 +3238,17 @@ impl Analysis {
                             .map(|(v, _)| *v),
                     )
                     .collect();
+                // Folded by default (S21): the kinds the settings name,
+                // and the file's header comment.
+                let defaults: Vec<(usize, usize)> = kinds
+                    .iter()
+                    .filter(|(a, _, k)| self.fold_defaults.folds(k, *a == 0))
+                    .map(|&(a, b, _)| (a as usize, b as usize))
+                    .collect();
                 for v in views {
                     if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
                         e.set_fold_ranges(ranges.clone());
+                        e.fold_by_default(&defaults);
                     }
                 }
             }
@@ -3335,9 +3384,38 @@ impl Analysis {
                                 .filter(|(i, _)| *i < 32 && mods & (1 << i) != 0)
                                 .map(|(_, m)| m.as_str())
                                 .collect();
-                            semantic_style(map(ty, &mods)?, &mods)
+                            let capture = map(ty, &mods)?;
+                            let local = matches!(
+                                capture,
+                                "variable" | "variable.parameter" | "variable.mutable"
+                            );
+                            semantic_style(capture, &mods).map(|h| (h, local))
                         })
                     });
+                // Semantic highlighting (S21): a local's colour from its
+                // name, so each reads apart and the same name matches.
+                let rope = editor.buffer.rope();
+                let rainbow = self.rainbow;
+                let rows: crate::semantic::Rows = rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(row, spans)| {
+                        let line = (rainbow && spans.iter().any(|(_, (_, l))| *l))
+                            .then(|| rope.line(row).to_string());
+                        spans
+                            .into_iter()
+                            .map(|(r, (mut h, local))| {
+                                if local
+                                    && let Some(line) = &line
+                                    && let Some(name) = line.get(r.clone())
+                                {
+                                    h.color = Some(crate::syntax_theme::rainbow(name));
+                                }
+                                (r, h)
+                            })
+                            .collect()
+                    })
+                    .collect();
                 // Names to import (D-601).
                 let unresolved: Vec<oxide_lsp::Range> = tokens
                     .iter()

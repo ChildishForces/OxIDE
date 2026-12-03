@@ -329,6 +329,9 @@ pub mod actions {
     /// Handled by the workbench: a popup of what was copied.
     pub const PASTE_FROM_HISTORY: Action = Action::new("editor.pasteFromHistory");
     pub const NEXT_CHANGE: Action = Action::new("editor.nextChange");
+    /// Focus Gutter (S21, IntelliJ's accessibility action): the keyboard
+    /// moves among the gutter's icons.
+    pub const FOCUS_GUTTER: Action = Action::new("editor.focusGutter");
     pub const PREVIOUS_CHANGE: Action = Action::new("editor.previousChange");
     /// Handled by whoever has the syntax tree (the workbench).
     pub const METHOD_DOWN: Action = Action::new("editor.methodDown");
@@ -830,6 +833,7 @@ impl Keymap {
             ("cmd+alt+shift+v", PASTE_PLAIN),
             ("cmd+shift+v", PASTE_FROM_HISTORY),
             ("ctrl+alt+shift+down", NEXT_CHANGE),
+            ("alt+shift+6, f", FOCUS_GUTTER),
             ("ctrl+alt+shift+up", PREVIOUS_CHANGE),
             ("ctrl+down", METHOD_DOWN),
             ("ctrl+up", METHOD_UP),
@@ -1177,6 +1181,7 @@ impl ActionRegistry {
             (EXPAND_ALL_TO_LEVEL[4].clone(), "Expand All to Level 5"),
             (PASTE_FROM_HISTORY, "Paste from History…"),
             (NEXT_CHANGE, "Next Change"),
+            (FOCUS_GUTTER, "Focus Gutter"),
             (PREVIOUS_CHANGE, "Previous Change"),
             (METHOD_DOWN, "Next Method"),
             (METHOD_UP, "Previous Method"),

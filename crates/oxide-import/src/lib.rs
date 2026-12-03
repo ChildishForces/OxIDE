@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use oxide_workbench::settings_import::{Finder, Imported, Part};
 use serde_json::Value;
 
+pub mod icls;
 mod jetbrains;
 mod vscode;
 

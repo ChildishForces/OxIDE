@@ -58,6 +58,8 @@ Closing every tab of those files lets the command finish (saving them first, as 
 
 ## The welcome screen
 
+**Customize**, beside **Projects** on the welcome screen's left, has the settings a new install wants first, without opening a project: the **Color theme** (and **Sync with OS**), **Accessibility** (**Zoom IDE**, red-green colours, contrast scrollbars, screen reader support), the **Keymap**, then **Import Settings…** and **All settings…**, which opens the Settings window. Changes are saved at once and apply to every window. The Settings window's Keymap, Plugins and Color Scheme pages need a project's window.
+
 To bring your settings over from another editor (its theme, font, editor options and shortcuts), click **Import Settings…** at the bottom of the welcome screen, or choose **File ▸ Manage IDE Settings ▸ Import Settings…** ({{action:ide.importSettings}}) in a project's window. It lists the editors whose settings it finds on this computer; which editors it knows, and what it brings over, is on a page of its own in this documentation (search for "import").
 
 
@@ -166,6 +168,10 @@ You don't have to remember where a command lives:
 
 - **Find Action** ({{action:ide.findAction}}, also **Help ▸ Find Action…**) finds any command by name. Type part of its title and press Enter to run it. The list shows each command's shortcut, so it's also a good way to learn them.
 - **Search Everywhere**: press Shift twice to open {{action:ide.searchEverywhere}}. It searches classes, files, symbols and actions together, with a tab for each. See [Search Everywhere](doc:search-everywhere).
+
+## Power Save Mode
+
+**File ▸ Power Save Mode** pauses background work to save battery: on-the-fly inspections, code vision, the completion popup while you type ({{action:editor.completeCode}} still completes), language servers' error checks after edits, and background fetches. The status bar says **Power Save Mode** while it's on, and a notification offers **Turn Off**; choose the menu item again to turn it off. It's also **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Power Save Mode**.
 
 ## Reporting a problem
 

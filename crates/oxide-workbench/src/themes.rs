@@ -9,6 +9,30 @@ use oxide_ui::theme::{self, Theme};
 
 /// The user's themes, as last read.
 static USER: Mutex<Vec<Theme>> = Mutex::new(Vec::new());
+/// Plugins' themes (S21), read at start.
+static PLUGINS: Mutex<Vec<Theme>> = Mutex::new(Vec::new());
+
+/// Plugins' themes (S21): each file's path and text, parsed (one may
+/// extend a built-in); one that can't load is reported and left out.
+pub fn set_plugin_themes(files: Vec<(PathBuf, String)>) {
+    let mut out: Vec<Theme> = Vec::new();
+    for (path, src) in files {
+        let fallback = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        match Theme::parse(&src, &fallback, theme::builtin) {
+            Ok((mut t, warnings)) => {
+                for w in warnings {
+                    eprintln!("theme {}: {w}", path.display());
+                }
+                t.path = Some(path);
+                out.push(t);
+            }
+            Err(e) => eprintln!("theme {}: {e}", path.display()),
+        }
+    }
+    *PLUGINS.lock().unwrap_or_else(|e| e.into_inner()) = out;
+}
 
 /// The theme a fresh install uses (the `appearance.theme` default).
 pub const DEFAULT: &str = "Dark";
@@ -48,9 +72,15 @@ pub fn reload() -> Vec<String> {
     problems
 }
 
-/// Every theme by name, built-ins first, then the user's (by name).
+/// Every theme by name, built-ins first, then plugins' and the user's
+/// (by name); the user's replaces one of the same name.
 pub fn all() -> Vec<Theme> {
-    let user = USER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut user = USER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for p in PLUGINS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if !user.iter().any(|u| u.name == p.name) {
+            user.push(p.clone());
+        }
+    }
     // Built-ins keep their places, replaced by a user theme of their name.
     let mut out: Vec<Theme> = theme::builtins()
         .iter()

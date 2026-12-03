@@ -1,0 +1,40 @@
+# Adjust colours for red-green vision deficiency (S21), over a dark
+# theme: what's green (added, passing, matched) becomes blue, and what's
+# modified becomes violet, so added, modified and deleted stay apart.
+
+[ui]
+success = "#5a9bd8"
+positive = "#5a9bd8"
+progress_ok = "#3f8acb"
+search_match = "#26415c"
+
+[editor]
+change_added = "#3f8acb"
+change_modified = "#8a63c9"
+coverage_full = "#3f8acb"
+typo = "#5c9bd9"
+
+[vcs]
+added = "#5a9bd8"
+modified = "#a27fd6"
+
+[diff]
+added = "#243a52"
+added_word = "#2d4f78"
+stripe_added = "#3f74b0"
+modified = "#3d3150"
+modified_word = "#56436f"
+stripe_modified = "#7a5ca8"
+
+[agent]
+added = "#5a9bd8"
+diff_added = "rgba(63, 138, 203, 0.22)"
+diff_added_text = "#8fbbe6"
+file_new = "#6aa7e0"
+file_modified = "#b394e0"
+
+[console]
+green = "#5a9bd8"
+
+[syntax]
+"diff.plus" = "#5a9bd8"

@@ -56,6 +56,7 @@ pub mod docs;
 pub mod downloads;
 mod editor_commands;
 mod editor_toolbar;
+mod editorconfig;
 mod editors;
 pub mod endpoints_window;
 mod errors_dialog;
@@ -347,6 +348,8 @@ pub mod workbench_actions {
     pub const CREATE_LAUNCHER: Action = Action::new("ide.createLauncher");
     /// File ▸ File Properties ▸ Toggle Read-Only Attribute (S19).
     pub const TOGGLE_READ_ONLY: Action = Action::new("ide.toggleReadOnly");
+    /// File ▸ Power Save Mode (S21).
+    pub const POWER_SAVE_MODE: Action = Action::new("ide.togglePowerSaveMode");
     /// File ▸ Open Source Code from URL… (S19, IntelliJ's): a page's
     /// source in an editor.
     pub const OPEN_URL_SOURCE: Action = Action::new("ide.openUrlSource");
@@ -904,8 +907,10 @@ type DefinitionDone = (
 
 enum PatchAnswer {
     Save(PathBuf, String),
-    /// Inspection Results exported (D-712).
+    /// Inspection Results exported (D-712), a scheme (S21).
     Export(PathBuf, String),
+    /// A colour scheme's file chosen to import (S21).
+    ImportScheme(PathBuf),
     Apply(PathBuf),
 }
 
@@ -1399,6 +1404,34 @@ impl EditorLook {
         let size = (self.size + zoom).clamp(ZOOM_SIZES.0, ZOOM_SIZES.1).round();
         (size, (self.line_height * size / self.size.max(1.0)).round())
     }
+}
+
+/// The indent a Code Style ▸ Indents by language entry gives `path`
+/// (S21): `ext: tabs 4` or `ext: spaces 2`, by the file's extension (or
+/// whole name: `Makefile: tabs 8`).
+fn language_indent(entries: &[String], path: &Path) -> Option<(bool, usize)> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    entries.iter().find_map(|line| {
+        let (who, how) = line.split_once(':')?;
+        let who = who.trim().trim_start_matches("*.").trim_start_matches('.');
+        let hit = who == name || ext.as_deref().is_some_and(|e| e == who.to_lowercase());
+        if !hit {
+            return None;
+        }
+        let mut words = how.split_whitespace();
+        let tabs = match words.next()? {
+            "tabs" | "tab" => true,
+            "spaces" | "space" => false,
+            _ => return None,
+        };
+        let width = words
+            .next()
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(4usize)
+            .clamp(1, 16);
+        Some((tabs, width))
+    })
 }
 
 /// The byte of an LSP position (UTF-16) in `text`.
@@ -2725,6 +2758,10 @@ pub struct Workbench {
     files_dialog: Option<errors_dialog::FilesDialog>,
     /// The internal errors not cleared, counted as of `logs`'s version.
     error_count: Option<(u64, usize)>,
+    /// Open files' EditorConfig (S21), read as each opens.
+    editorconfig: RefCell<std::collections::HashMap<PathBuf, editorconfig::Style>>,
+    /// The caret's line as line status sounds last saw it (S21).
+    sound_line: Option<(WidgetId, usize)>,
     /// The focus was in the Terminal last frame (S21: save on switching).
     terminal_focused: bool,
     conflicts_return: bool,
@@ -2781,6 +2818,8 @@ pub struct Workbench {
     /// Where this project's shelves are (D-668): OxIDE's data for it.
     shelf_store: Option<PathBuf>,
     open_patch: bool,
+    /// Import Scheme… asked for its file (S21).
+    import_scheme: bool,
     patch_answers: Rc<RefCell<Vec<PatchAnswer>>>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
@@ -2994,6 +3033,8 @@ pub struct Workbench {
     /// The theme in use (D-339; empty until the first is applied), and
     /// whether a file in the themes folder changed.
     theme_name: String,
+    /// Accessibility's adjustments last applied (S21).
+    theme_adjusted: (bool, bool),
     themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
     /// The Documentation window (D-431), the docs it and agents read, and
@@ -3580,6 +3621,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (INVALIDATE_CACHES, "Invalidate Caches…"),
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
         (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
+        (POWER_SAVE_MODE, "Power Save Mode"),
         (debug::COPY_STACK, "Copy Stack"),
         (OPEN_URL_SOURCE, "Open Source Code from URL…"),
         (debug::VIEW_AS_HEX, "View as Hex"),
@@ -4631,6 +4673,8 @@ impl Workbench {
             files_dialog: None,
             error_count: None,
             terminal_focused: false,
+            sound_line: None,
+            editorconfig: RefCell::default(),
             conflicts_return: false,
             update_infos: Vec::new(),
             deleted_branches: Vec::new(),
@@ -4642,6 +4686,7 @@ impl Workbench {
             save_patch: None,
             shelf_store,
             open_patch: false,
+            import_scheme: false,
             patch_answers: Rc::default(),
             pending_chain: None,
 
@@ -4748,6 +4793,7 @@ impl Workbench {
             settings_watch: None,
             settings_changed: Default::default(),
             theme_name: String::new(),
+            theme_adjusted: (false, false),
             themes_changed: Default::default(),
             settings_dialog: Default::default(),
             docs_window: Default::default(),
@@ -4913,11 +4959,21 @@ impl Workbench {
             Some(false) => s.text("appearance.theme_light"),
             None => s.text("appearance.theme"),
         };
-        if name == self.theme_name && !force {
+        // Accessibility's adjustments (S21) laid over it.
+        let (red_green, contrast) = (
+            s.bool(settings::RED_GREEN),
+            s.bool(settings::CONTRAST_SCROLLBARS),
+        );
+        if name == self.theme_name && (red_green, contrast) == self.theme_adjusted && !force {
             return;
         }
         self.theme_name = name;
-        theme::set_current(themes::find(&self.theme_name));
+        self.theme_adjusted = (red_green, contrast);
+        theme::set_current(theme::adjusted(
+            themes::find(&self.theme_name),
+            red_green,
+            contrast,
+        ));
         tree.theme_changed();
         // Diagrams in previews carry the theme's colours (D-384).
         self.editors.refresh_previews();
@@ -5202,6 +5258,14 @@ impl Workbench {
             Ok(path)
         };
         match ask {
+            Ask::Import => self.import_scheme = true,
+            Ask::Export => match color_scheme::icls() {
+                Some(icls) => {
+                    let text = (icls.from_theme)(&current);
+                    self.save_export = Some((text, format!("{}.icls", current.name)));
+                }
+                None => self.notice = Some("Can't write IntelliJ schemes here".into()),
+            },
             Ask::Use(name) => self.use_theme(tree, &name),
             Ask::Duplicate => {
                 let name = color_scheme::free_name(&format!("{} copy", current.name), &taken);
@@ -5781,7 +5845,31 @@ impl Workbench {
             }
         }
         self.analysis.inlay_hints = hints;
-        self.analysis.auto_completion = s.bool("editor.completion.auto_popup");
+        // Power Save Mode (S21) pauses the background work.
+        let power = s.bool(settings::POWER_SAVE);
+        self.analysis.auto_completion = s.bool("editor.completion.auto_popup") && !power;
+        if self.analysis.power_save && !power {
+            // Back on: the open files' errors asked for again.
+            self.analysis.power_save = false;
+            for (editor, _) in self.all_docs() {
+                self.analysis.repull_diagnostics(editor);
+            }
+        }
+        self.analysis.power_save = power;
+        // Folded by default (S21).
+        self.analysis.fold_defaults = analysis::FoldDefaults {
+            imports: s.bool("editor.fold_default.imports"),
+            header: s.bool("editor.fold_default.header"),
+            comments: s.bool("editor.fold_default.comments"),
+            regions: s.bool("editor.fold_default.regions"),
+        };
+        // Semantic highlighting (S21): the open files' tokens asked again
+        // when it's switched.
+        let rainbow = s.bool("editor.semantic_highlighting");
+        if rainbow != self.analysis.rainbow {
+            self.analysis.rainbow = rainbow;
+            self.analysis.theme_changed();
+        }
         let user = s.live_templates();
         self.live_templates.sync_settings(&user);
         self.sync_space_expansion();
@@ -5858,8 +5946,9 @@ impl Workbench {
 
     /// A file just opened: its indent from settings, unless the file shows
     /// its own and detection is on (D-160).
-    fn indent_from_settings(&self, tree: &mut WidgetTree, editor: WidgetId) {
+    fn indent_from_settings(&self, tree: &mut WidgetTree, editor: WidgetId, path: &Path) {
         let s = &self.settings;
+        let ec = self.editorconfig_of(path);
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;
         };
@@ -5867,12 +5956,39 @@ impl Workbench {
             .bool("editor.indent.detect")
             .then(|| oxide_text::detected_indent(&e.buffer.text()))
             .flatten();
-        let mut f = e.buffer.format();
-        f.indent = detected.unwrap_or(oxide_text::Indent {
+        // The settings', or the file's language's (S21).
+        let mut base = oxide_text::Indent {
             tabs: s.text("editor.indent.kind") == "tabs",
             width: s.int("editor.indent.size").max(1) as usize,
-        });
+        };
+        if let Some((tabs, width)) = language_indent(&s.list(settings::INDENT_BY_LANGUAGE), path) {
+            base = oxide_text::Indent { tabs, width };
+        }
+        let mut f = e.buffer.format();
+        f.indent = detected.unwrap_or(base);
+        // EditorConfig over both (S21).
+        if let Some(t) = ec.tabs {
+            f.indent.tabs = t;
+        }
+        if let Some(w) = ec.indent_size {
+            f.indent.width = w;
+        }
         e.buffer.set_format(f);
+        e.set_final_newline(ec.insert_final_newline);
+        e.set_margin_override(ec.max_line_length);
+    }
+
+    /// A file's EditorConfig (S21), read once when it opens; nothing when
+    /// support is off.
+    fn editorconfig_of(&self, path: &Path) -> editorconfig::Style {
+        if !self.settings.bool(settings::EDITORCONFIG) {
+            return editorconfig::Style::default();
+        }
+        self.editorconfig
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| editorconfig::style_for(path))
+            .clone()
     }
 
     /// Match documents to language servers, send edits, apply results.
@@ -9099,6 +9215,58 @@ impl Workbench {
                 r.map(|resp| (resp.url.clone(), resp.content_type.clone(), resp.text())),
             )
         });
+    }
+
+    /// Line status sounds (S21): the caret came to another line of the
+    /// active editor, or another file; what that line holds sounds.
+    fn line_sounds(&mut self, tree: &mut WidgetTree) {
+        use sounds::SoundEvent as S;
+        let Some((editor, path)) = self.editors.active().map(|d| (d.editor, d.path.clone())) else {
+            self.sound_line = None;
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let line = e.buffer.char_to_line_col(e.buffer.sel.head).0;
+        if self.sound_line == Some((editor, line)) {
+            return;
+        }
+        let first = self.sound_line.is_none_or(|(ed, _)| ed != editor);
+        self.sound_line = Some((editor, line));
+        // A file just shown isn't a move.
+        if first {
+            return;
+        }
+        let diags: Vec<bool> = e
+            .diagnostics()
+            .iter()
+            .filter(|d| d.line == line)
+            .map(|d| d.error)
+            .collect();
+        if diags.iter().any(|&err| err) {
+            sounds::event(S::LineError);
+        } else if !diags.is_empty() {
+            sounds::event(S::LineWarning);
+        }
+        if self
+            .debug
+            .breakpoints
+            .list
+            .iter()
+            .any(|b| b.line == line && b.path == path)
+        {
+            sounds::event(S::LineBreakpoint);
+        }
+        if e.change_markers()
+            .iter()
+            .any(|m| m.lines.contains(&line) || (m.lines.is_empty() && m.lines.start == line))
+        {
+            sounds::event(S::LineChange);
+        }
+        if e.collapsed_lines().iter().any(|(start, _)| *start == line) {
+            sounds::event(S::LineFold);
+        }
     }
 
     /// The system as an issue shows it: no project folder (it can name
@@ -19780,6 +19948,8 @@ impl Workbench {
                     )),
                 );
                 file.items.insert(10, MenuItem::Separator);
+                // Power Save Mode (S21), after File Properties.
+                file.items.insert(12, MenuItem::Action(POWER_SAVE_MODE));
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -20342,6 +20512,29 @@ impl Workbench {
                     .get_mut_quiet::<EditorView>(editor)
                     .map_or(1, |e| e.buffer.char_to_line_col(e.buffer.caret()).0 + 1);
                 self.run_ctx_act(tree, CtxAct::CopyReference(path, line));
+            }
+            return Some(true);
+        }
+        if *action == POWER_SAVE_MODE {
+            let on = !self.settings.bool(settings::POWER_SAVE);
+            self.settings.set(
+                settings::POWER_SAVE,
+                Some(on.into()),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            if on {
+                self.notifications.post(
+                    "Power Save Mode is on\nCode insight and background tasks are paused.",
+                    now,
+                    "power_save",
+                    vec!["Turn Off".into()],
+                );
+            } else {
+                self.notice = Some("Power Save Mode is off".into());
             }
             return Some(true);
         }
@@ -21575,6 +21768,12 @@ impl Workbench {
     /// settings: `(all lines, keep the caret's)`, or not at all.
     fn strip_for(&self, path: &Path) -> Option<(bool, bool)> {
         let s = &self.settings;
+        // EditorConfig's say first (S21).
+        match self.editorconfig_of(path).trim_trailing_whitespace {
+            Some(true) => return Some((true, s.bool("editor.strip_keep_caret"))),
+            Some(false) => return None,
+            None => {}
+        }
         let mode = s.text("editor.strip_trailing");
         if mode == "none" || name_matches(path, &s.text("editor.strip_skip")) {
             return None;
@@ -21603,7 +21802,9 @@ impl Workbench {
                 // ⌘S is Save All, the workbench's (D-593).
                 e.set_owner_saves(true);
             }
-            self.indent_from_settings(tree, editor);
+            // A file's EditorConfig read again as it opens.
+            self.editorconfig.borrow_mut().remove(path);
+            self.indent_from_settings(tree, editor, path);
             let tokens = language::comment_tokens(&self.comments, path);
             let pairs = self.pairs_for(path);
             let hook = language::typed_hook_for(&self.pairs, path, &self.settings);
@@ -21855,6 +22056,9 @@ impl Workbench {
     /// shown, and their clicks acted on (usages found, the file
     /// annotated).
     fn run_code_vision(&mut self, tree: &mut WidgetTree) {
+        if self.analysis.power_save {
+            return;
+        }
         let shown: Vec<(WidgetId, WidgetId, PathBuf)> = std::iter::once(&self.editors)
             .chain(self.other_groups.iter())
             .filter_map(|g| g.active())
@@ -22110,7 +22314,7 @@ impl Workbench {
     /// then name the files changed here that incoming commits change too.
     fn background_fetch(&mut self, tree: &mut WidgetTree) {
         let every = self.settings.int("git.fetch_every").max(0) as u64;
-        if every == 0 || self.git.repo.is_none() || self.safe.on {
+        if every == 0 || self.git.repo.is_none() || self.safe.on || self.analysis.power_save {
             self.next_fetch = None;
             return;
         }
@@ -26440,11 +26644,22 @@ impl Workbench {
     fn patch_answer(&mut self, tree: &mut WidgetTree, a: PatchAnswer) {
         match a {
             PatchAnswer::Export(path, text) => match std::fs::write(&path, text) {
-                Ok(()) => {
-                    self.notice = Some(format!("Inspection results exported to {}", path.display()))
-                }
+                Ok(()) => self.notice = Some(format!("Exported to {}", path.display())),
                 Err(e) => self.notice = Some(format!("Can't export: {e}")),
             },
+            PatchAnswer::ImportScheme(path) => {
+                let imported = themes::dir()
+                    .ok_or_else(|| "no settings folder".to_string())
+                    .and_then(|dir| color_scheme::import(&path, &dir));
+                match imported {
+                    Ok(name) => {
+                        themes::reload();
+                        self.use_theme(tree, &name);
+                        self.notice = Some(format!("Imported the color scheme {name}"));
+                    }
+                    Err(e) => self.notice = Some(format!("Can't import the scheme: {e}")),
+                }
+            }
             PatchAnswer::Save(path, text) => match std::fs::write(&path, text) {
                 Ok(()) => self.notice = Some(format!("Patch saved to {}", path.display())),
                 Err(e) => self.notice = Some(format!("Can't save the patch: {e}")),
@@ -28059,6 +28274,12 @@ impl Workbench {
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
             // S19: a background fetch's conflicts, a commit's message.
+            if key == "power_save" {
+                if self.settings.bool(settings::POWER_SAVE) {
+                    self.perform_action_without_cx(tree, &POWER_SAVE_MODE);
+                }
+                continue;
+            }
             if key == "server_conflicts" {
                 self.perform_action_without_cx(tree, &GIT_UPDATE_PROJECT);
                 continue;
@@ -29060,6 +29281,10 @@ impl Workbench {
                 }
             }
         }
+        // Power Save Mode (S21), as IntelliJ's status bar says it.
+        if self.analysis.power_save {
+            segments.push(Segment::text("Power Save Mode"));
+        }
         // Internal errors not cleared (S21): counted again when one is
         // recorded or cleared, only in a window that keeps its state.
         if self.persist {
@@ -29465,6 +29690,10 @@ impl Workbench {
     /// text rests, and shown when they finish.
     fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
         self.save_spelling_words(tree);
+        // Power Save Mode (S21): none on the fly; Inspect Code's run on.
+        if self.analysis.power_save && self.inspection_docs().is_empty() {
+            return;
+        }
         let mut docs = self.all_docs();
         // Inspect Code's hidden editors (D-712).
         docs.extend(self.inspection_docs());
@@ -31738,7 +31967,9 @@ impl WindowDelegate for Workbench {
         if !self.stripe_drags.borrow().is_empty() {
             self.run_stripe_drags(tree);
         }
-        // Events' sounds (D-377), and a sound chosen in Settings.
+        // Events' sounds (D-377), and a sound chosen in Settings; the
+        // caret's line's (S21) first.
+        self.line_sounds(tree);
         self.sounds
             .play_pending(&self.settings, tree.is_window_focused());
         match self.settings_dialog.draft() {
@@ -31892,6 +32123,15 @@ impl WindowDelegate for Workbench {
                     answers.borrow_mut().push(PatchAnswer::Save(p, text));
                     waker.wake();
                 }
+            });
+        }
+        if std::mem::take(&mut self.import_scheme) {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Import", &["icls", "toml"], move |paths| {
+                answers
+                    .borrow_mut()
+                    .extend(paths.into_iter().take(1).map(PatchAnswer::ImportScheme));
+                waker.wake();
             });
         }
         if std::mem::take(&mut self.open_patch) {
@@ -35239,6 +35479,41 @@ mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// File ▸ Power Save Mode (S21): background work paused and the
+    /// status bar says so; turned off again from its notification.
+    #[test]
+    fn power_save_mode_pauses_background_work() {
+        let dir = std::env::temp_dir().join(format!("oxide-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.apply_settings(&mut tree);
+        assert!(wb.analysis.auto_completion && !wb.analysis.power_save);
+        wb.perform_action_without_cx(&mut tree, &POWER_SAVE_MODE);
+        wb.apply_settings(&mut tree);
+        assert!(wb.analysis.power_save && !wb.analysis.auto_completion);
+        assert_eq!(
+            wb.notifications.store.borrow().items[0].actions,
+            ["Turn Off"]
+        );
+        // Its notification's Turn Off.
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push(("power_save".into(), 0));
+        wb.run_notification_links(&mut tree);
+        wb.apply_settings(&mut tree);
+        assert!(!wb.analysis.power_save && wb.analysis.auto_completion);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Help ▸ Collect Logs and Diagnostic Data (S19): a zip in the

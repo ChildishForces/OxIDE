@@ -835,6 +835,39 @@ impl Buffer {
         true
     }
 
+    /// End the text with a line break (`true`) or without one (S21:
+    /// EditorConfig's `insert_final_newline`), as an edit. Whether it
+    /// changed.
+    pub fn set_final_newline(&mut self, on: bool) -> bool {
+        self.catch_up();
+        if self.read_only() {
+            return false;
+        }
+        let (n, ends_with_break, start) = {
+            let rope = self.rope();
+            let n = rope.len_chars();
+            let mut start = n;
+            while start > 0 && matches!(rope.char(start - 1), '\n' | '\r') {
+                start -= 1;
+            }
+            (n, n > 0 && rope.char(n - 1) == '\n', start)
+        };
+        let caret = self.caret();
+        if on {
+            if n == 0 || ends_with_break {
+                return false;
+            }
+            // Line breaks are `\n` in the text; saving writes the file's.
+            self.apply_edits(vec![(n..n, "\n".to_string())], caret);
+        } else {
+            if start == n {
+                return false;
+            }
+            self.apply_edits(vec![(start..n, String::new())], caret.min(start));
+        }
+        true
+    }
+
     /// The language's own typing (D-583), for every view of the text.
     pub fn set_typed_hook(&mut self, hook: Option<TypedHook>) {
         self.doc.borrow_mut().typed_hook = hook;
@@ -3059,9 +3092,25 @@ fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usi
 #[cfg(test)]
 mod tests {
 
+    /// EditorConfig's final newline (S21): added, or every final break
+    /// taken away; nothing when it's already so.
+    #[test]
+    fn final_newline_added_or_taken() {
+        use super::*;
+        let mut b = Buffer::new("a\nb");
+        assert!(b.set_final_newline(true));
+        assert_eq!(b.text(), "a\nb\n");
+        assert!(!b.set_final_newline(true));
+        let mut b = Buffer::new("a\n\n\n");
+        assert!(b.set_final_newline(false));
+        assert_eq!(b.text(), "a");
+        assert!(!Buffer::new("").set_final_newline(true));
+    }
+
     #[test]
     fn transpose_sort_paragraphs_words_and_indent() {
         use super::*;
+
         // Transpose: around the caret, then at a line's end.
         let mut b = Buffer::new("abc\n");
         b.set_caret(1, false);

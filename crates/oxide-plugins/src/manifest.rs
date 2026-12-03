@@ -50,6 +50,10 @@ pub struct Manifest {
     /// keymap's TOML (`id`, `name`, `[keys]`).
     #[serde(default)]
     pub keymaps: Vec<String>,
+    /// Themes it offers (S21): files in its folder, each a theme's TOML,
+    /// as a user's themes are (it may extend a built-in).
+    #[serde(default)]
+    pub themes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

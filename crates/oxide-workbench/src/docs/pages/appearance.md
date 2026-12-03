@@ -9,10 +9,15 @@ This page covers how OxIDE looks and sounds: its theme, its density, the editor'
 
 ## Switching theme
 
-OxIDE has two built-in themes:
+OxIDE has these built-in themes:
 
 - **Dark** (the default): IntelliJ's Islands Dark, with Darcula's editor colours.
 - **Light**: IntelliJ's Islands Light, with IntelliJ Light's editor colours.
+- **Darcula**: IntelliJ's classic dark theme, greyer than Dark.
+- **IntelliJ Light**: the classic light theme, with grey panels and a white editor.
+- **High Contrast**: black and white with strong borders and bright colours, for low vision.
+
+Plugins can add themes too (see [Plugins](doc:plugins)), and your own themes are listed after these.
 
 To switch, either:
 
@@ -40,8 +45,14 @@ Turn on **Sync with OS** in the same settings, and OxIDE uses **Preferred light 
 - **The preview** at the bottom shows code in the theme as it is now. Every change shows at once, in the whole IDE.
 - **Built-in themes** aren't changed: your first change to Dark or Light makes a copy, **Dark copy**, which becomes the theme in use and gets the change.
 - **The scheme's buttons:** **Duplicate…** copies the theme in use as one of yours. For your own themes, **Rename** gives it the name in **Name**, **Restore Defaults** takes back every change (it's the theme it started from again), and **Delete** removes it and goes back to Dark or Light.
+- **Import Scheme…** reads an IntelliJ colour scheme (`.icls`, as IntelliJ's own Export writes it) or an OxIDE theme file (`.toml`) and makes it one of your themes, then uses it. An IntelliJ scheme's editor colours (caret, selection, line numbers, change markers, errors and warnings, search results) and its code colours (keywords, strings, comments, functions, types and so on, with bold and italic) come over; the rest is the built-in theme nearest the scheme's own parent (Darcula, IntelliJ Light, High Contrast, else Dark or Light).
+- **Export Scheme…** saves the theme in use as an `.icls` file, which IntelliJ's **Import Scheme** reads.
 
 Each of your themes is a file in the `themes` folder (see below), with only what you changed in it. Comments you wrote in a theme file by hand don't survive editing it here.
+
+### Semantic highlighting
+
+**Settings ▸ Editor ▸ General ▸ Semantic highlighting: a color for each local variable and parameter** (off by default) gives each local variable and parameter a colour of its own, from its name: the same name always the same colour, so you can follow one through a function at a glance. It works where the file's language server tells locals and parameters apart. The eight colours are the scheme's `variable.rainbow.1` to `variable.rainbow.8`, which you can change on the Color Scheme page.
 
 ## Making your own theme
 
@@ -144,6 +155,9 @@ The plan and question events start as **Same as permission requests**, so they p
 - **Run finished** and **Run failed**: a run ended with exit code 0, or with another code.
 - **Tests passed** and **Tests failed**: a test run ended with every test passing, or with failures.
 - **Debugger stopped at a breakpoint or exception** (not after a step).
+- **An error notification**, **A warning notification** and **Another notification**: a notification shows, by its kind.
+
+Under **Line status: play a sound when**, sounds for the line the caret moves to, which help when you can't see the editor's marks (IntelliJ's line status sounds): **The caret's line has an error**, **…has a warning**, **…has a breakpoint**, **…has a change** (since the last commit) and **…is a folded region**. These play while you work in the window, even with **Only while OxIDE is in the background** on. Turning on screen reader support gives them sounds.
 
 The choices are your system's sounds; choosing one plays it so you can hear it. On macOS, sounds you put in `~/Library/Sounds` are offered too.
 

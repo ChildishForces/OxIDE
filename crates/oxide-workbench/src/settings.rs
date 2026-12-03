@@ -841,6 +841,14 @@ pub const ON_CLOSE_RUNNING: &str = "run.on_close_running";
 pub const AUTOSAVE_ON_DEACTIVATE: &str = "system.save_on_deactivate";
 pub const AUTOSAVE_IDLE: &str = "system.save_when_idle";
 pub const AUTOSAVE_IDLE_SECS: &str = "system.save_when_idle_secs";
+/// Code style (S21): indents by language, and EditorConfig.
+pub const INDENT_BY_LANGUAGE: &str = "editor.indent.by_language";
+pub const EDITORCONFIG: &str = "editor.editorconfig";
+/// Accessibility's colour adjustments (S21).
+pub const RED_GREEN: &str = "accessibility.red_green";
+pub const CONTRAST_SCROLLBARS: &str = "accessibility.contrast_scrollbars";
+/// Power Save Mode (S21).
+pub const POWER_SAVE: &str = "ide.power_save";
 /// Save when the focus moves to the Terminal (S21).
 pub const AUTOSAVE_ON_TERMINAL: &str = "system.save_on_terminal";
 /// Write files through a temporary file (S21).
@@ -974,6 +982,20 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("For VoiceOver and other screen readers: hover tooltips for buttons and widgets don't show (the screen reader reads their names), and turning it on gives each event without a sound one of the system's (change them on the Sounds page). The title bar's and status bar's widgets are reached from the keyboard either way (⌥PgUp and ⌥PgDn)."),
         SettingDef::bool(
+            RED_GREEN,
+            "Adjust colors for red-green vision deficiency",
+            "Appearance & Behavior/Accessibility",
+            false,
+        )
+        .help("In every theme: what's green (added lines and files, passing results) becomes blue, and what's modified violet, so added, modified and deleted stay distinct."),
+        SettingDef::bool(
+            CONTRAST_SCROLLBARS,
+            "Use contrast scrollbars",
+            "Appearance & Behavior/Accessibility",
+            false,
+        )
+        .help("Scrollbars drawn stronger, easier to see against the background. For a whole high-contrast look, choose the High Contrast theme (Appearance)."),
+        SettingDef::bool(
             crate::sounds::OFFER_SCREEN_READERS,
             "Offer screen reader support when a screen reader is running",
             "Appearance & Behavior/Accessibility",
@@ -1028,6 +1050,14 @@ pub fn platform() -> Vec<SettingDef> {
             3600,
         )
         .section("Autosave"),
+        SettingDef::bool(
+            POWER_SAVE,
+            "Power Save Mode",
+            "Appearance & Behavior/System Settings",
+            false,
+        )
+        .section("Power")
+        .help("Pauses background work to save battery: on-the-fly inspections, code vision, the completion popup while typing (⌃Space still completes), language servers' error checks after edits, and background fetches. Also File ▸ Power Save Mode."),
         SettingDef::bool(
             AUTOSAVE_ON_TERMINAL,
             "Save files when switching to the Terminal",
@@ -1221,6 +1251,27 @@ pub fn platform() -> Vec<SettingDef> {
         // General ▸ Appearance.
         SettingDef::bool("editor.line_numbers", "Show line numbers", "Editor/General", true),
         SettingDef::bool("editor.whitespace", "Show whitespaces", "Editor/General", false),
+        // Editor ▸ General ▸ Code Folding ▸ Fold by default (S21).
+        SettingDef::bool("editor.fold_default.imports", "Imports", "Editor/General", true)
+            .section("Code Folding")
+            .help("What a file opens with folded, the first time (afterwards, as you left it). Where the file's language server says which ranges are which."),
+        SettingDef::bool("editor.fold_default.header", "File header", "Editor/General", true)
+            .section("Code Folding")
+            .help("A comment at the top of the file (a license, for example)."),
+        SettingDef::bool("editor.fold_default.comments", "Documentation comments", "Editor/General", false)
+            .section("Code Folding"),
+        SettingDef::bool("editor.fold_default.regions", "Custom folding regions", "Editor/General", false)
+            .section("Code Folding")
+            .help("Regions you mark with comments, such as `// region` and `// endregion`."),
+        // IntelliJ's Color Scheme ▸ Language Defaults ▸ Semantic
+        // highlighting (S21).
+        SettingDef::bool(
+            "editor.semantic_highlighting",
+            "Semantic highlighting: a color for each local variable and parameter",
+            "Editor/General",
+            false,
+        )
+        .help("Where the language server tells locals and parameters apart, each name gets its own color from the scheme's eight (variable.rainbow.1 to 8 in Editor ▸ Color Scheme), the same name the same color, so each is easy to follow."),
         // The caret line's problem after the line (D-598).
         SettingDef::bool(
             "editor.inline_problems",
@@ -1456,6 +1507,22 @@ pub fn platform() -> Vec<SettingDef> {
             16,
         )
         .per_project(),
+        SettingDef::list(
+            INDENT_BY_LANGUAGE,
+            "By language",
+            "Editor/Code Style",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .per_project()
+        .help("A language's own indent, one per line: its extension (or a file's whole name), a colon, then `tabs` or `spaces` and the size. For example `go: tabs 4`, `md: spaces 2`, `Makefile: tabs 8`."),
+        SettingDef::bool(
+            EDITORCONFIG,
+            "Enable EditorConfig support",
+            "Editor/Code Style",
+            true,
+        )
+        .per_project()
+        .help("A project's `.editorconfig` files set a file's indent, trailing spaces, final line break and right margin, over these settings."),
         SettingDef::bool(
             "editor.indent.detect",
             "Detect and use existing file indents",
@@ -2170,6 +2237,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.caret_blink", "Appearance"),
         ("editor.line_numbers", "Appearance"),
         ("editor.whitespace", "Appearance"),
+        ("editor.semantic_highlighting", "Appearance"),
         ("editor.inline_problems", "Appearance"),
         ("editor.method_separators", "Appearance"),
         ("editor.right_margin.show", "Appearance"),

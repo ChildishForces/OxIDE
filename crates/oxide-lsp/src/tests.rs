@@ -789,6 +789,13 @@ fn folding_ranges_decode_to_lines() {
         [(0, 2), (4, 9)],
         "one-line ranges left out"
     );
+    assert_eq!(
+        folding_ranges_with_kinds(&v),
+        [
+            (0, 2, Some("imports".into())),
+            (4, 9, Some("region".into()))
+        ]
+    );
 }
 
 #[test]

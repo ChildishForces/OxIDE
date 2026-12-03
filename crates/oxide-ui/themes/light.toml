@@ -381,6 +381,15 @@ lifetime = "#20999d"
 "type.parameter" = "#20999d"
 error = "#f50000"
 "variable.mutable" = { underline = true }
+# Semantic highlighting's colours (S21): a local's, from its name.
+"variable.rainbow.1" = "#1d6aa8"
+"variable.rainbow.2" = "#a8502a"
+"variable.rainbow.3" = "#3e7a1f"
+"variable.rainbow.4" = "#7a3a8f"
+"variable.rainbow.5" = "#8a6d00"
+"variable.rainbow.6" = "#0f7a6e"
+"variable.rainbow.7" = "#a8324f"
+"variable.rainbow.8" = "#4f45a8"
 # Code a language server marks unused or inactive, and deprecated (D-598).
 "diagnostic.unnecessary" = "#8c8c8c"
 "diagnostic.deprecated" = { strikethrough = true }

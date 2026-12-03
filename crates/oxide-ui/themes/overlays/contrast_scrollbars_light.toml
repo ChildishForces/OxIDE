@@ -1,0 +1,8 @@
+# Use contrast scrollbars (S21), over a light theme.
+
+[scrollbar]
+thumb = "rgba(0, 0, 0, 0.45)"
+thumb_active = "rgba(0, 0, 0, 0.7)"
+
+[editor]
+scrollbar = "rgba(0, 0, 0, 0.4)"

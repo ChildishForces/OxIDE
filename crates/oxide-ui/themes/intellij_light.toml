@@ -1,0 +1,34 @@
+# IntelliJ Light (S21): the classic light theme, with its panels in
+# #f2f2f2 and a white editor. Extends Light: what isn't set here is
+# Light's.
+
+name = "IntelliJ Light"
+extends = "Light"
+dark = false
+
+[ui]
+background = "#ffffff"
+shell = "#f2f2f2"
+panel = "#f2f2f2"
+popup = "#ffffff"
+menu = "#f2f2f2"
+dialog = "#f2f2f2"
+card = "#ffffff"
+border = "#c9c9c9"
+separator = "#d1d1d1"
+border_strong = "#c4c4c4"
+popup_border = "#adadad"
+menu_border = "#c9c9c9"
+line = "#d1d1d1"
+selection = "#2675bf"
+tree_selection = "#d5e1f2"
+list_selection = "#d5e1f2"
+
+[tabs]
+selected = "#ffffff"
+selected_border = "#c9c9c9"
+hover = "#e8e8e8"
+
+[editor]
+gutter = "#f0f0f0"
+current_line = "#fcfaed"
