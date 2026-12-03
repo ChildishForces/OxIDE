@@ -1166,7 +1166,7 @@ impl Terminal {
                             self.show_session_menu(tree, v, pos, true);
                         }
                     }
-                    TabRequest::CloseAll | TabRequest::Drag(_) => {}
+                    TabRequest::CloseAll | TabRequest::CloseOthers(_) | TabRequest::Drag(_) => {}
                 }
             }
         }

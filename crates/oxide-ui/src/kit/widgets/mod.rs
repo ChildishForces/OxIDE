@@ -82,8 +82,8 @@ pub use split::{
 pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
 pub use table::{CellRef, MemoryTable, SharedModel, TableModel, TableSpot, TableView};
 pub use tabs::{
-    CloseAllCallback, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag, TabDragCallback, TabItem,
-    TabMenuCallback, TabReorderCallback,
+    COLUMN_W, CloseAllCallback, CloseButton, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag,
+    TabDragCallback, TabItem, TabMenuCallback, TabOverflow, TabPlacement, TabReorderCallback,
 };
 pub use text_field::{Completion, Completions, TextField};
 pub use toggle::{CHECK_BOX, Toggle, draw_check_box};

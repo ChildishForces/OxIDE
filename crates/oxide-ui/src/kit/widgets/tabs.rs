@@ -99,6 +99,46 @@ pub struct TabItem {
 /// Called with the tab index.
 pub type TabCallback = Box<dyn FnMut(&mut EventCx, usize)>;
 
+/// Which side of what it serves a bar is on (S23, IntelliJ's tab
+/// placement): its border faces that; at the left or right it lists its
+/// tabs down a column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabPlacement {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// A row of tabs that doesn't fit (S23): scrolled (the default),
+/// squeezed narrower, or wrapped onto more rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabOverflow {
+    #[default]
+    Scroll,
+    Squeeze,
+    Wrap,
+}
+
+/// Where a tab's close button goes (S23): at its right (shown on the
+/// selected and hovered tab), its left (always), or nowhere (the middle
+/// button and the menu still close it; a modified dot still shows).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloseButton {
+    #[default]
+    Right,
+    Left,
+    Hidden,
+}
+
+/// A row of a wrapped bar, and a column bar's row: a pill and its gaps.
+const ROW_H: f32 = PILL + 6.0;
+/// A bar at the left or right: its width.
+pub const COLUMN_W: f32 = 220.0;
+/// The narrowest a squeezed tab gets.
+const SQUEEZED_MIN: f32 = 56.0;
+
 /// Called with the tab index and where it was right-clicked (window px).
 pub type TabMenuCallback = Box<dyn FnMut(&mut EventCx, usize, (f32, f32))>;
 
@@ -236,6 +276,14 @@ pub struct TabBar {
     epoch: std::time::Instant,
     /// Every closable tab shows its close button, hovered or not (D-437).
     always_close: bool,
+    /// S23's layouts: the bar's side, a full row's overflow, where close
+    /// buttons go; each tab's row (from the top); ⌥-click on a close
+    /// button.
+    placement: TabPlacement,
+    overflow: TabOverflow,
+    close_button: CloseButton,
+    rows: Vec<usize>,
+    on_close_others: Option<TabCallback>,
     /// Per tab: its width without the close button's room, and the room
     /// it adds; how much of that room shows (0 to 1, eased towards
     /// `reveal_target`), and when it last moved (D-437).
@@ -285,6 +333,11 @@ impl TabBar {
             small: false,
             epoch: std::time::Instant::now(),
             always_close: false,
+            placement: TabPlacement::Top,
+            overflow: TabOverflow::Scroll,
+            close_button: CloseButton::Right,
+            rows: Vec::new(),
+            on_close_others: None,
             natural: Vec::new(),
             reveal: Vec::new(),
             reveal_anim: Vec::new(),
@@ -301,6 +354,62 @@ impl TabBar {
         self
     }
 
+    /// ⌥-click on a tab's close button closes the others (S23, IntelliJ's).
+    pub fn on_close_others(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_close_others = Some(Box::new(f));
+        self
+    }
+
+    /// The bar's side, its overflow and its close buttons (S23). Whether
+    /// anything changed (then measure and repaint it).
+    pub fn set_arrangement(
+        &mut self,
+        placement: TabPlacement,
+        overflow: TabOverflow,
+        close_button: CloseButton,
+    ) -> bool {
+        if (placement, overflow, close_button) == (self.placement, self.overflow, self.close_button)
+        {
+            return false;
+        }
+        self.placement = placement;
+        self.overflow = overflow;
+        self.close_button = close_button;
+        self.scroll = 0.0;
+        self.layout.clear();
+        self.natural.clear();
+        self.shaped = vec![None; self.tabs.len()];
+        self.reveal.clear();
+        self.reveal_anim.clear();
+        true
+    }
+
+    /// Room before a tab's icon: its close button's, when that's at the
+    /// left.
+    fn lead(&self, i: usize) -> f32 {
+        if self.close_button == CloseButton::Left && self.closes(i) {
+            CLOSE + GAP / 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Tabs in a column (the bar at the left or right).
+    fn column(&self) -> bool {
+        matches!(self.placement, TabPlacement::Left | TabPlacement::Right)
+    }
+
+    /// Placed in rows or a column, rather than one row (scrolling,
+    /// squeezed or not).
+    fn rowed(&self) -> bool {
+        !self.inline && (self.column() || self.overflow == TabOverflow::Wrap)
+    }
+
+    /// How many rows the tabs take.
+    fn row_count(&self) -> usize {
+        self.rows.iter().max().map_or(1, |r| r + 1)
+    }
+
     /// How much of tab `i`'s close room should show: all while it shows
     /// the button (always, selected or hovered) or something in its place
     /// (the modified dot), else none (D-437).
@@ -311,7 +420,11 @@ impl TabBar {
         // A working tab's spinner has room of its own, after the title
         // (D-440): it reveals on hover as any other.
         // A pinned tab's pin always shows (D-587).
+        if self.close_button == CloseButton::Hidden {
+            return if t.modified { 1.0 } else { 0.0 };
+        }
         let shown = self.always_close
+            || self.close_button == CloseButton::Left
             || self.selected == Some(i)
             || self.hover == Some(i)
             || t.modified
@@ -403,14 +516,56 @@ impl TabBar {
         // (one tab shrinking as another grows) moves nothing after it.
         let mut x = LEFT;
         self.layout.clear();
+        self.rows.clear();
         for (i, &(w, room)) in self.natural.iter().enumerate() {
             let r = self.reveal.get(i).copied().unwrap_or(1.0);
             let end = x + w + room * r;
             let (left, right) = (x.round(), end.round());
             self.layout.push((left, right - left));
+            self.rows.push(0);
             x = end + SPACING;
         }
-        if view > 0.0 {
+        // S23's layouts: a column, rows, or squeezed into the row.
+        if !self.inline && self.column() {
+            let w = (self.bounds.w - 2.0 * LEFT).max(40.0).round();
+            for (i, l) in self.layout.iter_mut().enumerate() {
+                *l = (LEFT, w);
+                self.rows[i] = i;
+            }
+        } else if !self.inline && self.overflow == TabOverflow::Wrap && view > 0.0 {
+            let (mut x, mut row) = (LEFT, 0);
+            for (i, l) in self.layout.iter_mut().enumerate() {
+                if x > LEFT && x + l.1 + LEFT > view {
+                    row += 1;
+                    x = LEFT;
+                }
+                *l = (x, l.1);
+                self.rows[i] = row;
+                x += l.1 + SPACING;
+            }
+        } else if !self.inline && self.overflow == TabOverflow::Squeeze && view > 0.0 {
+            let n = self.layout.len() as f32;
+            let total: f32 = self.layout.iter().map(|l| l.1).sum();
+            let room = view - 2.0 * LEFT - SPACING * (n - 1.0).max(0.0);
+            if total > room && total > 0.0 {
+                let k = room / total;
+                let mut x = LEFT;
+                for l in self.layout.iter_mut() {
+                    let w = (l.1 * k).max(SQUEEZED_MIN).floor();
+                    *l = (x, w);
+                    x += w + SPACING;
+                }
+            }
+        }
+        if self.rowed() {
+            // Only a column scrolls (down), when its tabs overflow.
+            let max = if self.column() {
+                (self.row_count() as f32 * ROW_H + 8.0 - self.bounds.h).max(0.0)
+            } else {
+                0.0
+            };
+            self.scroll = self.scroll.min(max);
+        } else if view > 0.0 {
             let max = (self.total_width() - view).max(0.0);
             self.scroll = if at_end { max } else { self.scroll.min(max) };
         }
@@ -482,6 +637,30 @@ impl TabBar {
     /// Where a tab dropped at window x `x` would go here: its index among
     /// this bar's tabs, the one dragged from here left out.
     pub fn slot_at(&self, x: f32) -> usize {
+        self.slot_at_pos((x, self.bounds.y + 4.0))
+    }
+
+    /// [`Self::slot_at`] for a window point: in rows or a column, the
+    /// slot before the tab under it (after it past its middle).
+    pub fn slot_at_pos(&self, pos: (f32, f32)) -> usize {
+        if self.rowed() {
+            let others: Vec<usize> = (0..self.layout.len())
+                .filter(|i| Some(*i) != self.dragging)
+                .collect();
+            for (k, &i) in others.iter().enumerate() {
+                let r = self.tab_rect(i);
+                let before = if self.column() {
+                    pos.1 < r.y + r.h / 2.0
+                } else {
+                    pos.1 < r.y + r.h && (pos.1 < r.y || pos.0 < r.x + r.w / 2.0)
+                };
+                if before {
+                    return k;
+                }
+            }
+            return others.len();
+        }
+        let x = pos.0;
         let x = x - self.bounds.x + self.scroll;
         let current = self.drop_slot.map(|(s, _)| s);
         let n = self.slot_for(x, current);
@@ -629,7 +808,7 @@ impl TabBar {
     /// The drop target's rect (window px), if it shows.
     fn gap_rect(&self) -> Option<Rect> {
         let (x, w) = self.shown_gap;
-        if w < 0.5 {
+        if w < 0.5 || self.rowed() {
             return None;
         }
         let r = Rect::new(
@@ -662,7 +841,7 @@ impl TabBar {
 
     /// The width tabs show in (the bar's, less the close-all button's).
     fn view_width(&self) -> f32 {
-        if self.close_all {
+        if self.close_all && !self.column() {
             (self.bounds.w - ACCESSORY - 2.0 * ACCESSORY_MARGIN).max(0.0)
         } else {
             self.bounds.w
@@ -672,6 +851,15 @@ impl TabBar {
     /// The close-all button's square (window px).
     pub fn close_all_rect(&self) -> Rect {
         let b = self.bounds;
+        // Wrapped (S23): in the first row.
+        if self.rowed() {
+            return Rect::new(
+                b.x + b.w - ACCESSORY_MARGIN - ACCESSORY,
+                b.y + 4.0 + ((ROW_H - ACCESSORY) / 2.0).round(),
+                ACCESSORY,
+                ACCESSORY,
+            );
+        }
         let room = if self.inline { b.h } else { b.h - 1.0 };
         Rect::new(
             b.x + b.w - ACCESSORY_MARGIN - ACCESSORY,
@@ -683,7 +871,12 @@ impl TabBar {
 
     fn in_close_all(&self, pos: (f32, f32)) -> bool {
         let r = self.close_all_rect();
-        self.close_all && pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+        self.close_all
+            && !self.column()
+            && pos.0 >= r.x
+            && pos.0 < r.x + r.w
+            && pos.1 >= r.y
+            && pos.1 < r.y + r.h
     }
 
     /// The selected tab stays grey with the focus in its group (D-451):
@@ -841,7 +1034,11 @@ impl TabBar {
     fn pill_rect(&self, i: usize) -> Rect {
         let r = self.tab_rect(i);
         // Centred; a bar's bottom border isn't part of its height.
-        let room = if self.inline { r.h } else { r.h - 1.0 };
+        let room = if self.inline || self.rowed() {
+            r.h
+        } else {
+            r.h - 1.0
+        };
         let h = self.pill_height().min(room - 4.0);
         Rect::new(r.x, r.y + ((room - h) / 2.0).round(), r.w, h)
     }
@@ -862,7 +1059,7 @@ impl TabBar {
             .and_then(|s| s.as_ref())
             .map_or(0.0, |(scale, l)| l.width / scale);
         Rect::new(
-            p.x + self.pad() + icon + title + 4.0,
+            p.x + self.pad() + self.lead(i) + icon + title + 4.0,
             p.y + (p.h - SPINNER) / 2.0,
             SPINNER,
             SPINNER,
@@ -872,6 +1069,20 @@ impl TabBar {
     /// The tab's rect in window coordinates (as last drawn): its slot, the
     /// bar's full height (what repaints and takes clicks).
     pub fn tab_rect(&self, i: usize) -> Rect {
+        if self.rowed() {
+            return match self.layout.get(i) {
+                Some(&(x, w)) => {
+                    let row = self.rows.get(i).copied().unwrap_or(0) as f32;
+                    Rect::new(
+                        self.bounds.x + x,
+                        self.bounds.y + 4.0 + row * ROW_H - self.scroll,
+                        w,
+                        ROW_H,
+                    )
+                }
+                None => self.bounds,
+            };
+        }
         let shown = self.shown_x.get(i).copied();
         match self.layout.get(i) {
             Some(&(x, w)) => Rect::new(
@@ -886,6 +1097,9 @@ impl TabBar {
 
     fn close_rect(&self, i: usize) -> Rect {
         let t = self.pill_rect(i);
+        if self.close_button == CloseButton::Left && self.closes(i) {
+            return Rect::new(t.x + PAD_RIGHT, t.y + (t.h - CLOSE) / 2.0, CLOSE, CLOSE);
+        }
         Rect::new(
             t.x + t.w - PAD_RIGHT - CLOSE,
             t.y + (t.h - CLOSE) / 2.0,
@@ -902,6 +1116,12 @@ impl TabBar {
         // goes from one tab straight to the next, never over no tab, so
         // one's close button hides as the next's shows, in step.
         let half = SPACING / 2.0;
+        if self.rowed() {
+            return (0..self.layout.len()).find(|&i| {
+                let r = self.tab_rect(i);
+                pos.0 >= r.x - half && pos.0 < r.x + r.w + half && pos.1 >= r.y && pos.1 < r.y + r.h
+            });
+        }
         (0..self.layout.len()).find(|&i| {
             let r = self.tab_rect(i);
             pos.0 >= r.x - half && pos.0 < r.x + r.w + half && pos.1 >= r.y && pos.1 < r.y + r.h
@@ -909,7 +1129,7 @@ impl TabBar {
     }
 
     fn in_close(&self, i: usize, pos: (f32, f32)) -> bool {
-        if !self.closes(i) {
+        if !self.closes(i) || self.close_button == CloseButton::Hidden {
             return false;
         }
         let r = self.close_rect(i);
@@ -921,7 +1141,12 @@ impl TabBar {
     fn shows_close(&self, i: usize) -> bool {
         let pinned = self.tabs.get(i).is_some_and(|t| t.pinned);
         self.closes(i)
-            && (pinned || self.always_close || self.selected == Some(i) || self.hover == Some(i))
+            && (pinned
+                || (self.close_button != CloseButton::Hidden
+                    && (self.always_close
+                        || self.close_button == CloseButton::Left
+                        || self.selected == Some(i)
+                        || self.hover == Some(i))))
     }
 
     /// Tab `i` has a close button: the bar's tabs close, and it isn't fixed.
@@ -1105,17 +1330,49 @@ impl Widget for TabBar {
                 ..Default::default()
             };
         }
+        if self.column() {
+            // At the left or right: a column the group's height.
+            return Style {
+                flex_shrink: 0.0,
+                size: taffy::Size {
+                    width: Dimension::length(COLUMN_W),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            };
+        }
         Style {
             flex_shrink: 0.0,
             size: taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(TAB_BAR_HEIGHT),
+                height: if self.overflow == TabOverflow::Wrap {
+                    Dimension::auto()
+                } else {
+                    Dimension::length(TAB_BAR_HEIGHT)
+                },
             },
             ..Default::default()
         }
     }
 
-    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
+        if !self.inline && self.column() {
+            // Its tabs' height (stretched to the group's beside its editor).
+            self.bounds.w = COLUMN_W;
+            self.ensure_layout(cx.text, cx.scale);
+            self.place();
+            return (COLUMN_W, self.row_count() as f32 * ROW_H + 8.0);
+        }
+        if !self.inline && self.overflow == TabOverflow::Wrap {
+            // As many rows as the tabs take at this width.
+            if let Some(w) = width.filter(|w| *w > 0.0) {
+                self.bounds.w = w;
+            }
+            self.ensure_layout(cx.text, cx.scale);
+            self.place();
+            let h = self.row_count() as f32 * ROW_H + 8.0 + 1.0;
+            return (0.0, h.max(TAB_BAR_HEIGHT));
+        }
         if !self.inline {
             return (0.0, TAB_BAR_HEIGHT);
         }
@@ -1133,12 +1390,17 @@ impl Widget for TabBar {
         // placed again, the bar repainted next frame (and an inline one,
         // as wide as its tabs, measured again).
         let before = self.total_width();
+        let rows_before = self.row_count();
         let (changed, revealing) = self.step_reveal();
         if changed || self.layout_stale() {
             self.place();
             if self.inline && self.total_width() != before {
                 cx.set_needs_measure();
             }
+        }
+        // Wrapped (S23): another row, or one fewer, is another height.
+        if self.overflow == TabOverflow::Wrap && !self.column() && self.row_count() != rows_before {
+            cx.set_needs_measure();
         }
         if revealing {
             cx.set_needs_display_in_at(b, std::time::Instant::now() + ANIM_FRAME);
@@ -1150,11 +1412,15 @@ impl Widget for TabBar {
         }
         if !self.inline {
             cx.scene.quad(Quad::fill(b, theme::BG.get()));
-            // A plain border separates the bar from what's below.
-            cx.scene.quad(Quad::fill(
-                Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
-                theme::SHELL.get(),
-            ));
+            // A plain border separates the bar from what it serves (S23:
+            // on whichever side that is).
+            let border = match self.placement {
+                TabPlacement::Top => Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
+                TabPlacement::Bottom => Rect::new(b.x, b.y, b.w, 1.0),
+                TabPlacement::Left => Rect::new(b.x + b.w - 1.0, b.y, 1.0, b.h),
+                TabPlacement::Right => Rect::new(b.x, b.y, 1.0, b.h),
+            };
+            cx.scene.quad(Quad::fill(border, theme::SHELL.get()));
         }
         // Where the dragged tab would land: a slot in the shell's colour.
         if let Some(g) = self.gap_rect() {
@@ -1163,7 +1429,7 @@ impl Widget for TabBar {
         }
         for i in 0..self.tabs.len() {
             let r = self.tab_rect(i);
-            if r.x + r.w < b.x || r.x > b.x + b.w {
+            if r.x + r.w < b.x || r.x > b.x + b.w || r.y + r.h < b.y || r.y > b.y + b.h {
                 continue;
             }
             // The dragged tab: gone from its place while its own bar
@@ -1194,7 +1460,20 @@ impl Widget for TabBar {
             } else if let Some(t) = self.tabs[i].tint {
                 cx.scene.quad(Quad::fill(pill, t.get()).rounded(RADIUS));
             }
-            let mut x = r.x + self.pad();
+            let mut x = r.x + self.pad() + self.lead(i);
+            // A squeezed or column tab's title stops at its pill (S23).
+            cx.scene.push_clip(Rect::new(
+                pill.x,
+                pill.y,
+                (pill.w
+                    - if self.close_button == CloseButton::Left {
+                        4.0
+                    } else {
+                        PAD_RIGHT
+                    })
+                .max(0.0),
+                pill.h,
+            ));
             if let Some(icon) = &self.tabs[i].icon {
                 let y = pill.y + (pill.h - ICON) / 2.0;
                 let at = ((x * scale).round() / scale, (y * scale).round() / scale);
@@ -1211,6 +1490,7 @@ impl Widget for TabBar {
                     alpha,
                 );
             }
+            cx.scene.pop_clip();
             if self.tabs[i].needs_input {
                 // Still: nothing to redraw until it's answered.
                 let sr = self.spinner_rect(i);
@@ -1240,11 +1520,15 @@ impl Widget for TabBar {
                 };
                 let r = self.reveal.get(i).copied().unwrap_or(1.0);
                 let at = ((c.x * scale).round() / scale, (c.y * scale).round() / scale);
-                let left = self
-                    .shaped
-                    .get(i)
-                    .and_then(|s| s.as_ref())
-                    .map_or(c.x, |(_, l)| x + l.width / scale + GAP / 2.0);
+                let left = if self.close_button == CloseButton::Left {
+                    c.x
+                } else {
+                    self.shaped
+                        .get(i)
+                        .and_then(|s| s.as_ref())
+                        .map_or(c.x, |(_, l)| x + l.width / scale + GAP / 2.0)
+                        .min(c.x)
+                };
                 cx.scene.push_clip(Rect::new(
                     left.max(pill.x),
                     pill.y,
@@ -1264,7 +1548,7 @@ impl Widget for TabBar {
                 );
             }
         }
-        if self.close_all {
+        if self.close_all && !self.column() {
             // Over tabs that run under it.
             let cover = Rect::new(
                 b.x + self.view_width(),
@@ -1348,6 +1632,15 @@ impl Widget for TabBar {
                     || (*button == MouseButton::Left
                         && self.shows_close(i)
                         && self.in_close(i, *pos));
+                // ⌥-click on a close button: the other tabs close (S23).
+                if close
+                    && *button == MouseButton::Left
+                    && cx.modifiers().alt_key()
+                    && let Some(f) = &mut self.on_close_others
+                {
+                    f(cx, i);
+                    return true;
+                }
                 // A press on a tab may become a drag (D-344).
                 if !close
                     && *button == MouseButton::Left
@@ -1437,6 +1730,16 @@ impl Widget for TabBar {
                 self.shown_gap = (0.0, 0.0);
                 self.tick = None;
                 cx.set_needs_display_in(self.bounds);
+                true
+            }
+            Event::Scroll { dy, .. } if self.column() => {
+                let max = (self.row_count() as f32 * ROW_H + 8.0 - self.bounds.h).max(0.0);
+                let s = cx.scale();
+                let to = ((self.scroll + dy).clamp(0.0, max) * s).round() / s;
+                if to != self.scroll {
+                    self.scroll = to;
+                    cx.set_needs_display();
+                }
                 true
             }
             Event::Scroll { dx, dy, .. } => {
@@ -1531,6 +1834,96 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, id, text)
+    }
+
+    /// S23's arrangements: wrapped onto rows (the bar taller), in a
+    /// column (each tab a row, the bar a column's width), squeezed into
+    /// the row; close buttons at the left or none; ⌥-click on a close
+    /// button closes the others.
+    #[test]
+    fn tabs_wrap_stack_squeeze_and_move_their_close_buttons() {
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (mut tree, id, mut text) = bar(log.clone());
+        let many: Vec<TabItem> = (0..12)
+            .map(|i| TabItem {
+                title: format!("module_number_{i}.rs"),
+                ..Default::default()
+            })
+            .collect();
+        let relayout = |tree: &mut WidgetTree, text: &mut oxide_render::TextSystem| {
+            tree.layout((600.0, 400.0), 1.0, text);
+            tree.invalidate(Rect::new(0.0, 0.0, 600.0, 400.0));
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, text);
+            tree.layout((600.0, 400.0), 1.0, text);
+            tree.invalidate(Rect::new(0.0, 0.0, 600.0, 400.0));
+            tree.paint(&mut scene, text);
+        };
+        let others = log.clone();
+        {
+            let b = tree.get_mut::<TabBar>(id).unwrap();
+            b.on_close_others = Some(Box::new(move |_, i| {
+                others.borrow_mut().push(format!("others {i}"))
+            }));
+            b.set_tabs(many.clone(), Some(0));
+            assert!(b.set_arrangement(TabPlacement::Top, TabOverflow::Wrap, CloseButton::Right));
+            assert!(!b.set_arrangement(TabPlacement::Top, TabOverflow::Wrap, CloseButton::Right));
+        }
+        relayout(&mut tree, &mut text);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        let rows = b.row_count();
+        assert!(rows >= 3, "{rows} rows");
+        let last = b.tab_rect(11);
+        assert!(last.y > b.tab_rect(0).y + ROW_H, "a later row");
+        assert!(
+            (0..12).all(|i| b.tab_rect(i).x + b.tab_rect(i).w <= 600.0),
+            "all within"
+        );
+        assert!(
+            tree.frame(id).h >= rows as f32 * ROW_H,
+            "taller: {}",
+            tree.frame(id).h
+        );
+        // A column: one under another, the column's width.
+        tree.get_mut::<TabBar>(id).unwrap().set_arrangement(
+            TabPlacement::Left,
+            TabOverflow::Scroll,
+            CloseButton::Left,
+        );
+        relayout(&mut tree, &mut text);
+        assert_eq!(tree.frame(id).w, COLUMN_W);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        let (r0, r1) = (b.tab_rect(0), b.tab_rect(1));
+        assert_eq!(r1.y - r0.y, ROW_H);
+        assert_eq!(r0.x, r1.x);
+        // Close buttons at the left, on every tab: ⌥-click closes others.
+        let c = b.close_rect(3);
+        assert!(c.x < b.pill_rect(3).x + 20.0, "at the left");
+        assert!(b.shows_close(3));
+        tree.set_modifiers(winit::keyboard::ModifiersState::ALT);
+        tree.mouse_down((c.x + 4.0, c.y + 4.0), MouseButton::Left, 1);
+        tree.mouse_up((c.x + 4.0, c.y + 4.0), MouseButton::Left);
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
+        assert_eq!(log.borrow().last().map(String::as_str), Some("others 3"));
+        // Squeezed into one row; no close buttons.
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        b.set_tabs(many[..8].to_vec(), Some(0));
+        b.set_arrangement(TabPlacement::Top, TabOverflow::Squeeze, CloseButton::Hidden);
+        relayout(&mut tree, &mut text);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.row_count(), 1);
+        let end = b.tab_rect(7);
+        assert!(end.x + end.w <= 600.0 + 1.0, "fits: {end:?}");
+        assert!(!b.shows_close(0), "none");
+        // Bottom: one row, scrolling as before.
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        b.set_arrangement(
+            TabPlacement::Bottom,
+            TabOverflow::Scroll,
+            CloseButton::Right,
+        );
+        relayout(&mut tree, &mut text);
+        assert_eq!(tree.frame(id).h, TAB_BAR_HEIGHT);
     }
 
     /// Without `always_show_close` (D-437): a tab that isn't selected has

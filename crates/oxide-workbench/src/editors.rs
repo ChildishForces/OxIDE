@@ -304,6 +304,8 @@ pub enum TabRequest {
     Menu(usize, (f32, f32)),
     /// The split's close-all button (D-344).
     CloseAll,
+    /// ⌥-click on a tab's close button: the others close (S23).
+    CloseOthers(usize),
     /// A tab dragged within its bar: from, to (D-344).
     Reorder(usize, usize),
     /// An editor tab dragged (it may go to another group, D-344).
@@ -533,6 +535,42 @@ pub struct EditorArea {
     pub ignored: Rc<RefCell<Vec<PathBuf>>>,
     /// Files' colours by scope (D-736): their tabs' backgrounds.
     pub tints: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
+    /// How tabs are laid out and ordered (S23), every group's the same.
+    pub tab_options: TabOptions,
+}
+
+/// IntelliJ's Editor Tabs settings (S23).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabOptions {
+    /// `None`: no tab bar.
+    pub placement: Option<oxide_ui::kit::widgets::TabPlacement>,
+    pub overflow: oxide_ui::kit::widgets::TabOverflow,
+    pub close_button: oxide_ui::kit::widgets::CloseButton,
+    /// Tabs in their files' names' order.
+    pub sort: bool,
+    /// A new tab at the end, else after the current one.
+    pub new_at_end: bool,
+}
+
+impl Default for TabOptions {
+    fn default() -> Self {
+        Self {
+            placement: Some(oxide_ui::kit::widgets::TabPlacement::Top),
+            overflow: Default::default(),
+            close_button: Default::default(),
+            sort: false,
+            new_at_end: true,
+        }
+    }
+}
+
+/// Tabs' order when sorted (S23): by file name, ignoring case, then path.
+fn sort_key(p: &Path) -> (String, PathBuf) {
+    (
+        p.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().to_lowercase()),
+        p.to_path_buf(),
+    )
 }
 
 fn fill_column() -> Style {
@@ -756,6 +794,10 @@ impl EditorArea {
                 .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
                 .on_menu(move |_, i, pos| menu.borrow_mut().push(TabRequest::Menu(i, pos)))
                 .on_close_all(move |_| all.borrow_mut().push(TabRequest::CloseAll))
+                .on_close_others({
+                    let r = requests.clone();
+                    move |_, i| r.borrow_mut().push(TabRequest::CloseOthers(i))
+                })
                 .on_drag(move |_, d| drag.borrow_mut().push(TabRequest::Drag(d))),
         );
         tree.set_hidden(tab_bar, true);
@@ -796,7 +838,75 @@ impl EditorArea {
             ignored: Rc::default(),
             tints: Rc::default(),
             closed: Rc::default(),
+            tab_options: TabOptions::default(),
         }
+    }
+
+    /// Apply the Editor Tabs settings (S23): the bar's side and layout,
+    /// its close buttons, and the order of tabs if sorted.
+    pub fn set_tab_options(&mut self, tree: &mut WidgetTree, o: TabOptions) {
+        use oxide_ui::kit::widgets::TabPlacement as P;
+        if o == self.tab_options {
+            return;
+        }
+        let sort = o.sort && !self.tab_options.sort;
+        self.tab_options = o;
+        let placement = o.placement.unwrap_or(P::Top);
+        if let Some(b) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
+            b.set_arrangement(placement, o.overflow, o.close_button);
+        }
+        let _ = tree.get_mut::<TabBar>(self.tab_bar);
+        // The bar before the tabs' content (top, left) or after.
+        let row = matches!(placement, P::Left | P::Right);
+        if let Some(p) = tree.get_mut::<Panel>(self.container) {
+            p.style.flex_direction = if row {
+                FlexDirection::Row
+            } else {
+                FlexDirection::Column
+            };
+        }
+        tree.detach(self.tab_bar);
+        let at = if matches!(placement, P::Top | P::Left) {
+            0
+        } else {
+            tree.children(self.container).len()
+        };
+        tree.insert_at(self.container, at, self.tab_bar);
+        if sort {
+            self.sort_tabs(tree);
+        }
+        self.refresh_tabs(tree);
+        tree.set_needs_layout();
+        let f = tree.frame(self.container);
+        tree.invalidate(f);
+    }
+
+    /// Where a new tab goes (S23): in its name's place when sorted, at the
+    /// end, or after the current tab.
+    fn new_tab_index(&self, path: &Path) -> usize {
+        if self.tab_options.sort {
+            let key = sort_key(path);
+            return self
+                .docs
+                .iter()
+                .position(|d| sort_key(&d.path) > key)
+                .unwrap_or(self.docs.len());
+        }
+        match self.selected {
+            Some(s) if !self.tab_options.new_at_end => (s + 1).min(self.docs.len()),
+            _ => self.docs.len(),
+        }
+    }
+
+    /// The tabs in their names' order, the current one kept current.
+    pub fn sort_tabs(&mut self, tree: &mut WidgetTree) {
+        let current = self
+            .selected
+            .and_then(|i| self.docs.get(i))
+            .map(|d| d.editor);
+        self.docs.sort_by_key(|d| sort_key(&d.path));
+        self.selected = current.and_then(|e| self.docs.iter().position(|d| d.editor == e));
+        self.refresh_tabs(tree);
     }
 
     pub fn active(&self) -> Option<&Document> {
@@ -890,19 +1000,23 @@ impl EditorArea {
             }
             None => (tree.add_child(self.deck, view), None, None, None),
         };
-        self.docs.push(Document {
-            path: path.to_path_buf(),
-            editor,
-            host,
-            preview,
-            toolbar,
-            icon: None,
-            working: false,
-            needs_input: false,
-            pinned: false,
-            previewing: false,
-        });
-        let i = self.docs.len() - 1;
+        let i = self.new_tab_index(path);
+        self.selected = self.selected.map(|s| if s >= i { s + 1 } else { s });
+        self.docs.insert(
+            i,
+            Document {
+                path: path.to_path_buf(),
+                editor,
+                host,
+                preview,
+                toolbar,
+                icon: None,
+                working: false,
+                needs_input: false,
+                pinned: false,
+                previewing: false,
+            },
+        );
         self.refresh_tabs(tree);
         self.select(tree, i);
         i
@@ -914,19 +1028,23 @@ impl EditorArea {
         self.finish_leaving(tree);
         let n = tree.children(self.deck).len();
         tree.insert_at(self.deck, n, widget);
-        self.docs.push(Document {
-            path: path.to_path_buf(),
-            editor: widget,
-            host: None,
-            preview: None,
-            toolbar: None,
-            icon: None,
-            working: false,
-            needs_input: false,
-            pinned: false,
-            previewing: false,
-        });
-        let i = self.docs.len() - 1;
+        let i = self.new_tab_index(path);
+        self.selected = self.selected.map(|s| if s >= i { s + 1 } else { s });
+        self.docs.insert(
+            i,
+            Document {
+                path: path.to_path_buf(),
+                editor: widget,
+                host: None,
+                preview: None,
+                toolbar: None,
+                icon: None,
+                working: false,
+                needs_input: false,
+                pinned: false,
+                previewing: false,
+            },
+        );
         self.refresh_tabs(tree);
         self.select(tree, i);
         i
@@ -1453,7 +1571,11 @@ impl EditorArea {
     /// Rebuild the tab list (after open/close).
     pub fn refresh_tabs(&mut self, tree: &mut WidgetTree) {
         let items = self.tab_items(tree);
-        tree.set_hidden(self.tab_bar, items.is_empty());
+        // No tab bar (S23), or none while there are no tabs.
+        tree.set_hidden(
+            self.tab_bar,
+            items.is_empty() || self.tab_options.placement.is_none(),
+        );
         if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
             let r = bar.set_tabs(items, self.selected);
             tree.invalidate(r);

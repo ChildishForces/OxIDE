@@ -5974,6 +5974,12 @@ impl Workbench {
             self.proxy_applied = Some(key);
         }
         oxide_editor::set_safe_write(self.settings.bool(settings::SAFE_WRITE));
+        // The Editor Tabs settings (S23), in every group.
+        let tabs = self.tab_options();
+        self.editors.set_tab_options(tree, tabs);
+        for g in &mut self.other_groups {
+            g.set_tab_options(tree, tabs);
+        }
         oxide_editor::set_text_drag(self.settings.bool(settings::TEXT_DRAG_AND_DROP));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
@@ -10835,6 +10841,15 @@ impl Workbench {
                     TabRequest::CloseAll => {
                         while let Some(last) = self.editors.docs.len().checked_sub(1) {
                             self.editors.close(tree, last);
+                        }
+                    }
+                    // Unpinned ones, as Close Other Tabs.
+                    TabRequest::CloseOthers(i) => {
+                        let n = self.editors.docs.len();
+                        for j in (0..n).rev() {
+                            if j != i && !self.editors.docs[j].pinned {
+                                self.editors.close(tree, j);
+                            }
                         }
                     }
                     TabRequest::Drag(d) => self.drag_tab(tree, d),
@@ -19895,7 +19910,37 @@ impl Workbench {
         group.colors = self.editors.colors.clone();
         group.ignored = self.editors.ignored.clone();
         group.closed = self.editors.closed.clone();
+        // The Editor Tabs settings (S23).
+        let options = self.editors.tab_options;
+        group.set_tab_options(tree, options);
         group
+    }
+
+    /// The Editor Tabs settings (S23), for every group.
+    fn tab_options(&self) -> editors::TabOptions {
+        use oxide_ui::kit::widgets::{CloseButton, TabOverflow, TabPlacement};
+        let s = &self.settings;
+        editors::TabOptions {
+            placement: match s.text(settings::TABS_PLACEMENT).as_str() {
+                "bottom" => Some(TabPlacement::Bottom),
+                "left" => Some(TabPlacement::Left),
+                "right" => Some(TabPlacement::Right),
+                "none" => None,
+                _ => Some(TabPlacement::Top),
+            },
+            overflow: match s.text(settings::TABS_OVERFLOW).as_str() {
+                "squeeze" => TabOverflow::Squeeze,
+                "wrap" => TabOverflow::Wrap,
+                _ => TabOverflow::Scroll,
+            },
+            close_button: match s.text(settings::TABS_CLOSE_BUTTON).as_str() {
+                "left" => CloseButton::Left,
+                "none" => CloseButton::Hidden,
+                _ => CloseButton::Right,
+            },
+            sort: s.bool(settings::TABS_SORT),
+            new_at_end: s.bool(settings::TABS_NEW_AT_END),
+        }
     }
 
     fn new_group(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> EditorArea {
@@ -20066,6 +20111,10 @@ impl Workbench {
     /// The current group is empty and others exist: remove it (sliding
     /// out). The group that was current before it is current again.
     fn remove_current_group(&mut self, tree: &mut WidgetTree) {
+        // The IDE window's last group stays, empty (S23).
+        if !self.group_can_go(tree, self.editors.container) {
+            return;
+        }
         let Some(next) = self.other_groups.pop() else {
             return;
         };
@@ -20107,7 +20156,7 @@ impl Workbench {
             let on_bar = tree
                 .get_mut_quiet::<TabBar>(group.tab_bar)
                 .filter(|b| shown && b.over(pos))
-                .map(|b| b.slot_at(pos.0));
+                .map(|b| b.slot_at_pos(pos));
             if let Some(slot) = on_bar {
                 target = Some((g, slot));
                 break;
@@ -42520,6 +42569,68 @@ pub(crate) mod tests {
         assert_eq!(e.buffer.caret(), 4, "after the edit");
         perform(&mut wb, &mut tree, &actions::NAVIGATE_BACK);
         assert_eq!(wb.editors.active().unwrap().path, dir.join("b.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Editor Tabs settings (S23): the bar below, beside (the group
+    /// a row) or gone; tabs sorted by name; new ones after the current.
+    #[test]
+    fn editor_tab_settings_arrange_and_order_tabs() {
+        let (mut tree, mut wb, dir) = bench();
+        for f in ["c.txt", "a.txt"] {
+            wb.open(&mut tree, &dir.join(f)).unwrap();
+        }
+        let names = |wb: &Workbench| -> Vec<String> {
+            wb.editors
+                .docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().to_string())
+                .collect()
+        };
+        assert_eq!(names(&wb), ["c.txt", "a.txt"], "at the end");
+        let set = |wb: &mut Workbench, tree: &mut WidgetTree, k: &str, v: serde_json::Value| {
+            wb.settings.set(k, Some(v), settings::Scope::Global);
+            wb.apply_settings(tree);
+        };
+        // After the current one.
+        set(&mut wb, &mut tree, settings::TABS_NEW_AT_END, false.into());
+        wb.editors.select(&mut tree, 0);
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        assert_eq!(names(&wb), ["c.txt", "b.txt", "a.txt"]);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("b.txt"));
+        // Sorted.
+        set(&mut wb, &mut tree, settings::TABS_SORT, true.into());
+        assert_eq!(names(&wb), ["a.txt", "b.txt", "c.txt"]);
+        assert_eq!(
+            wb.editors.active().unwrap().path,
+            dir.join("b.txt"),
+            "still current"
+        );
+        // Below, beside, none.
+        let (c, bar) = (wb.editors.container, wb.editors.tab_bar);
+        set(
+            &mut wb,
+            &mut tree,
+            settings::TABS_PLACEMENT,
+            "bottom".into(),
+        );
+        assert_eq!(tree.children(c).last(), Some(&bar));
+        set(&mut wb, &mut tree, settings::TABS_PLACEMENT, "left".into());
+        assert_eq!(tree.children(c).first(), Some(&bar));
+        assert_eq!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::Panel>(c)
+                .unwrap()
+                .style
+                .flex_direction,
+            FlexDirection::Row
+        );
+        set(&mut wb, &mut tree, settings::TABS_PLACEMENT, "none".into());
+        assert!(tree.is_hidden(bar));
+        // A new group (a split) follows them.
+        set(&mut wb, &mut tree, settings::TABS_PLACEMENT, "right".into());
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        let g = &wb.editors;
+        assert_eq!(tree.children(g.container).last(), Some(&g.tab_bar));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

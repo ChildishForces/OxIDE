@@ -991,6 +991,12 @@ pub const AUTOSAVE_ON_TERMINAL: &str = "system.save_on_terminal";
 /// Write files through a temporary file (S21).
 pub const SAFE_WRITE: &str = "system.safe_write";
 pub const TAB_LIMIT: &str = "editor.tabs.limit";
+/// The Editor Tabs' appearance (S23).
+pub const TABS_PLACEMENT: &str = "editor.tabs.placement";
+pub const TABS_OVERFLOW: &str = "editor.tabs.overflow";
+pub const TABS_CLOSE_BUTTON: &str = "editor.tabs.close_button";
+pub const TABS_SORT: &str = "editor.tabs.sort";
+pub const TABS_NEW_AT_END: &str = "editor.tabs.new_at_end";
 pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
 pub const CONSOLE_FONT_OWN: &str = "console.font.own";
 pub const DIFF_CONTEXT: &str = "diff.context_lines";
@@ -1428,6 +1434,39 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Code Completion")
         .help("Whether what you type must match suggestions' case: `st` offers `String` with None, not with First letter only."),
+        // IntelliJ's Editor Tabs appearance (S23).
+        SettingDef::choice(
+            TABS_PLACEMENT,
+            "Tab placement",
+            "Editor/General",
+            &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right"), ("none", "None")],
+            "top",
+        )
+        .section("Editor Tabs")
+        .help("Where each editor group's tabs go: above or below its editor, or in a column beside it. None hides them: switch files with Recent Files and the Switcher."),
+        SettingDef::choice(
+            TABS_OVERFLOW,
+            "When tabs don't fit in one row",
+            "Editor/General",
+            &[("scroll", "Scroll them"), ("squeeze", "Squeeze them"), ("wrap", "Show multiple rows")],
+            "scroll",
+        )
+        .section("Editor Tabs")
+        .help("For tabs above or below the editor: scroll the row sideways, make the tabs narrower (their names cut short), or wrap them onto more rows."),
+        SettingDef::choice(
+            TABS_CLOSE_BUTTON,
+            "Close button position",
+            "Editor/General",
+            &[("right", "Right"), ("left", "Left"), ("none", "None")],
+            "right",
+        )
+        .section("Editor Tabs")
+        .help("At the right, it shows on the current and the hovered tab; at the left, on every tab. With none, close a tab with the middle button, its menu or ⌘W. ⌥-click a close button to close the other tabs."),
+        SettingDef::bool(TABS_SORT, "Sort tabs alphabetically", "Editor/General", false)
+            .section("Editor Tabs"),
+        SettingDef::bool(TABS_NEW_AT_END, "Open new tabs at the end", "Editor/General", true)
+            .section("Editor Tabs")
+            .help("Off, a file opens in a tab right after the current one."),
         SettingDef::int(TAB_LIMIT, "Tab limit", "Editor/General", 10, 0, 100)
             .section("Editor Tabs")
             .help("Past this many tabs in a group, the ones you looked at least recently close (not pinned or edited ones). 0: no limit."),

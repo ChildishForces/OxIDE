@@ -794,7 +794,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Show hidden (special) characters (§3, L457, medium; D-963): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)
 - [x] Folding settings (§3, L462, medium; D-964): Fold arrows still show on hover only (editor.md:88), no Code Folding settings page for default folds, and no red error fold
 - [x] Detach a tab into its own window (§3, L469, large; D-965): D-917 floats tool windows only; editor tabs still can't be dragged out or opened in a window of their own
-- [ ] Tab layout options (§3, L470, medium): One fixed tab bar; no placement, multiple rows, sorting, new-tab position or close-button settings in settings.rs
+- [x] Tab layout options (§3, L470, medium; D-966): One fixed tab bar; no placement, multiple rows, sorting, new-tab position or close-button settings in settings.rs
 - [ ] More split commands (§3, L471, medium): Split Right/Down, Split and Move, Unsplit, Next and Previous Splitter and dragging tabs onto groups exist (editor.md "Splitting the editor"); no Open in Right Split from the Project view, Move To/Open In Opposite Group, Unsplit All, drag-to-edge split or Stretch Editor, and the split arrangement isn't remembered
 - [ ] Switcher (§3, L472, medium): Recent Files (⌘E) covers files only (search-everywhere.md "Recent Files"); no held ⌃Tab Switcher listing tool windows with Backspace to close
 - [ ] Breadcrumbs placement (§3, L475, medium): Breadcrumbs only in the status bar, on or off (appearance.breadcrumbs); no top/bottom-of-editor placement or per-language setting

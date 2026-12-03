@@ -1406,6 +1406,7 @@ impl Run {
                 TabRequest::Close(_)
                 | TabRequest::Menu(..)
                 | TabRequest::CloseAll
+                | TabRequest::CloseOthers(_)
                 | TabRequest::Drag(_) => {}
             }
         }
