@@ -76,6 +76,8 @@ enum Stage {
     ProfileWaiting(usize),
     Analyzing,
     TodoWaiting,
+    /// Run Tests (S22): its configuration started, its end awaited.
+    Testing,
 }
 
 /// A TODO item found (D-652): where, and whether the commit added or
@@ -102,6 +104,8 @@ pub struct TodoFound {
 pub struct Found {
     pub analysis: Vec<(PathBuf, Vec<Diagnostic>)>,
     pub todo: TodoFound,
+    /// Run Tests failed (S22): how.
+    pub tests: Option<String>,
 }
 
 impl Found {
@@ -120,6 +124,7 @@ impl Found {
         self.analysis.iter().all(|(_, d)| d.is_empty())
             && self.todo.hits.is_empty()
             && self.todo.skipped == 0
+            && self.tests.is_none()
     }
 
     /// Each check's problem, as IntelliJ words it: "2 errors and 1
@@ -143,6 +148,7 @@ impl Found {
         if !self.todo.hits.is_empty() || self.todo.skipped > 0 {
             out.push(format!("{} TODO", self.todo.hits.len()));
         }
+        out.extend(self.tests.clone());
         out
     }
 }
@@ -182,6 +188,8 @@ pub struct CheckRun {
     profile: Vec<crate::profile::CommitCheck>,
     analyze: bool,
     todo: bool,
+    /// Run Tests (S22): the configuration to run.
+    tests: Option<String>,
     editors: Vec<WidgetId>,
     found: Found,
     /// Analyze code told the servers the files are saved (they check
@@ -239,9 +247,16 @@ impl Workbench {
         let before = !s.bool("commit.postpone_slow_checks");
         let analyze = before && s.bool("commit.check.analyze");
         let todo = before && s.bool("commit.check.todo");
+        let tests = before.then(|| self.tests_check()).flatten();
         let files: Vec<PathBuf> = req.files.iter().filter(|p| p.is_file()).cloned().collect();
         if files.is_empty()
-            || !(reformat || imports || cleanup || analyze || todo || !profile.is_empty())
+            || !(reformat
+                || imports
+                || cleanup
+                || analyze
+                || todo
+                || tests.is_some()
+                || !profile.is_empty())
         {
             self.do_commit(tree, req);
             return;
@@ -259,6 +274,7 @@ impl Workbench {
             profile,
             analyze,
             todo,
+            tests,
             editors: Vec::new(),
             found: Found::default(),
             saved_at: None,
@@ -277,8 +293,9 @@ impl Workbench {
             return;
         }
         let (analyze, todo) = (s.bool("commit.check.analyze"), s.bool("commit.check.todo"));
+        let tests = self.tests_check();
         let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
-        if files.is_empty() || !(analyze || todo) {
+        if files.is_empty() || !(analyze || todo || tests.is_some()) {
             return;
         }
         let run = CheckRun {
@@ -294,6 +311,7 @@ impl Workbench {
             profile: Vec::new(),
             analyze,
             todo,
+            tests,
             editors: Vec::new(),
             found: Found::default(),
             saved_at: None,
@@ -597,18 +615,68 @@ impl Workbench {
                     run.stage = Stage::TodoWaiting;
                     return true;
                 }
-                self.checks_finished(tree, run);
-                false
+                self.start_tests_check(tree, run)
             }
             Stage::TodoWaiting => {
                 let Some(found) = self.todo_found.take() else {
                     return true;
                 };
                 run.found.todo = found;
+                self.start_tests_check(tree, run)
+            }
+            Stage::Testing => {
+                let name = run.tests.clone().unwrap_or_default();
+                match self.run.exit_code(&name) {
+                    None => {
+                        self.wake_checks_later(tree);
+                        return true;
+                    }
+                    Some(Some(0)) => {}
+                    Some(Some(code)) => {
+                        run.found.tests = Some(format!("Tests failed: {name} (exit code {code})"));
+                    }
+                    Some(None) => run.found.tests = Some(format!("Tests stopped: {name}")),
+                }
                 self.checks_finished(tree, run);
                 false
             }
         }
+    }
+
+    /// Run Tests (S22): its configuration's name when it's on (and named).
+    fn tests_check(&self) -> Option<String> {
+        let s = &self.settings;
+        let name = s.text("commit.check.tests_config");
+        (s.bool("commit.check.tests") && !name.trim().is_empty()).then_some(name)
+    }
+
+    /// After the other advanced checks: Run Tests started, if it's on;
+    /// else the checks are done. Returns whether they go on.
+    fn start_tests_check(&mut self, tree: &mut WidgetTree, run: &mut CheckRun) -> bool {
+        let Some(name) = run.tests.clone() else {
+            self.checks_finished(tree, run);
+            return false;
+        };
+        let runnable = self
+            .run_configs
+            .get(&name)
+            .map(|c| self.run_configs.command(&self.root_dir, c));
+        let problem = match runnable {
+            None => Some(format!("Run Tests: no configuration named {name}")),
+            Some(Err(e)) => Some(format!("Run Tests: {name} can't run: {e}")),
+            Some(Ok(_)) => None,
+        };
+        if let Some(p) = problem {
+            run.found.tests = Some(p);
+            self.checks_finished(tree, run);
+            return false;
+        }
+        self.show_progress(tree, &format!("Running commit checks: Running {name}…"));
+        // Its last run's end forgotten: this one's is awaited.
+        self.run.forget_exit(&name);
+        self.rerun_configuration(&name);
+        run.stage = Stage::Testing;
+        true
     }
 
     /// While waiting on servers: look again shortly.

@@ -320,7 +320,152 @@ pub struct Counts {
     pub total: usize,
 }
 
+/// A status's word in saved runs (S22: test history).
+fn status_word(s: Status) -> &'static str {
+    match s {
+        Status::NotRun => "not_run",
+        Status::Running => "running",
+        Status::Passed => "passed",
+        Status::Failed => "failed",
+        Status::Ignored => "ignored",
+        Status::Terminated => "terminated",
+    }
+}
+
+fn status_of(w: &str) -> Status {
+    match w {
+        "passed" => Status::Passed,
+        "failed" => Status::Failed,
+        "ignored" => Status::Ignored,
+        "terminated" | "running" => Status::Terminated,
+        _ => Status::NotRun,
+    }
+}
+
 impl TestTree {
+    /// The finished run as JSON (S22: Test History): its nodes, with their
+    /// outputs and failures, and its time.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let pair = |p: &Option<(String, String)>| p.as_ref().map(|(a, b)| json!([a, b]));
+        json!({
+            "elapsed": self.elapsed,
+            "quit": self.quit,
+            "nodes": self.nodes.iter().map(|n| json!({
+                "label": n.label,
+                "full": n.full,
+                "parent": n.parent,
+                "children": n.children,
+                "test": n.test,
+                "status": status_word(n.status),
+                "secs": n.secs,
+                "output": n.output,
+                "failure": n.failure.as_ref().map(|f| json!({
+                    "at": f.at.as_ref().map(|(p, l, c)| json!([p, l, c])),
+                    "message": f.message,
+                    "compare": pair(&f.compare),
+                    "printed": pair(&f.printed),
+                    "stack": f.stack.iter().map(|s| json!([s.file, s.line, s.column, s.test])).collect::<Vec<_>>(),
+                })),
+                "location": n.location.as_ref().map(|(p, l, c)| json!([p, l, c])),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// A run saved by [`Self::to_json`], finished as it was.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let str_of = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        let pair = |v: &serde_json::Value| {
+            let a = v.as_array()?;
+            Some((str_of(a.first()?), str_of(a.get(1)?)))
+        };
+        let nodes: Vec<Node> = v["nodes"]
+            .as_array()?
+            .iter()
+            .map(|n| Node {
+                label: str_of(&n["label"]),
+                full: str_of(&n["full"]),
+                parent: n["parent"].as_u64().map(|p| p as usize),
+                children: n["children"]
+                    .as_array()
+                    .map(|c| {
+                        c.iter()
+                            .filter_map(|i| i.as_u64())
+                            .map(|i| i as usize)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                test: n["test"].as_bool().unwrap_or(false),
+                status: status_of(n["status"].as_str().unwrap_or_default()),
+                secs: n["secs"].as_f64(),
+                output: str_of(&n["output"]),
+                expanded: n["parent"].is_null(),
+                failure: n["failure"].as_object().map(|f| Failure {
+                    at: f.get("at").and_then(|a| {
+                        let a = a.as_array()?;
+                        Some((
+                            str_of(&a[0]),
+                            a[1].as_u64()? as usize,
+                            a[2].as_u64()? as usize,
+                        ))
+                    }),
+                    message: f.get("message").map(str_of).unwrap_or_default(),
+                    compare: f.get("compare").and_then(pair),
+                    printed: f.get("printed").and_then(pair),
+                    stack: f
+                        .get("stack")
+                        .and_then(|s| s.as_array())
+                        .map(|s| {
+                            s.iter()
+                                .filter_map(|f| {
+                                    let f = f.as_array()?;
+                                    Some(Frame {
+                                        file: str_of(f.first()?),
+                                        line: f.get(1)?.as_u64()? as usize,
+                                        column: f.get(2)?.as_u64()? as usize,
+                                        test: f.get(3)?.as_bool()?,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }),
+                location: n["location"].as_array().and_then(|a| {
+                    Some((
+                        std::path::PathBuf::from(a.first()?.as_str()?),
+                        a.get(1)?.as_u64()? as usize,
+                        a.get(2)?.as_u64()? as usize,
+                    ))
+                }),
+                top: None,
+            })
+            .collect();
+        let mut t = Self {
+            nodes,
+            ..Self::default()
+        };
+        // Children indices must name nodes, parents too.
+        let n = t.nodes.len();
+        if t.nodes.is_empty()
+            || t.nodes
+                .iter()
+                .any(|x| x.children.iter().any(|&c| c >= n) || x.parent.is_some_and(|p| p >= n))
+        {
+            return None;
+        }
+        t.by_name = t
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.test)
+            .map(|(i, x)| (x.full.clone(), i))
+            .collect();
+        t.finished = true;
+        t.elapsed = v["elapsed"].as_f64();
+        t.quit = v["quit"].as_bool().unwrap_or(false);
+        t.changes += 1;
+        Some(t)
+    }
     /// The node for test `name`, made (with its module groups) if new.
     fn test(&mut self, name: &str) -> usize {
         if let Some(&i) = self.by_name.get(name) {

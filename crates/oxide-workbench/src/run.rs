@@ -80,6 +80,9 @@ struct RunTab {
     /// An external tool's run (D-818): its filters and when output shows
     /// the window, kept for Rerun.
     tool: Option<ToolRun>,
+    /// A run from Test History (S22): its results as they ended, nothing
+    /// to run again.
+    history: bool,
 }
 
 /// How an external tool's run shows (D-818): its output filters, and
@@ -571,9 +574,18 @@ pub struct Run {
     /// and Test Runner Settings' menu while it's open (D-634).
     pub autotest_delay: u64,
     settings_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// Test History's menu (S22) while it's open, and its runs.
+    history_menu: Option<HistoryMenu>,
     /// The test runner's options (S19, the workbench's settings).
     pub test_prefs: crate::test_runner::Prefs,
 }
+
+/// Test History's open menu (S22): its overlay, the row chosen, the runs.
+type HistoryMenu = (
+    WidgetId,
+    Rc<Cell<Option<usize>>>,
+    Vec<crate::test_history::Entry>,
+);
 
 /// A highlighting job's number and its layers (D-838).
 type Highlighted = (u64, Vec<oxide_syntax::Layer>);
@@ -831,6 +843,7 @@ impl Run {
             format: None,
             tests: None,
             tool,
+            history: false,
         });
     }
 
@@ -848,6 +861,12 @@ impl Run {
     /// stopped).
     pub fn exit_code(&self, name: &str) -> Option<Option<i32>> {
         self.exits.get(&RunKey::Config(name.into())).copied()
+    }
+
+    /// Forget how configuration `name`'s last run ended (S22: Run Tests
+    /// awaits the next one's).
+    pub fn forget_exit(&mut self, name: &str) {
+        self.exits.remove(&RunKey::Config(name.into()));
     }
 
     /// Record that configuration `name`'s run ended with `code` (tests:
@@ -1303,6 +1322,7 @@ impl Run {
                     format,
                     tests,
                     tool,
+                    history: false,
                 };
                 // Running again reuses the configuration's tab (dropping
                 // the old program stops it); with multiple instances
@@ -1421,6 +1441,7 @@ impl Run {
         let mut menus = Vec::new();
         // Test Runner Settings clicked: its toolbar (D-634).
         let mut settings_at: Option<WidgetId> = None;
+        let mut history_at: Option<WidgetId> = None;
         for t in self.tabs.iter_mut() {
             let typed: Vec<Typed> = t.input.borrow_mut().drain(..).collect();
             for k in typed {
@@ -1530,6 +1551,18 @@ impl Run {
                             }
                             run.tree.borrow_mut().finish_with(code);
                             self.results_version += 1;
+                            // Test History (S22): kept, unless stopped.
+                            if code.is_some() {
+                                let output = t.doc.borrow().text_from(0);
+                                if let Err(e) = crate::test_history::save(
+                                    &self.project,
+                                    &t.config.name,
+                                    &run.tree.borrow(),
+                                    &output,
+                                ) {
+                                    out.notice = Some(format!("Can't keep the test run: {e}"));
+                                }
+                            }
                         }
                         // Its sound (D-377): tests by their results, a
                         // program by its exit code; none when stopped.
@@ -1587,6 +1620,7 @@ impl Run {
                         0 => self.hide_passed = !self.hide_passed,
                         1 => self.hide_ignored = !self.hide_ignored,
                         4 => settings_at = Some(run.toggles),
+                        5 => history_at = Some(run.toggles),
                         _ => run.tree.borrow_mut().set_all_expanded(i == 2),
                     },
                     // Where the reader says the test is, else found by
@@ -1755,6 +1789,52 @@ impl Run {
             let chosen: Rc<Cell<Option<usize>>> = Rc::default();
             let menu = ContextMenu::show(tree, entries, (r.x, r.y + r.h), chosen.clone());
             self.settings_menu = Some((menu, chosen));
+        }
+        // Test History (S22): the runs kept, the newest first; one
+        // chosen opens in a tab of its own.
+        if let Some((menu, chosen, entries)) = self.history_menu.take() {
+            match chosen.get() {
+                Some(i) => {
+                    tree.close_overlay(menu);
+                    if let Some(e) = entries.get(i) {
+                        self.open_history(tree, e, &mut out);
+                    }
+                }
+                None if tree.is_overlay(menu) => self.history_menu = Some((menu, chosen, entries)),
+                None => {}
+            }
+        }
+        if let Some(bar) = history_at
+            && let Some(r) = tree.get_mut_quiet::<IconBar>(bar).map(|b| b.button_rect(5))
+        {
+            use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+            let entries = crate::test_history::list(&self.project);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let rows: Vec<MenuEntry> = if entries.is_empty() {
+                vec![
+                    MenuRow::new("No test runs kept yet", usize::MAX)
+                        .enabled(false)
+                        .into(),
+                ]
+            } else {
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let icon = if e.failed > 0 {
+                            oxide_ui::icons::test_failed()
+                        } else {
+                            oxide_ui::icons::test_passed()
+                        };
+                        MenuRow::new(e.title(now), i).icon(icon).into()
+                    })
+                    .collect()
+            };
+            let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+            let menu = ContextMenu::show(tree, rows, (r.x, r.y + r.h), chosen.clone());
+            self.history_menu = Some((menu, chosen, entries));
         }
         // A test's menu: Run, Debug, Go to Source.
         if let Some((pos, tests, label, full, diff, place)) = menus.pop()
@@ -2006,6 +2086,10 @@ impl Run {
             .selected
             .and_then(|i| self.tabs.get(i))
             .is_some_and(|t| t.tests.is_some());
+        let history = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.history);
         // Rerun Automatically shows pressed while on (D-625).
         let auto = self
             .selected
@@ -2029,9 +2113,11 @@ impl Run {
             .map(|t| {
                 view.is_some()
                     && match t {
+                        // A run from Test History (S22): nothing to run.
+                        Tool::Rerun | Tool::Debug | Tool::Edit if history => false,
                         Tool::Stop => running,
-                        Tool::RerunFailed => failures && !running,
-                        Tool::AutoTest => tests,
+                        Tool::RerunFailed => failures && !running && !history,
+                        Tool::AutoTest => tests && !history,
                         Tool::Find | Tool::ScrollToEnd | Tool::Clear => console,
                         _ => true,
                     }
@@ -2089,6 +2175,71 @@ impl Run {
 
     fn running_now(&self, _tree: &mut WidgetTree) -> Vec<bool> {
         self.tabs.iter().map(|t| !t.exited).collect()
+    }
+
+    /// A run from Test History (S22) in a tab of its own: its results and
+    /// console as they ended. Its tab is named for it and keeps nothing
+    /// to run again.
+    fn open_history(
+        &mut self,
+        tree: &mut WidgetTree,
+        e: &crate::test_history::Entry,
+        out: &mut Outcome,
+    ) {
+        let Some((bar, deck)) = self.ids.get() else {
+            return;
+        };
+        let Some((saved, output)) = crate::test_history::load(&e.path) else {
+            out.notice = Some(format!("Can't read the test run {}", e.path.display()));
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let when = oxide_git::when(e.time, oxide_ui::local_utc_offset(), now);
+        let config = RunConfig {
+            name: format!("{} ({when})", e.config),
+            cwd: self.project.clone(),
+            ..Default::default()
+        };
+        let doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
+        doc.borrow_mut().write(&output, Kind::Out);
+        let styles = Rc::new(ConsoleStyles::new(doc.clone(), config.cwd.clone()));
+        let input: Rc<RefCell<Vec<Typed>>> = Rc::default();
+        let keys = ConsoleKeys {
+            typed: input.clone(),
+        };
+        // Its reader reads nothing: the results are there already.
+        struct Kept;
+        impl TestOutput for Kept {
+            fn line(&mut self, _: &str) -> Option<Vec<TestEvent>> {
+                None
+            }
+        }
+        let format: TestFormat = || Box::new(Kept);
+        let (view, editor, run) = test_layout(tree, deck, keys, format, styles.clone());
+        *run.tree.borrow_mut() = saved;
+        let tab = RunTab {
+            view,
+            editor,
+            config,
+            program: None,
+            exited: true,
+            stop_asked: std::cell::Cell::new(false),
+            doc,
+            styles,
+            input,
+            found: None,
+            format: Some(format),
+            tests: Some(run),
+            tool: None,
+            history: true,
+        };
+        self.tabs.push(tab);
+        let i = self.tabs.len() - 1;
+        self.select(tree, bar, i);
+        self.refresh(tree, bar);
+        out.show = true;
     }
 
     fn select(&mut self, tree: &mut WidgetTree, bar: WidgetId, i: usize) {
@@ -2386,8 +2537,13 @@ fn test_layout(
                 oxide_ui::icons::general_settings().clone(),
                 "Test Runner Settings".into(),
             ),
+            // And Test History (S22).
+            (
+                oxide_ui::icons::general_history().clone(),
+                "Test History".into(),
+            ),
         ])
-        .groups(&[2, 2, 1])
+        .groups(&[2, 2, 2])
         .on_click(move |_, i| tc.borrow_mut().push(i)),
     );
     let (_, doc) = scroll_view(tree, left, fill(FlexDirection::Column));
@@ -3002,6 +3158,45 @@ mod tests {
         run.sync(&mut tree, None);
         assert!(run.tabs.is_empty());
         assert!(run.take_close_asks().is_empty());
+    }
+
+    /// Test History (S22): a kept run opens in a tab of its own, its
+    /// results and console as they ended, nothing to run again.
+    #[test]
+    fn a_kept_test_run_opens_as_it_ended() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let bar = tree.add_child(root, Panel::new(Style::default()));
+        let deck = tree.add_child(root, Panel::new(Style::default()));
+        let mut run = Run::default();
+        run.ids.set(Some((bar, deck)));
+        run.project = std::env::temp_dir().join(format!("oxide-kept-runs-{}", std::process::id()));
+        let mut kept = TestTree::default();
+        kept.event(TestEvent::Started("m::t".into()));
+        kept.event(TestEvent::Failed {
+            name: "m::t".into(),
+            secs: Some(0.1),
+            output: "boom\n".into(),
+        });
+        kept.finish_with(Some(101));
+        crate::test_history::save(&run.project, "All Tests", &kept, "running 1 test\n").unwrap();
+        let entries = crate::test_history::list(&run.project);
+        assert_eq!(entries.len(), 1);
+        let mut out = Outcome::default();
+        run.open_history(&mut tree, &entries[0], &mut out);
+        assert!(out.show);
+        let tab = &run.tabs[0];
+        assert!(tab.history && tab.exited && tab.program.is_none());
+        assert!(
+            tab.config.name.starts_with("All Tests ("),
+            "{}",
+            tab.config.name
+        );
+        let t = tab.tests.as_ref().unwrap().tree.borrow();
+        assert_eq!(t.failed(), kept.failed());
+        assert!(t.finished);
+        assert_eq!(tab.doc.borrow().text_from(0), "running 1 test\n");
     }
 
     /// Rerun Automatically (D-625): a change on disk (not Git's own

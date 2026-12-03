@@ -779,8 +779,8 @@ Low gaps placed here by S19 (D-918):
 - [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks
 - [ ] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)
 - [ ] Type renderers choice (§2, L406, medium): Always loads rustc's pretty-printers (profile-rust.md); no bundled renderers or none/rustc/bundled choice
-- [ ] Run tests from the Commit tool window (§2, L413, medium): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check
-- [ ] Test history (last 10 sessions) (§2, L422, medium): No saved past test runs; a rerun replaces the tree
+- [x] Run tests from the Commit tool window (§2, L413, medium; D-948): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check
+- [x] Test history (last 10 sessions) (§2, L422, medium; D-949): No saved past test runs; a rerun replaces the tree
 
 ### S23. Editing, navigation and code insight
 

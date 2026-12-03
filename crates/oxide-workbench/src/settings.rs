@@ -2267,6 +2267,26 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Commit Checks")
         .help("Looks for TODO and FIXME comments added or changed by the commit.")
         .per_project(),
+        // Run Tests (S22, IntelliJ's advanced check): a configuration run
+        // before the commit (or after, with the advanced checks).
+        SettingDef::bool(
+            "commit.check.tests",
+            "Run Tests",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit Checks")
+        .help("Runs the configuration below before the commit; if it fails (an exit code other than 0), asks whether to commit anyway.")
+        .per_project(),
+        SettingDef::text(
+            "commit.check.tests_config",
+            "Tests configuration",
+            "Version Control/Commit",
+            "",
+        )
+        .section("Commit Checks")
+        .help("The run configuration Run Tests runs, by name (Commit Options lists them).")
+        .per_project(),
         SettingDef::bool(
             "commit.postpone_slow_checks",
             "Run advanced checks after a commit is done",
@@ -2274,7 +2294,7 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .section("Commit Checks")
-        .help("Analyze code and Check TODO run after the commit: failed checks will not prevent a commit.")
+        .help("Analyze code, Check TODO and Run Tests run after the commit: failed checks will not prevent a commit.")
         .per_project(),
         // Spelling (D-725): the Typo inspection's options, IntelliJ's,
         // and the project's words; edited on Settings ▸ Editor ▸ Natural

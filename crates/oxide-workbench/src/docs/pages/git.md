@@ -137,10 +137,11 @@ These look for problems and don't change anything:
 
 - **Analyze code** (on to start): finds errors and warnings in the files, as their language servers report them. A server that checks files when they're saved checks them again first.
 - **Check TODO** (on to start): finds TODO and FIXME comments that the commit adds or edits. It also finds the ones in lines the commit changed.
+- **Run Tests** (off to start): runs a run configuration, chosen beside it in Commit Options (**Settings ▸ Version Control ▸ Commit ▸ Tests configuration**), in the Run window, and fails when it ends with an exit code other than 0 or is stopped. Its result is listed as "Tests failed: name (exit code 101)".
 
 **Run advanced checks after a commit is done** is on to start, so failed checks never prevent a commit:
 
-- **With it on**, Analyze code and Check TODO run after the commit is made. If they find anything, the Commit window says **Commit contains problems** and lists what was found. **Review code analysis** shows the problems in the Problems tool window's **Code Analysis** tab. **Review TODO** lists the TODO items in the Find tool window. **Ignore** dismisses the message.
+- **With it on**, Analyze code, Check TODO and Run Tests run after the commit is made. If they find anything, the Commit window says **Commit contains problems** and lists what was found. **Review code analysis** shows the problems in the Problems tool window's **Code Analysis** tab. **Review TODO** lists the TODO items in the Find tool window. **Ignore** dismisses the message.
 - **With it off**, they run before the commit. If they find anything, the commit stops, and the Commit window says **Commit checks failed** with the same review links, plus **Commit Anyway**.
 
 While checks run, the Commit window shows which one is running; click **Stop** to stop them. Files that aren't open are opened in the background for their language servers, then closed again.

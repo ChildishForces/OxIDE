@@ -165,6 +165,7 @@ pub mod syntax_theme;
 mod table_export;
 pub mod table_file;
 mod terminal;
+pub mod test_history;
 pub mod test_runner;
 pub mod themes;
 mod todo;
@@ -35153,6 +35154,104 @@ pub(crate) mod tests {
     /// for the time of the checks; Commit Anyway commits; with the
     /// advanced checks after the commit, the commit is made and then
     /// "Commit contains problems" is shown, with Ignore.
+    #[test]
+    fn run_tests_before_a_commit() {
+        let dir = std::env::temp_dir().join(format!("oxide-runtests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(&a, "beta\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list.push(run_configs::RunConfiguration {
+            name: "Tests".into(),
+            kind: "program".into(),
+            values: [("program".to_string(), "true".to_string())].into(),
+            env: String::new(),
+            shared: false,
+            temporary: false,
+            detected: false,
+            before: None,
+            options: Default::default(),
+        });
+        for (k, v) in [
+            ("commit.postpone_slow_checks", serde_json::json!(false)),
+            ("commit.check.analyze", serde_json::json!(false)),
+            ("commit.check.todo", serde_json::json!(false)),
+            ("commit.check.reformat", serde_json::json!(false)),
+            ("commit.check.imports", serde_json::json!(false)),
+            ("commit.check.tests", serde_json::json!(true)),
+            ("commit.check.tests_config", serde_json::json!("Tests")),
+        ] {
+            wb.settings.set(k, Some(v), settings::Scope::Project);
+        }
+        let req = commit_checks::CommitRequest {
+            files: vec![a.clone()],
+            message: "two".into(),
+            amend: false,
+            push: false,
+            parts: Vec::new(),
+            stage: None,
+        };
+        // Started, its end awaited; it fails: the commit waits, asked.
+        wb.start_commit(&mut tree, req.clone());
+        for _ in 0..20 {
+            wb.run_checks(&mut tree);
+        }
+        assert!(
+            wb.check_run.is_some(),
+            "waiting for the tests: {:?} {:?}",
+            wb.notice,
+            wb.checks_shown.as_ref().map(|s| s.found.lines())
+        );
+        wb.run.set_exit_for_tests("Tests", Some(101));
+        wb.run_checks(&mut tree);
+        let shown = wb.checks_shown.as_ref().expect("the checks row");
+        assert_eq!(shown.found.lines(), ["Tests failed: Tests (exit code 101)"]);
+        assert!(shown.waiting.is_some());
+        assert_eq!(git(&["log", "--format=%s"]), "one", "not committed");
+        // Again; they pass: committed.
+        wb.checks_shown = None;
+        wb.start_commit(&mut tree, req);
+        for _ in 0..20 {
+            wb.run_checks(&mut tree);
+        }
+        assert!(wb.check_run.is_some());
+        wb.run.set_exit_for_tests("Tests", Some(0));
+        for _ in 0..200 {
+            wb.run_checks(&mut tree);
+            wb.run_git(&mut tree);
+            if git(&["log", "--format=%s"]).starts_with("two") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&["log", "-1", "--format=%s"]),
+            "two",
+            "{:?} {:?} {}",
+            wb.notice,
+            wb.checks_shown.as_ref().map(|s| s.found.lines()),
+            wb.check_run.is_some()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn commit_checks_stop_a_commit_or_follow_it() {
         let dir = std::env::temp_dir().join(format!("oxide-checks-{}", std::process::id()));

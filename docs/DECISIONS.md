@@ -12400,6 +12400,18 @@ Supersedes the Rust profile's "Sync when Cargo.toml changes" (D-160), which sync
 - **Kept:** in the project's workspace state (`local_json`'s `templates`, as IntelliJ keeps them in workspace.xml); only templates that differ from their type's defaults are stored (`RunConfigs::set_templates`).
 - **Checked:** tests of RunConfigs (an untouched template isn't kept; a ▶'s configuration takes the template's arguments and environment under the ▶'s program, and the same ▶ finds it again; saved and read back) and of the dialog (the group closed at first; opened, a template clicked with the mouse shows its form; Run off; an edit enables Apply; Add starts from the edited template); a headless snapshot of the dialog with Templates open (every type listed, labels aligned with or without an icon). The snapshot's script couldn't choose a template: its second click is lost after any first one in that dialog (a config row too), so the form was checked by the test's real click.
 
+### D-948 · S22: Run Tests among the commit checks (L413)
+
+- **What:** IntelliJ's Run Tests commit check: **Run Tests:** in Commit Options' advanced checks, with a chooser of the project's run configurations beside it (`commit.check.tests` and `commit.check.tests_config`, per project). It runs after Analyze code and Check TODO (before the commit, or after it with Run advanced checks after a commit is done, as IntelliJ orders it): its last run's exit forgotten (`Run::forget_exit`), the configuration run as a Rerun does (in its Run tab, no question), then its end awaited. An exit code other than 0, or a stop, is a problem: "Tests failed: name (exit code N)" in the checks row, with Commit Anyway before a commit. A configuration that's gone or can't make its command fails at once rather than waiting forever.
+- **Not like IntelliJ:** its chooser lists every configuration (IntelliJ's lists those that run tests); any configuration's exit code counts, which covers test runners and scripts alike.
+- **Checked:** a test with a real repository: the configuration started and awaited, a failing exit (101) stops the commit with the line, a passing one (0) commits.
+
+### D-949 · S22: Test History (L422)
+
+- **What:** IntelliJ's Test History. Each test run that ends by itself (not a stop) is kept in the project's data folder (`test-history/<ms>.json`): the configuration, the time, the counts, the tree (`TestTree::to_json`: nodes with their outputs, failures with stacks and comparisons, places) and the console's last megabyte; the oldest beyond ten go. The test toolbar's **Test History** (the clock, after Test Runner Settings) lists them, newest first, with how each went; one chosen opens in a tab of its own, named "config (when)", its tree finished as it ended and its console, read by a reader that reads nothing. Rerun, Rerun Failed Tests, Rerun Automatically, Debug and Edit Configuration are off on such a tab.
+- **Not IntelliJ's:** its files are its XML exports, importable from anywhere (Import Tests from File); ours are JSON in the data folder only.
+- **Checked:** tests of the store (twelve runs kept as ten, newest first, read back with counts, failures and outputs) and of opening one in the Run window (a history tab, ended, no program, its tree and console as saved).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

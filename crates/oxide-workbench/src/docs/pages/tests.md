@@ -33,6 +33,10 @@ The toggles above the tree:
 
 **On the right**, above the output, the status sums up the run, for example "Tests failed: 1, passed: 2 of 4 tests – 5 ms" or "Tests passed: 3 of 3 tests – 5 ms", with a progress strip that turns red once a test fails. Below it is the output: the whole run's when the tree's top node is selected, otherwise just the selected test's (or group's). A failure's message is in red, and its `file:line` reference is a link you can click. A failed equality assertion is printed as IntelliJ prints one: what the test printed, the assertion's message, its **Expected** and **Actual** values (when each fits on a line), a **&lt;Click to see difference&gt;** link that opens [View Difference](#view-difference), then where it failed.
 
+## Test history
+
+OxIDE keeps each test run that finishes (not one you stop), with its results, each test's output and the console, as IntelliJ's Test History does: the last 10 runs of the project. Click **Test History** (the clock above the results tree, beside the gear) for the list, newest first: each run's configuration, when it ended and how it went. Choose one to open it in a tab of its own, named for the run and when it ended, as it was when it finished: its tree, the tests' outputs, failures with their places and View Difference, and its console. Such a tab has nothing to run again, so Rerun, Rerun Failed Tests, Rerun Automatically and Debug are off there.
+
 ## Rerun failed tests
 
 After a run with failures, click **Rerun Failed Tests** in the Run tool window's toolbar. It runs only the tests that failed, in the same tab. The button is enabled when the run has failures and has finished.

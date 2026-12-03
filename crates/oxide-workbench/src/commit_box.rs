@@ -67,6 +67,8 @@ pub struct OptionsDialog {
     pub(crate) author: WidgetId,
     /// Each checkbox and the setting it sets.
     pub(crate) toggles: Vec<(String, WidgetId)>,
+    /// Run Tests' configuration (S22).
+    pub(crate) tests: Option<WidgetId>,
 }
 
 /// The options dialog's fields: Author, and the checkboxes.
@@ -606,6 +608,19 @@ impl Workbench {
             .collect();
         let ids: Rc<RefCell<Option<OptionIds>>> = Rc::default();
         let out = ids.clone();
+        // Run Tests' choice of configuration (S22).
+        let mut test_configs: Vec<String> = self
+            .run_configs
+            .list
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        if test_configs.is_empty() {
+            test_configs.push("No configurations".into());
+        }
+        let test_config = self.settings.text("commit.check.tests_config");
+        let tests_popup: Rc<RefCell<Option<WidgetId>>> = Rc::default();
+        let popup_out = tests_popup.clone();
         let (overlay, choice) = Dialog::show_with(
             tree,
             "Commit Options",
@@ -689,6 +704,33 @@ impl Workbench {
                     }
                     for (i, (key, label)) in items.iter().enumerate() {
                         let on = values[g][i];
+                        // Run Tests (S22): its configuration chosen beside it.
+                        if key == "commit.check.tests" {
+                            let row = tree.add_child(
+                                col,
+                                Panel::new(Style {
+                                    flex_direction: FlexDirection::Row,
+                                    align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                                    gap: oxide_ui::kit::taffy::Size {
+                                        width: LengthPercentage::length(8.0),
+                                        height: LengthPercentage::length(0.0),
+                                    },
+                                    ..Default::default()
+                                }),
+                            );
+                            let t = tree.add_child(row, Toggle::new(label.clone(), on));
+                            toggles.push((key.clone(), t));
+                            let at = test_configs
+                                .iter()
+                                .position(|n| *n == test_config)
+                                .unwrap_or(0);
+                            let p = tree.add_child(
+                                row,
+                                oxide_ui::kit::widgets::PopUpButton::new(test_configs.clone(), at),
+                            );
+                            *tests_popup.borrow_mut() = Some(p);
+                            continue;
+                        }
                         let t = tree.add_child(col, Toggle::new(label.clone(), on));
                         toggles.push((key.clone(), t));
                     }
@@ -701,11 +743,13 @@ impl Workbench {
             0,
         );
         let (author, toggles) = ids.borrow_mut().take().expect("the options were built");
+        let tests = popup_out.borrow_mut().take();
         self.commit_options = Some(OptionsDialog {
             overlay,
             choice,
             author,
             toggles,
+            tests,
         });
     }
 
@@ -729,6 +773,8 @@ impl Workbench {
         let advanced = vec![
             item("commit.check.analyze", "Analyze code"),
             item("commit.check.todo", "Check TODO"),
+            // With its configuration beside it (S22).
+            item("commit.check.tests", "Run Tests:"),
         ];
         let mut out = vec![("Git".to_string(), git)];
         if self.settings.bool("commit.postpone_slow_checks") {
@@ -791,6 +837,21 @@ impl Workbench {
                 if on != self.settings.bool(key) {
                     self.set_project_bool(key, on);
                 }
+            }
+            // Run Tests' configuration (S22).
+            let picked = d.tests.and_then(|p| {
+                tree.get_mut_quiet::<oxide_ui::kit::widgets::PopUpButton>(p)
+                    .map(|b| b.selected_title().to_string())
+            });
+            if let Some(name) = picked.filter(|n| self.run_configs.get(n).is_some())
+                && name != self.settings.text("commit.check.tests_config")
+            {
+                self.settings.set(
+                    "commit.check.tests_config",
+                    Some(serde_json::Value::from(name)),
+                    crate::settings::Scope::Project,
+                );
+                self.save_settings();
             }
         }
         if tree.is_overlay(d.overlay) {
