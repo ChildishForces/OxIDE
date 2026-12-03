@@ -86,6 +86,14 @@ To give a command a shortcut, select it and press **⌥⏎** instead of Enter: S
 - The list is remembered per project and follows files you move or rename.
 - Press the shortcut again while the list is open to show only the files you've edited (**Recently Edited Files**); again, all of them.
 
+## The Switcher
+
+Hold ⌃ and press ⇥ ({{action:ide.switcher}}) for the **Switcher**, as in IntelliJ: the tool windows in one column (with their shortcuts) and your files in the other, the current one first and then the rest by when you last looked at them. It opens on the file you were in before this one, so a quick ⌃⇥ goes back and forth between two files.
+
+- **Keep ⌃ held** and press ⇥ again to move down the files ({{action:ide.switcherBackward}} to move up), or use the arrow keys: ← and → between the columns.
+- **Let go of ⌃** to open what's selected: a file in the editor, or a tool window. Enter or a click does the same.
+- **Backspace** closes the selected file's tab, leaving the Switcher open; Escape closes it without switching.
+
 ## Go to a line and column
 
 {{action:editor.gotoLine}} (**Navigate ▸ Line/Column…**) opens a small field over the editor. Type a line number, or `line:column` (both counted from 1), and press Enter. The field's hint shows where the caret is now. {{action:ide.back}} returns you to where you were.

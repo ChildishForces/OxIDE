@@ -997,6 +997,10 @@ pub const TABS_OVERFLOW: &str = "editor.tabs.overflow";
 pub const TABS_CLOSE_BUTTON: &str = "editor.tabs.close_button";
 pub const TABS_SORT: &str = "editor.tabs.sort";
 pub const TABS_NEW_AT_END: &str = "editor.tabs.new_at_end";
+/// The editors' breadcrumbs (S23): `none`, `top` or `bottom`; languages
+/// without them.
+pub const EDITOR_CRUMBS: &str = "editor.breadcrumbs.placement";
+pub const EDITOR_CRUMBS_OFF_FOR: &str = "editor.breadcrumbs.off_for";
 pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
 pub const CONSOLE_FONT_OWN: &str = "console.font.own";
 pub const DIFF_CONTEXT: &str = "diff.context_lines";
@@ -1385,6 +1389,24 @@ pub fn platform() -> Vec<SettingDef> {
             1,
             10,
         ),
+        // IntelliJ's Editor ▸ General ▸ Breadcrumbs (S23).
+        SettingDef::choice(
+            EDITOR_CRUMBS,
+            "Show breadcrumbs in the editor",
+            "Editor/General",
+            &[("none", "None"), ("top", "Top"), ("bottom", "Bottom")],
+            "none",
+        )
+        .section("Breadcrumbs")
+        .help("A strip above or below each editor with the code around its caret (the function inside the type inside the module); click a crumb for what's inside it. The status bar's breadcrumbs (Appearance ▸ Navigation bar) show the file's path too."),
+        SettingDef::list(
+            EDITOR_CRUMBS_OFF_FOR,
+            "Not for these languages",
+            "Editor/General",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .section("Breadcrumbs")
+        .help("Languages (their ids: `rust`, `markdown`) whose editors show no breadcrumbs strip."),
         SettingDef::list(
             STICKY_OFF_FOR,
             "Not for these languages",

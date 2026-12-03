@@ -71,6 +71,13 @@ pub trait WindowDelegate: 'static {
         let _ = (tree, focused);
     }
 
+    /// The modifier keys changed (`tree.modifiers()` has them): whether to
+    /// draw (a popup held open by a key, let go; S23's Switcher).
+    fn modifiers_changed(&mut self, tree: &mut WidgetTree) -> bool {
+        let _ = tree;
+        false
+    }
+
     /// Each frame, before [`keymap`](Self::keymap): add or remove the
     /// actions the app's own settings make (D-818: external tools), their
     /// titles and menu items. Return true if it did, so the menu is built
@@ -884,12 +891,14 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         let handled = match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.tree.modifiers = m.state();
+                let asked = self.delegate.modifiers_changed(&mut self.tree);
                 // Hover that depends on modifiers (⌘ over a word shows a
                 // link) updates without waiting for the mouse to move.
-                match cx.cursor {
+                let hover = match cx.cursor {
                     Some(pos) if self.buttons_down == 0 => self.tree.mouse_moved(pos),
                     _ => false,
-                }
+                };
+                asked || hover
             }
             WindowEvent::Focused(focused) => {
                 if !*focused {

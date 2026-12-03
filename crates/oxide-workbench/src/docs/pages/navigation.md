@@ -161,10 +161,14 @@ The Hierarchy tool window's button appears once it has something to show. If the
 The left side of the status bar shows where you are: the project, the folders and the file, then the symbols around the caret, separated by chevrons, for example `my-service › src › routes › todos.c › router()`.
 
 - **Click a crumb** to see what's inside it in a popup: a folder's folders and files, a file's top-level symbols, or a symbol's members. Choose a folder to list it in turn, a file to open it, or a symbol to go to it. A symbol with nothing inside goes straight to its line.
-- When the path is wider than the bar, crumbs collapse from the left behind `…`; the last one always shows.
+- When the path is wider than the bar, crumbs collapse from the left behind `…`; the last one always shows. Hover over `…` to see the crumbs it stands for, and over a crumb for its whole text.
 - A status message (after a save, for example) shows in their place for a moment.
 
 To hide breadcrumbs, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
+
+### Breadcrumbs in the editor
+
+As in IntelliJ, each editor can have breadcrumbs of its own: a strip just above or below it with the code around its caret (`impl Display for Todo › fmt()`), which works as the status bar's does. Choose **Top** or **Bottom** in **Settings ▸ Editor ▸ General ▸ Breadcrumbs ▸ Show breadcrumbs in the editor** (None by default, the status bar showing them already). With several editor groups, each shows its own. **Not for these languages** lists languages (by id, such as `markdown`) whose editors go without.
 
 ## Select In
 

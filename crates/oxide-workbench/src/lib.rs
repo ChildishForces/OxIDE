@@ -163,6 +163,7 @@ pub mod state;
 mod status;
 mod stripe;
 mod structure;
+mod switcher;
 pub mod syntax;
 pub mod syntax_theme;
 mod table_export;
@@ -2686,6 +2687,13 @@ pub struct Workbench {
     /// The IDE window's groups and whether the Project view has the
     /// focus, as the last frame saw (S23, for validating).
     layout_seen: (usize, bool),
+    /// The Switcher, while it's open (S23).
+    switcher: Option<switcher::Switcher>,
+    /// The editors' breadcrumbs (S23): above (`Some(true)`), below, or
+    /// none; the languages without them; what each strip last showed.
+    editor_crumbs: Option<bool>,
+    editor_crumbs_off: Vec<String>,
+    crumbs_seen: std::collections::HashMap<WidgetId, (WidgetId, u64, usize)>,
     /// The intentions given actions (S23), as last registered.
     intention_actions_installed: Option<Vec<String>>,
     /// An intention's action performed (S23): the title to apply when the
@@ -3546,6 +3554,13 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             "Stretch to Bottom",
         ),
         ("cmd+shift+'", MAXIMIZE_TOOL_WINDOW, "Maximize Tool Window"),
+        // The Switcher (S23).
+        ("ctrl+tab", switcher::SWITCHER, "Switcher"),
+        (
+            "ctrl+shift+tab",
+            switcher::SWITCHER_BACK,
+            "Switcher Backward",
+        ),
         ("ctrl+v", VCS_OPERATIONS, "VCS Operations Popup…"),
         ("ctrl+`", QUICK_SWITCH_SCHEME, "Quick Switch Scheme…"),
         ("ctrl+shift+q", CONTEXT_INFO, "Context Info"),
@@ -4837,6 +4852,10 @@ impl Workbench {
             editor_windows: Vec::new(),
             split_hint: None,
             layout_seen: (1, false),
+            switcher: None,
+            editor_crumbs: None,
+            editor_crumbs_off: Vec::new(),
+            crumbs_seen: Default::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
             tab_menu: None,
@@ -6151,6 +6170,13 @@ impl Workbench {
         // neither.
         let place = s.text(settings::NAVIGATION_BAR);
         self.show_crumbs = s.bool("appearance.breadcrumbs") && place == "status";
+        // The editors' breadcrumbs (S23).
+        self.editor_crumbs = match s.text(settings::EDITOR_CRUMBS).as_str() {
+            "top" => Some(true),
+            "bottom" => Some(false),
+            _ => None,
+        };
+        self.editor_crumbs_off = s.list(settings::EDITOR_CRUMBS_OFF_FOR);
         self.nav_top = place == "top";
         self.crumb_popup.below = self.nav_top;
         if tree.is_hidden(self.nav_bar) == self.nav_top {
@@ -23697,9 +23723,22 @@ impl Workbench {
                 .then(|| oxide_ui::icons::module().clone());
         }
         out.push(self.path_crumb(&d.path, false));
-        // Symbols from the document's syntax (its primary view's).
-        let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
-        if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) {
+        out.extend(self.symbol_crumbs(tree, d.editor, &d.path));
+        out
+    }
+
+    /// The symbols around `editor`'s caret as crumbs (D-143), from its
+    /// document's syntax (its primary view's).
+    fn symbol_crumbs(
+        &self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        path: &Path,
+    ) -> Vec<breadcrumbs::Crumb> {
+        use breadcrumbs::{Crumb, Target};
+        let mut out = Vec::new();
+        let primary = self.primaries.get(path).copied().unwrap_or(editor);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
             let rope = e.buffer.rope().clone();
             let at = rope.char_to_byte(e.buffer.caret().min(rope.len_chars()));
             let grammar = self.syntax.grammar_name(primary).unwrap_or("");
@@ -23720,6 +23759,63 @@ impl Workbench {
             }
         }
         out
+    }
+
+    /// Each group's breadcrumbs above or below its editor (S23): the code
+    /// around its caret, unless its language's are turned off. Worked out
+    /// again only when the group's file, its text or its caret moved.
+    fn sync_editor_crumbs(&mut self, tree: &mut WidgetTree) {
+        let place = self.editor_crumbs;
+        // Each group's strip, its crumbs, and its active editor and file.
+        type Strip = (WidgetId, WidgetId, Option<(WidgetId, PathBuf)>);
+        let mut groups: Vec<Strip> = Vec::new();
+        for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
+            g.set_crumbs_place(tree, place);
+            groups.push((
+                g.crumb_bar,
+                g.crumbs,
+                g.active().map(|d| (d.editor, d.path.clone())),
+            ));
+        }
+        if place.is_none() {
+            return;
+        }
+        for (bar, crumbs, active) in groups {
+            let Some((editor, path)) = active else {
+                continue;
+            };
+            let off = self
+                .analysis
+                .language_of(editor)
+                .or_else(|| self.syntax.grammar_name(editor))
+                .is_some_and(|l| self.editor_crumbs_off.iter().any(|o| o == l));
+            if tree.is_hidden(bar) != off {
+                tree.set_hidden(bar, off);
+                tree.set_needs_layout();
+            }
+            if off {
+                continue;
+            }
+            let key = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .map(|e| (editor, e.buffer.version(), e.buffer.caret()));
+            if self.crumbs_seen.get(&bar) == key.as_ref() {
+                continue;
+            }
+            if let Some(k) = key {
+                self.crumbs_seen.insert(bar, k);
+            }
+            let list = self.symbol_crumbs(tree, editor, &path);
+            if tree
+                .get_mut_quiet::<breadcrumbs::Breadcrumbs>(crumbs)
+                .is_some_and(|b| b.crumbs() != list.as_slice())
+                && let Some(b) = tree.get_mut::<breadcrumbs::Breadcrumbs>(crumbs)
+            {
+                b.set_crumbs(list);
+                let f = tree.frame(bar);
+                tree.invalidate(f);
+            }
+        }
     }
 
     /// A crumb for a folder or file, with its icon.
@@ -23825,6 +23921,47 @@ impl Workbench {
         }
     }
 
+    /// A crumb of `bar` clicked (or Jump to Navigation Bar): its popup,
+    /// below the bar if `below`, else above.
+    fn crumb_clicked(&mut self, tree: &mut WidgetTree, bar: WidgetId, i: usize, below: bool) {
+        use breadcrumbs::Target;
+        // Jump to Navigation Bar with none shown (S21): the crumbs
+        // worked out now, the popup at the editors' top.
+        let hidden = tree.is_hidden(bar);
+        let found = if hidden {
+            let crumbs = self.crumbs_now(tree);
+            let f = tree.frame(self.editors.container);
+            let i = i.min(crumbs.len().saturating_sub(1));
+            (!crumbs.is_empty())
+                .then(|| {
+                    (
+                        crumbs,
+                        oxide_render::Rect::new(f.x + 12.0, f.y + 4.0, 1.0, 1.0),
+                    )
+                })
+                .map(|(c, r)| (c, r, i))
+        } else {
+            tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(bar)
+                .and_then(|b| Some((b.crumbs().to_vec(), b.crumb_rect(i)?, i)))
+        };
+        let Some((crumbs, rect, i)) = found else {
+            return;
+        };
+        self.crumb_popup.below = below || hidden;
+        let target = crumbs[i].target.clone();
+        let rows = self.crumb_children(tree, &target);
+        if rows.is_empty() {
+            if let Target::Symbol { line, .. } = target {
+                self.crumb_popup.close(tree);
+                self.go_to_line(tree, line);
+            }
+            return;
+        }
+        let next = crumbs.get(i + 1).map(|c| &c.target);
+        let selected = next.and_then(|n| rows.iter().position(|(_, t)| t == n));
+        self.crumb_popup.show(tree, rect, rows, selected);
+    }
+
     /// Breadcrumbs (D-145): a click lists what's inside the crumb in a
     /// popup above it, the next crumb along selected (a symbol with
     /// nothing inside goes to its line). Choosing a folder lists it in
@@ -23838,41 +23975,30 @@ impl Workbench {
             self.crumbs
         };
         for i in clicks {
-            // Jump to Navigation Bar with none shown (S21): the crumbs
-            // worked out now, the popup at the editors' top.
-            let hidden = tree.is_hidden(bar);
-            let found = if hidden {
-                let crumbs = self.crumbs_now(tree);
-                let f = tree.frame(self.editors.container);
-                let i = i.min(crumbs.len().saturating_sub(1));
-                (!crumbs.is_empty())
-                    .then(|| {
-                        (
-                            crumbs,
-                            oxide_render::Rect::new(f.x + 12.0, f.y + 4.0, 1.0, 1.0),
-                        )
-                    })
-                    .map(|(c, r)| (c, r, i))
-            } else {
-                tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(bar)
-                    .and_then(|b| Some((b.crumbs().to_vec(), b.crumb_rect(i)?, i)))
-            };
-            let Some((crumbs, rect, i)) = found else {
-                continue;
-            };
-            self.crumb_popup.below = self.nav_top || hidden;
-            let target = crumbs[i].target.clone();
-            let rows = self.crumb_children(tree, &target);
-            if rows.is_empty() {
-                if let Target::Symbol { line, .. } = target {
-                    self.crumb_popup.close(tree);
-                    self.go_to_line(tree, line);
-                }
-                continue;
+            self.crumb_clicked(tree, bar, i, self.nav_top);
+        }
+        // An editor group's breadcrumbs (S23): that group current, its
+        // strip's popup opening away from its editor's edge.
+        let mut asked = None;
+        for (k, g) in std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .enumerate()
+        {
+            let c: Vec<usize> = g.crumb_clicks.borrow_mut().drain(..).collect();
+            if !c.is_empty() {
+                asked = Some((k, c));
+                break;
             }
-            let next = crumbs.get(i + 1).map(|c| &c.target);
-            let selected = next.and_then(|n| rows.iter().position(|(_, t)| t == n));
-            self.crumb_popup.show(tree, rect, rows, selected);
+        }
+        if let Some((k, clicks)) = asked {
+            if k > 0 {
+                self.switch_group(k - 1);
+            }
+            let bar = self.editors.crumbs;
+            let below = self.editors.crumbs_at_top();
+            for i in clicks {
+                self.crumb_clicked(tree, bar, i, below);
+            }
         }
         if let Some((target, anchor)) = self.crumb_popup.chosen(tree) {
             match target {
@@ -31145,6 +31271,8 @@ impl Workbench {
         };
         // A two-stroke shortcut waiting for its second stroke says so.
         let message = self.key_hint.clone().or(message);
+        // Each editor's own breadcrumbs (S23).
+        self.sync_editor_crumbs(tree);
         let crumbs = self.crumbs_now(tree);
         // The bar shown (the status bar's or the top one, S21).
         let shown_crumbs = if self.nav_top {
@@ -32540,6 +32668,8 @@ impl Workbench {
             return self.split_editor(tree, dir);
         } else if let Some(done) = self.editor_layout_action(tree, action) {
             return done;
+        } else if *action == switcher::SWITCHER || *action == switcher::SWITCHER_BACK {
+            return self.switcher(tree, *action == switcher::SWITCHER);
         } else if *action == editor_windows::OPEN_IN_NEW_WINDOW
             || *action == editor_windows::MOVE_TO_NEW_WINDOW
         {
@@ -33543,6 +33673,11 @@ impl WindowDelegate for Workbench {
         self.sync_tool_controls(tree);
     }
 
+    /// ⌃ let go with the Switcher open (S23): its choice.
+    fn modifiers_changed(&mut self, tree: &mut WidgetTree) -> bool {
+        self.switcher_modifiers(tree)
+    }
+
     /// Keymap overrides from settings (D-162): the defaults with them
     /// applied, whenever they change; the actions for the Keymap page.
     /// External Tools' actions and menu items (D-818).
@@ -33590,6 +33725,9 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        if *action == switcher::SWITCHER || *action == switcher::SWITCHER_BACK {
+            return true;
+        }
         // S23's group commands.
         if let Some(ok) = self.editor_layout_validate(action) {
             return ok;
@@ -33990,6 +34128,10 @@ impl WindowDelegate for Workbench {
             self.sync_editor_windows(tree);
         }
         self.see_layout(tree);
+        // The Switcher (S23): its choice, or closed.
+        if self.switcher.is_some() {
+            self.sync_switcher(tree);
+        }
         // The tool window last focused (S19), learned when the focus moves.
         self.track_tool_focus(tree);
         // Local History's automatic labels (S19): test runs'.
@@ -42764,6 +42906,100 @@ pub(crate) mod tests {
         perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
         let g = &wb.editors;
         assert_eq!(tree.children(g.container).last(), Some(&g.tab_bar));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The editors' breadcrumbs (S23): a strip above or below each
+    /// group's editor, kept first or last as tabs open, or none.
+    #[test]
+    fn editor_breadcrumbs_go_above_or_below_the_editor() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let bar = wb.editors.crumb_bar;
+        assert!(tree.is_hidden(bar), "none by default");
+        let set = |wb: &mut Workbench, tree: &mut WidgetTree, v: &str| {
+            wb.settings.set(
+                settings::EDITOR_CRUMBS,
+                Some(v.into()),
+                settings::Scope::Global,
+            );
+            wb.apply_settings(tree);
+            wb.sync_editor_crumbs(tree);
+        };
+        set(&mut wb, &mut tree, "top");
+        let deck = tree.parent(bar).unwrap();
+        assert!(!tree.is_hidden(bar));
+        assert_eq!(tree.children(deck).first(), Some(&bar));
+        set(&mut wb, &mut tree, "bottom");
+        assert_eq!(tree.children(deck).last(), Some(&bar));
+        // Another tab: still last.
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        assert_eq!(tree.children(deck).last(), Some(&bar));
+        set(&mut wb, &mut tree, "none");
+        assert!(tree.is_hidden(bar));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Switcher (S23): ⌃⇥ opens it at the file before the current
+    /// one, again moves on; letting go of ⌃ opens the selection;
+    /// Backspace closes a file; a tool window opens from it too.
+    #[test]
+    fn the_switcher_switches_on_letting_go_of_control() {
+        let (mut tree, mut wb, dir) = bench();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(f)).unwrap();
+        }
+        wb.recent_files = vec![dir.join("c.txt"), dir.join("b.txt"), dir.join("a.txt")];
+        tree.set_modifiers(winit::keyboard::ModifiersState::CONTROL);
+        perform(&mut wb, &mut tree, &switcher::SWITCHER);
+        let o = wb.switcher.as_ref().unwrap().overlay;
+        let chosen = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<switcher::SwitcherView>(o)
+                .and_then(|v| v.chosen())
+        };
+        assert_eq!(
+            chosen(&mut tree),
+            Some(switcher::Item::File(dir.join("b.txt")))
+        );
+        // Again: on to a.txt; Backspace closes it.
+        assert!(tree.perform_action(&switcher::SWITCHER).is_some());
+        assert_eq!(
+            chosen(&mut tree),
+            Some(switcher::Item::File(dir.join("a.txt")))
+        );
+        assert!(tree.perform_action(&actions::DELETE_BACKWARD).is_some());
+        wb.sync_switcher(&mut tree);
+        assert!(wb.editors.position(&dir.join("a.txt")).is_none(), "closed");
+        // The selection on the one before it, b.txt; ⌃⇧⇥ to c.txt and
+        // ⌃⇥ back; ⌃ let go: it opens.
+        assert_eq!(
+            chosen(&mut tree),
+            Some(switcher::Item::File(dir.join("b.txt")))
+        );
+        assert!(tree.perform_action(&switcher::SWITCHER_BACK).is_some());
+        assert_eq!(
+            chosen(&mut tree),
+            Some(switcher::Item::File(dir.join("c.txt")))
+        );
+        assert!(tree.perform_action(&switcher::SWITCHER).is_some());
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
+        assert!(wb.modifiers_changed(&mut tree));
+        assert!(wb.switcher.is_none());
+        assert!(!tree.overlays().contains(&o));
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("b.txt"));
+        // A tool window from its other column.
+        tree.set_modifiers(winit::keyboard::ModifiersState::CONTROL);
+        perform(&mut wb, &mut tree, &switcher::SWITCHER);
+        assert!(tree.perform_action(&actions::MOVE_LEFT).is_some());
+        let o = wb.switcher.as_ref().unwrap().overlay;
+        let first = tree
+            .get_mut_quiet::<switcher::SwitcherView>(o)
+            .and_then(|v| v.chosen());
+        assert!(matches!(first, Some(switcher::Item::Tool(_))), "{first:?}");
+        assert!(tree.perform_action(&actions::CANCEL).is_some());
+        wb.sync_switcher(&mut tree);
+        assert!(wb.switcher.is_none());
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

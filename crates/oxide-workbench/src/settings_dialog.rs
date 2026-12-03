@@ -2875,6 +2875,7 @@ mod tests {
             [
                 "Appearance",
                 "Sticky Lines",
+                "Breadcrumbs",
                 "Documentation",
                 "Parameter Info",
                 "Code Completion",

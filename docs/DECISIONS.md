@@ -12547,6 +12547,21 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Validation without the tree:** `validate_action` has none, so each frame records the IDE window's group count and whether the Project view has the focus (`see_layout`: only the splits are walked).
 - **Checked:** a test (Open in Right Split making the right group; Open in and Move to Opposite Group; Stretch to Left growing the right group 20 px, to the right nothing and the notice; a tab dropped at the bottom edge splitting below; the arrangement and a window captured as row ▸ column and the window's files; Unsplit All leaving one group and the window; rebuilt in a fresh workbench with three groups, the window, each group's files and the same axes); a snapshot pair across a restart with a scratch state folder (a split and a window, then reopened with both).
 
+### D-968 · S23: the Switcher (L472)
+
+- **What:** IntelliJ's Switcher on ⌃⇥ (⌃⇧⇥ backwards): a popup of two columns, the tool windows (as their stripes show them: icon, title, shortcut) and the files (the current one, then `recent_files`, the open tabs among them, 30 at most), opened at the file before the current one. ⌃⇥ again moves down the files (⌃⇧⇥ up), the arrows move anywhere (← → between the columns); letting go of ⌃ opens the selection (a file, or the tool window's toggle action), as do Enter and a click; Backspace or Delete closes the selected file's tabs in every group, the popup staying; Escape cancels.
+- **Letting go of ⌃:** no widget hears modifier changes, so `WindowDelegate` gains `modifiers_changed(tree)` (the kit calls it on `ModifiersChanged`, drawing if it says so); the workbench chooses there when the Switcher is open and ⌃ is up.
+- **Checked:** a test (⌃⇥ at b.txt after c.txt; again a.txt; Backspace closing it, the selection settling on b.txt; ⌃⇧⇥ to c.txt and ⌃⇥ back; ⌃ let go opening b.txt and closing the popup; ← to the tool windows; Escape); a snapshot (two columns, the previous file selected).
+- **Seen:** files opened together at startup are listed in the order they were opened, as only the file shown in a frame is noted as recent; once in use, each file shown is.
+
+### D-969 · S23: breadcrumbs in the editor, per language, with tooltips (L475)
+
+- **What:** IntelliJ's editor breadcrumbs (Editor ▸ General ▸ Breadcrumbs): **Show breadcrumbs in the editor** None, Top or Bottom (`editor.breadcrumbs.placement`), and **Not for these languages** (`editor.breadcrumbs.off_for`, language ids, as Sticky Lines' list). The status bar's (or the top navigation bar's, S21) path-and-code crumbs stay as they were; the editor's strip shows the code structure only, as IntelliJ's does.
+- **Default None:** the status bar already shows the symbols around the caret, so two of them by default would repeat it; IntelliJ's default is on, at the top, but it has no status-bar crumbs by default.
+- **How:** each group has a strip (26 px, the editor's background) holding a `Breadcrumbs` widget, inside its deck: first for Top, last for Bottom, kept there as tabs open (`place_crumbs` from `refresh_tabs`), so it sits against the editor whatever the tab placement (D-966). Each frame it's filled for the group's own active editor (`symbol_crumbs`, factored out of the status bar's), worked out again only when the group's editor, text version or caret changed (`crumbs_seen`). A click on one opens the same popup (`crumb_clicked`, factored out of `run_crumbs`) with that group current, below the strip when it's at the top.
+- **Tooltips:** a crumb's tooltip is its whole text, and the `…`'s the crumbs collapsed behind it, joined by `›` (both bars).
+- **Checked:** a widget test (a 220 px bar collapsing the first crumb, the `…`'s tooltip naming it, the last crumb's its text); a workbench test (none by default, Top first in the deck, Bottom last and still last after another tab opens, None hidden); a snapshot of a Rust file with the strip at the bottom showing `work()`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

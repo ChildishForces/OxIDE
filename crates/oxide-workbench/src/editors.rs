@@ -537,6 +537,14 @@ pub struct EditorArea {
     pub tints: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
     /// How tabs are laid out and ordered (S23), every group's the same.
     pub tab_options: TabOptions,
+    /// The editor's breadcrumbs (S23, IntelliJ's): a strip above or
+    /// below the editor (in the deck, first or last) with the code around
+    /// the caret; its crumbs, and their clicks.
+    pub crumb_bar: WidgetId,
+    pub crumbs: WidgetId,
+    pub crumb_clicks: Rc<RefCell<Vec<usize>>>,
+    /// `Some(true)`: at the top; `Some(false)`: at the bottom; `None`: none.
+    crumbs_place: Option<bool>,
 }
 
 /// IntelliJ's Editor Tabs settings (S23).
@@ -572,6 +580,9 @@ fn sort_key(p: &Path) -> (String, PathBuf) {
         p.to_path_buf(),
     )
 }
+
+/// The editor breadcrumbs' strip's height (S23).
+const CRUMB_BAR: f32 = 26.0;
 
 fn fill_column() -> Style {
     Style {
@@ -802,6 +813,33 @@ impl EditorArea {
         );
         tree.set_hidden(tab_bar, true);
         let deck = tree.add_child(container, Panel::new(fill_column()));
+        // The editor's breadcrumbs (S23), hidden until asked for.
+        let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let crumb_bar = tree.add_child(
+            deck,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(CRUMB_BAR),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                    right: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                    top: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                    bottom: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BG)
+            .labeled("Breadcrumbs"),
+        );
+        let crumbs = tree.add_child(
+            crumb_bar,
+            crate::breadcrumbs::Breadcrumbs::new(crumb_clicks.clone()),
+        );
+        tree.set_hidden(crumb_bar, true);
         let empty = tree.add_child(
             deck,
             oxide_ui::kit::widgets::Label::new("Open a file from the Project tool window (⌘1)")
@@ -839,6 +877,53 @@ impl EditorArea {
             tints: Rc::default(),
             closed: Rc::default(),
             tab_options: TabOptions::default(),
+            crumb_bar,
+            crumbs,
+            crumb_clicks,
+            crumbs_place: None,
+        }
+    }
+
+    /// Whether the editor's breadcrumbs are above it.
+    pub fn crumbs_at_top(&self) -> bool {
+        self.crumbs_place == Some(true)
+    }
+
+    /// The editor's breadcrumbs above it, below it, or none (S23).
+    pub fn set_crumbs_place(&mut self, tree: &mut WidgetTree, place: Option<bool>) {
+        if place == self.crumbs_place {
+            return;
+        }
+        self.crumbs_place = place;
+        self.place_crumbs(tree);
+        tree.set_needs_layout();
+        let f = tree.frame(self.container);
+        tree.invalidate(f);
+    }
+
+    /// Keep the breadcrumbs first or last in the deck (tabs added after
+    /// them go in after), shown while there's a tab.
+    fn place_crumbs(&mut self, tree: &mut WidgetTree) {
+        let Some(top) = self.crumbs_place else {
+            if !tree.is_hidden(self.crumb_bar) {
+                tree.set_hidden(self.crumb_bar, true);
+            }
+            return;
+        };
+        let children = tree.children(self.deck);
+        let n = children.len();
+        let at = children.iter().position(|c| *c == self.crumb_bar);
+        let want = if top { 0 } else { n.saturating_sub(1) };
+        if at != Some(want) {
+            tree.detach(self.crumb_bar);
+            let n = tree.children(self.deck).len();
+            tree.insert_at(self.deck, if top { 0 } else { n }, self.crumb_bar);
+            tree.set_needs_layout();
+        }
+        let hide = self.docs.is_empty();
+        if tree.is_hidden(self.crumb_bar) != hide {
+            tree.set_hidden(self.crumb_bar, hide);
+            tree.set_needs_layout();
         }
     }
 
@@ -1570,6 +1655,7 @@ impl EditorArea {
 
     /// Rebuild the tab list (after open/close).
     pub fn refresh_tabs(&mut self, tree: &mut WidgetTree) {
+        self.place_crumbs(tree);
         let items = self.tab_items(tree);
         // No tab bar (S23), or none while there are no tabs.
         tree.set_hidden(

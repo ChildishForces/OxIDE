@@ -65,6 +65,9 @@ pub struct Breadcrumbs {
     spans: Vec<(f32, f32)>,
     /// The bar's vertical extent, as last drawn.
     rows: (f32, f32),
+    /// The `…` standing for collapsed crumbs (x range), and the first
+    /// crumb shown after it (S23: its tooltip lists them).
+    ellipsis_span: Option<(f32, f32, usize)>,
     hover: Option<usize>,
     /// Clicked crumbs, for the owner.
     pub clicks: Rc<RefCell<Vec<usize>>>,
@@ -78,6 +81,7 @@ impl Breadcrumbs {
             ellipsis: None,
             spans: Vec::new(),
             rows: (0.0, 0.0),
+            ellipsis_span: None,
             hover: None,
             clicks,
         }
@@ -164,6 +168,25 @@ fn first_shown(widths: &[f32], room: f32, ellipsis: f32) -> usize {
 }
 
 impl Widget for Breadcrumbs {
+    /// A crumb's whole text (S23: one cut short shows it); the `…`, the
+    /// crumbs it stands for.
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        if let Some((a, b, first)) = self.ellipsis_span
+            && pos.0 >= a
+            && pos.0 < b
+        {
+            return Some(
+                self.crumbs[..first]
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" › "),
+            );
+        }
+        let i = self.at(pos.0)?;
+        Some(self.crumbs.get(i)?.text.clone())
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped.iter_mut().for_each(|s| *s = None);
@@ -226,6 +249,7 @@ impl Widget for Breadcrumbs {
         };
         let mut x = b.x;
         self.spans = vec![(0.0, 0.0); n];
+        self.ellipsis_span = (first > 0).then_some((b.x, b.x + ellipsis_w, first));
         if first > 0 {
             let y = b.y + (b.h - ellipsis.height / s) / 2.0;
             cx.text
@@ -413,5 +437,46 @@ mod tests {
         assert_eq!(first_shown(&w, 150.0, 20.0), 2);
         // Never past the last.
         assert_eq!(first_shown(&w, 10.0, 20.0), 3);
+    }
+
+    /// Tooltips (S23): a crumb's text; the `…`, the crumbs it hides.
+    #[test]
+    fn crumbs_and_the_ellipsis_have_tooltips() {
+        use oxide_ui::kit::widgets::Panel;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let strip = tree.add_child(
+            root,
+            Panel::new(Style {
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(220.0),
+                    height: Dimension::length(24.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let id = tree.add_child(strip, Breadcrumbs::new(Rc::default()));
+        let crumb = |t: &str| Crumb {
+            text: t.into(),
+            icon: None,
+            target: Target::Symbol { line: 0, start: 0 },
+        };
+        tree.get_mut::<Breadcrumbs>(id).unwrap().set_crumbs(vec![
+            crumb("mod networking_layer"),
+            crumb("impl Display for Connection"),
+            crumb("fmt()"),
+        ]);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 100.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let b = tree.get_mut_quiet::<Breadcrumbs>(id).unwrap();
+        let (a, _, first) = b.ellipsis_span.expect("collapsed");
+        assert!(first >= 1);
+        let hidden = b.tooltip((a + 2.0, 12.0)).unwrap();
+        assert!(hidden.starts_with("mod networking_layer"), "{hidden}");
+        let last = b.crumb_rect(2).unwrap();
+        assert_eq!(b.tooltip((last.x + 4.0, 12.0)).as_deref(), Some("fmt()"));
     }
 }
