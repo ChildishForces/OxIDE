@@ -1440,6 +1440,14 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Documentation")
         .help("Hover, Quick Documentation and Parameter Info popups, shown from then on."),
         SettingDef::bool(
+            crate::documentation_window::AUTO_UPDATE_KEY,
+            "Documentation tool window follows the caret",
+            "Editor/General",
+            true,
+        )
+        .section("Documentation")
+        .help("Auto-Update from Source: the Documentation tool window shows what the caret is on."),
+        SettingDef::bool(
             PARAM_INFO_AUTO,
             "Show parameter info popup automatically",
             "Editor/General",

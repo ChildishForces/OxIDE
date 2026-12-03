@@ -58,6 +58,7 @@ mod diagnostics;
 pub mod diagrams;
 mod diff;
 pub mod docs;
+mod documentation_window;
 pub mod downloads;
 mod editor_commands;
 mod editor_layout;
@@ -2804,6 +2805,7 @@ pub struct Workbench {
     bookmark_lists: Vec<String>,
     bookmark_groups: Vec<(PathBuf, usize, String)>,
     bookmarks_window: bookmarks_window::BookmarksWindow,
+    documentation: documentation_window::DocumentationWindow,
     /// Open Source Code from URL's dialog (S19).
     url_dialog: Option<history_dialogs::TextDialog>,
     /// HTTP Proxy's password and Check Connection's address (S21).
@@ -4211,6 +4213,8 @@ impl Workbench {
         // Bookmarks (S23, ⌘2).
         let bookmarks_window = bookmarks_window::BookmarksWindow::default();
         tool_windows.push(bookmarks_window.tool_window());
+        let documentation = documentation_window::DocumentationWindow::default();
+        tool_windows.push(documentation.tool_window());
         let call_hierarchy = call_hierarchy::CallHierarchy::default();
         tool_windows.push(call_hierarchy.tool_window());
         let coverage = coverage::Coverage::default();
@@ -4917,6 +4921,7 @@ impl Workbench {
             bookmark_lists: Vec::new(),
             bookmark_groups: Vec::new(),
             bookmarks_window,
+            documentation,
             bookmark_dialog: None,
             url_dialog: None,
             proxy_dialog: None,
@@ -6067,6 +6072,7 @@ impl Workbench {
             self.structure.rearranged();
         }
         self.sync_structure_switches(tree);
+        self.sync_documentation_switch(tree);
         oxide_editor::set_virtual_space(self.settings.bool(settings::VIRTUAL_SPACE));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
@@ -19723,6 +19729,7 @@ impl Workbench {
         {
             self.notice = Some(msg);
         }
+        self.sync_documentation_window(tree);
         if let Some((path, at)) = self.hover.navigate.take() {
             self.jump(tree, &path, at);
         }
@@ -22293,6 +22300,19 @@ impl Workbench {
             self.save_settings();
             self.apply_settings(tree);
             self.sync_structure_switches(tree);
+            return Some(true);
+        }
+        // The Documentation window's Auto-Update from Source (S23).
+        if *action == documentation_window::AUTO_UPDATE {
+            let key = documentation_window::AUTO_UPDATE_KEY;
+            let on = !self.settings.bool(key);
+            self.settings.set(
+                key,
+                Some(serde_json::Value::from(on)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.apply_settings(tree);
             return Some(true);
         }
         // LightEdit's Open Project (S23).
@@ -33781,7 +33801,8 @@ impl Workbench {
             let Some(d) = self.editors.active() else {
                 return false;
             };
-            self.hover.quick_doc(d.editor);
+            let editor = d.editor;
+            self.quick_documentation(tree, editor);
         } else if *action == actions::CODE_COMPLETION {
             if self.editors.active().is_none() {
                 return false;
@@ -43176,6 +43197,59 @@ pub(crate) mod tests {
     /// The Bookmarks window and its lists (S23): bookmarks in the default
     /// list, a new list, one moved there, the default changed, a list
     /// renamed and deleted with its bookmarks; kept in the workspace.
+    #[test]
+    fn the_documentation_window_follows_the_caret() {
+        let (mut tree, mut wb, dir) = bench();
+        let i = wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let e = wb.editors.docs[i].editor;
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        // Hidden: F1 is the popup's, and nothing follows the caret.
+        assert!(!wb.documentation.is_showing(&tree));
+        wb.sync_documentation_window(&mut tree);
+        wb.documentation_settle_now();
+        wb.sync_documentation_window(&mut tree);
+        assert_eq!(wb.hover.take_window_ask(), None);
+        wb.show_tool_window(&mut tree, &Action::new(documentation_window::TOGGLE), false);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(wb.documentation.is_showing(&tree));
+        let shown = |wb: &Workbench, tree: &mut WidgetTree| wb.documentation_text(tree).unwrap();
+        assert!(shown(&wb, &mut tree).contains("Place the caret"));
+        // Showing: F1 asks for it.
+        wb.quick_documentation(&mut tree, e);
+        assert_eq!(wb.hover.take_window_ask(), Some(e));
+        wb.hover.docked = Some(Some("`fn f()`\n\nDoes things.".into()));
+        wb.sync_documentation_window(&mut tree);
+        assert!(shown(&wb, &mut tree).contains("Does things."));
+        // Nothing at the caret: the last kept.
+        wb.hover.docked = Some(None);
+        wb.sync_documentation_window(&mut tree);
+        assert!(shown(&wb, &mut tree).contains("Does things."));
+        // The caret moves: asked once it has rested.
+        tree.get_mut::<EditorView>(e)
+            .unwrap()
+            .buffer
+            .set_caret(2, false);
+        wb.sync_documentation_window(&mut tree);
+        assert_eq!(wb.hover.take_window_ask(), None, "not before it rests");
+        wb.documentation_settle_now();
+        wb.sync_documentation_window(&mut tree);
+        assert_eq!(wb.hover.take_window_ask(), Some(e));
+        wb.sync_documentation_window(&mut tree);
+        assert_eq!(wb.hover.take_window_ask(), None, "once");
+        // Auto-Update off: it stays.
+        wb.sweep_action(&mut tree, &documentation_window::AUTO_UPDATE);
+        assert!(!wb.settings.bool(documentation_window::AUTO_UPDATE_KEY));
+        tree.get_mut::<EditorView>(e)
+            .unwrap()
+            .buffer
+            .set_caret(4, false);
+        wb.sync_documentation_window(&mut tree);
+        wb.documentation_settle_now();
+        wb.sync_documentation_window(&mut tree);
+        assert_eq!(wb.hover.take_window_ask(), None);
+    }
+
     #[test]
     fn bookmark_lists_in_the_bookmarks_window() {
         use bookmarks_window::{MenuAct, Row};

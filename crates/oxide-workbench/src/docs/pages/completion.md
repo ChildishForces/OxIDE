@@ -3,7 +3,7 @@ id: completion
 title: Completion and documentation
 group: Editing
 order: 21
-summary: Code completion, imports added for you, Parameter Info, hover, Quick Documentation, Quick Definition and Type Info, doc comments rendered in place, and semantic highlighting.
+summary: Code completion, imports added for you, Parameter Info, hover, Quick Documentation and its tool window, Quick Definition and Type Info, doc comments rendered in place, and semantic highlighting.
 ---
 OxIDE asks the file's language server for completions, signatures and documentation. These features work in any language whose server is running; the `{}` button in the status bar shows each server's state. While a server is still starting, they have nothing to show yet.
 
@@ -76,6 +76,12 @@ In the popup:
 - **⌘-click** a name in the popup's code to go to its declaration.
 
 The popup closes when you type, move the caret or scroll, on Escape, and on a click elsewhere. Resting the mouse on a problem shows the problem's message instead, and while the debugger is stopped, resting on an expression shows its value (see [The debugger](doc:debugger)).
+
+### The Documentation tool window
+
+The **Documentation** tool window, on the right, shows documentation docked instead of in a popup (**View ▸ Tool Windows ▸ Documentation**, or its stripe button). While it's showing, {{action:editor.quickDocumentation}} shows the documentation for the name at the caret there; pressing {{action:editor.quickDocumentation}} again while its popup is up moves the popup's documentation into the window and opens it.
+
+With **Auto-Update from Source** on (the target in its header, or **Documentation tool window follows the caret** in Settings ▸ Editor ▸ General ▸ Documentation; on at first), the window follows the caret: once the caret has rested a moment somewhere new, it shows the documentation of what's there, and keeps the last it showed when there's nothing. Its links work as the popup's do.
 
 ## Rendered doc comments
 

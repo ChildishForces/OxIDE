@@ -12627,6 +12627,12 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **How:** the workbench keeps the lists' names (the default first) and the bookmarks that are in a list other than the default (`bookmark_groups`); a bookmark in none is the default's, so everything else about bookmarks (gutter, popup, mnemonics, per-branch sets) is unchanged. Groups follow renames, toggles and edits as descriptions do. Making a list the default first files the bookmarks with no group under the old one. The window rebuilds only when a hash of what it shows changes. Remembered in the workspace (`bookmark_lists`).
 - **Revisit:** IntelliJ's lists can also hold files, folders and symbols ("Add to Bookmarks" in the Project view) and can be reordered by drag; OxIDE's hold lines only, as its bookmarks do.
 
+### D-980 · S23: the Documentation tool window (L539)
+
+- **What (IntelliJ's):** a **Documentation** tool window on the right (`documentation_window.rs`) shows documentation docked, in the same Markdown view as the popup. While it's showing, Quick Documentation (F1) answers there; F1 pressed while Quick Documentation's popup is up moves the popup's text into the window and opens it (IntelliJ's "press again"). **Auto-Update from Source** (its header's switch, the setting `documentation.auto_update`, on) makes it follow the caret: once the caret (or the text) has stood still for 300 ms somewhere new, it asks the server for what's there; an empty answer keeps the last documentation. Links are followed as the popup's.
+- **How:** `Hover` gains a third question, `Source::Window`, sharing the hover request (one in flight; the server's answer for the current caret and version only, as before); its answer goes to `Hover::docked` rather than a popup. The window's per-frame sync compares (editor, version, caret), sets a deadline and a timed wake (no polling), and asks only when it's on screen. The 300 ms is a debounce, not motion.
+- **Revisit:** IntelliJ's window also keeps a back/forward history of followed links and can pin tabs per element; links here go to the editor or browser as in the popup.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

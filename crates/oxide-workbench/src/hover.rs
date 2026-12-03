@@ -30,6 +30,8 @@ enum Source {
     Caret,
     /// ⌘ held over a link (S19, IntelliJ's): its declaration only.
     Link,
+    /// For the Documentation tool window (S23).
+    Window,
 }
 
 /// What ⌘-hover shows (S19): the declaration, a hover's first code
@@ -81,6 +83,9 @@ const GRACE: Duration = oxide_ui::theme::motion::HOVER_GRACE;
 
 struct Open {
     popup: WidgetId,
+    source: Source,
+    /// What it shows.
+    markdown: String,
     editor: WidgetId,
     /// The word it's about (chars), for mouse hovers.
     word: Option<Range<usize>>,
@@ -110,6 +115,10 @@ pub struct Hover {
     open: Option<Open>,
     /// F1 asked for this editor.
     quick_doc: Option<WidgetId>,
+    /// The Documentation tool window asked for this editor (S23).
+    window: Option<WidgetId>,
+    /// Its answer: the documentation, or `None` for none found.
+    pub docked: Option<Option<String>>,
     /// ⌘-hover's link resolved (S19): its editor and place, to show its
     /// declaration.
     link: Option<(WidgetId, usize)>,
@@ -207,6 +216,35 @@ impl Hover {
         self.link = Some((editor, at));
     }
 
+    /// Documentation at `editor`'s caret for the Documentation tool
+    /// window, on the next frame (S23).
+    pub fn window_doc(&mut self, editor: WidgetId) {
+        self.window = Some(editor);
+    }
+
+    #[cfg(test)]
+    pub fn take_window_ask(&mut self) -> Option<WidgetId> {
+        self.window.take()
+    }
+
+    /// Follow a link clicked elsewhere (the Documentation tool window) as
+    /// one clicked in the popup.
+    pub fn open_link(&mut self, url: String) {
+        self.clicked.borrow_mut().push(url);
+    }
+
+    /// Quick Documentation's popup, if it's up: closed, and what it showed
+    /// (F1 pressed again moves it to the Documentation tool window).
+    pub fn take_caret_popup(&mut self, tree: &mut WidgetTree) -> Option<String> {
+        let o = self.open.as_ref()?;
+        if o.source != Source::Caret || !tree.is_overlay(o.popup) {
+            return None;
+        }
+        let md = o.markdown.clone();
+        self.close(tree);
+        Some(md)
+    }
+
     pub fn close(&mut self, tree: &mut WidgetTree) {
         if let Some(o) = self.open.take() {
             tree.close_overlay(o.popup);
@@ -249,7 +287,15 @@ impl Hover {
             }
         }
         // Ask.
-        if let Some(editor) = self.quick_doc.take()
+        let caret_ask = match (self.quick_doc.take(), self.window.take()) {
+            (Some(e), window) => {
+                self.window = window;
+                Some((e, Source::Caret))
+            }
+            (None, Some(e)) => Some((e, Source::Window)),
+            _ => None,
+        };
+        if let Some((editor, source)) = caret_ask
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
         {
             // Right after a word (having just typed it) counts as on it.
@@ -264,9 +310,11 @@ impl Hover {
                 }
             };
             if !analysis.hover(tree, editor, at) {
-                return Some("No language server for this file".into());
+                // Following the caret says nothing about files without one.
+                return (source == Source::Caret)
+                    .then(|| "No language server for this file".into());
             }
-            self.pending = Some((editor, at, Source::Caret, None));
+            self.pending = Some((editor, at, source, None));
         } else if let Some((editor, at)) = self.link.take()
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
         {
@@ -287,6 +335,10 @@ impl Hover {
         let (editor, at, markdown, range) = analysis.hover_result.take()?;
         let (want_editor, want_at, source, word) = self.pending.take()?;
         if (editor, at) != (want_editor, want_at) {
+            return None;
+        }
+        if source == Source::Window {
+            self.docked = Some(markdown.filter(|m| !m.trim().is_empty()));
             return None;
         }
         let Some(markdown) = markdown else {
@@ -325,6 +377,8 @@ impl Hover {
             .and_then(|uri| analysis.lookup(editor, uri, pos));
         self.open = Some(Open {
             popup,
+            source,
+            markdown: markdown.clone(),
             editor,
             word: (source != Source::Caret).then_some(word).flatten(),
             seen,
@@ -481,6 +535,8 @@ mod tests {
         let hover = Hover {
             open: Some(Open {
                 popup,
+                source: Source::Mouse,
+                markdown: "Docs.".into(),
                 editor,
                 word: word.or(Some(4..9)),
                 seen,
@@ -498,6 +554,46 @@ mod tests {
             ..Default::default()
         };
         (tree, editor, hover)
+    }
+
+    /// The Documentation tool window's answers (S23) go to it, not into a
+    /// popup; F1 pressed again moves Quick Documentation's popup there.
+    #[test]
+    fn answers_for_the_documentation_window() {
+        let (mut tree, editor, mut hover) = setup();
+        let mut analysis = Analysis::new(Vec::new());
+        let styler: CodeStyler = Rc::new(|_, _| Vec::new());
+        let popup = hover.open.as_ref().unwrap().popup;
+        // A mouse hover's popup isn't Quick Documentation's.
+        assert_eq!(hover.take_caret_popup(&mut tree), None);
+        hover.open.as_mut().unwrap().source = Source::Caret;
+        assert_eq!(hover.take_caret_popup(&mut tree).as_deref(), Some("Docs."));
+        assert!(!tree.is_overlay(popup) && hover.open.is_none());
+        // The window's question answered: kept for it, no popup.
+        hover.pending = Some((editor, 4, Source::Window, None));
+        analysis.hover_result = Some((editor, 4, Some("`value`\n\nA value.".into()), Some(4..9)));
+        assert_eq!(
+            hover.run(&mut tree, &mut analysis, &styler, None, &|_| None),
+            None
+        );
+        assert_eq!(
+            hover.docked.take(),
+            Some(Some("`value`\n\nA value.".into()))
+        );
+        assert!(hover.open.is_none());
+        // Nothing there: said so, quietly.
+        hover.pending = Some((editor, 4, Source::Window, None));
+        analysis.hover_result = Some((editor, 4, None, None));
+        assert_eq!(
+            hover.run(&mut tree, &mut analysis, &styler, None, &|_| None),
+            None
+        );
+        assert_eq!(hover.docked.take(), Some(None));
+        // F1 and the window both asking: F1 first, the window's kept.
+        hover.quick_doc(editor);
+        hover.window_doc(editor);
+        hover.run(&mut tree, &mut analysis, &styler, None, &|_| None);
+        assert_eq!(hover.window, Some(editor));
     }
 
     fn word_x(tree: &mut WidgetTree, editor: WidgetId, char: usize) -> (f32, f32) {

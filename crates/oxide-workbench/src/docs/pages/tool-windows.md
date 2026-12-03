@@ -29,6 +29,7 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | [Project](doc:project-view) | Left | {{action:toolwindow.project}} |
 | [Commit](doc:git#the-commit-tool-window) | Left | {{action:toolwindow.commit}} |
 | [Structure](doc:navigation#the-structure-tool-window) | Left, lower half | {{action:toolwindow.structure}} |
+| [Bookmarks](doc:navigation#the-bookmarks-tool-window-and-lists) | Left, lower half | {{action:toolwindow.bookmarks}} |
 | [Find](doc:navigation#find-usages-and-the-find-tool-window) | Bottom | {{action:toolwindow.find}} |
 | [Run](doc:run-configurations) | Bottom | {{action:toolwindow.run}} |
 | [Debug](doc:debugger) | Bottom | {{action:toolwindow.debug}} |
@@ -40,6 +41,7 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | [Endpoints](#endpoints) | Bottom | {{action:toolwindow.endpoints}} |
 | Notifications | Right | {{action:toolwindow.notifications}} |
 | [Preview](doc:live-preview) | Right | {{action:toolwindow.preview}} |
+| [Documentation](doc:completion#the-documentation-tool-window) | Right | Its stripe button |
 | [Agent Sessions](doc:coding-agents) | Right | Its stripe button |
 
 Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
