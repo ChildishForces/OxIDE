@@ -25,7 +25,8 @@ use std::any::Any;
 use std::time::Instant;
 
 pub use action::{
-    Action, ActionInfo, ActionRegistry, Keymap, Keystroke, Resolved, Shortcut, actions,
+    Action, ActionInfo, ActionRegistry, Keymap, Keystroke, MouseShortcut, Resolved, Shortcut,
+    actions,
 };
 pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
 pub use native::{NativeLayer, PlacedLayer};

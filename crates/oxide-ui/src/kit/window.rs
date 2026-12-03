@@ -939,6 +939,24 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                             _ => 1,
                         };
                         self.last_click = Some((now, pos, count));
+                        // A mouse shortcut (S21): a click places the caret
+                        // (as a plain click), then the action is performed.
+                        if let Some(m) =
+                            super::MouseShortcut::from_press(*button, self.tree.modifiers, count)
+                            && let Some(action) = self.keymap.lookup_mouse(&m).first().cloned()
+                        {
+                            if m.is_click() {
+                                let held = self.tree.modifiers;
+                                self.tree.modifiers = winit::keyboard::ModifiersState::empty();
+                                self.tree
+                                    .mouse_down(pos, winit::event::MouseButton::Left, 1);
+                                self.tree.mouse_up(pos, winit::event::MouseButton::Left);
+                                self.tree.modifiers = held;
+                            }
+                            self.perform_action(cx, &action);
+                            cx.request_redraw();
+                            return;
+                        }
                         let handled = self.tree.mouse_down(pos, *button, count);
                         // A press on the title bar that nothing in it took
                         // (D-560): the window's drag, from its empty space

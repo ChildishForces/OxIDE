@@ -104,6 +104,22 @@ fn set() -> Docs {
     Docs::build(pages, &cx(&t))
 }
 
+/// Contextual help (S21): the best section's id for what's asked about,
+/// from the platform's own pages.
+#[test]
+fn contextual_help_finds_its_section() {
+    let t = table();
+    let d = Docs::build(platform_pages(), &cx(&t));
+    assert_eq!(
+        d.best("Appearance & Behavior System Settings HTTP Proxy")
+            .as_deref(),
+        Some("settings#the-http-proxy")
+    );
+    assert!(d.find("terminal").is_some(), "a tool window's own page");
+    assert!(d.find("problems").is_some());
+    assert_eq!(d.best(""), None);
+}
+
 #[test]
 fn pages_are_ordered_by_group() {
     let d = set();

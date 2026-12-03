@@ -98,7 +98,139 @@ impl KeymapPreset {
     }
 }
 
+impl KeymapPreset {
+    /// As its TOML (what [`KeymapPreset::parse`] reads).
+    pub fn to_toml(&self) -> String {
+        let mut t = toml::Table::new();
+        t.insert("id".into(), self.id.clone().into());
+        t.insert("name".into(), self.name.clone().into());
+        let keys: toml::Table = self
+            .keys
+            .iter()
+            .map(|(a, ks)| {
+                (
+                    a.clone(),
+                    toml::Value::Array(ks.iter().map(|k| k.clone().into()).collect()),
+                )
+            })
+            .collect();
+        t.insert("keys".into(), keys.into());
+        toml::to_string_pretty(&t).unwrap_or_default()
+    }
+}
+
 static PRESETS: std::sync::RwLock<Vec<KeymapPreset>> = std::sync::RwLock::new(Vec::new());
+/// Your own named keymaps (S21), from the data folder's `keymaps/`.
+static USER: std::sync::RwLock<Vec<KeymapPreset>> = std::sync::RwLock::new(Vec::new());
+
+/// Your keymaps' ids start so.
+const USER_PREFIX: &str = "user:";
+
+/// Where your named keymaps are: the data folder's `keymaps/`.
+pub fn user_dir() -> Option<std::path::PathBuf> {
+    crate::state::data_dir().map(|d| d.join("keymaps"))
+}
+
+/// Read your named keymaps again.
+pub fn reload_user() {
+    let mut out: Vec<KeymapPreset> = Vec::new();
+    if let Some(d) = user_dir() {
+        let mut files: Vec<_> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .collect();
+        files.sort();
+        for f in files {
+            if let Some(p) = std::fs::read_to_string(&f)
+                .ok()
+                .and_then(|t| KeymapPreset::parse(&t).ok())
+                .filter(|p| p.id.starts_with(USER_PREFIX))
+            {
+                out.push(p);
+            }
+        }
+    }
+    if let Ok(mut u) = USER.write() {
+        *u = out;
+    }
+}
+
+/// Whether `id` is one of your keymaps.
+pub fn is_user(id: &str) -> bool {
+    id.starts_with(USER_PREFIX)
+}
+
+fn user_file(id: &str) -> Option<std::path::PathBuf> {
+    let slug: String = id
+        .trim_start_matches(USER_PREFIX)
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    user_dir().map(|d| d.join(format!("{slug}.toml")))
+}
+
+/// Save one of your keymaps (S21), and read them again.
+pub fn save_user(p: &KeymapPreset) -> std::io::Result<()> {
+    let file = user_file(&p.id).ok_or_else(|| std::io::Error::other("no data folder"))?;
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(file, p.to_toml())?;
+    reload_user();
+    Ok(())
+}
+
+/// Delete one of your keymaps.
+pub fn delete_user(id: &str) -> std::io::Result<()> {
+    if let Some(f) = user_file(id) {
+        std::fs::remove_file(f)?;
+    }
+    reload_user();
+    Ok(())
+}
+
+/// A new keymap of yours from `base` (a preset's id, or the built-in's
+/// empty one) and `overrides` (your changes over it): every key either
+/// gives, yours winning. Its id is new; its name `name`.
+pub fn duplicate(
+    base: &str,
+    overrides: &BTreeMap<String, Vec<String>>,
+    name: &str,
+) -> KeymapPreset {
+    let mut keys = preset(base).map(|p| p.keys).unwrap_or_default();
+    for (a, k) in overrides {
+        keys.insert(a.clone(), k.clone());
+    }
+    let taken: Vec<String> = USER
+        .read()
+        .map(|u| u.iter().map(|p| p.id.clone()).collect())
+        .unwrap_or_default();
+    let stem: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut id = format!("{USER_PREFIX}{stem}");
+    let mut n = 2;
+    while taken.contains(&id) {
+        id = format!("{USER_PREFIX}{stem}-{n}");
+        n += 1;
+    }
+    KeymapPreset {
+        id,
+        name: name.to_string(),
+        keys,
+    }
+}
 
 /// The predefined keymaps to offer (the app's, then plugins'); a later one
 /// with an id already given is dropped.
@@ -118,10 +250,13 @@ pub fn presets() -> Vec<KeymapPreset> {
     PRESETS.read().map(|p| p.clone()).unwrap_or_default()
 }
 
-/// The preset `id`, if offered.
+/// The preset `id`, if offered (yours too, S21).
 pub fn preset(id: &str) -> Option<KeymapPreset> {
     if id.is_empty() {
         return None;
+    }
+    if is_user(id) {
+        return USER.read().ok()?.iter().find(|p| p.id == id).cloned();
     }
     PRESETS.read().ok()?.iter().find(|p| p.id == id).cloned()
 }
@@ -132,6 +267,17 @@ pub fn preset_names(_project: Option<&std::path::Path>) -> Vec<(String, String)>
     let mut v: Vec<(String, String)> = presets().into_iter().map(|p| (p.id, p.name)).collect();
     v.sort_by_key(|a| a.1.to_lowercase());
     v.insert(0, (String::new(), BUILT_IN.into()));
+    // Then yours (S21).
+    let mut user: Vec<(String, String)> = USER
+        .read()
+        .map(|u| {
+            u.iter()
+                .map(|p| (p.id.clone(), format!("{} (custom)", p.name)))
+                .collect()
+        })
+        .unwrap_or_default();
+    user.sort_by_key(|a| a.1.to_lowercase());
+    v.extend(user);
     v
 }
 
@@ -169,6 +315,36 @@ pub fn apply(keymap: &mut Keymap, overrides: &BTreeMap<String, Vec<String>>) {
             keymap.bind_shortcut(k, a.clone());
         }
     }
+}
+
+/// A list setting's `left = action` entries (S21: mouse shortcuts and
+/// abbreviations) as pairs.
+pub fn pairs(entries: &[String]) -> Vec<(String, Action)> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            let (l, a) = e.split_once('=')?;
+            let (l, a) = (l.trim(), a.trim());
+            (!l.is_empty() && !a.is_empty()).then(|| (l.to_string(), Action(a.to_string().into())))
+        })
+        .collect()
+}
+
+/// `entries` with `left = action` added (one with the same left side
+/// replaced), or every entry for `action` taken away (`left` None).
+pub fn with_pair(entries: &[String], left: Option<&str>, action: &Action) -> Vec<String> {
+    let mut out: Vec<String> = pairs(entries)
+        .into_iter()
+        .filter(|(l, a)| match left {
+            Some(left) => l != left,
+            None => a != action,
+        })
+        .map(|(l, a)| format!("{l} = {a}"))
+        .collect();
+    if let Some(l) = left {
+        out.push(format!("{l} = {action}"));
+    }
+    out
 }
 
 /// Add `k` to `action` in `overrides`, taking it from any other action
@@ -315,6 +491,8 @@ struct KeymapList {
     selected: Option<usize>,
     /// Waiting for a shortcut to add to the selected action.
     recording: Option<Recording>,
+    /// Waiting for a click to add as a mouse shortcut (S21).
+    mouse_recording: bool,
     shaped: Vec<Option<(f32, ShapedLine, ShapedLine)>>,
     /// A message for the page (what a new shortcut displaced).
     note: Rc<RefCell<Option<String>>>,
@@ -477,10 +655,25 @@ impl Widget for KeymapList {
                 Some((sc, t, k)) if *sc == s => (t.clone(), k.clone()),
                 _ => {
                     let changed = overrides.contains_key(action.as_str());
-                    let keys: Vec<String> = effective(&self.data.defaults, &overrides, action)
+                    let mut keys: Vec<String> = effective(&self.data.defaults, &overrides, action)
                         .iter()
                         .map(Shortcut::display_mac)
                         .collect();
+                    // Its mouse shortcuts and abbreviations (S21).
+                    let d = self.draft.borrow();
+                    for (m, a) in pairs(&d.list(crate::settings::MOUSE_SHORTCUTS)) {
+                        if a == *action
+                            && let Some(m) = oxide_ui::kit::MouseShortcut::parse(&m)
+                        {
+                            keys.push(m.display_mac());
+                        }
+                    }
+                    for (ab, a) in pairs(&d.list(crate::settings::ABBREVIATIONS)) {
+                        if a == *action {
+                            keys.push(format!("\u{201c}{ab}\u{201d}"));
+                        }
+                    }
+                    drop(d);
                     let color = if changed {
                         oxide_ui::theme::INFO
                     } else {
@@ -506,6 +699,17 @@ impl Widget for KeymapList {
             cx.text.paint_line(cx.scene, &t, (b.x + 8.0, ty));
             cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, &k, (b.x + b.w * 0.6, ty));
+            if self.mouse_recording && Some(r) == self.selected {
+                let hint = cx.text.shape_line(
+                    "Click here with modifiers held, or the middle, back or forward button…",
+                    &[],
+                    oxide_ui::theme::NOTICE.get(),
+                    &ui_style(13.0),
+                    s,
+                );
+                cx.text
+                    .paint_line(cx.scene, &hint, (b.x + b.w - hint.width / s - 8.0, ty));
+            }
             if let Some(rec) = self.recording.as_ref().filter(|_| Some(r) == self.selected) {
                 let hint = match (&rec.first, rec.two) {
                     (Some(k), _) => format!("{}, then the second stroke…", k.display_mac()),
@@ -535,6 +739,34 @@ impl Widget for KeymapList {
                     Some(k) => self.record(cx, k),
                     None => true,
                 }
+            }
+            // Recording a mouse shortcut (S21): this press, if it's one.
+            Event::MouseDown {
+                button,
+                click_count,
+                ..
+            } if self.mouse_recording => {
+                let Some(m) =
+                    oxide_ui::kit::MouseShortcut::from_press(*button, cx.modifiers(), *click_count)
+                else {
+                    *self.note.borrow_mut() =
+                        Some("Hold a modifier, or use the middle, back or forward button".into());
+                    return true;
+                };
+                if let Some(a) = self.selected_action() {
+                    let list = self.draft.borrow().list(crate::settings::MOUSE_SHORTCUTS);
+                    let list = with_pair(&list, Some(&m.to_string()), &a);
+                    self.draft.borrow_mut().set(
+                        crate::settings::MOUSE_SHORTCUTS,
+                        Some(list.into()),
+                        crate::settings::Scope::Global,
+                    );
+                    *self.note.borrow_mut() = Some(format!("Added {}", m.display_mac()));
+                }
+                self.mouse_recording = false;
+                self.shaped.iter_mut().for_each(|s| *s = None);
+                cx.set_needs_display();
+                true
             }
             Event::MouseDown { pos, .. } => {
                 let b = cx.bounds();
@@ -600,6 +832,17 @@ type Asking = (
     Shortcut,
 );
 
+/// What the Keymap page asks the workbench (S21).
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeymapAsk {
+    /// Build the page again (the keymaps changed).
+    Rebuild,
+    /// Save this text, a keymap's file, named so.
+    Export(String, String),
+    /// Choose a keymap's file to import.
+    Import,
+}
+
 /// The page's widgets, for the workbench to drive each frame.
 pub struct KeymapPage {
     list: WidgetId,
@@ -611,6 +854,15 @@ pub struct KeymapPage {
     /// chooser since the last frame.
     preset_ids: Vec<String>,
     preset_chosen: Rc<RefCell<Option<usize>>>,
+    /// Your keymaps' buttons (S21): Duplicate, Rename, Delete, Export…,
+    /// Import…; the name field; the page's parent (to build it again).
+    keymap_reqs: Rc<RefCell<Vec<&'static str>>>,
+    name_field: WidgetId,
+    /// Add Abbreviation…'s question, for the action (S21).
+    abbr_dialog: Option<(crate::history_dialogs::TextDialog, Action)>,
+    pub parent: WidgetId,
+    /// What the workbench does next (S21).
+    pub asks: Vec<KeymapAsk>,
     /// A clash being asked about (S19): its dialog, the button chosen,
     /// and the action, shortcut and other actions' titles.
     asking: Option<Asking>,
@@ -669,6 +921,46 @@ impl KeymapPage {
             PopUpButton::new(presets.iter().map(|(_, n)| n.clone()).collect(), at)
                 .on_change(move |_, i| *chosen.borrow_mut() = Some(i)),
         );
+        // Your keymaps (S21): a copy of the one chosen, with your changes,
+        // to name, keep, share and delete.
+        let keymap_reqs: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        for (title, what) in [
+            ("Duplicate", "duplicate"),
+            ("Delete", "delete"),
+            ("Export…", "export"),
+            ("Import…", "import"),
+        ] {
+            let r = keymap_reqs.clone();
+            tree.add_child(
+                top,
+                Button::new(title).on_click(move |_| r.borrow_mut().push(what)),
+            );
+        }
+        let custom = is_user(&current);
+        let name_row = tree.add_child(
+            col,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(8.0),
+                    height: LengthPercentage::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        tree.add_child(name_row, Label::new("Name:"));
+        let mut field = TextField::new("Name").width(220.0);
+        if let Some(p) = preset(&current).filter(|_| custom) {
+            field.set_text(&p.name);
+        }
+        let name_field = tree.add_child(name_row, field);
+        let r = keymap_reqs.clone();
+        tree.add_child(
+            name_row,
+            Button::new("Rename").on_click(move |_| r.borrow_mut().push("rename")),
+        );
+        tree.set_hidden(name_row, !custom);
         let bar = tree.add_child(
             col,
             Panel::new(Style {
@@ -701,6 +993,8 @@ impl KeymapPage {
         for (title, what) in [
             ("Add Shortcut…", "add"),
             ("Add Two-Stroke Shortcut…", "chord"),
+            ("Add Mouse Shortcut…", "mouse"),
+            ("Add Abbreviation…", "abbr"),
             ("Remove Shortcuts", "remove"),
             ("Reset", "reset"),
         ] {
@@ -723,6 +1017,7 @@ impl KeymapPage {
             rows: Vec::new(),
             selected: None,
             recording: None,
+            mouse_recording: false,
             shaped: Vec::new(),
             note: note.clone(),
             conflict: None,
@@ -737,6 +1032,11 @@ impl KeymapPage {
             requests,
             preset_ids: presets.into_iter().map(|(id, _)| id).collect(),
             preset_chosen,
+            keymap_reqs,
+            name_field,
+            abbr_dialog: None,
+            parent,
+            asks: Vec::new(),
             asking: None,
         }
     }
@@ -820,9 +1120,100 @@ impl KeymapPage {
         true
     }
 
+    /// Your keymaps' buttons (S21).
+    fn sync_keymaps(&mut self, tree: &mut WidgetTree) {
+        let reqs: Vec<&str> = self.keymap_reqs.borrow_mut().drain(..).collect();
+        if reqs.is_empty() {
+            return;
+        }
+        let Some(draft) = tree
+            .get_mut_quiet::<KeymapList>(self.list)
+            .map(|l| l.draft.clone())
+        else {
+            return;
+        };
+        let current = draft.borrow().text(PRESET_SETTING);
+        let say = |me: &mut Self, t: String| *me.note.borrow_mut() = Some(t);
+        for r in reqs {
+            match r {
+                "duplicate" => {
+                    let base_name = preset(&current).map_or(BUILT_IN.to_string(), |p| p.name);
+                    let overrides = draft.borrow().keymap();
+                    let p = duplicate(&current, &overrides, &format!("{base_name} copy"));
+                    match save_user(&p) {
+                        Ok(()) => {
+                            let mut d = draft.borrow_mut();
+                            d.set(
+                                PRESET_SETTING,
+                                Some(serde_json::Value::String(p.id.clone())),
+                                crate::settings::Scope::Global,
+                            );
+                            // Your changes are in the copy now.
+                            d.set_keymap(BTreeMap::new());
+                            drop(d);
+                            self.asks.push(KeymapAsk::Rebuild);
+                        }
+                        Err(e) => say(self, format!("Can't save the keymap: {e}")),
+                    }
+                }
+                "rename" | "delete" if !is_user(&current) => {
+                    say(
+                        self,
+                        "Only your own keymaps: duplicate this one first".into(),
+                    );
+                }
+                "rename" => {
+                    let name = tree
+                        .get_mut_quiet::<TextField>(self.name_field)
+                        .map(|f| f.text().trim().to_string())
+                        .unwrap_or_default();
+                    if let Some(mut p) = preset(&current).filter(|_| !name.is_empty()) {
+                        p.name = name;
+                        match save_user(&p) {
+                            Ok(()) => self.asks.push(KeymapAsk::Rebuild),
+                            Err(e) => say(self, format!("Can't rename the keymap: {e}")),
+                        }
+                    }
+                }
+                "delete" => match delete_user(&current) {
+                    Ok(()) => {
+                        draft.borrow_mut().set(
+                            PRESET_SETTING,
+                            Some(serde_json::Value::String(String::new())),
+                            crate::settings::Scope::Global,
+                        );
+                        self.asks.push(KeymapAsk::Rebuild);
+                    }
+                    Err(e) => say(self, format!("Can't delete the keymap: {e}")),
+                },
+                "export" => {
+                    // The keymap as it is: its keys and your changes.
+                    let base = preset(&current);
+                    let name = base
+                        .as_ref()
+                        .map_or(BUILT_IN.to_string(), |p| p.name.clone());
+                    let mut p = duplicate(&current, &draft.borrow().keymap(), &name);
+                    if let Some(b) = base.filter(|b| is_user(&b.id)) {
+                        p.id = b.id;
+                    }
+                    let file = format!(
+                        "{}.toml",
+                        name.chars()
+                            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                            .collect::<String>()
+                    );
+                    self.asks.push(KeymapAsk::Export(p.to_toml(), file));
+                }
+                "import" => self.asks.push(KeymapAsk::Import),
+                _ => {}
+            }
+        }
+    }
+
     /// Each frame: the search, the buttons, and the note.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
         self.sync_conflict(tree);
+        self.sync_keymaps(tree);
         let q = tree
             .get_mut_quiet::<TextField>(self.search)
             .map(|f| f.text().to_string())
@@ -847,6 +1238,7 @@ impl KeymapPage {
         }
         let reqs: Vec<&str> = self.requests.borrow_mut().drain(..).collect();
         let mut focus_list = false;
+        let mut abbr_for: Option<Action> = None;
         if let Some(l) = tree.get_mut::<KeymapList>(self.list)
             && (q != l.query || !reqs.is_empty())
         {
@@ -867,10 +1259,26 @@ impl KeymapPage {
                         });
                         focus_list = true;
                     }
+                    "mouse" => {
+                        l.recording = None;
+                        l.mouse_recording = true;
+                        l.shaped.iter_mut().for_each(|s| *s = None);
+                    }
+                    "abbr" => abbr_for = Some(a.clone()),
                     "remove" => {
                         l.edit(|_, o| {
                             o.insert(a.as_str().to_string(), Vec::new());
                         });
+                        // Its mouse shortcuts and abbreviations too (S21).
+                        let mut d = l.draft.borrow_mut();
+                        for key in [
+                            crate::settings::MOUSE_SHORTCUTS,
+                            crate::settings::ABBREVIATIONS,
+                        ] {
+                            let list = with_pair(&d.list(key), None, &a);
+                            d.set(key, Some(list.into()), crate::settings::Scope::Global);
+                        }
+                        drop(d);
                         *self.note.borrow_mut() = Some("Shortcuts removed".into());
                     }
                     _ => {
@@ -886,6 +1294,39 @@ impl KeymapPage {
             tree.set_focus(Some(self.list));
             tree.set_needs_layout();
         }
+        // Add Abbreviation… (S21): asked, then added.
+        if let Some(a) = abbr_for {
+            self.abbr_dialog = Some((
+                crate::history_dialogs::TextDialog::show(
+                    tree,
+                    "Add Abbreviation",
+                    "An abbreviation that finds it first in Find Action:",
+                    "",
+                    None,
+                    "Add",
+                ),
+                a,
+            ));
+        }
+        if let Some((d, a)) = &mut self.abbr_dialog
+            && let Some(answer) = d.sync(tree)
+        {
+            let a = a.clone();
+            self.abbr_dialog = None;
+            if let Some((text, _)) = answer.filter(|(t, _)| !t.trim().is_empty())
+                && let Some(l) = tree.get_mut::<KeymapList>(self.list)
+            {
+                let list = l.draft.borrow().list(crate::settings::ABBREVIATIONS);
+                let list = with_pair(&list, Some(text.trim()), &a);
+                l.draft.borrow_mut().set(
+                    crate::settings::ABBREVIATIONS,
+                    Some(list.into()),
+                    crate::settings::Scope::Global,
+                );
+                l.shaped.iter_mut().for_each(|s| *s = None);
+                *self.note.borrow_mut() = Some(format!("Added the abbreviation “{}”", text.trim()));
+            }
+        }
         if let Some(n) = self.note.borrow_mut().take()
             && let Some(l) = tree.get_mut::<Label>(self.note_label)
         {
@@ -897,6 +1338,62 @@ impl KeymapPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mouse shortcuts' and abbreviations' entries (S21): read, one
+    /// added (the same left side replaced), an action's taken away.
+    #[test]
+    fn entries_pair_left_sides_with_actions() {
+        let a = Action::new("ide.findAction");
+        let list = vec!["alt+click = editor.foo".to_string(), "junk".into()];
+        assert_eq!(
+            pairs(&list),
+            [("alt+click".to_string(), Action::new("editor.foo"))]
+        );
+        let list = with_pair(&list, Some("alt+click"), &a);
+        assert_eq!(list, ["alt+click = ide.findAction"]);
+        let list = with_pair(&list, Some("back"), &a);
+        assert_eq!(list.len(), 2);
+        assert!(with_pair(&list, None, &a).is_empty());
+    }
+
+    /// Named keymaps (S21): a copy of a preset with your changes, saved
+    /// and offered, renamed, round-tripped as TOML, and deleted.
+    #[test]
+    fn named_keymaps_copy_rename_and_delete() {
+        set_presets(vec![KeymapPreset {
+            id: "other".into(),
+            name: "Other".into(),
+            keys: [(
+                "editor.deleteLine".to_string(),
+                vec!["cmd+shift+k".to_string()],
+            )]
+            .into(),
+        }]);
+        let overrides: BTreeMap<String, Vec<String>> = [(
+            "editor.duplicateLine".to_string(),
+            vec!["cmd+d".to_string()],
+        )]
+        .into();
+        let mut p = duplicate("other", &overrides, "Other copy");
+        assert!(is_user(&p.id));
+        assert_eq!(p.keys.len(), 2, "the preset's keys and yours");
+        save_user(&p).unwrap();
+        assert!(
+            preset_names(None)
+                .iter()
+                .any(|(id, n)| *id == p.id && n == "Other copy (custom)")
+        );
+        assert_eq!(preset(&p.id).unwrap().keys, p.keys);
+        // A second copy of the same name gets its own id.
+        let q = duplicate("other", &overrides, "Other copy");
+        assert_ne!(q.id, p.id);
+        p.name = "Mine".into();
+        save_user(&p).unwrap();
+        assert_eq!(preset(&p.id).unwrap().name, "Mine");
+        assert_eq!(KeymapPreset::parse(&p.to_toml()).unwrap(), p);
+        delete_user(&p.id).unwrap();
+        assert!(preset(&p.id).is_none());
+    }
 
     fn data() -> KeymapData {
         let mut defaults = Keymap::default();

@@ -142,6 +142,9 @@ Each open file is a tab. Opening a file that's already open selects its tab. A b
 - **Language services**: the `{}` button, with a dot that's green when the language servers are ready, amber while they're working and red when one failed. Click it to see each server's state and restart it.
 - **Problems**: how many problems the current file has. See [Problems](doc:problems).
 - **The file's position and format**: the caret's line and column, then its line separator, encoding and indent. Click any of them to change it. See [File format in the status bar](doc:editor#file-format-in-the-status-bar).
+- **Read-only**, when the file is: click it to make the file writable again.
+
+Right-click the status bar to choose its widgets: each one that shows is checked; choose one to hide it or show it again.
 
 ## Saving
 

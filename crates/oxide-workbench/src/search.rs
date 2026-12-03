@@ -27,7 +27,7 @@ use oxide_ui::kit::widgets::FindActionEntry;
 use oxide_ui::kit::widgets::search_popup::{
     self, SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
 };
-use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::analysis::Analysis;
@@ -187,6 +187,8 @@ struct TextJob {
 const TEXT_MAX: usize = 200;
 
 pub struct Search {
+    /// Actions' abbreviations (S21): what's typed that finds them first.
+    pub abbreviations: Vec<(String, Action)>,
     root: PathBuf,
     excluded: Vec<String>,
     index: Arc<RwLock<FileIndex>>,
@@ -239,6 +241,7 @@ impl Search {
             index: Arc::default(),
             matcher: None,
             open: None,
+            abbreviations: Vec::new(),
             index_seen: false,
             text_index: None,
             wake: None,
@@ -692,6 +695,16 @@ impl Search {
                 .filter_map(|(i, a)| {
                     if o.query.is_empty() {
                         return Some((i, 0, Vec::new()));
+                    }
+                    // An abbreviation it has, started by what's typed: first
+                    // (S21).
+                    let q = o.query.trim().to_lowercase();
+                    if self
+                        .abbreviations
+                        .iter()
+                        .any(|(ab, act)| *act == a.action && ab.to_lowercase().starts_with(&q))
+                    {
+                        return Some((i, i32::MAX, Vec::new()));
                     }
                     fuzzy_match(&a.title, &o.query).map(|m| (i, m.score, m.ranges))
                 })

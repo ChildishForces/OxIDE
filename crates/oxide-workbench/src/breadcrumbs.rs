@@ -313,6 +313,9 @@ pub struct CrumbPopup {
     /// shown against (a folder chosen lists its contents in the same
     /// place).
     open: Option<Open>,
+    /// Shown below its crumb (S21: the navigation bar at the top),
+    /// else above (in the status bar).
+    pub below: bool,
 }
 
 type Open = (WidgetId, Vec<Target>, Rc<Cell<Option<usize>>>, Rect);
@@ -342,7 +345,11 @@ impl CrumbPopup {
             Popup::default(),
             anchor,
             OverlayOptions {
-                placement: Placement::Above,
+                placement: if self.below {
+                    Placement::Below
+                } else {
+                    Placement::Above
+                },
                 takes_keys_first: true,
                 ..Default::default()
             },

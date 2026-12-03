@@ -367,6 +367,8 @@ pub mod workbench_actions {
     /// File ▸ Welcome Screen (D-568): the welcome screen in a window of
     /// its own, this project left open.
     pub const SHOW_WELCOME: Action = Action::new("ide.showWelcome");
+    /// Jump to Navigation Bar (S21, ⌥Home): the last crumb's popup.
+    pub const JUMP_TO_NAV_BAR: Action = Action::new("ide.jumpToNavigationBar");
 }
 use workbench_actions::*;
 
@@ -911,6 +913,8 @@ enum PatchAnswer {
     Export(PathBuf, String),
     /// A colour scheme's file chosen to import (S21).
     ImportScheme(PathBuf),
+    /// A keymap's file chosen to import (S21).
+    ImportKeymap(PathBuf),
     Apply(PathBuf),
 }
 
@@ -1026,6 +1030,8 @@ enum SelectedAct {
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
+    /// A status bar widget turned on or off (S21).
+    StatusWidget(&'static str),
     /// A worktree row's menu's (S19).
     Worktree(git_worktrees::Request),
     /// The sticky lines' menu (S19): Settings at them, or off (for a
@@ -1318,6 +1324,8 @@ enum ToolMenuAct {
     /// View Mode (D-917).
     ViewMode(tool_modes::ViewMode),
     Hide,
+    /// Help (S21): the tool window's documentation.
+    Help,
     /// A Project view option (D-730): its setting, turned on or off.
     Toggle(&'static str),
 }
@@ -1405,6 +1413,21 @@ impl EditorLook {
         (size, (self.line_height * size / self.size.max(1.0)).round())
     }
 }
+
+/// The status bar's widgets (S21), as its menu lists them: id, title.
+const STATUS_WIDGETS: &[(&str, &str)] = &[
+    ("tasks", "Background Tasks"),
+    ("problems", "Problems"),
+    ("position", "Line:Column Number"),
+    ("line_separator", "Line Separator"),
+    ("encoding", "File Encoding"),
+    ("indent", "Indentation"),
+    ("read_only", "Read-only Attribute"),
+    ("profiles", "Profile Choices"),
+    ("file_choices", "File's Language Choices"),
+    ("power_save", "Power Save Mode"),
+    ("errors", "IDE Internal Errors"),
+];
 
 /// The indent a Code Style ▸ Indents by language entry gives `path`
 /// (S21): `ext: tabs 4` or `ext: spaces 2`, by the file's extension (or
@@ -2820,6 +2843,8 @@ pub struct Workbench {
     open_patch: bool,
     /// Import Scheme… asked for its file (S21).
     import_scheme: bool,
+    /// The Keymap page's Import… asked for its file (S21).
+    import_keymap: bool,
     patch_answers: Rc<RefCell<Vec<PatchAnswer>>>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
@@ -3067,6 +3092,11 @@ pub struct Workbench {
     /// Settings applied: breadcrumbs shown, Git status colours and change
     /// markers, and whether the fetch on opening ran.
     show_crumbs: bool,
+    /// The navigation bar at the top (S21), its crumbs, and whether it's
+    /// there.
+    nav_bar: WidgetId,
+    crumbs_top: WidgetId,
+    nav_top: bool,
     git_colors: bool,
     git_markers: bool,
     fetched_on_start: bool,
@@ -3416,6 +3446,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             bar_focus::FOCUS_STATUS_BAR,
             "Focus Status Bar",
         ),
+        ("alt+home", JUMP_TO_NAV_BAR, "Jump to Navigation Bar"),
         ("cmd+shift+n", scratches::NEW_SCRATCH, "New Scratch File"),
         ("cmd+t", GIT_UPDATE_PROJECT, "Update Project…"),
         ("ctrl+r", run::RUN, "Run"),
@@ -3662,6 +3693,8 @@ impl Workbench {
         highlighter_for: HighlighterFor,
     ) -> Self {
         let root_dir_for_search = root_dir.clone();
+        // Your named keymaps (S21).
+        keymap_page::reload_user();
         // Shelves (D-668) in OxIDE's data for the project; tests set their
         // own.
         let shelf_store = if cfg!(test) {
@@ -3756,6 +3789,33 @@ impl Workbench {
         // The gear, at the title bar's right end (D-327).
         let gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
         let gear = tree.add_child(title_row, gear::Gear::new(gear_clicked.clone()));
+        // The navigation bar at the top (S21), under the title bar; its
+        // crumbs work as the status bar's do.
+        let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let nav_bar = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(STATUS_BAR),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(12.0),
+                    right: LengthPercentage::length(12.0),
+                    top: LengthPercentage::length(0.0),
+                    bottom: LengthPercentage::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::SHELL)
+            .labeled("Navigation bar"),
+        );
+        let crumbs_top =
+            tree.add_child(nav_bar, breadcrumbs::Breadcrumbs::new(crumb_clicks.clone()));
+        tree.set_hidden(nav_bar, true);
         let main = tree.add_child(
             root,
             Panel::new(Style {
@@ -3898,7 +3958,6 @@ impl Workbench {
             .labeled("Status bar"),
         );
         // Breadcrumbs (D-143); messages replace them while they show.
-        let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
         let crumbs = tree.add_child(status, breadcrumbs::Breadcrumbs::new(crumb_clicks.clone()));
         let status_left = tree.add_child(
             status,
@@ -4687,6 +4746,7 @@ impl Workbench {
             shelf_store,
             open_patch: false,
             import_scheme: false,
+            import_keymap: false,
             patch_answers: Rc::default(),
             pending_chain: None,
 
@@ -4812,6 +4872,9 @@ impl Workbench {
             base_servers: Vec::new(),
             server_configs: Vec::new(),
             show_crumbs: true,
+            nav_bar,
+            crumbs_top,
+            nav_top: false,
             git_colors: true,
             git_markers: true,
             fetched_on_start: false,
@@ -5131,6 +5194,25 @@ impl Workbench {
                 self.notice = Some(format!("{a} has no place on the Keymap page"));
             }
             p.sync(t);
+            // Your keymaps' buttons (S21).
+            let asks = std::mem::take(&mut p.asks);
+            let parent = p.parent;
+            for a in asks {
+                match a {
+                    keymap_page::KeymapAsk::Rebuild => {
+                        if let Some(t) = self.settings_dialog.tree(tree) {
+                            for c in t.children(parent).to_vec() {
+                                t.remove(c);
+                            }
+                        }
+                        self.build_keymap_page(tree, parent);
+                    }
+                    keymap_page::KeymapAsk::Export(text, name) => {
+                        self.save_export = Some((text, name));
+                    }
+                    keymap_page::KeymapAsk::Import => self.import_keymap = true,
+                }
+            }
         }
         if let Some(p) = &mut self.live_templates_page
             && let Some(t) = self.settings_dialog.tree(tree)
@@ -5824,7 +5906,16 @@ impl Workbench {
         }
         let s = &self.settings;
         self.minimap = s.bool("editor.minimap");
-        self.show_crumbs = s.bool("appearance.breadcrumbs");
+        // The navigation bar (S21): in the status bar, at the top, or
+        // neither.
+        let place = s.text(settings::NAVIGATION_BAR);
+        self.show_crumbs = s.bool("appearance.breadcrumbs") && place == "status";
+        self.nav_top = place == "top";
+        self.crumb_popup.below = self.nav_top;
+        if tree.is_hidden(self.nav_bar) == self.nav_top {
+            tree.set_hidden(self.nav_bar, !self.nav_top);
+            tree.set_needs_layout();
+        }
         // Every view's scrollbars (D-187).
         let bars = s.bool("appearance.scrollbars");
         if bars != oxide_ui::kit::widgets::scrollbars::shown() {
@@ -5845,6 +5936,10 @@ impl Workbench {
             }
         }
         self.analysis.inlay_hints = hints;
+        // Abbreviations for Find Action (S21).
+        self.search.abbreviations = keymap_page::pairs(&s.list(settings::ABBREVIATIONS))
+            .into_iter()
+            .collect();
         // Power Save Mode (S21) pauses the background work.
         let power = s.bool(settings::POWER_SAVE);
         self.analysis.auto_completion = s.bool("editor.completion.auto_popup") && !power;
@@ -6377,6 +6472,17 @@ impl Workbench {
                         Some(ToolMenuAct::Toggle(key)) => self.toggle_view_option(tree, key),
                         Some(ToolMenuAct::ViewMode(m)) => self.set_view_mode(tree, &action, *m),
                         Some(ToolMenuAct::Hide) => self.hide_tool(tree, &action),
+                        Some(ToolMenuAct::Help) => {
+                            // A page of its own (`terminal`), else the best
+                            // section for its name.
+                            let id = action.as_str().trim_start_matches("toolwindow.");
+                            if self.docs.find(id).is_some() {
+                                let id = id.to_string();
+                                self.show_docs(tree, Some(&id));
+                            } else {
+                                self.context_help(tree, &id.replace(['_', '-'], " "));
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -6442,6 +6548,9 @@ impl Workbench {
             entries.push(MenuEntry::Separator);
             entries.push(row("Hide", ToolMenuAct::Hide).keys("⇧⎋").into());
         }
+        // Contextual help (S21).
+        entries.push(MenuEntry::Separator);
+        entries.push(row("Help", ToolMenuAct::Help).into());
         let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let menu = ContextMenu::show(tree, entries, at, chosen.clone());
         self.tool_menu = Some((menu, chosen, action.clone(), acts));
@@ -8043,6 +8152,20 @@ impl Workbench {
             oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0)
         };
         match act {
+            CtxAct::StatusWidget(id) => {
+                let mut hidden = self.settings.list(settings::STATUS_HIDDEN);
+                if let Some(i) = hidden.iter().position(|h| h == id) {
+                    hidden.remove(i);
+                } else {
+                    hidden.push(id.to_string());
+                }
+                self.settings.set(
+                    settings::STATUS_HIDDEN,
+                    Some(hidden.into()),
+                    settings::Scope::Global,
+                );
+                self.save_settings();
+            }
             CtxAct::Action(a) => {
                 if tree.perform_action(&a).is_none() {
                     self.perform_action_without_cx(tree, &a);
@@ -9215,6 +9338,30 @@ impl Workbench {
                 r.map(|resp| (resp.url.clone(), resp.content_type.clone(), resp.text())),
             )
         });
+    }
+
+    /// The status bar's widgets' menu (S21), on a right-click: each one,
+    /// checked if shown.
+    fn status_widgets_menu(&mut self, tree: &mut WidgetTree) {
+        let Some(at) = tree
+            .get_mut_quiet::<status::Segments>(self.status_right)
+            .and_then(|s| s.menu_at.take())
+        else {
+            return;
+        };
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let hidden = self.settings.list(settings::STATUS_HIDDEN);
+        let mut acts = Vec::new();
+        let mut entries = Vec::new();
+        for (id, title) in STATUS_WIDGETS {
+            let mut row = MenuRow::new(*title, acts.len());
+            if !hidden.iter().any(|h| h == id) {
+                row = row.icon(oxide_ui::icons::actions_checked());
+            }
+            acts.push(CtxAct::StatusWidget(id));
+            entries.push(MenuEntry::Item(row));
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// Line status sounds (S21): the caret came to another line of the
@@ -20515,6 +20662,29 @@ impl Workbench {
             }
             return Some(true);
         }
+        if *action == settings_dialog::SETTINGS_HELP {
+            if let Some(page) = settings_dialog::take_help_page() {
+                // The page's own name, with where it is.
+                let words = page.replace('/', " ");
+                self.context_help(tree, &words);
+            }
+            return Some(true);
+        }
+        if *action == JUMP_TO_NAV_BAR {
+            // The last crumb's popup: what's around the caret.
+            let bar = if self.nav_top {
+                self.crumbs_top
+            } else {
+                self.crumbs
+            };
+            let n = tree
+                .get_mut_quiet::<breadcrumbs::Breadcrumbs>(bar)
+                .map_or(0, |b| b.crumbs().len());
+            self.crumb_clicks
+                .borrow_mut()
+                .push(n.checked_sub(1).unwrap_or(usize::MAX));
+            return Some(true);
+        }
         if *action == POWER_SAVE_MODE {
             let on = !self.settings.bool(settings::POWER_SAVE);
             self.settings.set(
@@ -22016,13 +22186,35 @@ impl Workbench {
     fn run_crumbs(&mut self, tree: &mut WidgetTree) {
         use breadcrumbs::Target;
         let clicks: Vec<usize> = self.crumb_clicks.borrow_mut().drain(..).collect();
+        let bar = if self.nav_top {
+            self.crumbs_top
+        } else {
+            self.crumbs
+        };
         for i in clicks {
-            let Some((crumbs, rect)) = tree
-                .get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
-                .and_then(|b| Some((b.crumbs().to_vec(), b.crumb_rect(i)?)))
-            else {
+            // Jump to Navigation Bar with none shown (S21): the crumbs
+            // worked out now, the popup at the editors' top.
+            let hidden = tree.is_hidden(bar);
+            let found = if hidden {
+                let crumbs = self.crumbs_now(tree);
+                let f = tree.frame(self.editors.container);
+                let i = i.min(crumbs.len().saturating_sub(1));
+                (!crumbs.is_empty())
+                    .then(|| {
+                        (
+                            crumbs,
+                            oxide_render::Rect::new(f.x + 12.0, f.y + 4.0, 1.0, 1.0),
+                        )
+                    })
+                    .map(|(c, r)| (c, r, i))
+            } else {
+                tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(bar)
+                    .and_then(|b| Some((b.crumbs().to_vec(), b.crumb_rect(i)?, i)))
+            };
+            let Some((crumbs, rect, i)) = found else {
                 continue;
             };
+            self.crumb_popup.below = self.nav_top || hidden;
             let target = crumbs[i].target.clone();
             let rows = self.crumb_children(tree, &target);
             if rows.is_empty() {
@@ -22147,6 +22339,7 @@ impl Workbench {
 
     /// The status bar's buttons and popups (D-146), and Go to Line.
     fn run_status(&mut self, tree: &mut WidgetTree) {
+        self.status_widgets_menu(tree);
         use oxide_text::{Indent, LineEnding};
         use status::Button;
         let clicks: Vec<Button> = self.status_clicks.borrow_mut().drain(..).collect();
@@ -22212,6 +22405,10 @@ impl Workbench {
                 }
                 continue;
             }
+            if b == Button::ReadOnly {
+                self.perform_action_without_cx(tree, &TOGGLE_READ_ONLY);
+                continue;
+            }
             if b == Button::Errors {
                 if self.errors_dialog.is_none() {
                     self.errors_dialog =
@@ -22221,7 +22418,7 @@ impl Workbench {
             }
             let Some(f) = format else { continue };
             match b {
-                Button::Choice(_) | Button::FileChoice(_) | Button::Errors => {}
+                Button::Choice(_) | Button::FileChoice(_) | Button::Errors | Button::ReadOnly => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -26647,6 +26844,43 @@ impl Workbench {
                 Ok(()) => self.notice = Some(format!("Exported to {}", path.display())),
                 Err(e) => self.notice = Some(format!("Can't export: {e}")),
             },
+            PatchAnswer::ImportKeymap(path) => {
+                let read = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| keymap_page::KeymapPreset::parse(&t));
+                match read {
+                    Ok(p) => {
+                        // Yours, under a new id if it's another's.
+                        let mut p = if keymap_page::is_user(&p.id) {
+                            p
+                        } else {
+                            keymap_page::duplicate("", &p.keys, &p.name)
+                        };
+                        if keymap_page::preset(&p.id).is_some() {
+                            p = keymap_page::duplicate("", &p.keys, &p.name);
+                        }
+                        match keymap_page::save_user(&p) {
+                            Ok(()) => {
+                                self.notice = Some(format!(
+                                    "Imported the keymap {}: choose it in Settings ▸ Keymap",
+                                    p.name
+                                ));
+                                if let Some(k) = &self.keymap_page {
+                                    let parent = k.parent;
+                                    if let Some(t) = self.settings_dialog.tree(tree) {
+                                        for c in t.children(parent).to_vec() {
+                                            t.remove(c);
+                                        }
+                                    }
+                                    self.build_keymap_page(tree, parent);
+                                }
+                            }
+                            Err(e) => self.notice = Some(format!("Can't import the keymap: {e}")),
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("Can't import the keymap: {e}")),
+                }
+            }
             PatchAnswer::ImportScheme(path) => {
                 let imported = themes::dir()
                     .ok_or_else(|| "no settings folder".to_string())
@@ -29188,9 +29422,15 @@ impl Workbench {
         // A two-stroke shortcut waiting for its second stroke says so.
         let message = self.key_hint.clone().or(message);
         let crumbs = self.crumbs_now(tree);
-        if let Some(b) = tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
+        // The bar shown (the status bar's or the top one, S21).
+        let shown_crumbs = if self.nav_top {
+            self.crumbs_top
+        } else {
+            self.crumbs
+        };
+        if let Some(b) = tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(shown_crumbs)
             && b.crumbs() != crumbs.as_slice()
-            && let Some(b) = tree.get_mut::<breadcrumbs::Breadcrumbs>(self.crumbs)
+            && let Some(b) = tree.get_mut::<breadcrumbs::Breadcrumbs>(shown_crumbs)
         {
             b.set_crumbs(crumbs);
         }
@@ -29204,34 +29444,48 @@ impl Workbench {
         }
         set_label(tree, self.status_left, message.unwrap_or_default());
         // IntelliJ's widgets: work and problems, then the file's position,
-        // line separator, encoding and indent (D-146), then the profiles.
+        // line separator, encoding and indent (D-146), then the profiles;
+        // each can be turned off from the bar's menu (S21).
         use status::{Button, Segment};
+        let hidden = self.settings.list(settings::STATUS_HIDDEN);
+        let shown = |id: &str| !hidden.iter().any(|h| h == id);
         let mut segments: Vec<Segment> = Vec::new();
-        segments.extend(
-            self.tasks
-                .iter()
-                .filter_map(|(_, s)| s.clone())
-                .chain(self.status_segments.iter().cloned())
-                .map(Segment::text),
-        );
+        if shown("tasks") {
+            segments.extend(
+                self.tasks
+                    .iter()
+                    .filter_map(|(_, s)| s.clone())
+                    .chain(self.status_segments.iter().cloned())
+                    .map(Segment::text),
+            );
+        }
         if let Some(d) = self.editors.active() {
             let n = Analysis::problems(tree, d.editor);
-            if n > 0 {
+            if n > 0 && shown("problems") {
                 segments.push(Segment::text(format!(
                     "{n} problem{}",
                     if n == 1 { "" } else { "s" }
                 )));
             }
-            if let Some(p) = position {
+            if let Some(p) = position.filter(|_| shown("position")) {
                 segments.push(Segment::button(p, Button::Position));
             }
-            if let Some(f) = tree
+            if let Some((f, locked)) = tree
                 .get_mut_quiet::<EditorView>(d.editor)
-                .map(|e| e.buffer.format())
+                .map(|e| (e.buffer.format(), e.buffer.read_only()))
             {
-                segments.push(Segment::button(f.line_ending.label(), Button::LineEnding));
-                segments.push(Segment::button(f.encoding_label(), Button::Encoding));
-                segments.push(Segment::button(f.indent.label(), Button::Indent));
+                if shown("line_separator") {
+                    segments.push(Segment::button(f.line_ending.label(), Button::LineEnding));
+                }
+                if shown("encoding") {
+                    segments.push(Segment::button(f.encoding_label(), Button::Encoding));
+                }
+                if shown("indent") {
+                    segments.push(Segment::button(f.indent.label(), Button::Indent));
+                }
+                if locked && shown("read_only") {
+                    segments.push(Segment::button("Read-only", Button::ReadOnly));
+                }
             }
         }
         // Profiles' choices (D-602): the target analysed for. Their labels
@@ -29251,7 +29505,7 @@ impl Workbench {
                 .collect();
             self.status_labels = Some((version, labels));
         }
-        if let Some((_, labels)) = &self.status_labels {
+        if let Some((_, labels)) = self.status_labels.as_ref().filter(|_| shown("profiles")) {
             for (i, label) in labels.iter().enumerate() {
                 segments.push(Segment::button(label.clone(), Button::Choice(i)));
             }
@@ -29259,6 +29513,7 @@ impl Workbench {
         // Languages' choices for the active file (D-906): asked again when
         // the file or the settings change.
         if !self.file_status.is_empty()
+            && shown("file_choices")
             && let Some(path) = self.editors.active().map(|d| d.path.clone())
         {
             if self
@@ -29282,7 +29537,7 @@ impl Workbench {
             }
         }
         // Power Save Mode (S21), as IntelliJ's status bar says it.
-        if self.analysis.power_save {
+        if self.analysis.power_save && shown("power_save") {
             segments.push(Segment::text("Power Save Mode"));
         }
         // Internal errors not cleared (S21): counted again when one is
@@ -29293,7 +29548,7 @@ impl Workbench {
                 self.error_count = Some((v, logs::errors().len()));
             }
         }
-        if let Some((_, n)) = self.error_count.filter(|(_, n)| *n > 0) {
+        if let Some((_, n)) = self.error_count.filter(|(_, n)| *n > 0 && shown("errors")) {
             segments.push(Segment::button(
                 format!("⚠ {n} IDE error{}", if n == 1 { "" } else { "s" }),
                 Button::Errors,
@@ -31723,6 +31978,7 @@ impl WindowDelegate for Workbench {
             || (*action == OPEN_REPL && !self.repls.is_empty())
             || *action == bar_focus::FOCUS_TITLE_BAR
             || *action == bar_focus::FOCUS_STATUS_BAR
+            || *action == JUMP_TO_NAV_BAR
             || (*action == JUMP_TO_LAST_TOOL_WINDOW && self.last_tool_window.is_some())
             || *action == VCS_OPERATIONS
             || (*action == TOGGLE_READ_ONLY && self.editors.active().is_some())
@@ -32123,6 +32379,15 @@ impl WindowDelegate for Workbench {
                     answers.borrow_mut().push(PatchAnswer::Save(p, text));
                     waker.wake();
                 }
+            });
+        }
+        if std::mem::take(&mut self.import_keymap) {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Import", &["toml"], move |paths| {
+                answers
+                    .borrow_mut()
+                    .extend(paths.into_iter().take(1).map(PatchAnswer::ImportKeymap));
+                waker.wake();
             });
         }
         if std::mem::take(&mut self.import_scheme) {
@@ -33179,7 +33444,11 @@ impl Workbench {
                 .with_preset(&preset),
             );
         }
-        let overrides = self.settings.keymap();
+        let mut overrides = self.settings.keymap();
+        // Mouse shortcuts are applied with the rest: a change rebuilds it.
+        for e in self.settings.list(settings::MOUSE_SHORTCUTS) {
+            overrides.insert(format!("\u{1}mouse {e}"), Vec::new());
+        }
         let applied = (preset, overrides);
         if self.keymap_applied.as_ref() == Some(&applied) {
             return false;
@@ -33197,6 +33466,12 @@ impl Workbench {
         }
         *keymap = d.defaults.clone();
         keymap_page::apply(keymap, &applied.1);
+        // Mouse shortcuts (S21), from the settings.
+        for (m, a) in keymap_page::pairs(&self.settings.list(settings::MOUSE_SHORTCUTS)) {
+            if let Some(m) = oxide_ui::kit::MouseShortcut::parse(&m) {
+                keymap.bind_mouse(m, a);
+            }
+        }
         let changed =
             self.keymap_applied.is_some() || !applied.0.is_empty() || !applied.1.is_empty();
         self.keymap_applied = Some(applied);
@@ -33247,6 +33522,13 @@ impl Workbench {
     }
 
     /// Open the Documentation window (on `page`: `id` or `id#section`).
+    /// Contextual help (S21): the documentation's best section for
+    /// `what` (a settings page, a tool window), else its contents.
+    fn context_help(&mut self, tree: &mut WidgetTree, what: &str) {
+        let id = self.docs.best(what);
+        self.show_docs(tree, id.as_deref());
+    }
+
     pub fn show_docs(&mut self, tree: &mut WidgetTree, page: Option<&str>) {
         if self.docs_window.styler.is_none() {
             self.docs_window.styler = Some(self.syntax.code_styler());
@@ -35479,6 +35761,39 @@ mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The status bar's widgets (S21): one turned off from its menu
+    /// leaves the bar, and comes back the same way.
+    #[test]
+    fn status_widgets_turn_off_and_on() {
+        let dir = std::env::temp_dir().join(format!("oxide-status-w-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let texts = |wb: &mut Workbench, tree: &mut WidgetTree| -> Vec<String> {
+            wb.update_status(tree);
+            tree.get_mut_quiet::<status::Segments>(wb.status_right)
+                .unwrap()
+                .segments()
+                .iter()
+                .map(|s| s.text.clone())
+                .collect()
+        };
+        assert!(texts(&mut wb, &mut tree).contains(&"UTF-8".to_string()));
+        wb.run_ctx_act(&mut tree, CtxAct::StatusWidget("encoding"));
+        assert!(!texts(&mut wb, &mut tree).contains(&"UTF-8".to_string()));
+        wb.run_ctx_act(&mut tree, CtxAct::StatusWidget("encoding"));
+        assert!(texts(&mut wb, &mut tree).contains(&"UTF-8".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// File ▸ Power Save Mode (S21): background work paused and the
@@ -41415,6 +41730,42 @@ mod tests {
         tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
         wb.run_crumbs(&mut tree);
         assert_eq!(wb.editors.active().unwrap().path, dir.join("sub/d.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The navigation bar (S21): at the top, its own crumbs; with none
+    /// shown, Jump to Navigation Bar still lists the crumb's contents,
+    /// below the editors' top.
+    #[test]
+    fn the_navigation_bar_moves_and_jumps() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.settings.set(
+            settings::NAVIGATION_BAR,
+            Some("top".into()),
+            settings::Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        wb.update_status(&mut tree);
+        assert!(!tree.is_hidden(wb.nav_bar) && wb.crumb_popup.below);
+        let top = tree
+            .get_mut_quiet::<breadcrumbs::Breadcrumbs>(wb.crumbs_top)
+            .unwrap()
+            .crumbs()
+            .len();
+        assert_eq!(top, 2, "the project and the file");
+        wb.settings.set(
+            settings::NAVIGATION_BAR,
+            Some("none".into()),
+            settings::Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        wb.update_status(&mut tree);
+        assert!(tree.is_hidden(wb.nav_bar) && tree.is_hidden(wb.crumbs));
+        // The project's crumb: its folder listed.
+        wb.crumb_clicks.borrow_mut().push(0);
+        wb.run_crumbs(&mut tree);
+        assert!(wb.crumb_popup.is_open());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9,7 +9,7 @@ OxIDE's keyboard shortcuts are IntelliJ's default macOS keymap, so if you've use
 
 ## Choosing a keymap
 
-The **Keymap** list at the top of the Keymap page chooses which keys OxIDE uses: its own macOS keymap (the default), or one of the predefined keymaps from other editors and plugins. A predefined keymap only changes the actions it gives other keys; the rest keep the default ones. Your own changes on this page apply on top of whichever keymap you choose. Which predefined keymaps there are, and what they're based on, is on a page of their own in this documentation (search for "keymaps").
+The **Keymap** list at the top of the Keymap page chooses which keys OxIDE uses: its own macOS keymap (the default), one of the predefined keymaps from other editors and plugins, or one of your own. A predefined keymap only changes the actions it gives other keys; the rest keep the default ones. Your own changes on this page apply on top of whichever keymap you choose. Which predefined keymaps there are, and what they're based on, is on a page of their own in this documentation (search for "keymaps").
 
 ## The default keymap
 
@@ -69,10 +69,28 @@ When you press a first stroke, the status bar says so and lists what it can fini
 
 A keystroke that starts a two-stroke shortcut always waits for the second stroke, so an action that has that keystroke on its own can't be reached by it any more. The page warns you when that happens. Such a keystroke isn't shown as a menu item's shortcut either.
 
+### Mouse shortcuts
+
+**Add Mouse Shortcut…** gives the selected action a mouse shortcut: click in the list with modifiers held (⌥⇧-click, ⌘-double-click…), or press the middle, back or forward button. A plain click can't be one. In the editor, a mouse shortcut that's a click first puts the caret where you clicked, then does the action, so an action like Go to Declaration acts on what you clicked. Mouse shortcuts show beside the action's keys.
+
+### Abbreviations
+
+**Add Abbreviation…** gives the selected action a word to find it by: type the abbreviation in Find Action ({{action:ide.findAction}}) or Search Everywhere's Actions tab and the action comes first. Abbreviations show in quotes beside the action's keys.
+
 ## Removing and resetting shortcuts
 
-- **Remove Shortcuts** takes every shortcut away from the selected action. It stays available from menus and Find Action.
+- **Remove Shortcuts** takes every shortcut away from the selected action, its mouse shortcuts and abbreviations too. It stays available from menus and Find Action.
 - **Reset** gives the selected action its default shortcuts back.
+
+## Your own keymaps
+
+Beside the **Keymap** list:
+
+- **Duplicate** makes a keymap of your own from the one chosen, with your changes in it, named "… copy", and chooses it. Your changes from then on apply on top of it.
+- For your own keymaps, **Name** and **Rename** rename it, and **Delete** deletes it (going back to the macOS keymap).
+- **Export…** saves the chosen keymap, with your changes, as a file; **Import…** reads one (as Export writes it, or as a plugin's keymap is written) and adds it to the list as one of yours.
+
+Your keymaps are files in the `keymaps` folder of OxIDE's data folder, listed with "(custom)" after their names.
 
 ## Applying keymap changes
 

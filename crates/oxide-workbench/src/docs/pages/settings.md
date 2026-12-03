@@ -54,6 +54,10 @@ Some choices are found on your computer when the page opens (installed toolchain
 
 Some settings take effect as soon as you apply them everywhere at once: themes, compact mode, fonts, the minimap. Changes to a language server's settings restart that server.
 
+## Help for a page
+
+**? Help** at the bottom of the Settings window opens this documentation at the section about the page you're on.
+
 ## Apply, OK, Cancel and Reset
 
 Your edits in the window are a draft until you apply them:

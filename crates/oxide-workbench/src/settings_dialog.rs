@@ -46,6 +46,18 @@ thread_local! {
 }
 
 /// The actions settings' buttons asked for since the last call (D-754).
+/// The Settings window's Help (S21): the documentation for a page.
+pub const SETTINGS_HELP: Action = Action::new("ide.settingsHelp");
+
+thread_local! {
+    static HELP_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The page Help was asked for, once.
+pub fn take_help_page() -> Option<String> {
+    HELP_FOR.with(|h| h.borrow_mut().take())
+}
+
 pub fn take_asked_actions() -> Vec<Action> {
     ASKED.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
@@ -808,6 +820,8 @@ enum Req {
     Reset,
     Scope(Scope),
     Outcome(Outcome),
+    /// ? (S21): the documentation for the page shown.
+    Help,
 }
 
 type Reqs = Rc<RefCell<Vec<Req>>>;
@@ -1982,6 +1996,8 @@ impl SettingsDialog {
             footer,
             Link::new("Edit settings.toml", Req::Outcome(Outcome::EditFile), &reqs),
         );
+        // Contextual help (S21), as IntelliJ's ? in the corner.
+        tree.add_child(footer, Link::new("?  Help", Req::Help, &reqs));
         let error = tree.add_child(footer, Label::new("").color(oxide_ui::theme::ERROR_TEXT));
         tree.set_hidden(error, true);
         tree.add_child(
@@ -2252,6 +2268,10 @@ impl SettingsDialog {
                     o.at += 1;
                     let p = o.history[o.at].clone();
                     Self::go(o, p, false);
+                }
+                Req::Help => {
+                    HELP_FOR.with(|h| *h.borrow_mut() = Some(o.current.clone()));
+                    ASKED.with(|q| q.borrow_mut().push(SETTINGS_HELP));
                 }
                 Req::Reset => {
                     let path = o.current.clone();

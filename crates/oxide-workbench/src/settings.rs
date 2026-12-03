@@ -847,6 +847,14 @@ pub const EDITORCONFIG: &str = "editor.editorconfig";
 /// Accessibility's colour adjustments (S21).
 pub const RED_GREEN: &str = "accessibility.red_green";
 pub const CONTRAST_SCROLLBARS: &str = "accessibility.contrast_scrollbars";
+/// Mouse shortcuts and abbreviations (S21): `shortcut = action` and
+/// `abbreviation = action`, one per entry.
+pub const MOUSE_SHORTCUTS: &str = "ide.mouse_shortcuts";
+pub const ABBREVIATIONS: &str = "ide.abbreviations";
+/// Where the navigation bar goes (S21): `status`, `top` or `none`.
+pub const NAVIGATION_BAR: &str = "appearance.navigation_bar";
+/// The status bar's widgets turned off (S21), by id.
+pub const STATUS_HIDDEN: &str = "status.hidden_widgets";
 /// Power Save Mode (S21).
 pub const POWER_SAVE: &str = "ide.power_save";
 /// Save when the focus moves to the Terminal (S21).
@@ -877,6 +885,18 @@ pub const INTENTION_PREVIEW: &str = "editor.intention_preview";
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
         // The predefined keymap (D-902), chosen on the Keymap page.
+        SettingDef::list(
+            MOUSE_SHORTCUTS,
+            "Mouse shortcuts",
+            "Keymap",
+            oxide_ui::kit::widgets::ListItems::Text,
+        ),
+        SettingDef::list(
+            ABBREVIATIONS,
+            "Abbreviations",
+            "Keymap",
+            oxide_ui::kit::widgets::ListItems::Text,
+        ),
         SettingDef::choice_with(
             crate::keymap_page::PRESET_SETTING,
             "Keymap",
@@ -932,12 +952,27 @@ pub fn platform() -> Vec<SettingDef> {
             "100",
         )
         .help("Everything bigger or smaller, as a browser zooms. View ▸ Zoom IDE steps through these."),
+        SettingDef::list(
+            STATUS_HIDDEN,
+            "Status bar widgets turned off",
+            "Appearance & Behavior/Appearance",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .help("Right-click the status bar to turn its widgets on or off: tasks, problems, position, line separator, encoding, indentation, read_only, profiles, file_choices, power_save, errors."),
         SettingDef::bool(
             "appearance.breadcrumbs",
             "Show breadcrumbs in the status bar",
             "Appearance & Behavior/Appearance",
             true,
         ),
+        SettingDef::choice(
+            NAVIGATION_BAR,
+            "Navigation bar",
+            "Appearance & Behavior/Appearance",
+            &[("status", "In status bar"), ("top", "Top"), ("none", "Don't show")],
+            "status",
+        )
+        .help("Where the breadcrumbs (the project, folders, file and the symbols around the caret) show: in the status bar or under the title bar. View ▸ Navigation Bar too; ⌥Home jumps to it."),
         SettingDef::bool(
             "appearance.compact",
             "Compact mode",
@@ -2228,6 +2263,7 @@ pub fn platform() -> Vec<SettingDef> {
     // Each page's sections (D-324), as OpenIDEA's titled separators.
     const SECTIONS: &[(&str, &str)] = &[
         ("appearance.breadcrumbs", "Editor Tabs"),
+        (NAVIGATION_BAR, "Editor Tabs"),
         ("appearance.compact", "UI Options"),
         ("appearance.blur_panel_edges", "UI Options"),
         ("appearance.tree_indent_guides", "UI Options"),

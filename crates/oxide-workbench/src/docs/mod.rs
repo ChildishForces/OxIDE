@@ -556,6 +556,18 @@ impl Docs {
     }
 
     /// Search results as Markdown (`docs_search`).
+    /// The id (`page` or `page#section`) of the best match for `query`
+    /// (S21: contextual help).
+    pub fn best(&self, query: &str) -> Option<String> {
+        let h = self.search(query, 1).into_iter().next()?;
+        let p = &self.pages[h.page];
+        Some(if h.section == 0 {
+            p.id.clone()
+        } else {
+            format!("{}#{}", p.id, self.sections[h.page][h.section].0.anchor)
+        })
+    }
+
     pub fn search_markdown(&self, query: &str, limit: usize) -> String {
         let hits = self.search(query, limit);
         if hits.is_empty() {

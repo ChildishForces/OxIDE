@@ -12274,6 +12274,15 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Welcome ▸ Customize:** theme and Sync with OS, Zoom IDE, red-green, contrast scrollbars, screen readers, keymap, Import Settings… and All settings… (the Settings window on the welcome screen; pages a project window builds, such as Keymap, Plugins and Color Scheme, are empty there). Changes saved to the global settings at once.
 - **Checked:** tests for each; snapshots of High Contrast, semantic highlighting with rust-analyzer (locals coloured), and Customize.
 
+### D-935 · S21: the navigation bar, status bar widgets, mouse shortcuts and abbreviations, your own keymaps, contextual help
+
+- **Navigation bar** (`appearance.navigation_bar`: in the status bar, top, or none): the kit has no way to move a widget to another parent, so the top bar is a second breadcrumbs widget under the title bar, sharing the clicks; whichever is shown gets the crumbs. The crumbs' popup opens below at the top. **Jump to Navigation Bar** (⌥Home, IntelliJ's) opens the last crumb's list; with no bar shown, at the editors' top.
+- **Status bar widgets:** a right-click lists them, checked when shown (`status.hidden_widgets`); a Read-only widget (click: writable). Kept as a list of ids, so new widgets show by default.
+- **Mouse shortcuts** (`oxide_ui::kit::MouseShortcut`, in the `Keymap`): a click with modifiers (once or twice), the middle button, back and forward. The main window checks a press against them before delivering it; a click-type shortcut first delivers a plain click there (the caret goes where it was clicked), then performs the action. Stored as `shortcut = action` entries (`ide.mouse_shortcuts`), bound when the keymap is applied. Wheel gestures aren't offered. **Abbreviations** (`ide.abbreviations`): an action whose abbreviation starts what's typed comes first in Search Everywhere's Actions (Find Action).
+- **Your own keymaps** (data folder's `keymaps/`, the presets' TOML with `user:` ids): Duplicate (the chosen keymap and your changes merged, your changes then cleared), Rename, Delete, Export (the chosen keymap with your changes) and Import. Your changes still apply on top of whichever is chosen (D-902's model), rather than editing a copy in place as IntelliJ does.
+- **Contextual help:** Settings' **? Help** opens the docs' best section for the page's path (`Docs::best`); a tool window's Options ▸ Help opens its page by id, else the best section for its name. Dialogs have no help button yet: each would need its page named.
+- **Checked:** tests for the status widgets, the navigation bar (top, none, the jump), mouse shortcuts (parse, press, bind), entries, named keymaps, and help's best sections; snapshot of the top bar. Not seen: a crumb popup from a scripted click (the snapshot's click doesn't open one in the status bar either).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

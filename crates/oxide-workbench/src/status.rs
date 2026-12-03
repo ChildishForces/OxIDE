@@ -36,6 +36,8 @@ pub enum Button {
     FileChoice(usize),
     /// The internal errors' count (S21): their dialog.
     Errors,
+    /// The file's Read-only attribute (S21): toggles it.
+    ReadOnly,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +77,8 @@ pub struct Segments {
     hover: Option<usize>,
     /// Buttons clicked, for the owner.
     pub clicks: Rc<RefCell<Vec<Button>>>,
+    /// A right-click (window px): the widgets' menu (S21).
+    pub menu_at: Rc<std::cell::Cell<Option<(f32, f32)>>>,
 }
 
 impl Segments {
@@ -86,6 +90,7 @@ impl Segments {
             rows: (0.0, 0.0),
             hover: None,
             clicks,
+            menu_at: Rc::default(),
         }
     }
 
@@ -228,6 +233,14 @@ impl Widget for Segments {
                 if self.hover.take().is_some() {
                     cx.set_needs_display();
                 }
+                true
+            }
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Right,
+                ..
+            } => {
+                self.menu_at.set(Some(*pos));
                 true
             }
             Event::MouseDown { pos, .. } => {

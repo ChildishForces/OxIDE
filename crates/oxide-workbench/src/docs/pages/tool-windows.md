@@ -157,7 +157,7 @@ Each tool window has a header with its title in bold. Some headers hold more: th
 While the mouse is over a tool window, or it has the focus, its controls show at the header's right:
 
 - the window's own buttons, such as the Project view's New…, Select Opened File, Expand All and Collapse All;
-- **Options** (⋮): **Move To ▸** and **Hide**;
+- **Options** (⋮): **View Mode ▸**, **Move To ▸**, **Hide**, and **Help**, which opens this documentation at the tool window's page;
 - **Hide** (—).
 
 When a tool window is too narrow for all its controls, the least important ones drop out first; Options stays longest, and its menu still has Hide.

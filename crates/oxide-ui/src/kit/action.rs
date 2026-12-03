@@ -604,12 +604,140 @@ pub enum Resolved {
     Dropped,
 }
 
+/// A mouse shortcut (S21, IntelliJ's): a click with modifiers held (once
+/// or twice), the middle button, or the back and forward buttons.
+/// Written `alt+shift+click`, `cmd+double-click`, `middle-click`,
+/// `back`, `forward`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MouseShortcut {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// `click`, `double-click`, `middle-click`, `back` or `forward`.
+    pub gesture: String,
+}
+
+impl MouseShortcut {
+    pub fn parse(s: &str) -> Option<MouseShortcut> {
+        let mut m = MouseShortcut {
+            cmd: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            gesture: String::new(),
+        };
+        let parts: Vec<&str> = s.trim().split('+').map(str::trim).collect();
+        let (last, mods) = parts.split_last()?;
+        for p in mods {
+            match *p {
+                "cmd" => m.cmd = true,
+                "ctrl" => m.ctrl = true,
+                "alt" => m.alt = true,
+                "shift" => m.shift = true,
+                _ => return None,
+            }
+        }
+        if !matches!(
+            *last,
+            "click" | "double-click" | "middle-click" | "back" | "forward"
+        ) {
+            return None;
+        }
+        m.gesture = last.to_string();
+        // A plain click is the mouse's own.
+        if matches!(*last, "click" | "double-click") && !(m.cmd || m.ctrl || m.alt || m.shift) {
+            return None;
+        }
+        Some(m)
+    }
+
+    /// From a press: its button, the modifiers held and the click count.
+    pub fn from_press(
+        button: winit::event::MouseButton,
+        mods: ModifiersState,
+        count: u8,
+    ) -> Option<MouseShortcut> {
+        use winit::event::MouseButton as B;
+        let gesture = match (button, count) {
+            (B::Left, 1) => "click",
+            (B::Left, 2) => "double-click",
+            (B::Middle, _) => "middle-click",
+            (B::Back, _) => "back",
+            (B::Forward, _) => "forward",
+            _ => return None,
+        };
+        let m = MouseShortcut {
+            cmd: mods.super_key(),
+            ctrl: mods.control_key(),
+            alt: mods.alt_key(),
+            shift: mods.shift_key(),
+            gesture: gesture.into(),
+        };
+        // A plain click (or double-click) is never one.
+        if matches!(gesture, "click" | "double-click") && !(m.cmd || m.ctrl || m.alt || m.shift) {
+            return None;
+        }
+        Some(m)
+    }
+
+    /// Whether it's a click (the caret goes where it was first).
+    pub fn is_click(&self) -> bool {
+        matches!(
+            self.gesture.as_str(),
+            "click" | "double-click" | "middle-click"
+        )
+    }
+
+    /// As macOS shows it: `⌥⇧Click`, `Middle Click`, `Back Button`.
+    pub fn display_mac(&self) -> String {
+        let mut s = String::new();
+        if self.ctrl {
+            s.push('⌃');
+        }
+        if self.alt {
+            s.push('⌥');
+        }
+        if self.shift {
+            s.push('⇧');
+        }
+        if self.cmd {
+            s.push('⌘');
+        }
+        s.push_str(match self.gesture.as_str() {
+            "click" => "Click",
+            "double-click" => "Double Click",
+            "middle-click" => "Middle Click",
+            "back" => "Back Button",
+            _ => "Forward Button",
+        });
+        s
+    }
+}
+
+impl std::fmt::Display for MouseShortcut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (on, n) in [
+            (self.cmd, "cmd"),
+            (self.ctrl, "ctrl"),
+            (self.alt, "alt"),
+            (self.shift, "shift"),
+        ] {
+            if on {
+                write!(f, "{n}+")?;
+            }
+        }
+        f.write_str(&self.gesture)
+    }
+}
+
 /// Keystroke → actions, tried in order until one is handled; and
-/// two-stroke shortcuts.
+/// two-stroke shortcuts; and mouse shortcuts (S21).
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
     bindings: HashMap<Keystroke, Vec<Action>>,
     chords: HashMap<(Keystroke, Keystroke), Vec<Action>>,
+    mouse: HashMap<MouseShortcut, Vec<Action>>,
 }
 
 impl Keymap {
@@ -693,6 +821,37 @@ impl Keymap {
         let v = self.bindings.entry(k).or_default();
         v.retain(|a| *a != action);
         v.insert(0, action);
+    }
+
+    /// Bind a mouse shortcut (S21).
+    pub fn bind_mouse(&mut self, m: MouseShortcut, action: Action) {
+        let v = self.mouse.entry(m).or_default();
+        if !v.contains(&action) {
+            v.push(action);
+        }
+    }
+
+    /// The actions a mouse shortcut is bound to.
+    pub fn lookup_mouse(&self, m: &MouseShortcut) -> &[Action] {
+        self.mouse.get(m).map_or(&[], Vec::as_slice)
+    }
+
+    /// An action's mouse shortcuts.
+    pub fn mouse_shortcuts_for(&self, action: &Action) -> Vec<MouseShortcut> {
+        let mut v: Vec<MouseShortcut> = self
+            .mouse
+            .iter()
+            .filter(|(_, a)| a.contains(action))
+            .map(|(m, _)| m.clone())
+            .collect();
+        v.sort_by_key(|m| m.to_string());
+        v
+    }
+
+    /// Every mouse shortcut taken away (they're bound again from the
+    /// settings).
+    pub fn clear_mouse(&mut self) {
+        self.mouse.clear();
     }
 
     pub fn lookup(&self, k: &Keystroke) -> &[Action] {
@@ -1248,6 +1407,41 @@ mod tests {
     /// them; the first stroke waits (even when bound alone too), the
     /// second runs the shortcut's actions, and one that finishes nothing
     /// (or Escape) is dropped.
+    /// Mouse shortcuts (S21): written and read, from a press, bound.
+    #[test]
+    fn mouse_shortcuts_parse_and_bind() {
+        use winit::event::MouseButton;
+        let m = MouseShortcut::parse("alt+shift+click").unwrap();
+        assert_eq!(m.to_string(), "alt+shift+click");
+        assert_eq!(m.display_mac(), "⌥⇧Click");
+        assert!(
+            MouseShortcut::parse("click").is_none(),
+            "a plain click is the mouse's"
+        );
+        assert!(MouseShortcut::parse("middle-click").is_some());
+        assert!(MouseShortcut::parse("cmd+wheel").is_none());
+        let pressed = MouseShortcut::from_press(
+            MouseButton::Left,
+            ModifiersState::ALT | ModifiersState::SHIFT,
+            1,
+        );
+        assert_eq!(pressed.as_ref(), Some(&m));
+        assert!(MouseShortcut::from_press(MouseButton::Left, ModifiersState::empty(), 1).is_none());
+        assert_eq!(
+            MouseShortcut::from_press(MouseButton::Back, ModifiersState::empty(), 1)
+                .unwrap()
+                .to_string(),
+            "back"
+        );
+        let mut k = Keymap::default();
+        let a = Action::new("editor.gotoDeclaration");
+        k.bind_mouse(m.clone(), a.clone());
+        assert_eq!(k.lookup_mouse(&m), std::slice::from_ref(&a));
+        assert_eq!(k.mouse_shortcuts_for(&a), [m]);
+        k.clear_mouse();
+        assert!(k.mouse_shortcuts_for(&a).is_empty());
+    }
+
     #[test]
     fn two_stroke_shortcuts_wait_for_their_second_stroke() {
         let k = Shortcut::parse("cmd+k, cmd+c").unwrap();

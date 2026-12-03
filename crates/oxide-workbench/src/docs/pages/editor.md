@@ -141,7 +141,9 @@ Turn each off in **Settings ▸ Editor ▸ Inlay Hints**: **Show usages over dec
 
 The left of the status bar shows where you are: the project, the folders and the file, then the code around the caret (the function inside the type inside the module, for example). Click a crumb to list what's inside it and jump there. See [Breadcrumbs](doc:navigation).
 
-To hide them, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
+**Settings ▸ Appearance & Behavior ▸ Appearance ▸ Navigation bar** chooses where they show: **In status bar** (the default), **Top** (a bar of their own under the title bar, its popups opening downwards), or **Don't show**. **Show breadcrumbs in the status bar** turns them off there too.
+
+**Jump to Navigation Bar** ({{action:ide.jumpToNavigationBar}}) opens the last crumb's list (what's around the caret) from the keyboard: ↑↓ and Enter choose, Esc closes. With the bar hidden, the list opens at the top of the editors.
 
 ## A language's toolbar
 
