@@ -782,6 +782,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Run tests from the Commit tool window (§2, L413, medium; D-948): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check
 - [x] Test history (last 10 sessions) (§2, L422, medium; D-949): No saved past test runs; a rerun replaces the tree
 
+**Done** (D-942 to D-959). Left to other stages: bundling and downloading a debugger to S20 (D-951), Create Gist to S24 (D-944). Dragging a selection in the editor (S23's L455) came with the Watches tab (D-954), so S23 re-checks it first.
+
 ### S23. Editing, navigation and code insight
 
 **Goal:** the medium and large Low gaps of §3 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
