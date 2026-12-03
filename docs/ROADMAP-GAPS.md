@@ -800,8 +800,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Breadcrumbs placement (§3, L475, medium; D-969): Breadcrumbs only in the status bar, on or off (appearance.breadcrumbs); no top/bottom-of-editor placement or per-language setting
 - [x] Lens mode on the scrollbar (§3, L476, medium; D-970): No hover preview over the scrollbar/error stripe (the stripe only shows a problem's message, D-590)
 - [x] Virtual space (§3, L485, medium; D-971): Virtual space still exists only for column selection (D-213); no "allow caret after end of line" setting
-- [ ] Code style settings per language (§3, L486, medium): Global indent kind/size (Editor ▸ Code Style), Markdown's code style page (D-679), rustfmt arguments (D-593) and Prettier options (D-911); no per-language tabs/spaces/wrapping/braces/margin pages for other languages
-- [ ] Search for settings and options as results (§3, L493, medium): Search Everywhere's Actions tab finds commands only (search-everywhere.md "The tabs"); no settings/options results or `/` prefixes
+- [x] Code style settings per language (§3, L486, medium; D-972): Global indent kind/size (Editor ▸ Code Style), Markdown's code style page (D-679), rustfmt arguments (D-593) and Prettier options (D-911); no per-language tabs/spaces/wrapping/braces/margin pages for other languages
+- [x] Search for settings and options as results (§3, L493, medium; D-973): Search Everywhere's Actions tab finds commands only (search-everywhere.md "The tabs"); no settings/options results or `/` prefixes
 - [ ] Filter results by type and Open in Find Tool Window (§3, L494, medium): No type filter or Open in Find Window in search.rs
 - [ ] Assign a shortcut from the results, abbreviations, maths expressions, a Git tab (§3, L495, medium): None of these in search.rs; tabs are All, Classes, Files, Symbols, Actions and Text (D-904)
 - [ ] Multiple rectangular selections and Alt-double-click/drag to add selections (§3, L502, medium): ⌥⇧-click adds a caret and ⌥-drag selects one column block (editor.md); no several rectangular blocks or ⌥⇧-drag/double-click to add selections

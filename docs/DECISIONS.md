@@ -12575,6 +12575,21 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Not done:** IntelliJ's other two Virtual Space options (caret inside tabs; virtual space at the file's bottom, which OxIDE's scrolling past the last line covers).
 - **Checked:** oxide-text tests (→ twice past `ab`, ← and Backspace back without deleting, ↓ from column 9 standing at 9 on a one-char line, typing there padding, a click's column, off: → onto the next line); an editor test (a click 12 columns in on a 5-char line, → to 13, the caret drawn at that column).
 
+### D-972 · S23: a Code Style page per language (L486)
+
+- **Re-checked:** the global indent (Editor ▸ Code Style), the S21 by-language indent list, Markdown's and Rust's pages (D-679, D-945) and Prettier's options were there; no page per language.
+- **What:** every language with files of its own (its grammars' extensions; plugins' too) gets **Editor ▸ Code Style ▸ <its name>**, generated in `language::contributions`: **Tabs and Indents** (Indent with: as in Code Style, Spaces or Tabs; Indent size, 0 for as in Code Style) and **Wrapping** (Hard wrap at, 0 for the Appearance margin), all per project as the global ones are. Rust's and Markdown's pages gain them beside their own options.
+- **Applied** when a file opens: the global indent, then its language's page, then the by-language list, then a detected indent, then EditorConfig; its margin is EditorConfig's `max_line_length`, else the language's hard wrap, else the global margin.
+- **Keys** are `code_style.<language id>.…`, made once per language (leaked: setting keys are `&'static str`); `language::code_style_of(path)` finds a file's by its extension or name.
+- **Not done:** IntelliJ's per-language Blank Lines, Spaces, Wrapping and Braces details beyond the margin: those are each formatter's (rustfmt's on Rust's page, Prettier's, the language servers'), which OxIDE drives rather than formats itself.
+- **Checked:** a test (a language's three settings on its page, its files found by both extensions, an unknown one not, registered once); settings tests unchanged.
+
+### D-973 · S23: settings as results in Search Everywhere, and `/` prefixes (L493)
+
+- **Options:** IntelliJ's options in Search Everywhere. Every setting with a page is an option (`search_options`: its title, its page as `Editor ▸ General`, a switch's state); the Actions and All tabs list those whose titles match after the actions, under **Options**, a switch's state at the right (ON/OFF). Choosing one sends `ide.option:<key>`: a switch flips (globally), applies and says so in the status bar; any other setting opens Settings at its page.
+- **Prefixes:** `/all`, `/classes`, `/files`, `/symbols`, `/actions` and `/text` then a space search that tab with the rest (the popup shows that tab, `SearchPopup::show_tab`, without asking again); `/` alone, or part of a name, lists the prefixes. IntelliJ's other commands (`/tw` and the like) aren't there: the tabs here are what they'd pick.
+- **Checked:** search tests (prefixes split, `/` listing them, `/actions line num` on the Actions tab with "Show line numbers" found and the query "line num"); a workbench test (the option's page and state, choosing it turning line numbers off with the notice, a number setting opening Settings).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

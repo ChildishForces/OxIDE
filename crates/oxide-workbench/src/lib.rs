@@ -145,6 +145,7 @@ pub mod scopes;
 mod scopes_page;
 pub mod scratches;
 mod search;
+mod search_options;
 mod semantic;
 mod services;
 pub mod services_window;
@@ -6325,6 +6326,19 @@ impl Workbench {
             tabs: s.text("editor.indent.kind") == "tabs",
             width: s.int("editor.indent.size").max(1) as usize,
         };
+        // The language's Code Style page (S23), then the by-language list.
+        let style = language::code_style_of(path);
+        if let Some(p) = style {
+            match s.text(&format!("{p}.indent")).as_str() {
+                "tabs" => base.tabs = true,
+                "spaces" => base.tabs = false,
+                _ => {}
+            }
+            let w = s.int(&format!("{p}.indent_size"));
+            if w > 0 {
+                base.width = w as usize;
+            }
+        }
         if let Some((tabs, width)) = language_indent(&s.list(settings::INDENT_BY_LANGUAGE), path) {
             base = oxide_text::Indent { tabs, width };
         }
@@ -6339,7 +6353,12 @@ impl Workbench {
         }
         e.buffer.set_format(f);
         e.set_final_newline(ec.insert_final_newline);
-        e.set_margin_override(ec.max_line_length);
+        // EditorConfig's line length, else the language's hard wrap (S23).
+        let wrap = style
+            .map(|p| s.int(&format!("{p}.hard_wrap")))
+            .filter(|w| *w > 0)
+            .map(|w| w as usize);
+        e.set_margin_override(ec.max_line_length.or(wrap));
     }
 
     /// A file's EditorConfig (S21), read once when it opens; nothing when
@@ -22129,6 +22148,11 @@ impl Workbench {
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
         }
+        // A setting from Search Everywhere (S23).
+        if let Some(key) = action.as_str().strip_prefix(search::OPTION_PREFIX) {
+            let key = key.to_string();
+            return Some(self.choose_option(tree, &key));
+        }
         // An intention's shortcut (S23).
         if let Some(title) = action.as_str().strip_prefix(intention_keys::PREFIX) {
             return Some(self.perform_intention_action(title));
@@ -34849,6 +34873,7 @@ impl WindowDelegate for Workbench {
         }
         recent.reverse();
         self.search.tint = self.search_tint(tree);
+        self.search.options = self.search_options();
         self.search
             .open(tree, scope, actions, recent, cx.size.0, restore_focus);
         true
@@ -42939,6 +42964,28 @@ pub(crate) mod tests {
         assert_eq!(tree.children(deck).last(), Some(&bar));
         set(&mut wb, &mut tree, "none");
         assert!(tree.is_hidden(bar));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A setting chosen in Search Everywhere (S23): a switch flips and
+    /// says so; another opens Settings.
+    #[test]
+    fn search_options_flip_switches() {
+        let (mut tree, mut wb, dir) = bench();
+        let opts = wb.search_options();
+        let ln = opts
+            .iter()
+            .find(|o| o.key == "editor.line_numbers")
+            .unwrap();
+        assert_eq!(ln.on, Some(true));
+        assert_eq!(ln.page, "Editor ▸ General");
+        let a = Action(format!("{}editor.line_numbers", search::OPTION_PREFIX).into());
+        assert!(wb.perform_action_without_cx(&mut tree, &a));
+        assert!(!wb.settings.bool("editor.line_numbers"));
+        assert_eq!(wb.notice.as_deref(), Some("Show line numbers: off"));
+        let a = Action(format!("{}editor.indent.size", search::OPTION_PREFIX).into());
+        assert!(wb.perform_action_without_cx(&mut tree, &a));
+        assert!(wb.settings_dialog.draft().is_some(), "Settings open");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

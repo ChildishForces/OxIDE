@@ -173,7 +173,7 @@ The right of the status bar shows the current file's format. Each part is a butt
 - **Encoding** (`UTF-8`): UTF-8 with or without a byte-order mark, or UTF-16 (little- or big-endian). OxIDE keeps the encoding when it saves; choose another to convert the file. Files in other encodings don't open yet.
 - **Indent** (`4 spaces`): detected when the file opens: tabs if most indented lines start with a tab, otherwise the most common step of 2, 4 or 8 spaces. Choose another to change how Tab, Enter and Backspace indent in this file; this doesn't change the file's text.
 
-New files, and files whose indent can't be detected, use **Settings ▸ Editor ▸ Code Style ▸ Indents** (**Indent with**, **Indent size**, and **Detect and use existing file indents**). These settings can differ per project.
+New files, and files whose indent can't be detected, use **Settings ▸ Editor ▸ Code Style ▸ Indents** (**Indent with**, **Indent size**, and **Detect and use existing file indents**). These settings can differ per project. Each language also has a page of its own under **Settings ▸ Editor ▸ Code Style** (as in IntelliJ): its **Tabs and Indents** (**Indent with** and **Indent size**, over the general ones) and **Wrapping** (**Hard wrap at**: the right margin's column for its files, over the one in Appearance). EditorConfig still has the last word.
 
 **By language** on the same page gives a language its own indent, one entry per line: the file extension (or a file's whole name), a colon, then `tabs` or `spaces` and the size, such as `go: tabs 4`, `md: spaces 2` or `Makefile: tabs 8`.
 

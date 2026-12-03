@@ -1769,6 +1769,94 @@ pub fn file_type_choices() -> Vec<(String, &'static str)> {
 /// The languages' file types to choose from (D-734): a language with one
 /// highlighted kind of file by its name, one with several (C and C++) by
 /// each grammar's own name.
+/// Each language's Code Style page (S23, IntelliJ's per-language Tabs
+/// and Indents and Wrapping): its settings' key prefix and its files'
+/// extensions.
+static CODE_STYLES: std::sync::RwLock<Vec<(&'static str, Vec<&'static str>)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Leaked once per language: setting keys are `&'static str`.
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// The Code Style page of a language with files of its own (S23): Indent
+/// with, Indent size and Hard wrap at, each "as Code Style says" until
+/// set. Registers the language's extensions for [`code_style_of`].
+pub fn code_style_settings(
+    id: &'static str,
+    name: &'static str,
+    grammars: &[GrammarContribution],
+) -> Vec<crate::settings::SettingDef> {
+    use crate::settings::SettingDef;
+    let exts: Vec<&'static str> = grammars
+        .iter()
+        .flat_map(|g| g.extensions.iter().copied())
+        .collect();
+    if exts.is_empty() {
+        return Vec::new();
+    }
+    let prefix = leak(format!("code_style.{id}"));
+    {
+        let mut all = CODE_STYLES.write().unwrap_or_else(|e| e.into_inner());
+        if all.iter().any(|(p, _)| *p == prefix) {
+            return Vec::new();
+        }
+        all.push((prefix, exts));
+    }
+    let page = leak(format!("Editor/Code Style/{name}"));
+    vec![
+        SettingDef::choice(
+            leak(format!("{prefix}.indent")),
+            "Indent with",
+            page,
+            &[("", "As in Code Style"), ("spaces", "Spaces"), ("tabs", "Tabs")],
+            "",
+        )
+        .section("Tabs and Indents")
+        .per_project()
+        .help("This language's files' indent, over Editor ▸ Code Style's. A file's own (when it has one and detection is on) and EditorConfig's still come first."),
+        SettingDef::int(
+            leak(format!("{prefix}.indent_size")),
+            "Indent size",
+            page,
+            0,
+            0,
+            16,
+        )
+        .section("Tabs and Indents")
+        .per_project()
+        .help("0: as in Editor ▸ Code Style."),
+        SettingDef::int(
+            leak(format!("{prefix}.hard_wrap")),
+            "Hard wrap at",
+            page,
+            0,
+            0,
+            400,
+        )
+        .section("Wrapping")
+        .per_project()
+        .help("The right margin's column in this language's files (its guide in the editor, where Fill Paragraph and reformatting wrap). 0: as in Editor ▸ General ▸ Appearance."),
+    ]
+}
+
+/// The Code Style settings' prefix of the language `path`'s file is in
+/// (S23), by its extension or whole name.
+pub fn code_style_of(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    CODE_STYLES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(_, exts)| {
+            exts.iter()
+                .any(|x| *x == name || ext.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(x)))
+        })
+        .map(|(p, _)| *p)
+}
+
 fn register_choices(name: &'static str, grammars: &[GrammarContribution]) {
     let kinds: Vec<&GrammarContribution> = grammars
         .iter()
@@ -2344,6 +2432,9 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
     for l in languages {
         let c = l.contributions();
         register_choices(l.name(), &c.grammars);
+        // Its Code Style page (S23).
+        all.settings
+            .extend(code_style_settings(l.id(), l.name(), &c.grammars));
         all.grammars.extend(c.grammars);
         all.highlighters.extend(c.highlighters);
         all.file_icons.extend(c.file_icons);
@@ -2587,6 +2678,37 @@ mod tests {
     }
 
     use super::*;
+
+    /// A language's Code Style page (S23): three settings on its page,
+    /// its files found by extension; registered once.
+    #[test]
+    fn languages_get_code_style_pages() {
+        let g = GrammarContribution {
+            names: vec!["zedlang"],
+            extensions: vec!["zed", "zedx"],
+            make: std::sync::Arc::new(|| Err("none".into())),
+        };
+        let defs = code_style_settings("zedlang", "Zedlang", std::slice::from_ref(&g));
+        let keys: Vec<&str> = defs.iter().map(|d| d.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "code_style.zedlang.indent",
+                "code_style.zedlang.indent_size",
+                "code_style.zedlang.hard_wrap"
+            ]
+        );
+        assert!(defs.iter().all(|d| d.page == "Editor/Code Style/Zedlang"));
+        assert_eq!(
+            code_style_of(Path::new("/p/a.zedx")),
+            Some("code_style.zedlang")
+        );
+        assert_eq!(code_style_of(Path::new("/p/a.unknown")), None);
+        assert!(
+            code_style_settings("zedlang", "Zedlang", &[g]).is_empty(),
+            "once"
+        );
+    }
     use crate::run_configs::{FromRunnable, Values, program_type};
     use serde_json::json;
 

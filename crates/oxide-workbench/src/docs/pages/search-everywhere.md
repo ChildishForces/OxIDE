@@ -38,8 +38,12 @@ The letters matched in each result are highlighted. When nothing matches, the li
 - **Classes** shows types only: classes, structs, enums and interfaces.
 - **Files** shows files in the project.
 - **Symbols** shows every kind of symbol: functions and methods, constants, variables, fields and types.
-- **Actions** shows commands, with each one's shortcut at the right. Commands that can't run where you are now are left out unless **Include disabled actions** is ticked.
+- **Actions** shows commands, with each one's shortcut at the right. Commands that can't run where you are now are left out unless **Include disabled actions** is ticked. Under them, **Options** lists settings whose names match what you typed, with each one's page: an on/off setting shows **ON** or **OFF**, and choosing it turns it the other way there and then (the status bar says so); choosing any other opens its page in Settings. The All tab shows them too.
 - **Text** finds text in the project's files, case ignored: each line that holds it, the matches highlighted, with its file and line number at the right. Choosing one opens the file at the match. It's the quick version of [Find in Files](doc:find-replace), which has the options (case, words, regular expressions, scopes).
+
+### Prefixes
+
+Start the search with a tab's name after a slash to search that tab, as in IntelliJ: `/files main`, `/symbols todo`, `/actions line numbers`, `/classes`, `/text`, `/all`. Typing just `/` lists them.
 
 ## Include non-project items
 

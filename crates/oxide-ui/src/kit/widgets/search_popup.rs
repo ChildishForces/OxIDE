@@ -509,6 +509,16 @@ impl SearchPopup {
         }
     }
 
+    /// Show tab `tab` as the one searched, without asking again (S23: a
+    /// `/files` prefix typed). Returns what to repaint.
+    pub fn show_tab(&mut self, tab: usize) -> Rect {
+        if tab == self.tab || tab >= self.tabs.len() {
+            return Rect::default();
+        }
+        self.tab = tab;
+        self.tabs_rect()
+    }
+
     fn set_tab(&mut self, cx: &mut EventCx, tab: usize) {
         if tab == self.tab || tab >= self.tabs.len() {
             return;

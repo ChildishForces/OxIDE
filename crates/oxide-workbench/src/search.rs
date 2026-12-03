@@ -37,6 +37,43 @@ const FILE: u64 = 1 << 60;
 const SYMBOL: u64 = 2 << 60;
 const ACTION: u64 = 3 << 60;
 const TEXT: u64 = 4 << 60;
+const OPTION: u64 = 5 << 60;
+const PREFIX: u64 = 6 << 60;
+
+/// A setting as Search Everywhere offers it (S23, IntelliJ's options in
+/// the Actions tab): its key, title and page, and a switch's state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionEntry {
+    pub key: &'static str,
+    pub title: String,
+    pub page: String,
+    pub on: Option<bool>,
+}
+
+/// The action choosing an option sends: `ide.option:<key>`.
+pub const OPTION_PREFIX: &str = "ide.option:";
+
+/// The `/` prefixes that pick a tab (S23), and their tabs.
+const PREFIXES: [(&str, SearchScope); 6] = [
+    ("/all", SearchScope::All),
+    ("/classes", SearchScope::Classes),
+    ("/files", SearchScope::Files),
+    ("/symbols", SearchScope::Symbols),
+    ("/actions", SearchScope::Actions),
+    ("/text", SearchScope::Text),
+];
+
+/// A query's `/tab ` prefix (S23): the tab it picks and the rest; `None`
+/// without one.
+fn split_prefix(text: &str) -> Option<(usize, String)> {
+    let t = text.trim_start();
+    let (word, rest) = t.split_once(char::is_whitespace)?;
+    let (_, scope) = PREFIXES
+        .iter()
+        .find(|(p, _)| p.eq_ignore_ascii_case(word))?;
+    let tab = SearchScope::ALL.iter().position(|s| s == scope)?;
+    Some((tab, rest.trim().to_string()))
+}
 const INDEX: u64 = (1 << 60) - 1;
 
 /// How many of each kind the All tab shows; the other tabs show up to
@@ -174,6 +211,8 @@ struct Open {
     /// it), and their channel.
     text_hits: Vec<crate::find_in_files::Hit>,
     text_job: Option<TextJob>,
+    /// A `/` typed without a tab's name yet (S23): the prefixes listed.
+    prefixing: bool,
 }
 
 /// A Text tab search on a worker (D-904).
@@ -189,6 +228,8 @@ const TEXT_MAX: usize = 200;
 pub struct Search {
     /// Actions' abbreviations (S21): what's typed that finds them first.
     pub abbreviations: Vec<(String, Action)>,
+    /// Settings, offered with the actions (S23).
+    pub options: Vec<OptionEntry>,
     root: PathBuf,
     excluded: Vec<String>,
     index: Arc<RwLock<FileIndex>>,
@@ -236,6 +277,7 @@ impl Search {
 
     pub fn new(root: PathBuf) -> Self {
         Self {
+            options: Vec::new(),
             root,
             excluded: Vec::new(),
             index: Arc::default(),
@@ -363,6 +405,7 @@ impl Search {
             everywhere: false,
             text_hits: Vec::new(),
             text_job: None,
+            prefixing: false,
         });
     }
 
@@ -401,6 +444,20 @@ impl Search {
                 o.generation = generation;
                 o.tab = tab;
                 o.query = text.trim().to_string();
+                // `/files …` and the like (S23): that tab, the rest the
+                // query; a bare `/…`, the prefixes listed.
+                o.prefixing = false;
+                if let Some((t, rest)) = split_prefix(&text) {
+                    o.tab = t;
+                    o.query = rest;
+                    if let Some(p) = tree.get_mut::<SearchPopup>(o.popup) {
+                        let r = p.show_tab(t);
+                        tree.invalidate(r);
+                    }
+                } else if o.query.starts_with('/') && !o.query.contains(char::is_whitespace) {
+                    o.prefixing = true;
+                }
+                let tab = o.tab;
                 o.everywhere = everywhere;
                 o.files.clear();
                 o.symbols.clear();
@@ -681,6 +738,37 @@ impl Search {
             }
         }
 
+        // The `/` prefixes (S23), while one's being typed.
+        if o.prefixing {
+            let q = o.query.to_lowercase();
+            let items: Vec<SearchItem> = PREFIXES
+                .iter()
+                .enumerate()
+                .filter(|(_, (p, _))| p.starts_with(&q))
+                .map(|(i, (p, s))| SearchItem {
+                    id: PREFIX | i as u64,
+                    title: (*p).to_string(),
+                    detail: format!("search in {}", s.title()),
+                    enabled: false,
+                    ..Default::default()
+                })
+                .collect();
+            drop(index);
+            let generation = o.generation;
+            if let Some(p) = tree.get_mut::<SearchPopup>(o.popup)
+                && let Some(r) = p.set_results(
+                    generation,
+                    vec![SearchSection {
+                        title: "Prefixes".into(),
+                        items,
+                    }],
+                )
+            {
+                tree.invalidate(r);
+            }
+            return;
+        }
+
         // Actions.
         if matches!(scope, SearchScope::All | SearchScope::Actions)
             && (!o.query.is_empty() || scope == SearchScope::Actions)
@@ -737,6 +825,47 @@ impl Search {
                 title: "Actions".into(),
                 items,
             });
+            // Settings as options (S23): a switch's state at the right,
+            // chosen it flips; any other opens its page.
+            if !o.query.is_empty() {
+                let mut opts: Vec<(usize, i32, Vec<Range<usize>>)> = self
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, op)| {
+                        fuzzy_match(&op.title, &o.query).map(|m| (i, m.score, m.ranges))
+                    })
+                    .collect();
+                opts.sort_by_key(|o| std::cmp::Reverse(o.1));
+                let items: Vec<SearchItem> = opts
+                    .into_iter()
+                    .take(limit(ALL_ACTIONS))
+                    .map(|(i, _, ranges)| {
+                        let op = &self.options[i];
+                        SearchItem {
+                            id: OPTION | i as u64,
+                            title: op.title.clone(),
+                            matches: ranges,
+                            detail: op.page.clone(),
+                            hint: match op.on {
+                                Some(true) => "ON".into(),
+                                Some(false) => "OFF".into(),
+                                None => String::new(),
+                            },
+                            badge: None,
+                            enabled: true,
+                            action: Some(Action(format!("{OPTION_PREFIX}{}", op.key).into())),
+                            tint: None,
+                        }
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    sections.push(SearchSection {
+                        title: "Options".into(),
+                        items,
+                    });
+                }
+            }
         }
 
         // Text: each match's line, the file and line at the right.
@@ -887,6 +1016,76 @@ mod tests {
 
     /// The whole flow: open on Files, type, results arrive from the
     /// threads, Enter chooses.
+    /// Settings as options (S23): found by title with the actions, a
+    /// switch's state at the right, choosing one sends its action; `/`
+    /// lists the prefixes and `/actions …` picks that tab.
+    #[test]
+    fn options_and_prefixes() {
+        use oxide_ui::kit::widgets::Panel;
+        use winit::event::Ime;
+        assert_eq!(split_prefix("/files todo"), Some((2, "todo".into())));
+        assert_eq!(
+            split_prefix("/Actions  line numbers "),
+            Some((4, "line numbers".into()))
+        );
+        assert_eq!(split_prefix("/nope x"), None);
+        assert_eq!(split_prefix("todo"), None);
+        let mut search = Search::new(std::env::temp_dir());
+        search.options = vec![
+            OptionEntry {
+                key: "editor.line_numbers",
+                title: "Show line numbers".into(),
+                page: "Editor ▸ General".into(),
+                on: Some(true),
+            },
+            OptionEntry {
+                key: "editor.font.size",
+                title: "Font size".into(),
+                page: "Editor ▸ Font".into(),
+                on: None,
+            },
+        ];
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Default::default()));
+        tree.set_root(root);
+        let mut analysis = Analysis::new(Vec::new());
+        let none = |_: &mut WidgetTree| std::collections::HashMap::new();
+        search.open(
+            &mut tree,
+            SearchScope::All,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        let popup = search.open.as_ref().unwrap().popup;
+        let titles = |tree: &mut WidgetTree| -> Vec<String> {
+            tree.get_mut_quiet::<SearchPopup>(popup)
+                .unwrap()
+                .item_titles()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("/".into())));
+        search.poll(&mut tree, &mut analysis, &none);
+        assert!(titles(&mut tree).contains(&"/files".to_string()));
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit(
+            "actions line num".into(),
+        )));
+        search.poll(&mut tree, &mut analysis, &none);
+        assert_eq!(titles(&mut tree), ["Show line numbers"]);
+        assert_eq!(
+            tree.get_mut_quiet::<SearchPopup>(popup).unwrap().tab(),
+            4,
+            "the Actions tab"
+        );
+        let o = search.open.as_ref().unwrap();
+        assert_eq!(o.query, "line num");
+        let _ = search.chosen(OPTION);
+    }
+
     #[test]
     fn finds_and_opens_a_file() {
         use oxide_ui::kit::actions;
