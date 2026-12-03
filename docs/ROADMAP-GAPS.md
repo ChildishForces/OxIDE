@@ -730,7 +730,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Code folding defaults (§1, L131, medium): Folding, custom regions and remembered folds exist (editor.md "Code folding"), but no setting for what collapses by default on open
 - [ ] Code style per language (tabs and indents, spaces) (§1, L132, medium): Global/per-project Editor ▸ Code Style ▸ Indents (editor.md:158) plus Markdown's own Code Style page (oxide-lang-markdown format.rs:790); no per-language tabs-and-indents pages, and .editorconfig isn't applied
 - [ ] Power Save Mode (§1, L144, medium): No power-save switch anywhere in code, docs or decisions
-- [ ] Collect Logs and Diagnostic Data, and CPU profiling snapshots (§1, L147, medium): Collect Logs and Diagnostic Data is done (D-929: a zip of the IDE's state); still no log files or CPU profiling capture
+- [x] Collect Logs and Diagnostic Data, and CPU profiling snapshots (§1, L147, medium; D-933): Collect Logs and Diagnostic Data is done (D-929: a zip of the IDE's state); still no log files or CPU profiling capture. Log files (logs/oxide.log, stderr copied, two runs kept) and Capture CPU Usage Data (macOS's sample) now too
 - [ ] Export and import settings (ZIP), including from a previous version's folder (§1, L151, medium): File ▸ Manage IDE Settings ▸ Import Settings… reads VS Code's and JetBrains IDEs' settings (D-903); no Export Settings and no import of OxIDE's own exported settings with component choice
 - [ ] Settings sync across machines (Backup and Sync) (§1, L152, large): Nothing exists; it needs a hosted service, likely a decision for Chris
 - [ ] Project settings shared through VCS (§1, L153, medium): Run configurations, scopes, the Project Default inspection profile and the project dictionary are shareable (.oxide/run.toml, scopes.toml, inspections.toml, dictionary.txt); code style and other per-project settings still live in the data folder
@@ -742,7 +742,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Semantic highlighting (a distinct colour per local and parameter) (§1, L172, medium): No per-variable (rainbow) colouring found; semantic tokens are coloured by type only (profile-rust.md:419)
 - [ ] Mouse shortcuts and abbreviations (§1, L183, medium): Keymap has no mouse shortcuts (D-902 notes it) and no Find Action abbreviations
 - [ ] Named custom keymaps (§1, L184, medium): Predefined keymaps from other editors and plugins can be chosen (D-902), with your overrides under [keymap]; still no named copies to duplicate, rename, remove or share
-- [ ] Special Files and Folders, Show Log in Finder, and Edit Custom Properties (§1, L195, medium): Data folder documented, OXIDE_STATE_DIR/OXIDE_PLUGIN_PATH for development only; still no paths dialog, no log folder, no user-facing relocation
+- [x] Special Files and Folders, Show Log in Finder, and Edit Custom Properties (§1, L195, medium; D-933): Data folder documented, OXIDE_STATE_DIR/OXIDE_PLUGIN_PATH for development only; still no paths dialog, no log folder, no user-facing relocation. Special Files and Folders and Show Log in Finder; IntelliJ's custom properties and VM options are the JVM's, which OxIDE doesn't have
 - [ ] Install, enable or disable without a restart (§1, L202, medium): Changes still apply after Restart OxIDE (docs/plugins.md:263, listed under "Not yet")
 - [ ] Required plugins per project (§1, L203, medium): No project file listing required plugins and no notification
 - [ ] `diff` from the command line (§1, L211, medium): oxide CLI takes paths, --line/--column, --wait, mcp (D-900, main.rs:465-500); no diff subcommand
@@ -750,12 +750,12 @@ Low gaps placed here by S19 (D-918):
 - [ ] Headless `format` (§1, L213, medium): No format subcommand
 - [ ] Headless `inspect`, and viewing offline results (§1, L214, large): Inspect Code exists in the IDE (D-712) but no headless run, file output or offline-results import
 - [ ] Contextual help (F1 or ? in a dialog or tool window) (§1, L219, medium): Help ▸ OxIDE Documentation with search and agent access exist; dialogs, settings pages and tool windows have no help link to their page
-- [ ] Internal error indicator and error reports (§1, L221, medium): No panic/crash capture or status-bar error indicator
-- [ ] Autosave options and safe write (§1, L233, medium): Saves on tab close, app switch and quit (getting-started.md:144-152); no idle or terminal-switch save settings, and editor saves use plain std::fs::write (oxide-editor/src/lib.rs:5435), so no safe write or backup
-- [ ] HTTP/SOCKS proxy settings (§1, L237, medium): oxide-net uses the environment's https_proxy/http_proxy/all_proxy/no_proxy (D-767, oxide-net/src/lib.rs:27); no proxy settings page, PAC, SOCKS or proxy authentication UI
+- [x] Internal error indicator and error reports (§1, L221, medium; D-933): No panic/crash capture or status-bar error indicator. Panics recorded, the status bar's count, IDE Internal Errors with Report and Clear All
+- [x] Autosave options and safe write (§1, L233, medium; D-933): Saves on tab close, app switch and quit (getting-started.md:144-152); no idle or terminal-switch save settings, and editor saves use plain std::fs::write (oxide-editor/src/lib.rs:5435), so no safe write or backup. Save on switching to the Terminal and safe write (runs already saved first)
+- [x] HTTP/SOCKS proxy settings (§1, L237, medium; D-933): oxide-net uses the environment's https_proxy/http_proxy/all_proxy/no_proxy (D-767, oxide-net/src/lib.rs:27); no proxy settings page, PAC, SOCKS or proxy authentication UI. HTTP Proxy page: environment, none or manual HTTP/SOCKS with exceptions and a keychain password, Check Connection; PAC files aren't read
 - [ ] Terminal extras (§1, L244, medium): Command completion popups (D-791) and per-session command history (D-861) are done; still no command separators/blocks, fallback-font setting, column width, Override IDE shortcuts, or Run Commands using IDE
 - [ ] Diagrams settings (§1, L248, large): No diagrams subsystem (D-734 notes it); the DB and explain-plan diagram parts would belong to P5a
-- [ ] External diff and merge tools (§1, L250, medium): No external diff/merge tool configuration
+- [x] External diff and merge tools (§1, L250, medium; D-933): No external diff/merge tool configuration. External diff and merge tools with %N parameters
 
 ### S22. Build, run, debug and tests
 

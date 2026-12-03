@@ -148,9 +148,13 @@ You don't need to save. As in IntelliJ, OxIDE saves modified files for you:
 - when you close a file's tab;
 - when you switch to another app (the window loses focus);
 - when you quit;
+- when the focus moves to the [Terminal](doc:terminal), so commands you run there see your changes;
+- before running or debugging anything;
 - after the IDE is idle for a while, if you turn on **Save files if the IDE is idle**.
 
-Both of the first and the last are **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Autosave**. Quitting asks first (**Confirm before exiting the IDE**, in the same place).
+The switches for these are in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Autosave**.
+
+**Use safe write** (on by default, in the same place) saves a file by writing a temporary file beside it and putting that in the file's place, so a full disk or a crash part way never leaves a file half written. A symbolic link's target is written and the link left as it is, and the file keeps its permissions. Turn it off if a tool watching your folders is confused by the file being replaced. Quitting asks first (**Confirm before exiting the IDE**, in the same place).
 
 To save everything now, choose **File ▸ Save All** ({{action:file.saveAll}}). Nothing asks to be saved and nothing is lost when you quit. Files outside the project that open read-only (library sources, for example) are never saved.
 
@@ -165,7 +169,15 @@ You don't have to remember where a command lives:
 
 ## Reporting a problem
 
-**Help ▸ Collect Logs and Diagnostic Data** saves what a bug report needs in a zip and shows it in Finder: OxIDE's version, your system, the project's profiles, the language servers and how each is doing, the settings you've changed (anything that might be secret, such as tokens, passwords, headers and environment variables, is left out) and the notifications. None of your code goes in. Look through it before you send it to anyone.
+OxIDE keeps a log, `oxide.log` in the `logs` folder of its data folder: everything it and the programs inside it report, each line with the time. The last two runs' logs are kept as `oxide.1.log` and `oxide.2.log`. **Help ▸ Show Log in Finder** shows it.
+
+When something inside OxIDE fails (an internal error), it's recorded with where it happened, and the status bar shows **⚠ 1 IDE error** at its right end. Click it for **IDE Internal Errors**: each error with its time, its thread and its message, and below, the selected one's place and backtrace. **Report…** opens a new issue for it on OxIDE's GitHub repository, filled in with the error and your system; **Copy** copies it; **Clear All** clears them and the status bar's count. An error that ends OxIDE is shown when it starts again.
+
+**Help ▸ Special Files and Folders…** lists where OxIDE keeps things: its settings file, its data folder, plugins, themes, scratches, logs and caches, and the project's shared settings (`.oxide`) and its own data. **Open** (or a double-click) shows one in Finder; **Copy Path** copies its path.
+
+**Help ▸ Capture CPU Usage Data** records what OxIDE's threads do for ten seconds and saves the report in the `logs` folder, shown in Finder when it's done. Use it while OxIDE is slow, and attach the report to an issue. It's available on macOS only for now.
+
+**Help ▸ Collect Logs and Diagnostic Data** saves what a bug report needs in a zip and shows it in Finder: OxIDE's version, your system, the project's profiles, the language servers and how each is doing, the settings you've changed (anything that might be secret, such as tokens, passwords, headers and environment variables, is left out), the notifications, the end of this run's and the last run's logs, the latest CPU reports and the internal errors. None of your code goes in. Look through it before you send it to anyone.
 
 **Help ▸ Submit a Bug Report…** opens a new issue on OxIDE's GitHub repository in your browser, with headings for what happened, how to make it happen and what you expected, and OxIDE's version and your system filled in (not your project's folder). **Help ▸ Submit Feedback…** does the same for an idea or a suggestion. Attach the diagnostic zip to the issue if it helps.
 

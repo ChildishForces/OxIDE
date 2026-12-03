@@ -58,7 +58,9 @@ mod editor_commands;
 mod editor_toolbar;
 mod editors;
 pub mod endpoints_window;
+mod errors_dialog;
 pub mod extensions;
+mod external_diff;
 pub mod external_tools;
 mod external_tools_page;
 mod find;
@@ -96,6 +98,7 @@ mod local_history;
 mod local_inspections;
 mod log;
 mod log_filters;
+pub mod logs;
 mod mcp_pages;
 pub mod mcp_server;
 pub mod mcp_tokens;
@@ -115,6 +118,7 @@ pub mod profile;
 pub mod profiles;
 mod project_view;
 mod project_widget;
+mod proxy;
 mod pull_requests;
 mod push_dialog;
 mod rebase_dialog;
@@ -2627,6 +2631,10 @@ pub struct Workbench {
     bookmark_notes: Vec<(PathBuf, usize, String)>,
     /// Open Source Code from URL's dialog (S19).
     url_dialog: Option<history_dialogs::TextDialog>,
+    /// HTTP Proxy's password and Check Connection's address (S21).
+    proxy_dialog: Option<(history_dialogs::TextDialog, bool)>,
+    /// The proxy settings last applied.
+    proxy_applied: Option<String>,
     /// Edit Bookmark Description's dialog, and the bookmark it's for.
     bookmark_dialog: Option<(history_dialogs::TextDialog, PathBuf, usize)>,
     /// Toggle Bookmark with Mnemonic's picker, open, and the editor it's
@@ -2712,6 +2720,13 @@ pub struct Workbench {
     /// Git ▸ Resolve Conflicts… (S15), open; and whether to come back to
     /// it when a merge from it is applied.
     conflicts_dialog: Option<conflicts_dialog::ConflictsDialog>,
+    /// IDE Internal Errors and Special Files and Folders (S21).
+    errors_dialog: Option<errors_dialog::ErrorsDialog>,
+    files_dialog: Option<errors_dialog::FilesDialog>,
+    /// The internal errors not cleared, counted as of `logs`'s version.
+    error_count: Option<(u64, usize)>,
+    /// The focus was in the Terminal last frame (S21: save on switching).
+    terminal_focused: bool,
     conflicts_return: bool,
     /// Update Project's dialog (S15), open.
     update_dialog: Option<git_op_dialog::UpdateDialog>,
@@ -3578,6 +3593,16 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ),
         (diagnostics::SUBMIT_BUG, "Submit a Bug Report…"),
         (diagnostics::SUBMIT_FEEDBACK, "Submit Feedback…"),
+        (
+            diagnostics::SHOW_LOG,
+            if cfg!(target_os = "macos") {
+                "Show Log in Finder"
+            } else {
+                "Show Log in Files"
+            },
+        ),
+        (diagnostics::SPECIAL_FILES, "Special Files and Folders…"),
+        (diagnostics::CAPTURE_CPU, "Capture CPU Usage Data"),
         (safe_mode::TRUST_PROJECT, "Trust Project…"),
     ] {
         if registry.title(&action).is_none() {
@@ -4548,6 +4573,8 @@ impl Workbench {
             bookmark_notes: Vec::new(),
             bookmark_dialog: None,
             url_dialog: None,
+            proxy_dialog: None,
+            proxy_applied: None,
             mnemonic_popup: None,
             bookmarks_shown: Default::default(),
             extended: None,
@@ -4600,6 +4627,10 @@ impl Workbench {
             making_worktree: None,
             update_dialog: None,
             conflicts_dialog: None,
+            errors_dialog: None,
+            files_dialog: None,
+            error_count: None,
+            terminal_focused: false,
             conflicts_return: false,
             update_infos: Vec::new(),
             deleted_branches: Vec::new(),
@@ -5606,6 +5637,13 @@ impl Workbench {
     }
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
+        // The app's proxy (S21), when its settings changed.
+        let key = proxy::key(&self.settings);
+        if self.proxy_applied.as_deref() != Some(key.as_str()) {
+            proxy::apply(&self.settings);
+            self.proxy_applied = Some(key);
+        }
+        oxide_editor::set_safe_write(self.settings.bool(settings::SAFE_WRITE));
         self.settings_gen += 1;
         self.service_window.settings_changed(&self.settings);
         self.sync_env();
@@ -9007,6 +9045,32 @@ impl Workbench {
 
     /// Open Source Code from URL's answer (S19): the page fetched off
     /// the UI thread through OxIDE's HTTP client.
+    /// HTTP Proxy's Set Password… and Check Connection… answers (S21).
+    fn run_proxy_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some((d, checking)) = self.proxy_dialog.as_mut() else {
+            return;
+        };
+        let checking = *checking;
+        let Some(answer) = d.sync(tree) else { return };
+        self.proxy_dialog = None;
+        let Some((text, _)) = answer else { return };
+        if checking {
+            let url = text.trim().to_string();
+            self.notice = Some(format!("Checking the connection to {url}…"));
+            self.git
+                .spawn_free(move || git::Done::ProxyCheck(proxy::check(&url)));
+        } else {
+            let memory = self.settings.text(settings::PASSWORDS) == "memory";
+            match proxy::set_password(&self.settings, &text, memory) {
+                Ok(()) => {
+                    proxy::apply(&self.settings);
+                    self.notice = Some("Proxy password saved".into());
+                }
+                Err(e) => self.notice = Some(format!("Can't save the proxy password: {e}")),
+            }
+        }
+    }
+
     fn run_url_dialog(&mut self, tree: &mut WidgetTree) {
         let Some(answer) = self.url_dialog.as_mut().and_then(|d| d.sync(tree)) else {
             return;
@@ -9035,6 +9099,73 @@ impl Workbench {
                 r.map(|resp| (resp.url.clone(), resp.content_type.clone(), resp.text())),
             )
         });
+    }
+
+    /// The system as an issue shows it: no project folder (it can name
+    /// the user).
+    fn public_system(&self) -> String {
+        diagnostics::system_text(
+            diagnostics::app_version(),
+            &self.root_dir,
+            self.active_profiles(),
+        )
+        .lines()
+        .filter(|l| !l.starts_with("Project: "))
+        .map(|l| format!("{l}\n"))
+        .collect()
+    }
+
+    /// IDE Internal Errors' and Special Files and Folders' answers (S21).
+    fn run_errors_dialogs(&mut self, tree: &mut WidgetTree) {
+        use errors_dialog::{ErrorsAsk, FilesAsk};
+        if let Some(d) = self.errors_dialog.as_mut() {
+            match d.sync(tree) {
+                Some(ErrorsAsk::Report(e)) => {
+                    let url = diagnostics::error_issue_url(&self.public_system(), &e);
+                    if !oxide_ui::open_url(&url) {
+                        self.notice = Some("Can't open the browser".into());
+                    }
+                }
+                Some(ErrorsAsk::Copy(e)) => {
+                    #[cfg(not(test))]
+                    oxide_ui::clipboard::set(&e.to_text());
+                    #[cfg(test)]
+                    let _ = e;
+                }
+                Some(ErrorsAsk::ClearAll) => logs::clear_errors(),
+                Some(ErrorsAsk::Close) | None => {}
+            }
+            if self
+                .errors_dialog
+                .as_ref()
+                .is_some_and(|d| !tree.is_overlay(d.overlay))
+            {
+                self.errors_dialog = None;
+            }
+        }
+        if let Some(d) = self.files_dialog.as_mut() {
+            match d.sync(tree) {
+                Some(FilesAsk::Reveal(p)) => {
+                    if self.persist {
+                        oxide_ui::reveal_in_file_manager(&p);
+                    }
+                }
+                Some(FilesAsk::Copy(p)) => {
+                    #[cfg(not(test))]
+                    oxide_ui::clipboard::set(&p.display().to_string());
+                    #[cfg(test)]
+                    let _ = p;
+                }
+                Some(FilesAsk::Close) | None => {}
+            }
+            if self
+                .files_dialog
+                .as_ref()
+                .is_some_and(|d| !tree.is_overlay(d.overlay))
+            {
+                self.files_dialog = None;
+            }
+        }
     }
 
     /// Help ▸ Collect Logs and Diagnostic Data (S19): the IDE's state
@@ -9087,23 +9218,27 @@ impl Workbench {
                 )
             })
             .collect();
-        let entries: Vec<diagnostics::Entry> = vec![
-            ("system.txt", system),
+        let mut entries: Vec<diagnostics::Entry> = vec![
+            ("system.txt".into(), system),
             (
-                "language-servers.txt",
+                "language-servers.txt".into(),
                 if servers.is_empty() {
                     "No language server is running.\n".into()
                 } else {
                     servers
                 },
             ),
-            ("settings.txt", settings),
-            ("notifications.txt", notifications),
+            ("settings.txt".into(), settings),
+            ("notifications.txt".into(), notifications),
         ];
         let path =
             std::env::temp_dir().join(diagnostics::bundle_name(&diagnostics::stamp(now + offset)));
-        self.git
-            .spawn_free(move || git::Done::Diagnostics(diagnostics::write_zip(&path, &entries)));
+        // The logs, CPU reports and internal errors (S21): read on the
+        // worker.
+        self.git.spawn_free(move || {
+            entries.extend(diagnostics::log_entries());
+            git::Done::Diagnostics(diagnostics::write_zip(&path, &entries))
+        });
     }
 
     /// A fetched page's source, opened as a scratch (S19): named after
@@ -19066,6 +19201,15 @@ impl Workbench {
         let Some((a, w)) = self.find_tool_window(&action) else {
             return;
         };
+        // Files saved as the focus moves to the Terminal (S21).
+        let content = self.areas[a].windows[w].1;
+        let focused = tree
+            .focused()
+            .is_some_and(|f| tree.is_descendant_or_self(f, content));
+        if focused && !self.terminal_focused && self.settings.bool(settings::AUTOSAVE_ON_TERMINAL) {
+            self.save_everything(tree);
+        }
+        self.terminal_focused = focused;
         let shown = self.tool_shown(tree, a, w);
         let root = self.root_dir.clone();
         // Tabs' own command histories (D-861): in the project's folder in
@@ -19314,6 +19458,11 @@ impl Workbench {
                 &self.root_dir,
                 std::sync::Arc::new(move || rw.wake()),
             ));
+            // Panics recorded as internal errors (S21), in a window that
+            // keeps its state.
+            if self.persist {
+                logs::install_panic_hook(Some(w.clone()));
+            }
             self.waker = Some(w);
             self.apply_mcp_settings();
             self.start_index();
@@ -19574,6 +19723,10 @@ impl Workbench {
                 // And Collect Logs and Diagnostic Data (S19), last.
                 help.items.push(MenuItem::Separator);
                 help.items.push(MenuItem::Action(diagnostics::COLLECT_LOGS));
+                help.items.push(MenuItem::Action(diagnostics::SHOW_LOG));
+                help.items
+                    .push(MenuItem::Action(diagnostics::SPECIAL_FILES));
+                help.items.push(MenuItem::Action(diagnostics::CAPTURE_CPU));
                 // And Submit a Bug Report… and Submit Feedback… (D-931).
                 help.items.push(MenuItem::Separator);
                 help.items.push(MenuItem::Action(diagnostics::SUBMIT_BUG));
@@ -20093,18 +20246,68 @@ impl Workbench {
             self.show_level_menu(tree, editor, at);
             return Some(true);
         }
+        if *action == proxy::SET_PASSWORD || *action == proxy::CHECK_CONNECTION {
+            let checking = *action == proxy::CHECK_CONNECTION;
+            let d = if checking {
+                history_dialogs::TextDialog::show(
+                    tree,
+                    "Check Proxy Settings",
+                    "Enter any URL to check the connection to:",
+                    "https://github.com",
+                    None,
+                    "Check",
+                )
+            } else {
+                history_dialogs::TextDialog::show_secure(
+                    tree,
+                    "Proxy Password",
+                    &format!(
+                        "Password for {} at {}:",
+                        self.settings.text(proxy::LOGIN),
+                        self.settings.text(proxy::HOST)
+                    ),
+                )
+            };
+            self.proxy_dialog = Some((d, checking));
+            return Some(true);
+        }
+        if *action == diagnostics::SHOW_LOG {
+            match logs::log_file().filter(|f| f.exists()) {
+                Some(f) => {
+                    oxide_ui::reveal_in_file_manager(&f);
+                }
+                None => self.notice = Some("There's no log yet".into()),
+            }
+            return Some(true);
+        }
+        if *action == diagnostics::SPECIAL_FILES {
+            if self.files_dialog.is_none() {
+                self.files_dialog = Some(errors_dialog::FilesDialog::show(
+                    tree,
+                    diagnostics::special_files(&self.root_dir),
+                ));
+            }
+            return Some(true);
+        }
+        if *action == diagnostics::CAPTURE_CPU {
+            let Some(dir) = logs::logs_dir() else {
+                return Some(true);
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64)
+                + i64::from(oxide_ui::local_utc_offset());
+            let out = dir.join(format!("cpu-{}.txt", diagnostics::stamp(now)));
+            self.notice = Some(format!(
+                "Capturing CPU usage for {} seconds…",
+                diagnostics::CPU_SECONDS
+            ));
+            self.git
+                .spawn_free(move || git::Done::CpuReport(diagnostics::capture_cpu(&out)));
+            return Some(true);
+        }
         if *action == diagnostics::SUBMIT_BUG || *action == diagnostics::SUBMIT_FEEDBACK {
-            let system = diagnostics::system_text(
-                diagnostics::app_version(),
-                &self.root_dir,
-                self.active_profiles(),
-            );
-            // The project's folder stays out of the issue.
-            let system: String = system
-                .lines()
-                .filter(|l| !l.starts_with("Project: "))
-                .map(|l| format!("{l}\n"))
-                .collect();
+            let system = self.public_system();
             let url = diagnostics::issue_url(*action == diagnostics::SUBMIT_BUG, &system);
             if !oxide_ui::open_url(&url) {
                 self.notice = Some("Can't open the browser".into());
@@ -21805,9 +22008,16 @@ impl Workbench {
                 }
                 continue;
             }
+            if b == Button::Errors {
+                if self.errors_dialog.is_none() {
+                    self.errors_dialog =
+                        Some(errors_dialog::ErrorsDialog::show(tree, logs::errors()));
+                }
+                continue;
+            }
             let Some(f) = format else { continue };
             match b {
-                Button::Choice(_) | Button::FileChoice(_) => {}
+                Button::Choice(_) | Button::FileChoice(_) | Button::Errors => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -21973,6 +22183,42 @@ impl Workbench {
                     }
                 }
                 git::Done::UrlSource(r) => self.url_source_arrived(tree, r),
+                git::Done::ExternalMerge(path, r) => {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    match r {
+                        Ok(true) => self.notifications.post(
+                            &format!("The merge tool finished {name}\nIs the conflict resolved?"),
+                            now,
+                            &format!("extmerge:{}", path.display()),
+                            vec!["Mark as Resolved".into()],
+                        ),
+                        Ok(false) => {
+                            self.notice = Some(format!(
+                                "The merge tool ended with an error: {name} is still in conflict"
+                            ))
+                        }
+                        Err(e) => self.notice = Some(format!("External merge tool: {e}")),
+                    }
+                }
+                git::Done::ProxyCheck(r) => {
+                    self.notice = Some(r.unwrap_or_else(|e| format!("Connection failed: {e}")));
+                }
+                git::Done::CpuReport(r) => match r {
+                    Ok(path) => {
+                        if self.persist {
+                            oxide_ui::reveal_in_file_manager(&path);
+                        }
+                        self.notice = Some(format!("CPU usage saved to {}", path.display()));
+                    }
+                    Err(e) => self.notice = Some(format!("Can't capture CPU usage: {e}")),
+                },
                 git::Done::Diagnostics(r) => match r {
                     Ok(path) => {
                         if self.persist {
@@ -22195,7 +22441,20 @@ impl Workbench {
                 }
                 git::Done::Merge { path, conflict } => match conflict {
                     Ok(oxide_git::merge::Conflict::Text(sides)) => {
-                        self.open_merge(tree, path, sides)
+                        // An external merge tool (S21), waited for on a
+                        // worker.
+                        if let Some(tool) = external_diff::merge_tool(&self.settings) {
+                            self.notice = Some(format!(
+                                "Waiting for the merge tool to finish {}…",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ));
+                            self.git.spawn_free(move || {
+                                let r = external_diff::run_merge(&tool, &path, &sides);
+                                git::Done::ExternalMerge(path, r)
+                            });
+                        } else {
+                            self.open_merge(tree, path, sides)
+                        }
                     }
                     Ok(other) => self.ask_resolution(tree, path, &other),
                     Err(e) => {
@@ -23941,6 +24200,18 @@ impl Workbench {
         old_title: &str,
         new_title: &str,
     ) {
+        // An external diff tool (S21) instead of the viewer.
+        if let Some(tool) = external_diff::diff_tool(&self.settings) {
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
+            if let Err(e) =
+                external_diff::open_diff(&tool, &name, (old_title, &old), (new_title, &new))
+            {
+                self.notice = Some(format!("External diff tool: {e}"));
+            }
+            return;
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -27792,6 +28063,25 @@ impl Workbench {
                 self.perform_action_without_cx(tree, &GIT_UPDATE_PROJECT);
                 continue;
             }
+            // The external merge tool's file (S21): marked resolved, the
+            // conflicts listed again.
+            if let Some(p) = key.strip_prefix("extmerge:") {
+                let path = PathBuf::from(p);
+                let (roots, root) = (self.git.roots(), self.git.root_of(&path));
+                if let Some(root) = root {
+                    self.git.spawn(move |_| {
+                        let note = oxide_git::merge::mark_resolved(&root, &path)
+                            .err()
+                            .map(|e| format!("Can't mark it resolved: {e}"));
+                        git::Done::Conflicts {
+                            result: conflicts_everywhere(&roots),
+                            open: false,
+                            note,
+                        }
+                    });
+                }
+                continue;
+            }
             if key.starts_with("commit:") {
                 let _ = link;
                 self.git.spawn(|root| {
@@ -28769,6 +29059,20 @@ impl Workbench {
                     }
                 }
             }
+        }
+        // Internal errors not cleared (S21): counted again when one is
+        // recorded or cleared, only in a window that keeps its state.
+        if self.persist {
+            let v = logs::errors_version();
+            if self.error_count.is_none_or(|(at, _)| at != v) {
+                self.error_count = Some((v, logs::errors().len()));
+            }
+        }
+        if let Some((_, n)) = self.error_count.filter(|(_, n)| *n > 0) {
+            segments.push(Segment::button(
+                format!("⚠ {n} IDE error{}", if n == 1 { "" } else { "s" }),
+                Button::Errors,
+            ));
         }
         // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
@@ -31737,6 +32041,8 @@ impl WindowDelegate for Workbench {
         step.done("usages.sync");
         self.run_conflicts(tree);
         step.done("run_conflicts");
+        self.run_errors_dialogs(tree);
+        step.done("run_errors_dialogs");
         self.run_terminal(tree);
         step.done("run_terminal");
         self.run_runs(tree);
@@ -31901,6 +32207,7 @@ impl WindowDelegate for Workbench {
         self.run_folder_history(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
+        self.run_proxy_dialog(tree);
         // External Tools' questions, and the tools that ended (D-818).
         self.run_tool_asks(tree);
         self.poll_tool_runs(tree);

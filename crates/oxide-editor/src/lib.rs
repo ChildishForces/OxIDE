@@ -5817,7 +5817,12 @@ impl EditorView {
         }
         // In the file's own line separator and encoding (D-146).
         let bytes = oxide_text::encode(&self.buffer.text(), &self.buffer.format());
-        match std::fs::write(path, bytes) {
+        let written = if SAFE_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
+            write_safely(path, &bytes)
+        } else {
+            std::fs::write(path, bytes)
+        };
+        match written {
             Ok(()) => {
                 self.buffer.mark_saved();
                 self.status = Some(format!("Saved {}", path.display()));
@@ -8487,8 +8492,92 @@ fn fill_selection(
     }
 }
 
+/// Safe write (S21, IntelliJ's "Use safe write"): saving writes a
+/// temporary file beside the file and renames it over, so a failure part
+/// way (a full disk, a crash) never leaves the file half written. On by
+/// default; the workbench sets it from the settings.
+static SAFE_WRITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_safe_write(on: bool) {
+    SAFE_WRITE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Write `bytes` to `path` through a temporary file renamed over it,
+/// keeping the file's permissions; a symbolic link's target is written,
+/// not the link. Where the folder can't take a new file, written in
+/// place instead.
+pub fn write_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return std::fs::write(path, bytes);
+    };
+    let tmp = dir.join(format!(".{}.oxide-save~", name.to_string_lossy()));
+    let attempt = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        if let Ok(m) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    })();
+    match attempt {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(&target, bytes)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Safe write (S21): the file replaced whole, its mode kept, a link's
+    /// target written and the link left alone, no temporary file left.
+    #[test]
+    fn safe_write_replaces_the_file_and_keeps_links() {
+        let dir = std::env::temp_dir().join(format!("oxide-safe-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        super::write_safely(&f, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o750);
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&f, &link).unwrap();
+            super::write_safely(&link, b"through the link").unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "through the link");
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with("~"))
+            .collect();
+        assert!(left.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn editor(text: &str) -> EditorView {

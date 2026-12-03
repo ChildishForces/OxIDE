@@ -143,4 +143,17 @@ A few settings have a menu command or action as well, which changes the same set
 - **Editor ▸ File Types ▸ Ignored files and folders**: names left out everywhere. See [Ignored files and folders](doc:project-view#ignored-files-and-folders).
 - **Advanced Settings ▸ Run/Debug ▸ Confirm rerun with process termination** (on by default): running a configuration again while it runs asks first, unless it allows multiple instances. See [Run configurations](doc:run-configurations).
 - **Tools ▸ External Tools**: programs you run on your files from the Tools menu. See [External tools](doc:external-tools).
+- **Tools ▸ Diff & Merge ▸ External Diff Tools**: a diff or merge program of your own. See [Using another diff or merge tool](doc:git#using-another-diff-or-merge-tool).
+
+## The HTTP proxy
+
+**Appearance & Behavior ▸ System Settings ▸ HTTP Proxy** chooses the proxy OxIDE's own requests go through: downloads of servers and tools, schemas, the HTTP Client, GitHub, plugins and pages it fetches.
+
+- **Auto-detect proxy settings (from the environment)**, the default: the `https_proxy`, `http_proxy`, `all_proxy` and `no_proxy` variables, as curl reads them. Proxy auto-configuration (PAC) files aren't read.
+- **No proxy**: always connect directly.
+- **Manual proxy configuration**: an **HTTP** or **SOCKS** proxy's **Host name** and **Port number**, and **No proxy for**, the hosts reached directly (`example.com` covers its subdomains too). If the proxy needs a login, fill in **Login**, click Apply, then **Set Password…**: the password is kept in the system's keychain (or only until OxIDE quits, if **Passwords** says not to save them).
+
+**Check Connection…** asks for an address and fetches it through the proxy, saying whether it worked.
+
+Programs OxIDE starts (git, language servers, builds) keep their own proxy settings: the environment and their configuration files.
 - **Advanced Settings ▸ IDE ▸ Duration of storing changes in Local History** (5 days by default; 0 turns it off). See [Local History](doc:local-history#keeping-and-limits).

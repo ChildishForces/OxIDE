@@ -487,6 +487,15 @@ The toolbar shows where you are ("2 of 4 differences") and has these options:
 
 On an editable right side, click » in the divider beside a change to put it back as it was (one undo step).
 
+### Using another diff or merge tool
+
+**Settings ▸ Tools ▸ Diff & Merge ▸ External Diff Tools** sends comparisons and conflicts to a program of your own instead:
+
+- **Use external diff tool**, with its **Path to executable** and **Parameters**: every comparison writes both sides to temporary files and opens them in the program. In the parameters, `%1` is the left file, `%2` the right, and `%3` and `%4` their titles. For FileMerge that's `/usr/bin/opendiff` with `%1 %2`; for VS Code, `code` with `--wait --diff %1 %2`.
+- **Use external merge tool**: resolving a conflicted file (Merge… in the Conflicts dialog) writes your version, theirs and the common base to temporary files and runs the program, which writes the result into the file. `%1` is yours, `%2` theirs, `%3` the base and `%4` the file. For FileMerge: `-left %1 -right %2 -ancestor %3 -merge %4`; for VS Code: `--wait --merge %1 %2 %3 %4`. When the program ends, a notification asks whether the conflict is resolved: **Mark as Resolved** marks the file and lists the conflicts again. If the program reports an error, the file stays in conflict.
+
+Quote a parameter that may contain spaces (`"%3"`).
+
 ## Resolving merge conflicts
 
 When a merge, rebase, pull, update or similar stops on conflicts, the **Conflicts** dialog opens. It says what stopped ("Merging branch feature into branch main") and lists every conflicted file with what each side did to it (modified, added or deleted). For the ticked files, or the selected one:

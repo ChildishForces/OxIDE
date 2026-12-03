@@ -841,6 +841,10 @@ pub const ON_CLOSE_RUNNING: &str = "run.on_close_running";
 pub const AUTOSAVE_ON_DEACTIVATE: &str = "system.save_on_deactivate";
 pub const AUTOSAVE_IDLE: &str = "system.save_when_idle";
 pub const AUTOSAVE_IDLE_SECS: &str = "system.save_when_idle_secs";
+/// Save when the focus moves to the Terminal (S21).
+pub const AUTOSAVE_ON_TERMINAL: &str = "system.save_on_terminal";
+/// Write files through a temporary file (S21).
+pub const SAFE_WRITE: &str = "system.safe_write";
 pub const TAB_LIMIT: &str = "editor.tabs.limit";
 pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
 pub const CONSOLE_FONT_OWN: &str = "console.font.own";
@@ -1024,6 +1028,22 @@ pub fn platform() -> Vec<SettingDef> {
             3600,
         )
         .section("Autosave"),
+        SettingDef::bool(
+            AUTOSAVE_ON_TERMINAL,
+            "Save files when switching to the Terminal",
+            "Appearance & Behavior/System Settings",
+            true,
+        )
+        .section("Autosave")
+        .help("Edited files are saved as the focus moves to the Terminal, so commands run there see them."),
+        SettingDef::bool(
+            SAFE_WRITE,
+            "Use safe write (save changes to a temporary file first)",
+            "Appearance & Behavior/System Settings",
+            true,
+        )
+        .section("Autosave")
+        .help("A file is written to a temporary file beside it, then put in its place, so a failure part way never leaves it half written. Turn it off where tools watching the folder are confused by the rename."),
         SettingDef::choice(
             ON_CLOSE_RUNNING,
             "When closing a tab with a running process",
@@ -2190,6 +2210,9 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::terminal::settings())
         // The MCP server (D-693) and agents' MCP servers (D-694).
         .chain(crate::agent_pages::settings())
+        // HTTP Proxy and external diff and merge tools (S21).
+        .chain(crate::proxy::settings())
+        .chain(crate::external_diff::settings())
         .collect()
 }
 

@@ -386,6 +386,15 @@ fn main() {
             std::process::exit(wait_on_new_copy(s, &start));
         }
     }
+    // The log (S21): this copy is the one running now. Not in a snapshot
+    // (unless pointed at a state folder of its own) or a second copy
+    // asked for, which would roll the first one's log.
+    if (start.snapshot.is_none() && !start.new_instance)
+        || std::env::var_os("OXIDE_STATE_DIR").is_some()
+    {
+        oxide_net::set_version(env!("CARGO_PKG_VERSION"));
+        oxide_workbench::logs::start();
+    }
     let request = start.request();
     let Start {
         paths,

@@ -1,6 +1,30 @@
 //! Against a server on 127.0.0.1 (never the network).
 
 use super::*;
+
+/// The app's proxy (S21): the environment's, none, or its own with
+/// exceptions.
+#[test]
+fn the_apps_proxy() {
+    let env = |k: &str| (k == "https_proxy").then(|| "http://env:1".to_string());
+    let u = "https://api.example.com/x";
+    assert_eq!(
+        app_proxy_for(&AppProxy::Env, u, &env).as_deref(),
+        Some("http://env:1")
+    );
+    assert_eq!(app_proxy_for(&AppProxy::Direct, u, &env), None);
+    let manual = AppProxy::Manual {
+        url: "socks5://p:1080".into(),
+        no_proxy: "localhost, .internal".into(),
+    };
+    assert_eq!(
+        app_proxy_for(&manual, u, &env).as_deref(),
+        Some("socks5://p:1080")
+    );
+    assert_eq!(app_proxy_for(&manual, "http://localhost:8080/", &env), None);
+    assert_eq!(app_proxy_for(&manual, "https://git.internal/", &env), None);
+    assert!(ureq::Proxy::new("socks5://user:pw@p:1080").is_ok());
+}
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::sync::Mutex;

@@ -59,10 +59,50 @@ pub fn user_agent() -> &'static str {
     USER_AGENT.get().map_or("OxIDE", String::as_str)
 }
 
+/// The app's proxy (S21: Settings ▸ HTTP Proxy), used by every request
+/// that doesn't choose its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AppProxy {
+    /// The environment's, as curl reads it (the default).
+    #[default]
+    Env,
+    /// None: always direct.
+    Direct,
+    /// This one (`http://user:pass@host:port`, `socks5://…`), except for
+    /// the hosts in `no_proxy` (as the variable lists them).
+    Manual { url: String, no_proxy: String },
+}
+
+static APP_PROXY: std::sync::RwLock<AppProxy> = std::sync::RwLock::new(AppProxy::Env);
+
+/// Set the app's proxy.
+pub fn set_app_proxy(p: AppProxy) {
+    if let Ok(mut a) = APP_PROXY.write() {
+        *a = p;
+    }
+}
+
+/// The proxy `app` gives `url`, `env` read for the environment's.
+pub fn app_proxy_for(
+    app: &AppProxy,
+    url: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match app {
+        AppProxy::Env => proxy_for(url, env),
+        AppProxy::Direct => None,
+        AppProxy::Manual { url: p, no_proxy } => {
+            let host = host_of(url)?;
+            (!bypass(&host, no_proxy)).then(|| p.clone())
+        }
+    }
+}
+
 /// Where a request's proxy comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proxy {
-    /// The environment's, as curl reads it (the default).
+    /// The app's (its settings; the environment's unless they say
+    /// otherwise), the default.
     Env,
     /// None: always direct.
     Direct,
@@ -525,7 +565,10 @@ impl Request {
             let proxy = match &self.proxy {
                 Proxy::Direct => None,
                 Proxy::Url(p) => Some(p.clone()),
-                Proxy::Env => proxy_for(&url, &|k| std::env::var(k).ok()),
+                Proxy::Env => {
+                    let app = APP_PROXY.read().map(|a| a.clone()).unwrap_or_default();
+                    app_proxy_for(&app, &url, &|k| std::env::var(k).ok())
+                }
             };
             let proxy = match proxy {
                 Some(p) => Some(ureq::Proxy::new(&p).map_err(|e| Error::BadUrl {

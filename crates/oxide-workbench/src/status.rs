@@ -34,6 +34,8 @@ pub enum Button {
     Choice(usize),
     /// A language's choice for the active file (D-906), by index.
     FileChoice(usize),
+    /// The internal errors' count (S21): their dialog.
+    Errors,
 }
 
 #[derive(Clone, Debug, PartialEq)]

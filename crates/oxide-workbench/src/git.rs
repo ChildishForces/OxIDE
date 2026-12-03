@@ -87,6 +87,13 @@ pub enum Done {
     UrlSource(Result<(String, Option<String>, String), String>),
     /// Collect Logs and Diagnostic Data's zip (S19), or why not.
     Diagnostics(Result<PathBuf, String>),
+    /// The external merge tool ended (S21): the file, and whether it
+    /// ended well.
+    ExternalMerge(PathBuf, Result<bool, String>),
+    /// Check Connection's answer (S21: HTTP Proxy).
+    ProxyCheck(Result<String, String>),
+    /// Capture CPU Usage Data's report (S21), or why not.
+    CpuReport(Result<PathBuf, String>),
     /// A tag's or branch's commit (S19: Go to Tag or Branch).
     RefCommit(Result<String, String>),
     /// `HEAD`'s id and message (S19: the commit notification's Edit
