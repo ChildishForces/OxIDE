@@ -23,6 +23,7 @@ pub mod highlight;
 pub mod inspections;
 pub mod live_templates;
 pub mod new_items;
+pub mod playground;
 pub mod refactor;
 pub mod requests;
 pub mod run;
@@ -60,6 +61,8 @@ impl Language for Rust {
         LanguageContributions {
             // Its words for the spellchecker (D-723).
             dictionary: vec![include_str!("dictionary.dic")],
+            // Share in Playground (S21).
+            commands: vec![playground::commands()],
             // Cargo's and rustup's commands, for the Terminal's completion
             // (S12).
             shell_commands: tooling::shell::commands(),
@@ -139,7 +142,6 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 make: typing::keys,
             }],
-            commands: Vec::new(),
             // Its live templates (D-627).
             docs: vec![oxide_workbench::docs::page(
                 "rust-live-templates",

@@ -38,6 +38,10 @@ pub struct AgentCommand {
     pub env: Vec<(String, String)>,
 }
 
+/// ACP's error code for a request that needs a sign-in first
+/// (`auth_required`, S21).
+pub const AUTH_REQUIRED: i64 = -32000;
+
 /// The agent's name and version, from `initialize`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentInfo {
@@ -278,13 +282,13 @@ pub enum AcpEvent {
         stop_reason: String,
     },
     /// Another request answered without anything to report (a mode set).
-    Done {
-        request: RequestId,
-        result: Value,
-    },
+    Done { request: RequestId, result: Value },
     RequestFailed {
         request: RequestId,
         message: String,
+        /// The error's code: [`AUTH_REQUIRED`] when the agent needs a
+        /// sign-in first (S21).
+        code: i64,
     },
     /// The agent asks before running a tool: answer with
     /// [`AcpClient::respond_permission`].
@@ -322,13 +326,9 @@ pub enum AcpEvent {
     },
     /// The agent no longer wants an answer to its request `id`
     /// (`$/cancel_request`): close what asks it.
-    Withdrawn {
-        id: Value,
-    },
+    Withdrawn { id: Value },
     /// The agent ended (or couldn't start): the end of what it printed.
-    Exited {
-        stderr: String,
-    },
+    Exited { stderr: String },
 }
 
 /// The text of a content block (Markdown for text; a link or a mark for
@@ -785,6 +785,7 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                 return Some(AcpEvent::RequestFailed {
                     request: id,
                     message: e["message"].as_str().unwrap_or("error").to_string(),
+                    code: e["code"].as_i64().unwrap_or(0),
                 });
             }
             let r = &msg["result"];
@@ -1146,6 +1147,16 @@ impl AcpClient {
             });
         }
         params
+    }
+
+    /// Sign in with one of the agent's `authMethods` (S21): answered as
+    /// [`AcpEvent::Done`], or failed.
+    pub fn authenticate(&self, method_id: &str) -> RequestId {
+        self.request(
+            Pending::Other,
+            "authenticate",
+            json!({ "methodId": method_id }),
+        )
     }
 
     /// Start a session working in `cwd` (answered as [`AcpEvent::Session`]).

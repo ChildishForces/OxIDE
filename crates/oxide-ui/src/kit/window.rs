@@ -1298,6 +1298,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                         Resolved::Actions(mapped) if mapped.is_empty() => {
                             w.tree.key_event(&Event::KeyDown(key.clone()));
                         }
+                        Resolved::Actions(mapped)
+                            if ks
+                                .as_ref()
+                                .is_some_and(|k| w.tree.focus_claims_keystroke(k, &mapped)) =>
+                        {
+                            w.tree.key_event(&Event::KeyDown(key.clone()));
+                        }
                         Resolved::Actions(mapped) => actions.push((mapped, Some(key.clone()))),
                         Resolved::Waiting | Resolved::Dropped => {}
                     }

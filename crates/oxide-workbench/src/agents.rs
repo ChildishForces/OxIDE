@@ -72,6 +72,10 @@ pub struct AgentContribution {
     /// The skills it has, for the prompt's + ▸ Skills (D-696): given the
     /// user's home and the project's folder.
     pub skills: Option<fn(&Path, &Path) -> Vec<Skill>>,
+    /// The environment variable it reads an API key from
+    /// (`ANTHROPIC_API_KEY`), for signing in with a key kept in the
+    /// keychain instead of its own sign-in (S21).
+    pub api_key_env: Option<&'static str>,
 }
 
 /// A coding agent's CLI as an MCP client of the IDE (D-693).
@@ -687,6 +691,12 @@ pub enum Effect {
     },
     /// A line for the status bar.
     Notice(String),
+    /// An agent asks for a sign-in (S21): its ways, to choose from.
+    SignIn {
+        agent: usize,
+        name: String,
+        methods: Vec<oxide_acp::AuthMethod>,
+    },
 }
 
 /// An edit an agent made (D-261): the text it replaced (`None`: it made
@@ -876,6 +886,9 @@ struct Chat {
     session: Option<String>,
     /// `session/new` or `session/load` under way.
     opening: Option<RequestId>,
+    /// Its agent asked for a sign-in first (S21): not opened again until
+    /// it's signed in.
+    needs_sign_in: bool,
     /// The turn under way.
     turn: Option<RequestId>,
     /// Prompts waiting: typed before the session was ready, or while the
@@ -1076,6 +1089,9 @@ struct Runtime {
     fork_session: bool,
     /// Why it stopped, once it has.
     ended: Option<String>,
+    /// How it signs in (`authMethods`), and a sign-in under way (S21).
+    auth_methods: Vec<oxide_acp::AuthMethod>,
+    auth_request: Option<RequestId>,
 }
 
 /// Clicks in the Agents window.
@@ -1095,6 +1111,11 @@ pub struct Agents {
     /// The user's MCP servers and the stand-in for the IDE's (D-694), as
     /// `session/new` takes them.
     other_mcp: (Vec<Value>, Option<Value>),
+    /// Agents' API keys by id (S21), the agent Test Connection started,
+    /// and each running agent's name and version.
+    api_keys: std::collections::HashMap<String, String>,
+    testing: Option<usize>,
+    infos: std::collections::HashMap<usize, oxide_acp::AgentInfo>,
     root: PathBuf,
     agents: Vec<AgentContribution>,
     runtimes: Vec<Option<Runtime>>,
@@ -1166,6 +1187,16 @@ pub fn enabled_key(id: &str) -> String {
 
 /// The agents' page in Settings.
 pub const SETTINGS_PAGE: &str = "Tools/AI Agents";
+
+/// How agent `id` signs in (S21): `agent` (its own sign-in) or `api_key`
+/// (a key from the keychain).
+pub fn sign_in_key(id: &str) -> String {
+    format!("agents.{id}.sign_in")
+}
+
+/// Set API Key… and Test Connection for agent `id` (S21), as actions.
+pub const SET_API_KEY_PREFIX: &str = "agents.setApiKey.";
+pub const TEST_CONNECTION_PREFIX: &str = "agents.testConnection.";
 
 /// The custom agent's id (Settings ▸ Tools ▸ AI Agents: its name and
 /// command).
@@ -1301,6 +1332,88 @@ impl Agents {
     /// from their next start.
     pub fn set_env(&mut self, env: Vec<(String, String)>) {
         self.env = env;
+    }
+
+    /// Agents' API keys (S21), by agent id: given to the agent as its
+    /// variable (`AgentContribution::api_key_env`) from its next start.
+    pub fn set_api_keys(&mut self, keys: std::collections::HashMap<String, String>) {
+        self.api_keys = keys;
+    }
+
+    /// Sign agent `agent` in with one of its ways (S21); its chats open
+    /// once it's done.
+    pub fn authenticate(&mut self, agent: usize, method: &str) {
+        if let Some(rt) = self.runtimes.get_mut(agent).and_then(|r| r.as_mut()) {
+            rt.auth_request = Some(rt.client.authenticate(method));
+        }
+    }
+
+    /// Start agent `agent` again (S21: a new API key): its chats open their
+    /// sessions again once it's up.
+    pub fn restart(&mut self, agent: usize) {
+        if agent >= self.runtimes.len() {
+            return;
+        }
+        self.runtimes[agent] = None;
+        for c in self.chats.iter_mut().filter(|c| c.agent == agent) {
+            c.turn = None;
+            c.session = None;
+            c.opening = None;
+            c.needs_sign_in = false;
+            c.loading = !c.record.id.is_empty();
+        }
+        self.panel_dirty = true;
+    }
+
+    /// The agents that take an API key: id, name, its variable.
+    pub fn with_api_keys(&self) -> Vec<(&'static str, String, &'static str)> {
+        self.agents
+            .iter()
+            .filter_map(|a| a.api_key_env.map(|v| (a.id, a.name.clone(), v)))
+            .collect()
+    }
+
+    /// Test Connection (S21): the agent started (if it isn't), its name,
+    /// version and ways to sign in said once it answers.
+    pub fn test_connection(&mut self, agent: usize) -> Vec<Effect> {
+        let Some(a) = self.agents.get(agent) else {
+            return Vec::new();
+        };
+        if let Err(e) = &a.command {
+            return vec![Effect::Notice(format!("{} can't start: {e}", a.name))];
+        }
+        match self.runtimes[agent].as_ref() {
+            Some(rt) if rt.ready => vec![Effect::Notice(self.connected_text(agent))],
+            _ => {
+                self.testing = Some(agent);
+                vec![Effect::Notice(format!("Starting {}…", a.name))]
+            }
+        }
+    }
+
+    /// What Test Connection says of a running agent.
+    fn connected_text(&self, agent: usize) -> String {
+        let a = &self.agents[agent];
+        let methods: Vec<String> = self.runtimes[agent]
+            .as_ref()
+            .map(|rt| rt.auth_methods.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default();
+        let info = self.infos.get(&agent).cloned().unwrap_or_default();
+        format!(
+            "{} connected: {} {}{}",
+            a.name,
+            if info.name.is_empty() {
+                a.id
+            } else {
+                info.name.as_str()
+            },
+            info.version.unwrap_or_default(),
+            if methods.is_empty() {
+                String::new()
+            } else {
+                format!("; signs in with {}", methods.join(", "))
+            }
+        )
     }
 
     /// The folder chat `i`'s agent works in: its worktree's, or the
@@ -1925,6 +2038,7 @@ impl Agents {
             agent,
             session: None,
             opening: None,
+            needs_sign_in: false,
             turn: None,
             queued: Vec::new(),
             attachments: Vec::new(),
@@ -2098,7 +2212,8 @@ impl Agents {
         // Agents needed by an open chat: started (not in Safe Mode).
         if let Some(wake) = wake.filter(|_| !self.held) {
             for i in 0..self.agents.len() {
-                let wanted = self.chats.iter().any(|c| c.agent == i);
+                // A chat's, or Test Connection's (S21).
+                let wanted = self.chats.iter().any(|c| c.agent == i) || self.testing == Some(i);
                 if wanted
                     && self.runtimes[i].is_none()
                     && let Ok(cmd) = &self.agents[i].command
@@ -2106,6 +2221,13 @@ impl Agents {
                     let w = wake.clone();
                     let mut cmd = cmd.clone();
                     cmd.env.extend(self.env.iter().cloned());
+                    // Its API key, when it signs in with one (S21).
+                    if let (Some(var), Some(key)) = (
+                        self.agents[i].api_key_env,
+                        self.api_keys.get(self.agents[i].id),
+                    ) {
+                        cmd.env.push((var.into(), key.clone()));
+                    }
                     // Its MCP servers know it runs in the IDE (D-693: the
                     // stdio bridge leaves the IDE's tools to the session).
                     cmd.env.push((SESSION_ENV.into(), "1".into()));
@@ -2134,6 +2256,8 @@ impl Agents {
                                 delete_session: false,
                                 fork_session: false,
                                 ended: None,
+                                auth_methods: Vec::new(),
+                                auth_request: None,
                             },
                             Err(e) => {
                                 let msg = format!("Can't start {}: {e}", self.agents[i].name);
@@ -2169,7 +2293,7 @@ impl Agents {
             };
             let c = &mut self.chats[i];
             // In its worktree once it's made (D-267).
-            if c.session.is_none() && c.opening.is_none() && !c.preparing {
+            if c.session.is_none() && c.opening.is_none() && !c.preparing && !c.needs_sign_in {
                 c.opening = Some(if c.loading && rt.load_session && !c.record.id.is_empty() {
                     rt.client.load_session(&c.record.id, &cwd)
                 } else {
@@ -2506,10 +2630,12 @@ impl Agents {
         let mut out = Vec::new();
         match e {
             AcpEvent::Initialized {
+                agent,
                 load_session,
                 embedded_context,
                 delete_session,
                 fork_session,
+                auth_methods,
                 ..
             } => {
                 if let Some(rt) = self.runtimes[a].as_mut() {
@@ -2518,6 +2644,13 @@ impl Agents {
                     rt.embedded_context = embedded_context;
                     rt.delete_session = delete_session;
                     rt.fork_session = fork_session;
+                    rt.auth_methods = auth_methods;
+                }
+                self.infos.insert(a, agent);
+                // Test Connection (S21) answered.
+                if self.testing == Some(a) {
+                    self.testing = None;
+                    out.push(Effect::Notice(self.connected_text(a)));
                 }
                 self.panel_dirty = true;
             }
@@ -2642,6 +2775,26 @@ impl Agents {
                     }
                 }
             }
+            // Signed in (S21): its chats open now.
+            AcpEvent::Done { request, .. }
+                if self.runtimes[a]
+                    .as_ref()
+                    .is_some_and(|rt| rt.auth_request == Some(request)) =>
+            {
+                if let Some(rt) = self.runtimes[a].as_mut() {
+                    rt.auth_request = None;
+                }
+                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                    if c.needs_sign_in {
+                        c.needs_sign_in = false;
+                        c.log.push(Entry::Note {
+                            text: "Signed in".into(),
+                            error: false,
+                        });
+                    }
+                }
+                self.panel_dirty = true;
+            }
             AcpEvent::Done { request: _, result } => {
                 // A setting changed: its new state.
                 let config = oxide_acp::config_options(&result["configOptions"]);
@@ -2651,7 +2804,58 @@ impl Agents {
                     }
                 }
             }
-            AcpEvent::RequestFailed { request, message } => {
+            // A sign-in that failed (S21).
+            AcpEvent::RequestFailed {
+                request, message, ..
+            } if self.runtimes[a]
+                .as_ref()
+                .is_some_and(|rt| rt.auth_request == Some(request)) =>
+            {
+                if let Some(rt) = self.runtimes[a].as_mut() {
+                    rt.auth_request = None;
+                }
+                out.push(Effect::Notice(format!(
+                    "{} couldn't sign in: {message}",
+                    self.agents[a].name
+                )));
+            }
+            // A session that needs a sign-in first (S21): the chat waits,
+            // and the ways to sign in are offered.
+            AcpEvent::RequestFailed {
+                request,
+                message,
+                code,
+            } if code == oxide_acp::AUTH_REQUIRED
+                && self
+                    .chats
+                    .iter()
+                    .any(|c| c.agent == a && c.opening == Some(request)) =>
+            {
+                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                    if c.opening == Some(request) {
+                        c.opening = None;
+                        c.needs_sign_in = true;
+                        c.log.push(Entry::Note {
+                            text: format!(
+                                "{} asks you to sign in first ({message})",
+                                self.agents[a].name
+                            ),
+                            error: true,
+                        });
+                    }
+                }
+                out.push(Effect::SignIn {
+                    agent: a,
+                    name: self.agents[a].name.clone(),
+                    methods: self.runtimes[a]
+                        .as_ref()
+                        .map(|rt| rt.auth_methods.clone())
+                        .unwrap_or_default(),
+                });
+            }
+            AcpEvent::RequestFailed {
+                request, message, ..
+            } => {
                 if let Some(i) = self.chats.iter().position(|c| {
                     c.agent == a && (c.turn == Some(request) || c.opening == Some(request))
                 }) {
@@ -6175,6 +6379,7 @@ mod tests {
             subagents: Some(read),
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6313,6 +6518,7 @@ mod tests {
             subagents: Some(read),
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6462,6 +6668,7 @@ mod tests {
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6569,6 +6776,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6702,6 +6910,7 @@ done"##,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6801,6 +7010,7 @@ done"#;
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let store = dir.join("agents.json");
         std::fs::write(
@@ -6846,6 +7056,81 @@ done"#;
     /// as embedded text; the agent's usage, commands and a finished edit
     /// show (its changes bar); the session can be renamed and deleted.
     #[cfg(unix)]
+    /// An agent that asks for a sign-in (S21): the chat waits, the ways
+    /// are offered, and once signed in its session opens.
+    #[test]
+    fn an_agent_asks_for_a_sign_in() {
+        let dir = std::env::temp_dir().join(format!("oxide-agents-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let flag = dir.join("signed-in");
+        let script = format!(
+            r#"say() {{ printf '%s\n' "$1"; }}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[{{"id":"login","name":"Log in"}}],"agentInfo":{{"name":"fake","version":"9"}}}}}}' ;;
+    *'"authenticate"'*) touch '{flag}'; say '{{"jsonrpc":"2.0","id":'$id',"result":{{}}}}' ;;
+    *'"session/new"'*) if [ -f '{flag}' ]; then say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; else say '{{"jsonrpc":"2.0","id":'$id',"error":{{"code":-32000,"message":"Authentication required"}}}}'; fi ;;
+  esac
+done"#,
+            flag = flag.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: Some("FAKE_API_KEY"),
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        let mut effects = Vec::new();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !agents.chats[0].needs_sign_in && std::time::Instant::now() < end {
+            effects.extend(agents.poll(&mut tree, Some(wake.clone())));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(agents.chats[0].needs_sign_in, "waits for a sign-in");
+        let methods = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::SignIn { methods, .. } => Some(methods.clone()),
+                _ => None,
+            })
+            .expect("the ways offered");
+        assert_eq!(methods[0].id, "login");
+        assert_eq!(
+            agents.with_api_keys(),
+            [("fake", "Fake".to_string(), "FAKE_API_KEY")]
+        );
+        // Test Connection while it runs: its name, version and ways.
+        let said = agents.test_connection(0);
+        assert!(
+            matches!(&said[0], Effect::Notice(n) if n.contains("fake 9") && n.contains("Log in"))
+        );
+        agents.authenticate(0, "login");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while agents.chats[0].session.is_none() && std::time::Instant::now() < end {
+            agents.poll(&mut tree, Some(wake.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(agents.chats[0].session.as_deref(), Some("s1"));
+        assert!(!agents.chats[0].needs_sign_in);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_session_queues_prompts_and_keeps_its_changes() {
         let dir = std::env::temp_dir().join(format!("oxide-agents-{}", std::process::id()));
@@ -6886,6 +7171,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -7145,6 +7431,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let store = dir.join("state/agents.json");
         let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
@@ -7258,6 +7545,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7290,6 +7578,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7349,6 +7638,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7404,6 +7694,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7446,6 +7737,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7481,6 +7773,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7529,6 +7822,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7588,6 +7882,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7654,6 +7949,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7714,6 +8010,7 @@ done"#,
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         };
         let mut a = Agents::new(
             "/p".into(),

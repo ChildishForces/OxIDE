@@ -60,3 +60,36 @@ if [ -n "$__oxide_histfile" ] && [ -n "$__oxide_shared_histfile" ]; then
   }
   PROMPT_COMMAND="__oxide_history${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
+
+# Command blocks (S21, IntelliJ's separators between commands): before
+# each prompt after a command, the command's exit status, in a title OxIDE
+# keeps for itself (OSC 2 `OXIDE_CMD;<status>;1`); the first prompt's
+# status is empty. Previous/Next Command and the lines between commands
+# come from these.
+# A command ran: PS0 (bash 4.4 and later, expanded as a command starts)
+# sets the flag through an empty array element's subscript; older bash
+# (macOS's 3.2) goes by the history number changing.
+__oxide_mark_seen=
+__oxide_mark_ran=
+__oxide_mark_last=
+__oxide_mark_none=()
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+  PS0="${PS0-}\${__oxide_mark_none[__oxide_mark_ran=1]}"
+fi
+__oxide_mark() {
+  local status_=$? number
+  number=$(HISTTIMEFORMAT= builtin history 1)
+  number=${number#"${number%%[! ]*}"}
+  number=${number%%[!0-9]*}
+  if [ -z "$__oxide_mark_seen" ]; then
+    builtin printf '\e]2;OXIDE_CMD;;1\a'
+  elif [ -n "$__oxide_mark_ran" ] || [ "$number" != "$__oxide_mark_last" ]; then
+    builtin printf '\e]2;OXIDE_CMD;%s;1\a' "$status_"
+  fi
+  __oxide_mark_seen=1
+  __oxide_mark_ran=
+  __oxide_mark_last=$number
+  return $status_
+}
+# First, so it sees the command's status.
+PROMPT_COMMAND="__oxide_mark${PROMPT_COMMAND:+; $PROMPT_COMMAND}"

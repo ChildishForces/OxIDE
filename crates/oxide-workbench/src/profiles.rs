@@ -254,6 +254,13 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.run_anything.iter().cloned())
             .collect();
+        // What the Terminal's Run Commands using IDE runs (S21).
+        self.terminal.set_ide_commands(
+            self.run_anything
+                .iter()
+                .map(|r| (r.word, r.configuration))
+                .collect(),
+        );
         self.tests_in = parts
             .iter()
             .filter_map(|p| p.contributions.tests_in)

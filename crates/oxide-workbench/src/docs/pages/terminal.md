@@ -73,6 +73,14 @@ Press {{keys:editor.find}} while the terminal has the focus: a find bar opens ov
 
 The bar shows which match you're on and how many there are. As new output arrives, the search runs again and stays on the match you were on. If text is selected when you open the bar, it's what's searched for.
 
+## Moving between commands
+
+In zsh, bash and fish, a thin line separates each command from the next, above its prompt; the line is red when the command before it failed (a non-zero exit status). Press {{keys:terminal.previousCommand}} ({{action:terminal.previousCommand}}) and {{keys:terminal.nextCommand}} ({{action:terminal.nextCommand}}) to scroll to the previous or next command's prompt. Turn the lines off with **Show separators between commands** in the [settings](#terminal-settings). The shell tells OxIDE where each prompt starts through the same small script that keeps each session's history, so other shells (and SSH sessions) have no separators.
+
+## Running commands with the IDE
+
+A command OxIDE can run itself (one a language's tool knows, as in **Run Anything**) is underlined as you type it at the prompt. Press {{keys:terminal.runWithIde}} ({{action:terminal.runWithIde}}) instead of Enter to run it as a temporary [run configuration](doc:run-configurations), with its output in the Run window and its errors and tests as the IDE shows them; the line is taken off the prompt. For any other line, the same keys run it in the shell, as Enter does. Turn this off with **Run Commands using IDE**.
+
 ## Clearing the terminal
 
 Press {{keys:terminal.clear}} ({{action:terminal.clear}}) while the terminal has the focus, or choose **Clear Terminal** in its menu: the output and the scrollback are cleared, and the line you're typing on moves to the top. Elsewhere in OxIDE the same keys open the commit. Full-screen programs (`vim`, `less`) aren't cleared.
@@ -115,6 +123,7 @@ What you type goes to the shell, including text from an input method. Keys behav
 - Enter, Tab, Shift-Tab, Backspace, Delete, Escape and the arrow keys are sent as a terminal sends them.
 - ⌥← and ⌥→ move by word; ⌘← and ⌘→ go to the start and end of the line; ⌥⌫ and ⌘⌫ delete back by word and to the start of the line.
 - Control-letter combinations (⌃C, ⌃D, ⌃R…), the function keys and other keys go straight to the program. ⌥ works as Meta.
+- **Override IDE shortcuts** (on by default) sends keys without ⌘ to the program even when they're an IDE shortcut, as in a standalone terminal. Some keep working in the terminal: the Terminal's own, switching tabs and splits, and showing or hiding tool windows. Add other actions under **Actions that keep their shortcuts**, by id ({{action:ide.findAction}} shows them; `vcs.*` keeps every action starting `vcs.`). Off, every IDE shortcut is the IDE's.
 
 Typing scrolls back down to the prompt if you'd scrolled up.
 
@@ -154,12 +163,15 @@ Holding ⌘ over a link also shows where it goes in a tooltip: the web address, 
 |---|---|
 | **Start directory** | Where new sessions start: a folder, relative to the project or absolute. Empty: the project's folder. Can be set for this project only. |
 | **Environment variables** | Added to new sessions, as `NAME=value`, separated by semicolons. Can be set for this project only. |
-| **Font**, **Size**, **Line height** | The terminal's font: yours first, then JetBrains Mono, Nerd Fonts and Menlo for anything it lacks. Line height spaces the lines out. |
+| **Font**, **Fallback font**, **Size**, **Line height**, **Column width** | The terminal's font: yours first, then the fallback font, then JetBrains Mono, Nerd Fonts and Menlo for anything they lack. Line height spaces the lines out; column width spaces the characters out (1.2 is a fifth wider). |
 | **Shell path** | The shell new sessions start, as a login shell. Empty: your own (`$SHELL`). |
 | **Default tab name** | What new sessions' tabs are called ("Local", then "Local (2)" and so on). |
 | **Use the program's title as the tab's name** | Programs can set a title (a running command, the folder). Show it in place of the tab's name never, while a command is running, or always. |
 | **Enforce minimum contrast ratio** | Text too close in colour to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
 | **Audible bell** | A program's bell plays your Mac's alert sound. |
+| **Show separators between commands** | A line above each prompt after a command, red after a failed one (zsh, bash and fish). |
+| **Run Commands using IDE** | Commands OxIDE can run are underlined, and {{keys:terminal.runWithIde}} runs them as run configurations. |
+| **Override IDE shortcuts** | Keys without ⌘ go to the program, but for the Terminal's own and those listed in **Actions that keep their shortcuts**. |
 | **Show the command completion popup as you type** | Completion's popup at the prompt as you type a word. Off: only {{keys:terminal.complete}} shows it. |
 | **Close session when it ends** | Off: when the shell exits, its tab stays open and says so ("Process completed with exit code 1"); close it with its × or {{keys:editor.closeTab}}. |
 | **Mouse reporting** | Full-screen programs can use the mouse. Hold Shift to select text anyway. |

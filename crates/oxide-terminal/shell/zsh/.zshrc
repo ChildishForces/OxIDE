@@ -57,3 +57,26 @@ if [[ -n "$__oxide_histfile" && -n "$__oxide_shared_histfile" ]] && (( ${SAVEHIS
   builtin autoload -Uz add-zsh-hook
   add-zsh-hook precmd __oxide_history
 fi
+
+# Command blocks (S21, IntelliJ's separators between commands): before
+# each prompt after a command, the command's exit status, in a title OxIDE
+# keeps for itself (OSC 2 `OXIDE_CMD;<status>;1`); the first prompt's
+# status is empty. Previous/Next Command and the lines between commands
+# come from these.
+__oxide_mark_ran=
+__oxide_mark_preexec() { __oxide_mark_ran=1 }
+__oxide_mark_precmd() {
+  local status_=$?
+  if [[ -n "$__oxide_mark_ran" ]]; then
+    builtin printf '\e]2;OXIDE_CMD;%s;1\a' "$status_"
+  elif [[ -z "${__oxide_mark_seen-}" ]]; then
+    builtin printf '\e]2;OXIDE_CMD;;1\a'
+  fi
+  __oxide_mark_seen=1
+  __oxide_mark_ran=
+  # The status given back, for the hooks after this one (prompt themes).
+  return $status_
+}
+# First, so it sees the command's status.
+precmd_functions=(__oxide_mark_precmd ${precmd_functions[@]})
+preexec_functions+=(__oxide_mark_preexec)

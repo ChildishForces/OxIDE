@@ -17,6 +17,7 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+mod agent_keys;
 pub mod agent_pages;
 pub mod agent_registry;
 pub mod agent_tools;
@@ -2089,6 +2090,25 @@ type EndpointMenu = (
     language::Endpoint,
 );
 
+/// An agent's sign-in asked about (S21): its dialog, the answer, the
+/// agent, its ways and whether it takes an API key.
+type SignInAsk = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    usize,
+    Vec<oxide_acp::AuthMethod>,
+    bool,
+);
+
+/// A share asked about (S21): its dialog, the answer, and what's to be
+/// posted where.
+type ShareAsk = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    language::ShareRun,
+    String,
+);
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -2379,6 +2399,14 @@ pub struct Workbench {
     restart_asked: bool,
     /// Plugins' Apply Now (S21): the window built again.
     reload_asked: bool,
+    /// An agent's sign-in asked about (S21): its dialog, the answer, the
+    /// agent, its ways and whether it takes an API key.
+    sign_in_ask: Option<SignInAsk>,
+    /// An agent's API key asked for (S21): the dialog and the agent's id.
+    api_key_dialog: Option<(history_dialogs::TextDialog, &'static str)>,
+    /// A share asked about (S21): its dialog, the answer, and what's to
+    /// be posted where.
+    share_ask: Option<ShareAsk>,
     /// The project's required plugins checked (S21), and those turned off
     /// to turn on.
     required_checked: bool,
@@ -3594,8 +3622,14 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     keymap.bind_first("cmd+t", terminal::NEW_SESSION_HERE);
     keymap.bind_first("ctrl+down", terminal::SHOW_TABS);
     keymap.bind_first("ctrl+space", terminal::COMPLETE);
+    keymap.bind_first("cmd+up", terminal::PREVIOUS_COMMAND);
+    keymap.bind_first("cmd+down", terminal::NEXT_COMMAND);
+    keymap.bind_first("cmd+enter", terminal::RUN_WITH_IDE);
     for (action, title) in [
         (terminal::CLEAR, "Clear Terminal"),
+        (terminal::PREVIOUS_COMMAND, "Previous Terminal Command"),
+        (terminal::NEXT_COMMAND, "Next Terminal Command"),
+        (terminal::RUN_WITH_IDE, "Run Terminal Command using IDE"),
         (terminal::NEW_SESSION, "New Terminal Session"),
         (
             terminal::NEW_SESSION_HERE,
@@ -4573,6 +4607,9 @@ impl Workbench {
             component_jobs: Default::default(),
             restart_asked: false,
             reload_asked: false,
+            share_ask: None,
+            sign_in_ask: None,
+            api_key_dialog: None,
             required_checked: false,
             required_off: Vec::new(),
             chosen: Rc::default(),
@@ -9648,6 +9685,147 @@ impl Workbench {
         }
     }
 
+    /// Share (S21): what will be posted, and where, shown first; posted
+    /// only once you say so.
+    pub(crate) fn ask_share(
+        &mut self,
+        tree: &mut WidgetTree,
+        share: language::ShareRun,
+        text: String,
+    ) {
+        let lines = text.lines().count().max(1);
+        let preview: Vec<String> = text.lines().take(8).map(|l| format!("    {l}")).collect();
+        let head = format!(
+            "{lines} line{} will be posted to {}.",
+            if lines == 1 { "" } else { "s" },
+            share.service
+        );
+        let mut message: Vec<&str> = vec![head.as_str(), "Anyone with the link can see it.", ""];
+        message.extend(preview.iter().map(String::as_str));
+        if lines > 8 {
+            message.push("    …");
+        }
+        let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+            tree,
+            "Share Code?",
+            &message,
+            None,
+            &["Share", "Cancel"],
+            1,
+            1,
+        );
+        self.share_ask = Some((overlay, choice, share, text));
+    }
+
+    /// The sign-in dialog's answer, and an API key typed (S21).
+    fn run_sign_in(&mut self, tree: &mut WidgetTree) {
+        if let Some((overlay, choice, agent, methods, takes_key)) = &self.sign_in_ask {
+            let (overlay, agent, takes_key) = (*overlay, *agent, *takes_key);
+            match choice.get() {
+                Some(i) => {
+                    tree.close_overlay(overlay);
+                    let methods = methods.clone();
+                    self.sign_in_ask = None;
+                    if let Some(m) = methods.get(i) {
+                        self.agents.authenticate(agent, &m.id);
+                        self.notice = Some(format!("Signing in with {}…", m.name));
+                    } else if takes_key
+                        && i == methods.len()
+                        && let Some((id, ..)) = self
+                            .agents
+                            .with_api_keys()
+                            .into_iter()
+                            .find(|(id, ..)| self.agents.index_of(id) == Some(agent))
+                    {
+                        self.ask_api_key(tree, id);
+                    }
+                }
+                None if !tree.is_overlay(overlay) => self.sign_in_ask = None,
+                None => {}
+            }
+        }
+        let Some((d, id)) = self.api_key_dialog.as_mut() else {
+            return;
+        };
+        let id = *id;
+        let Some(answer) = d.sync(tree) else { return };
+        self.api_key_dialog = None;
+        let Some((key, _)) = answer.filter(|(k, _)| !k.trim().is_empty()) else {
+            return;
+        };
+        match agent_keys::save(id, key.trim()) {
+            Ok(()) => {
+                self.settings.set(
+                    &agents::sign_in_key(id),
+                    Some("api_key".into()),
+                    settings::Scope::Global,
+                );
+                self.save_settings();
+                self.apply_agent_keys();
+                if let Some(i) = self.agents.index_of(id) {
+                    self.agents.restart(i);
+                }
+                self.notice =
+                    Some("API key saved in the keychain; the agent starts again with it".into());
+            }
+            Err(e) => self.notice = Some(format!("Can't save the API key: {e}")),
+        }
+    }
+
+    /// Ask for an agent's API key (S21), typed hidden.
+    fn ask_api_key(&mut self, tree: &mut WidgetTree, id: &'static str) {
+        let (name, var) = self
+            .agents
+            .with_api_keys()
+            .into_iter()
+            .find(|(i, ..)| *i == id)
+            .map(|(_, n, v)| (n, v))
+            .unwrap_or_default();
+        let d = history_dialogs::TextDialog::show_secure(
+            tree,
+            &format!("{name} API Key"),
+            &format!("The key {name} reads as {var}, kept in the system's keychain:"),
+        );
+        self.api_key_dialog = Some((d, id));
+    }
+
+    /// The agents' API keys from the keychain (S21), for those set to sign
+    /// in with one.
+    fn apply_agent_keys(&mut self) {
+        let mut keys = std::collections::HashMap::new();
+        for (id, ..) in self.agents.with_api_keys() {
+            if self.settings.text(&agents::sign_in_key(id)) == "api_key"
+                && let Some(k) = agent_keys::load(id)
+            {
+                keys.insert(id.to_string(), k);
+            }
+        }
+        self.agents.set_api_keys(keys);
+    }
+
+    fn run_share_ask(&mut self, tree: &mut WidgetTree) {
+        let Some((overlay, choice, ..)) = &self.share_ask else {
+            return;
+        };
+        let overlay = *overlay;
+        let Some(c) = choice.get() else {
+            if !tree.is_overlay(overlay) {
+                self.share_ask = None;
+            }
+            return;
+        };
+        tree.close_overlay(overlay);
+        let Some((_, _, share, text)) = self.share_ask.take() else {
+            return;
+        };
+        if c != 0 {
+            return;
+        }
+        self.notice = Some("Sharing…".into());
+        self.git
+            .spawn_free(move || git::Done::Shared((share.post)(text)));
+    }
+
     /// The project's required plugins (S21), checked once: a notification
     /// for those not installed or turned off.
     fn check_required_plugins(&mut self) {
@@ -12848,6 +13026,14 @@ impl Workbench {
         self.anything_recent.retain(|l| *l != line);
         self.anything_recent.insert(0, line.clone());
         self.anything_recent.truncate(10);
+        self.run_command_line(tree, &line, debug);
+    }
+
+    /// A command line run (or debugged) as its tool's temporary
+    /// configuration, else as a program: Run Anything's (D-618) and the
+    /// Terminal's ⌘⏎ (S21).
+    fn run_command_line(&mut self, tree: &mut WidgetTree, line: &str, debug: bool) {
+        let line = line.to_string();
         let name = match self.anything_request(&line) {
             Some(r) => self.run_configs.temporary(&r.kind, &r.name, r.values),
             None => {
@@ -15523,6 +15709,7 @@ impl Workbench {
             subagents: None,
             mcp_client: None,
             skills: None,
+            api_key_env: None,
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -15539,6 +15726,47 @@ impl Workbench {
                 .section("Agents")
             })
             .collect();
+        // Signing in (S21): each agent's own way, or an API key; and Test
+        // Connection.
+        for a in &list {
+            let section = leak(format!("{}: sign in", a.name));
+            if let Some(var) = a.api_key_env {
+                defs.push(
+                    settings::SettingDef::choice(
+                        leak(agents::sign_in_key(a.id)),
+                        "Sign in with",
+                        page,
+                        &[
+                            ("agent", "The agent's own sign-in"),
+                            ("api_key", "An API key (kept in the keychain)"),
+                        ],
+                        "agent",
+                    )
+                    .section(section)
+                    .help(leak(format!(
+                        "Its own sign-in is what its command line does (a browser, an account). An API key is given to it as {var}."
+                    ))),
+                );
+                defs.push(
+                    settings::SettingDef::button(
+                        leak(format!("agents.{}.set_api_key", a.id)),
+                        "Set API Key…",
+                        page,
+                        Action::new(leak(format!("{}{}", agents::SET_API_KEY_PREFIX, a.id))),
+                    )
+                    .section(section),
+                );
+            }
+            defs.push(
+                settings::SettingDef::button(
+                    leak(format!("agents.{}.test", a.id)),
+                    "Test Connection",
+                    page,
+                    Action::new(leak(format!("{}{}", agents::TEST_CONNECTION_PREFIX, a.id))),
+                )
+                .section(section),
+            );
+        }
         defs.push(settings::SettingDef {
             help: "Agents that take instructions from OxIDE are asked to put decisions that are yours to make (unclear requests, real trade-offs) to you as questions, answered in a card above the prompt. Applies to sessions started from then on.",
             ..settings::SettingDef::bool(
@@ -15604,6 +15832,8 @@ impl Workbench {
             .then(agent_pages::session_bridge)
             .flatten();
         self.agents.set_other_mcp_servers(servers, stand_in);
+        // API keys for agents set to sign in with one (S21).
+        self.apply_agent_keys();
         self.apply_mcp_settings();
     }
 
@@ -16082,6 +16312,47 @@ impl Workbench {
             }
             agents::Effect::CloseTab(container) => self.close_tab(tree, *container),
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
+            // An agent asks for a sign-in (S21): its ways, and an API key
+            // where it takes one.
+            agents::Effect::SignIn {
+                agent,
+                name,
+                methods,
+            } => {
+                let takes_key = self
+                    .agents
+                    .with_api_keys()
+                    .iter()
+                    .any(|(id, ..)| self.agents.index_of(id) == Some(*agent));
+                let mut buttons: Vec<String> = methods
+                    .iter()
+                    .map(|m| format!("Sign in with {}", m.name))
+                    .collect();
+                if takes_key {
+                    buttons.push("Use an API Key…".into());
+                }
+                buttons.push("Cancel".into());
+                let first = format!("{name} asks you to sign in.");
+                let mut message: Vec<String> = vec![first];
+                for m in methods.iter() {
+                    if let Some(d) = &m.description {
+                        message.push(format!("{}: {d}", m.name));
+                    }
+                }
+                if methods.is_empty() && !takes_key {
+                    message.push(
+                        "Sign in with its own command line in the Terminal, then start a new session."
+                            .into(),
+                    );
+                }
+                let message: Vec<&str> = message.iter().map(String::as_str).collect();
+                let b: Vec<&str> = buttons.iter().map(String::as_str).collect();
+                let cancel = b.len() - 1;
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                    tree, "Sign In", &message, None, &b, 0, cancel,
+                );
+                self.sign_in_ask = Some((overlay, choice, *agent, methods.clone(), takes_key));
+            }
         }
     }
 
@@ -19980,6 +20251,17 @@ impl Workbench {
         if *action == terminal::CLEAR {
             return self.terminal.clear(tree, view);
         }
+        if *action == terminal::RUN_WITH_IDE {
+            if let Some(line) = self.terminal.run_with_ide(tree, view) {
+                self.run_command_line(tree, &line, false);
+            }
+            return true;
+        }
+        if *action == terminal::PREVIOUS_COMMAND || *action == terminal::NEXT_COMMAND {
+            return self
+                .terminal
+                .jump_command(tree, view, *action == terminal::NEXT_COMMAND);
+        }
         if *action == actions::FIND {
             return self.terminal.find(tree, view);
         }
@@ -21025,6 +21307,26 @@ impl Workbench {
                         )
                     }
                     Err(e) => self.notice = Some(format!("Can't write {}: {e}", file.display())),
+                }
+            }
+            return Some(true);
+        }
+        // An agent's Set API Key… and Test Connection (S21).
+        if let Some(id) = action.as_str().strip_prefix(agents::SET_API_KEY_PREFIX) {
+            if let Some((id, ..)) = self
+                .agents
+                .with_api_keys()
+                .into_iter()
+                .find(|(i, ..)| *i == id)
+            {
+                self.ask_api_key(tree, id);
+            }
+            return Some(true);
+        }
+        if let Some(id) = action.as_str().strip_prefix(agents::TEST_CONNECTION_PREFIX) {
+            if let Some(i) = self.agents.index_of(id) {
+                for e in self.agents.test_connection(i) {
+                    self.agent_effect(tree, e);
                 }
             }
             return Some(true);
@@ -22992,6 +23294,22 @@ impl Workbench {
                         Err(e) => self.notice = Some(format!("External merge tool: {e}")),
                     }
                 }
+                git::Done::Shared(r) => match r {
+                    Ok(url) => {
+                        #[cfg(not(test))]
+                        oxide_ui::clipboard::set(&url);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        self.notifications.post(
+                            &format!("Shared\n{url} (copied)"),
+                            now,
+                            &format!("shared:{url}"),
+                            vec!["Open in Browser".into()],
+                        );
+                    }
+                    Err(e) => self.notice = Some(format!("Can't share: {e}")),
+                },
                 git::Done::ProxyCheck(r) => {
                     self.notice = Some(r.unwrap_or_else(|e| format!("Connection failed: {e}")));
                 }
@@ -28950,6 +29268,10 @@ impl Workbench {
                 }
                 continue;
             }
+            if let Some(url) = key.strip_prefix("shared:") {
+                oxide_ui::open_url(url);
+                continue;
+            }
             if key == "power_save" {
                 if self.settings.bool(settings::POWER_SAVE) {
                     self.perform_action_without_cx(tree, &POWER_SAVE_MODE);
@@ -32239,6 +32561,9 @@ impl WindowDelegate for Workbench {
                 terminal::CLEAR,
                 terminal::COMPLETE,
                 terminal::RENAME_SESSION,
+                terminal::PREVIOUS_COMMAND,
+                terminal::NEXT_COMMAND,
+                terminal::RUN_WITH_IDE,
             ]
             .contains(action)
                 || *action == actions::FIND
@@ -32270,6 +32595,9 @@ impl WindowDelegate for Workbench {
             terminal::MOVE_TO_EDITOR,
             terminal::MOVE_TO_TOOL_WINDOW,
             terminal::SHOW_TABS,
+            terminal::PREVIOUS_COMMAND,
+            terminal::NEXT_COMMAND,
+            terminal::RUN_WITH_IDE,
         ]
         .contains(action)
         {
@@ -33205,6 +33533,8 @@ impl WindowDelegate for Workbench {
         self.run_cli_commands(tree);
         self.run_batch(tree);
         self.check_required_plugins();
+        self.run_share_ask(tree);
+        self.run_sign_in(tree);
         // External Tools' questions, and the tools that ended (D-818).
         self.run_tool_asks(tree);
         self.poll_tool_runs(tree);

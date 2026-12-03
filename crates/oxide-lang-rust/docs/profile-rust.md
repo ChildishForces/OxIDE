@@ -278,6 +278,10 @@ Then:
 
 evcxr isn't part of Rust: if it isn't installed, the Terminal offers to install it (`cargo install evcxr_repl`, which takes a few minutes) and waits for you to press Enter; close the tab to leave it.
 
+## Share in Playground
+
+**Share in Playground** (in a `.rs` file, through {{action:ide.findAction}}) posts the selection, or the whole file when nothing is selected, to the [Rust Playground](https://play.rust-lang.org), which keeps it as a public GitHub gist. OxIDE always asks first, showing what will be posted and where; nothing is sent until you choose **Share**. The Playground's link is then copied to the clipboard and shown in a notification, with a link to open it. Anyone with the link can see the code.
+
 ## Cargo in the Terminal
 
 The [Terminal](doc:terminal#command-completion)'s command completion knows `cargo` and `rustup`: their subcommands (`cargo build`, `cargo test`, `rustup update`…) with what each does, and, after `-`, their options (`--release`, `--package`, `--features`, `--workspace`…). This works in any project, Cargo or not.

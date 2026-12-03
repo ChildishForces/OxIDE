@@ -50,6 +50,13 @@ pub const NEW_SESSION_HERE: Action = Action::new("terminal.newSessionHere");
 /// ⌘K with the focus in a session (S12): clear it (IntelliJ's Clear
 /// Buffer). Elsewhere ⌘K is Commit.
 pub const CLEAR: Action = Action::new("terminal.clear");
+/// ⌘↑ / ⌘↓ in a session (S21): scroll to the previous or next command's
+/// prompt (IntelliJ's Select Previous/Next Block).
+pub const PREVIOUS_COMMAND: Action = Action::new("terminal.previousCommand");
+pub const NEXT_COMMAND: Action = Action::new("terminal.nextCommand");
+/// ⌘⏎ in a session (S21, Run Commands using IDE): the command line typed
+/// runs as a run configuration when the IDE can run it, else in the shell.
+pub const RUN_WITH_IDE: Action = Action::new("terminal.runWithIde");
 /// Rename the session (S12).
 pub const RENAME_SESSION: Action = Action::new("terminal.renameSession");
 /// ⌥⇧↩ in a session (S12): move it to an editor tab.
@@ -194,7 +201,10 @@ impl Default for TerminalSettings {
             close_on_exit: true,
             bell: true,
             completion: true,
-            view: TerminalOptions::default(),
+            view: TerminalOptions {
+                ide_actions: kept_actions(&[]),
+                ..Default::default()
+            },
         }
     }
 }
@@ -425,6 +435,9 @@ pub struct Terminal {
     /// Completion's popup (S12) and the commands it knows.
     completer: completion::Completer,
     specs: Vec<ShellCommand>,
+    /// The command lines the IDE runs (S21): each tool's word and its
+    /// configuration for a line; shared with every session's view.
+    ide_commands: IdeCommands,
     /// Sessions of last time not yet started (S12): they start when the
     /// tool window first shows; the one that was selected.
     saved: Vec<Saved>,
@@ -619,6 +632,37 @@ impl Terminal {
             .iter()
             .find(|t| t.view == view || t.pane == view)
             .map(|t| t.pane)
+    }
+
+    /// What Run Commands using IDE runs (S21): profiles' Run Anything
+    /// tools.
+    pub fn set_ide_commands(&mut self, commands: Vec<(&'static str, IdeCommand)>) {
+        *self.ide_commands.borrow_mut() = commands;
+    }
+
+    /// The run request for a command line typed in a session (S21), if
+    /// the IDE can run it.
+    pub fn ide_request(&self, line: &str) -> Option<crate::profile::RunRequest> {
+        ide_request(&self.ide_commands.borrow(), line)
+    }
+
+    /// ⌘⏎ in the session `view` (S21): its command line, if the IDE runs
+    /// it (then taken off the shell's prompt), else sent to the shell as
+    /// ⏎ would.
+    pub fn run_with_ide(&mut self, tree: &mut WidgetTree, view: WidgetId) -> Option<String> {
+        let v = tree.get_mut_quiet::<TerminalView>(view)?;
+        let line = v.command_line().map(|(t, _)| t.trim().to_string());
+        match line {
+            Some(line) if self.settings.view.run_with_ide && self.ide_request(&line).is_some() => {
+                // ⌃E then ⌃U: the whole line cleared, as each shell has it.
+                v.session.write(&b"\x05\x15"[..]);
+                Some(line)
+            }
+            _ => {
+                v.session.write(&b"\r"[..]);
+                None
+            }
+        }
     }
 
     /// The commands completion knows (S12): the platform's and the
@@ -1374,6 +1418,8 @@ impl Terminal {
                 }
             });
             view.set_options(&self.settings.view);
+            let commands = self.ide_commands.clone();
+            view.set_ide_commands(move |line| ide_request(&commands.borrow(), line).is_some());
             let g = start
                 .group
                 .and_then(|cell| self.groups.iter().position(|g| g.cell == cell))
@@ -1975,6 +2021,17 @@ impl Terminal {
             return false;
         };
         for r in v.clear() {
+            tree.invalidate(r);
+        }
+        true
+    }
+
+    /// ⌘↑ / ⌘↓ in the session `view` (S21).
+    pub fn jump_command(&mut self, tree: &mut WidgetTree, view: WidgetId, next: bool) -> bool {
+        let Some(v) = tree.get_mut_quiet::<TerminalView>(view) else {
+            return false;
+        };
+        for r in v.jump_command(next) {
             tree.invalidate(r);
         }
         true
@@ -2746,6 +2803,41 @@ fn session_bar(
         .on_drag(move |cx, d| drags.borrow_mut().push((cx.id(), d)))
 }
 
+/// A tool's configuration for a command line (Run Anything's, D-618).
+pub type IdeCommand = fn(&str) -> Option<crate::profile::RunRequest>;
+type IdeCommands = Rc<RefCell<Vec<(&'static str, IdeCommand)>>>;
+
+/// The run request for `line` from the tool its first word names.
+fn ide_request(
+    commands: &[(&'static str, IdeCommand)],
+    line: &str,
+) -> Option<crate::profile::RunRequest> {
+    let word = line.split_whitespace().next()?;
+    commands
+        .iter()
+        .filter(|(w, _)| *w == word)
+        .find_map(|(_, f)| f(line))
+}
+
+/// The IDE's own actions that keep their keys in a session with Override
+/// IDE shortcuts on (S21): the Terminal's own, switching tabs and tool
+/// windows, hiding the tool window.
+pub fn kept_actions(extra: &[String]) -> Vec<Action> {
+    let mut v: Vec<Action> = [
+        "terminal.*",
+        "toolwindow.*",
+        "editor.previousSplitter",
+        "editor.nextSplitter",
+        "editor.previousTab",
+        "editor.nextTab",
+    ]
+    .into_iter()
+    .map(Action::new)
+    .collect();
+    v.extend(extra.iter().map(|id| Action(id.trim().to_string().into())));
+    v
+}
+
 /// Settings ▸ Tools ▸ Terminal (D-453), as RustRover's page: where
 /// sessions start and their environment (per project), the font, then
 /// the shell, tabs' names and how the terminal behaves.
@@ -2767,6 +2859,9 @@ pub fn settings() -> Vec<crate::settings::SettingDef> {
         S::text("terminal.font", "Font", PAGE, "")
             .help("Tried first, then JetBrains Mono, Nerd Fonts and Menlo. Empty: those.")
             .section(FONT),
+        S::text("terminal.fallback_font", "Fallback font", PAGE, "")
+            .help("Tried for characters the font doesn't have, before JetBrains Mono, Nerd Fonts and Menlo.")
+            .section(FONT),
         S::int("terminal.font_size", "Size", PAGE, 13, 8, 32).section(FONT),
         S::choice(
             "terminal.line_height",
@@ -2782,6 +2877,24 @@ pub fn settings() -> Vec<crate::settings::SettingDef> {
             ],
             "1.0",
         )
+        .section(FONT),
+        S::choice(
+            "terminal.column_width",
+            "Column width",
+            PAGE,
+            &[
+                ("0.8", "0.8"),
+                ("0.9", "0.9"),
+                ("1.0", "1.0"),
+                ("1.1", "1.1"),
+                ("1.2", "1.2"),
+                ("1.3", "1.3"),
+                ("1.4", "1.4"),
+                ("1.5", "1.5"),
+            ],
+            "1.0",
+        )
+        .help("Each column this many times the font's width.")
         .section(FONT),
         S::text("terminal.shell", "Shell path", PAGE, "")
             .help("The shell new sessions start, as a login shell. Empty: your own ($SHELL).")
@@ -2814,6 +2927,38 @@ pub fn settings() -> Vec<crate::settings::SettingDef> {
         .help("Text too close to its background is lightened or darkened to this ratio.")
         .section(APP),
         S::bool("terminal.audible_bell", "Audible bell", PAGE, true).section(APP),
+        S::bool(
+            "terminal.separators",
+            "Show separators between commands",
+            PAGE,
+            true,
+        )
+        .help("A line over each prompt after a command, red when the command failed. ⌘↑ and ⌘↓ move between commands. In zsh, bash and fish.")
+        .section(APP),
+        S::bool(
+            "terminal.run_with_ide",
+            "Run Commands using IDE",
+            PAGE,
+            true,
+        )
+        .help("A command the IDE can run is underlined as you type it; ⌘⏎ runs it as a run configuration, ⏎ in the shell.")
+        .section(APP),
+        S::bool(
+            "terminal.override_shortcuts",
+            "Override IDE shortcuts",
+            PAGE,
+            true,
+        )
+        .help("Keys without ⌘ go to the shell, not the IDE's actions, but for the Terminal's own, switching tabs and tool windows, and those listed below.")
+        .section(APP),
+        S::list(
+            "terminal.kept_shortcuts",
+            "Actions that keep their shortcuts",
+            PAGE,
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .help("Action ids (as Find Action shows them; a trailing * takes every one starting so) whose keys stay the IDE's with Override IDE shortcuts on.")
+        .section(APP),
         S::bool(
             "terminal.completion",
             "Show the command completion popup as you type",
@@ -2907,6 +3052,12 @@ pub fn from_settings(settings: &crate::settings::Settings) -> TerminalSettings {
             links: settings.bool("terminal.links"),
             option_as_meta: settings.bool("terminal.option_as_meta"),
             escape_to_editor: settings.bool("terminal.escape_to_editor"),
+            fallback_font: text("terminal.fallback_font"),
+            column_width: text("terminal.column_width").parse().unwrap_or(1.0),
+            separators: settings.bool("terminal.separators"),
+            override_shortcuts: settings.bool("terminal.override_shortcuts"),
+            ide_actions: kept_actions(&settings.list("terminal.kept_shortcuts")),
+            run_with_ide: settings.bool("terminal.run_with_ide"),
         },
     }
 }
@@ -3215,6 +3366,76 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         false
+    }
+
+    /// S21: the shell marks each prompt after a command with its exit
+    /// status (bash here; zsh and fish the same way), ⌘↑ goes back to an
+    /// earlier command, and a command line the IDE runs is told apart.
+    #[cfg(unix)]
+    #[test]
+    fn commands_are_marked_with_their_status() {
+        let Some(bash) = ["/bin/bash", "/usr/bin/bash"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        else {
+            return;
+        };
+        let (mut tree, mut t, dir) = in_tree("marks");
+        t.set_settings(TerminalSettings {
+            shell: bash.into(),
+            env: [
+                ("HOME", dir.to_path_buf()),
+                ("HISTFILE", dir.join("shared_history")),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+            .chain([("PS1".to_string(), "$ ".to_string())])
+            .collect(),
+            ..Default::default()
+        });
+        t.set_history_dirs(
+            Some(dir.join("terminal-history")),
+            Some(dir.join("shell")),
+            true,
+        );
+        fn runs(line: &str) -> Option<crate::profile::RunRequest> {
+            line.starts_with("tool ")
+                .then(|| crate::profile::RunRequest {
+                    kind: "program".into(),
+                    name: line.into(),
+                    values: Default::default(),
+                })
+        }
+        t.set_ide_commands(vec![("tool", runs)]);
+        assert!(t.ide_request("tool build").is_some() && t.ide_request("ls").is_none());
+        sync(&mut t, &mut tree, &dir);
+        let view = t.groups[0].tabs[0].view;
+        let marks = |tree: &mut WidgetTree| {
+            let v = tree.get_mut_quiet::<TerminalView>(view).unwrap();
+            let _ = v.poll();
+            v.session.marks.iter().map(|m| m.exit).collect::<Vec<_>>()
+        };
+        assert!(wait_text(&mut tree, view, |s| s.contains('$')));
+        tree.get_mut_quiet::<TerminalView>(view)
+            .unwrap()
+            .session
+            .write(b"true\r".to_vec());
+        assert!(wait_text(&mut tree, view, |s| s.matches('$').count() >= 2));
+        tree.get_mut_quiet::<TerminalView>(view)
+            .unwrap()
+            .session
+            .write(b"(exit 3)\r".to_vec());
+        assert!(wait_text(&mut tree, view, |s| s.matches('$').count() >= 3));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while marks(&mut tree).len() < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(marks(&mut tree), [None, Some(0), Some(3)]);
+        let v = tree.get_mut_quiet::<TerminalView>(view).unwrap();
+        let rows: Vec<usize> = v.session.mark_rows().iter().map(|m| m.0).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.windows(2).all(|w| w[0] < w[1]), "{rows:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// D-861: a local shell's tab keeps its own history file, named in

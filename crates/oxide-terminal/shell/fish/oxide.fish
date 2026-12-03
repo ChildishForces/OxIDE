@@ -56,3 +56,21 @@ if set -q OXIDE_COMMAND_HISTFILE
         end
     end
 end
+
+# Command blocks (S21, IntelliJ's separators between commands): before
+# each prompt after a command, the command's exit status, in a title OxIDE
+# keeps for itself (OSC 2 `OXIDE_CMD;<status>;1`); the first prompt's
+# status is empty. Previous/Next Command and the lines between commands
+# come from these.
+set -g __oxide_mark_status ''
+set -g __oxide_mark_ran 1
+function __oxide_mark_postexec --on-event fish_postexec
+    set -g __oxide_mark_status $status
+    set -g __oxide_mark_ran 1
+end
+function __oxide_mark_prompt --on-event fish_prompt
+    if set -q __oxide_mark_ran
+        printf '\e]2;OXIDE_CMD;%s;1\a' $__oxide_mark_status
+        set -e __oxide_mark_ran
+    end
+end

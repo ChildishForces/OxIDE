@@ -90,6 +90,8 @@ pub enum Done {
     /// The external merge tool ended (S21): the file, and whether it
     /// ended well.
     ExternalMerge(PathBuf, Result<bool, String>),
+    /// A share's link, or why it failed (S21: Share in Playground).
+    Shared(Result<String, String>),
     /// Check Connection's answer (S21: HTTP Proxy).
     ProxyCheck(Result<String, String>),
     /// Capture CPU Usage Data's report (S21), or why not.

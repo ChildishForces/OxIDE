@@ -2467,6 +2467,19 @@ impl WidgetTree {
         }
     }
 
+    /// The first responder takes `keystroke` (mapped to `actions`) as a
+    /// key event instead ([`Widget::claims_keystroke`]).
+    pub fn focus_claims_keystroke(
+        &self,
+        keystroke: &super::Keystroke,
+        actions: &[super::Action],
+    ) -> bool {
+        self.focus
+            .and_then(|f| self.node(f))
+            .and_then(|n| n.widget.as_ref())
+            .is_some_and(|w| w.claims_keystroke(keystroke, actions))
+    }
+
     /// The first responder accepts text input (so IME should be enabled).
     pub fn focus_accepts_text(&self) -> bool {
         self.focus

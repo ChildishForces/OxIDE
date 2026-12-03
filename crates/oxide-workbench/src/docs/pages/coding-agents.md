@@ -23,6 +23,18 @@ OxIDE looks for an agent's program on your PATH and in the usual places programs
 
 The Agent Sessions window is shown only while at least one agent is on.
 
+## Signing in and API keys
+
+An agent signs in its own way the first time it's used: through its command line, a browser or an account. When an agent says it needs a sign-in before it can work, the session says so and OxIDE asks how to sign in, with the ways the agent offers; choose one and the session goes on once it's done.
+
+For agents that can use an API key instead, each agent's group on the AI Agents page has:
+
+| Setting | What it does |
+|---|---|
+| **Sign in with** | **The agent's own sign-in**, or **An API key**, which OxIDE gives the agent when it starts (as the variable the agent reads, named in the setting's help). |
+| **Set API Key…** | Type the key (hidden as you type). It's kept in your system's keychain, never in OxIDE's settings, and the agent starts again with it. |
+| **Test Connection** | Starts the agent if it isn't running and says whether it answered: its name and version, and the ways it signs in. |
+
 ## Start a session
 
 - {{action:agents.newSession}} starts a session with the first agent that can start, and opens the Agent Sessions window.

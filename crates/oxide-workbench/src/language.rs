@@ -1149,6 +1149,21 @@ pub enum CommandRun {
     /// A code action kind's fixes applied (D-910: Fix ESLint Problems,
     /// `source.fixAll.eslint`), from the servers that offer it.
     Fix(&'static str),
+    /// Code posted to a service that shares it (S21: Share in Playground),
+    /// after you've seen what and where: its link given back.
+    Share(ShareRun),
+}
+
+/// A share's service and how to post to it (S21).
+#[derive(Clone, Copy)]
+pub struct ShareRun {
+    /// Where it goes, as the confirmation says it: "the Rust Playground
+    /// (play.rust-lang.org), as a public GitHub gist".
+    pub service: &'static str,
+    /// What's posted: the selection, else the file (or why not).
+    pub what: fn(&CommandCx) -> Result<String, String>,
+    /// Post it (on a worker): the link to it.
+    pub post: fn(String) -> Result<String, String>,
 }
 
 /// One of a language's editor commands (D-675).

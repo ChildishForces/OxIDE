@@ -82,6 +82,21 @@ pub struct TerminalOptions {
     /// Escape asks to leave for the editor ([`TerminalView::take_leave`])
     /// instead of reaching the program.
     pub escape_to_editor: bool,
+    /// Tried after the font and before the usual ones (S21; empty: none).
+    pub fallback_font: String,
+    /// Each column this many times the font's width (S21).
+    pub column_width: f32,
+    /// A line between commands, red after one that failed (S21).
+    pub separators: bool,
+    /// Keys without ⌘ that the IDE maps to actions go to the program
+    /// instead, but for those actions in `ide_actions` (S21, IntelliJ's
+    /// Override IDE shortcuts); one ending `*` keeps every action whose
+    /// id starts with what's before it.
+    pub override_shortcuts: bool,
+    pub ide_actions: Vec<Action>,
+    /// A command line the IDE can run is underlined as it's typed
+    /// ([`TerminalView::set_ide_commands`]; S21, Run Commands using IDE).
+    pub run_with_ide: bool,
 }
 
 impl Default for TerminalOptions {
@@ -98,6 +113,12 @@ impl Default for TerminalOptions {
             links: true,
             option_as_meta: false,
             escape_to_editor: false,
+            fallback_font: String::new(),
+            column_width: 1.0,
+            separators: true,
+            override_shortcuts: true,
+            ide_actions: Vec::new(),
+            run_with_ide: true,
         }
     }
 }
@@ -213,7 +234,23 @@ pub struct Session {
     /// row's cells stay put while the grid rotates them up). A line's id
     /// is the count plus its grid line.
     lines: std::cell::Cell<(i64, usize)>,
+    /// Where each command's block starts (S21: the shell integration's
+    /// marks): its prompt's first line, by id, and the exit code of the
+    /// command before it.
+    pub marks: Vec<CommandMark>,
 }
+
+/// A command block's start (S21): its prompt's first line (an id,
+/// D-855) and the previous command's exit code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandMark {
+    pub id: i64,
+    pub exit: Option<i32>,
+}
+
+/// The title OxIDE's shell integration sends before each prompt:
+/// `OXIDE_CMD;<exit code>;<the prompt's lines>` (S21). It isn't shown.
+pub const MARK_TITLE: &str = "OXIDE_CMD;";
 
 /// How far ids jump when the grid's rows can't be followed (a resize
 /// reflowing them, or more output than the scrollback holds at once): past
@@ -351,6 +388,7 @@ impl Session {
             #[cfg(unix)]
             foreground,
             lines: std::cell::Cell::new((0, 0)),
+            marks: Vec::new(),
         })
     }
 
@@ -393,6 +431,81 @@ impl Session {
         (grid.topmost_line().0 as i64..=grid.bottommost_line().0 as i64)
             .contains(&line)
             .then_some(line as i32)
+    }
+
+    /// A command block's mark (S21), from the shell's title: at its
+    /// prompt's first line, where the cursor is (the prompt not drawn yet:
+    /// an empty line) or that many lines above it.
+    fn mark(&mut self, title: &str) {
+        let mut parts = title[MARK_TITLE.len()..].split(';');
+        let exit = parts.next().and_then(|e| e.trim().parse::<i32>().ok());
+        let lines = parts
+            .next()
+            .and_then(|n| n.trim().parse::<i64>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let id = {
+            let term = self.term.lock();
+            let grid = term.grid();
+            let cursor = grid.cursor.point;
+            let row = &grid[cursor.line];
+            let empty = (0..grid.columns()).all(|c| row[Column(c)].c == ' ');
+            let line = cursor.line.0 as i64 - if empty { 0 } else { lines - 1 };
+            self.line_base(grid) + line
+        };
+        self.marks.retain(|m| m.id < id);
+        self.marks.push(CommandMark { id, exit });
+        // Marks long gone from the scrollback go too.
+        let term = self.term.lock();
+        let grid = term.grid();
+        let first = self.line_base(grid) + grid.topmost_line().0 as i64;
+        drop(term);
+        self.marks.retain(|m| m.id >= first);
+    }
+
+    /// The command marks on screen (S21): each one's screen row and the
+    /// exit code of the command before it.
+    pub fn mark_rows(&self) -> Vec<(usize, Option<i32>)> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let offset = grid.display_offset() as i32;
+        let rows = self.size.rows as i32;
+        self.marks
+            .iter()
+            .filter_map(|m| {
+                let r = self.grid_line(grid, m.id)? + offset;
+                (0..rows).contains(&r).then_some((r as usize, m.exit))
+            })
+            .collect()
+    }
+
+    /// Scroll to the previous or next command's prompt (S21), at the top
+    /// of the view. Whether there was one.
+    pub fn jump_command(&mut self, next: bool) -> bool {
+        let mut term = self.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let history = term.grid().history_size() as i32;
+        let lines: Vec<i32> = {
+            let grid = term.grid();
+            self.marks
+                .iter()
+                .filter_map(|m| self.grid_line(grid, m.id))
+                .collect()
+        };
+        // The line at the view's top now.
+        let top = -offset;
+        let target = if next {
+            lines.iter().copied().find(|&l| l > top)
+        } else {
+            lines.iter().rev().copied().find(|&l| l < top)
+        };
+        let Some(l) = target else { return false };
+        let want = (-l).clamp(0, history);
+        if want == offset {
+            return false;
+        }
+        term.scroll_display(Scroll::Delta(want - offset));
+        true
     }
 
     /// Whether the line `id` is still in the terminal (not dropped off the
@@ -628,6 +741,8 @@ impl Session {
                     changed = true;
                     self.version += 1;
                 }
+                // The shell integration's mark (S21), not a title.
+                TermEvent::Title(t) if t.starts_with(MARK_TITLE) => self.mark(&t),
                 TermEvent::Title(t) => self.title = t,
                 TermEvent::ResetTitle => self.title.clear(),
                 TermEvent::Bell => self.bell = true,
@@ -1095,6 +1210,10 @@ pub struct TerminalView {
     pub session: Session,
     style: TextStyle,
     char_w: f32,
+    /// The font's own column width and what the setting adds (physical
+    /// px; S21).
+    cell_w: f32,
+    extra_w: f32,
     line_h: f32,
     /// From a row's top to the baseline (logical px), the same for every
     /// row, whatever fallback fonts a row uses (D-135).
@@ -1136,7 +1255,29 @@ pub struct TerminalView {
     /// the first key went to the shell at its prompt, as its line's id
     /// (D-855) and a column. Cleared when a line is sent.
     command_start: Option<(i64, usize)>,
+    /// Which command lines the IDE can run (S21).
+    ide_commands: Option<IdeCommands>,
 }
+
+/// Whether a key the keymap maps to `actions` goes to the program instead
+/// (Override IDE shortcuts, S21): one without ⌘, none of its actions kept
+/// for the IDE.
+fn claims(options: &TerminalOptions, ks: &oxide_ui::kit::Keystroke, actions: &[Action]) -> bool {
+    options.override_shortcuts
+        && !ks.cmd
+        && !actions.iter().any(|a| {
+            options
+                .ide_actions
+                .iter()
+                .any(|k| match k.as_str().strip_suffix('*') {
+                    Some(prefix) => a.as_str().starts_with(prefix),
+                    None => k == a,
+                })
+        })
+}
+
+/// Which command lines the IDE can run (S21).
+type IdeCommands = Box<dyn Fn(&str) -> bool>;
 
 /// Opens a file a link points at: its path and 1-based line and column.
 pub type OpenFile = Box<dyn FnMut(std::path::PathBuf, Option<(u32, u32)>)>;
@@ -1159,6 +1300,8 @@ impl TerminalView {
                 ligatures: true,
             },
             char_w: 8.0,
+            cell_w: 8.0,
+            extra_w: 0.0,
             line_h: 16.0,
             baseline: 12.0,
             scale: 0.0,
@@ -1181,6 +1324,7 @@ impl TerminalView {
             menu: None,
             input: None,
             command_start: None,
+            ide_commands: None,
         }
     }
 
@@ -1255,6 +1399,17 @@ impl TerminalView {
             return Vec::new();
         }
         // The line being typed stays known (D-855): its line kept its id.
+        self.rows.clear();
+        let _ = self.damage();
+        vec![self.bounds]
+    }
+
+    /// ⌘↑ / ⌘↓ (S21): the view scrolled to the previous or next
+    /// command's prompt; the area to repaint (none: no command there).
+    pub fn jump_command(&mut self, next: bool) -> Vec<Rect> {
+        if !self.session.jump_command(next) {
+            return Vec::new();
+        }
         self.rows.clear();
         let _ = self.damage();
         vec![self.bounds]
@@ -1351,6 +1506,30 @@ impl TerminalView {
         Some((text, rect))
     }
 
+    /// Which command lines the IDE can run (S21): one that it can is
+    /// underlined as it's typed, with `run_with_ide` on.
+    pub fn set_ide_commands(&mut self, f: impl Fn(&str) -> bool + 'static) {
+        self.ide_commands = Some(Box::new(f));
+    }
+
+    /// The command line typed, when the IDE can run it (S21): its text,
+    /// and its first cell's row and column on screen.
+    fn ide_command(&self) -> Option<(String, usize, usize)> {
+        let f = self
+            .ide_commands
+            .as_ref()
+            .filter(|_| self.options.run_with_ide)?;
+        let (text, _) = self.command_line()?;
+        if text.trim().is_empty() || !f(text.trim()) {
+            return None;
+        }
+        let (abs, col) = self.command_start?;
+        let term = self.session.term.lock();
+        let grid = term.grid();
+        let row = self.session.grid_line(grid, abs)? + grid.display_offset() as i32;
+        (row >= 0).then_some((text, row as usize, col))
+    }
+
     /// The width of a cell (logical px): completion's popup lines up with
     /// the word.
     pub fn cell_width(&self) -> f32 {
@@ -1364,12 +1543,12 @@ impl TerminalView {
             return false;
         }
         self.options = options.clone();
-        let font = options.font.trim();
-        self.style.family = if font.is_empty() {
-            FONT.into()
-        } else {
-            format!("{font}, {FONT}").into()
-        };
+        let fonts: Vec<&str> = [options.font.trim(), options.fallback_font.trim()]
+            .into_iter()
+            .filter(|f| !f.is_empty())
+            .chain([FONT])
+            .collect();
+        self.style.family = fonts.join(", ").into();
         self.style.size = options.font_size.clamp(6.0, 72.0);
         // Measured and fitted again on the next frame.
         self.scale = 0.0;
@@ -1801,7 +1980,12 @@ impl Widget for TerminalView {
             let m = cx
                 .text
                 .shape_line("0000000000", &[], FOREGROUND.get(), &self.style, s);
-            self.char_w = m.width / s / 10.0;
+            // Wider columns by the setting (S21), a whole device pixel
+            // more each so the grid stays on pixels.
+            let natural_w = m.width / 10.0;
+            self.extra_w = (natural_w * (self.options.column_width.clamp(0.5, 3.0) - 1.0)).round();
+            self.cell_w = natural_w;
+            self.char_w = (natural_w + self.extra_w) / s;
             // Taller lines by the setting (D-453), the text centred in
             // them on a whole device pixel.
             let natural = m.height.round();
@@ -1816,6 +2000,14 @@ impl Widget for TerminalView {
         cx.scene.quad(Quad::fill(b, theme::BG.get()));
         let focused = cx.is_focused() && cx.is_window_focused();
         self.focused = focused;
+        // A command the IDE can run (S21), underlined.
+        let ide_command = if focused { self.ide_command() } else { None };
+        // Command blocks' marks on screen (S21), before the grid's lock.
+        let marks = if self.options.separators {
+            self.session.mark_rows()
+        } else {
+            Vec::new()
+        };
         let term = self.session.term.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
@@ -1957,9 +2149,10 @@ impl Widget for TerminalView {
                 h.finish()
             };
             if self.rows[r].as_ref().is_none_or(|row| row.key != key) {
-                let line =
+                let mut line =
                     cx.text
                         .shape_line_styled(&text, &spans, FOREGROUND.get(), &self.style, s);
+                line.widen_cells(self.cell_w, self.extra_w);
                 self.rows[r] = Some(Row { key, line });
             }
             if let Some(row) = &self.rows[r] {
@@ -1972,6 +2165,31 @@ impl Widget for TerminalView {
                 cx.text.paint_line(cx.scene, &row.line, (x0, top));
                 cx.scene.pop_clip();
             }
+        }
+        if let Some((text, row, col)) = ide_command {
+            let room = self.session.size.cols.saturating_sub(col);
+            let cols = text.trim_end().chars().count().min(room);
+            let y = ((b.y + PAD + (row + 1) as f32 * self.line_h) * s).round() / s - 1.0 / s;
+            let x = ((b.x + PAD) * s).round() / s + col as f32 * self.char_w;
+            cx.scene.quad(Quad::fill(
+                Rect::new(x, y, cols as f32 * self.char_w, (1.0 / s).max(1.0)),
+                theme::LINK.get(),
+            ));
+        }
+        // Separators between commands (S21): a hairline over each
+        // prompt but the first, red over one after a failed command.
+        for (r, exit) in marks {
+            // The first prompt (no command before it): no line.
+            let Some(exit) = exit else { continue };
+            let y = ((b.y + PAD + r as f32 * self.line_h) * s).round() / s;
+            let color = match exit {
+                code if code != 0 => theme::ERROR.get().with_alpha(0.7),
+                _ => theme::SEPARATOR.get(),
+            };
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x, y, b.w, (1.0 / s).max(1.0)),
+                color,
+            ));
         }
         // The ⌘-hovered link, underlined.
         if let Some((row, cols, _)) = &self.hover_link
@@ -2381,6 +2599,10 @@ impl Widget for TerminalView {
         true
     }
 
+    fn claims_keystroke(&self, keystroke: &oxide_ui::kit::Keystroke, actions: &[Action]) -> bool {
+        claims(&self.options, keystroke, actions)
+    }
+
     fn ime_cursor_rect(&self) -> Option<Rect> {
         let term = self.session.term.lock();
         let c = term.grid().cursor.point;
@@ -2402,6 +2624,33 @@ impl Widget for TerminalView {
 
 #[cfg(test)]
 mod tests {
+    /// Override IDE shortcuts (S21).
+    #[test]
+    fn the_shell_gets_the_ides_keys_but_those_kept() {
+        use super::{Action, TerminalOptions, claims};
+        let ks = |cmd: bool, key: &str| oxide_ui::kit::Keystroke {
+            cmd,
+            ctrl: !cmd,
+            alt: false,
+            shift: false,
+            key: key.into(),
+        };
+        let mut o = TerminalOptions {
+            ide_actions: vec![Action::new("terminal.clear"), Action::new("toolwindow.*")],
+            ..Default::default()
+        };
+        let a = |id: &'static str| [Action::new(id)];
+        assert!(claims(&o, &ks(false, "r"), &a("ide.recentFiles")));
+        assert!(
+            !claims(&o, &ks(true, "r"), &a("ide.recentFiles")),
+            "⌘ keys stay the IDE's"
+        );
+        assert!(!claims(&o, &ks(false, "k"), &a("terminal.clear")));
+        assert!(!claims(&o, &ks(false, "1"), &a("toolwindow.project")));
+        o.override_shortcuts = false;
+        assert!(!claims(&o, &ks(false, "r"), &a("ide.recentFiles")));
+    }
+
     /// Contrast (D-453): grey on the dark background lightened just
     /// enough for 4.5, white left alone, and a light background darkens.
     #[test]

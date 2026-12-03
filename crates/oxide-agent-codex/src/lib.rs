@@ -22,6 +22,7 @@ pub fn agent() -> AgentContribution {
         subagents: None,
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
+        api_key_env: Some("OPENAI_API_KEY"),
     }
 }
 

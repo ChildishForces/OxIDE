@@ -1114,6 +1114,16 @@ impl crate::Workbench {
                 }
                 return;
             }
+            // Share (S21): what and where, asked first.
+            CommandRun::Share(share) => {
+                let what = (share.what)(&cx);
+                drop(cx);
+                match what {
+                    Ok(text) => self.ask_share(tree, share, text),
+                    Err(e) => self.notice = Some(e),
+                }
+                return;
+            }
             CommandRun::Fix(kind) => {
                 drop(cx);
                 self.start_format_run(tree, vec![editor], crate::FormatRun::fixing(kind));

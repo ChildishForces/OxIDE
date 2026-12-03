@@ -667,6 +667,14 @@ pub trait Widget: Any {
         false
     }
 
+    /// A keystroke the keymap maps to `actions`, offered first while it's
+    /// focused: true takes it as a key event instead (a terminal sending
+    /// the IDE's shortcuts to its shell; S21).
+    fn claims_keystroke(&self, keystroke: &Keystroke, actions: &[Action]) -> bool {
+        let _ = (keystroke, actions);
+        false
+    }
+
     /// Accepts text input while focused (enables IME).
     fn accepts_text_input(&self) -> bool {
         false

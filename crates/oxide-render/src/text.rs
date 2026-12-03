@@ -225,6 +225,27 @@ pub struct ShapedLine {
 }
 
 impl ShapedLine {
+    /// Spread a monospace line's cells apart (a terminal's column width,
+    /// S21): everything in the `n`th cell of width `cell` moved right by
+    /// `n * extra` (physical px both).
+    pub fn widen_cells(&mut self, cell: f32, extra: f32) {
+        if cell <= 0.0 || extra == 0.0 {
+            return;
+        }
+        let map = |x: f32| x + (x / cell + 0.01).floor().max(0.0) * extra;
+        for c in &mut self.clusters {
+            c.1 = map(c.1);
+        }
+        for g in &mut self.glyphs {
+            g.x = map(g.x);
+        }
+        for d in &mut self.decorations {
+            d.x0 = map(d.x0);
+            d.x1 = map(d.x1);
+        }
+        self.width = map(self.width);
+    }
+
     /// Its glyphs' ids, in order (tests of shaping).
     pub fn glyph_ids(&self) -> Vec<u32> {
         self.glyphs.iter().map(|g| g.id).collect()

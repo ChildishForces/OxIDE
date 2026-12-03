@@ -210,7 +210,8 @@ fn decodes_the_agents_requests() {
         handle(&failed, &s),
         Some(AcpEvent::RequestFailed {
             request: 4,
-            message: "no".into()
+            message: "no".into(),
+            code: -32603,
         })
     );
     assert_eq!(slice_lines("a\nb\nc\n", Some(2), Some(1)), "b\n");
