@@ -3,7 +3,7 @@ id: navigation
 title: Navigating code
 group: Navigation
 order: 31
-summary: Going to declarations, implementations and usages, usages highlighted at the caret, moving between methods, brackets and changes, Recent Locations, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, Call Hierarchy, breadcrumbs, bookmarks, and moving between tabs.
+summary: Going to declarations, implementations and usages, usages highlighted at the caret, moving between methods, brackets and changes, Recent Locations, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, Call Hierarchy, breadcrumbs, bookmarks and the Bookmarks tool window, and moving between tabs.
 ---
 OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
 
@@ -134,7 +134,7 @@ Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result
 
 {{action:ide.fileStructure}} (**Navigate ▸ File Structure**) opens a popup near the top of the window with the current file's structure as a tree: its types with their fields, functions, methods, constants, modules and so on, nested as they are in the file. The symbol around the caret is selected.
 
-- Type to search the tree (speed search).
+- Type to narrow the tree to the symbols that match and those around them (turn **Settings ▸ Editor ▸ General ▸ File Structure ▸ Narrow down the File Structure popup as you type** off to highlight matches in the whole tree instead).
 - Press Enter or double-click to go to a symbol.
 - Press Escape or click outside to close it.
 
@@ -143,6 +143,12 @@ Each symbol has its kind's icon and, where the language has visibility, a padloc
 ## The Structure tool window
 
 The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Symbols changed since the last commit are named in version control's colours: added ones green, ones with changes in them blue. Press Enter or double-click a symbol to go to it.
+
+Its header's buttons, as IntelliJ's, change how both show the structure (they're remembered):
+
+- **Sort Alphabetically** lists each level by name rather than as written in the file.
+- **Sort by Visibility** puts public symbols first, then those without a visibility, restricted ones and private ones (by name within each, with Sort Alphabetically).
+- **Show Fields** and **Show Non-Public**, on by default: off, fields, or private and restricted symbols, are left out.
 
 A tab without structure (a diff, an agent chat, or no tab at all) shows "Nothing to show".
 
@@ -209,6 +215,21 @@ Numbered bookmarks have keys of their own:
 |---|---|
 | {{action:editor.toggleBookmark1}} (and the other digits) | Gives the caret line bookmark 1, or takes it away if it has it |
 | {{action:ide.gotoBookmark1}} (and the other digits) | Goes to bookmark 1 |
+
+### The Bookmarks tool window and lists
+
+{{action:toolwindow.bookmarks}} opens the **Bookmarks** tool window, docked on the left. It shows the project's bookmarks in **lists**: each list a branch, each bookmark under it as its file and line, with its mnemonic and description. Double-click a bookmark (or select it and press Enter) to go there.
+
+A new bookmark goes into the **default** list, marked *(default)*; there's one, named Bookmarks, to begin with. Right-click to work with lists:
+
+| On | Menu |
+|---|---|
+| The project or a list | **New List…** adds a list by the name you give |
+| A list | **Rename…**, **Make Default** (new bookmarks go into it from now on), **Delete List** (its bookmarks go with it) |
+| A bookmark | **Move to** another list, **Edit Description…**, **Remove Bookmark** |
+
+Lists, and which list each bookmark is in, are remembered with the project's bookmarks.
+
 
 ## Moving between editor tabs
 

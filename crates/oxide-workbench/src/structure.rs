@@ -16,6 +16,47 @@ use oxide_ui::tree::{FileTree, Node, TreeView};
 use crate::syntax::Syntax;
 use crate::{Anchor, ToolWindow};
 
+/// The Structure window's toolbar (S23, IntelliJ's): sort by name, by
+/// visibility; show fields, non-public members. Each a switch, kept as a
+/// setting.
+pub const SORT_ALPHABETICALLY: oxide_ui::kit::Action =
+    oxide_ui::kit::Action::new("structure.sortAlphabetically");
+pub const SORT_BY_VISIBILITY: oxide_ui::kit::Action =
+    oxide_ui::kit::Action::new("structure.sortByVisibility");
+pub const SHOW_FIELDS: oxide_ui::kit::Action = oxide_ui::kit::Action::new("structure.showFields");
+pub const SHOW_NON_PUBLIC: oxide_ui::kit::Action =
+    oxide_ui::kit::Action::new("structure.showNonPublic");
+
+/// The switches: action, setting key, title.
+pub const SWITCHES: [(oxide_ui::kit::Action, &str, &str); 4] = [
+    (
+        SORT_ALPHABETICALLY,
+        "structure.sort_alphabetically",
+        "Sort Alphabetically",
+    ),
+    (
+        SORT_BY_VISIBILITY,
+        "structure.sort_by_visibility",
+        "Sort by Visibility",
+    ),
+    (SHOW_FIELDS, "structure.show_fields", "Show Fields"),
+    (
+        SHOW_NON_PUBLIC,
+        "structure.show_non_public",
+        "Show Non-Public",
+    ),
+];
+
+/// The arrangement the switches' settings make.
+pub fn arrangement_of(s: &crate::settings::Settings) -> Arrangement {
+    Arrangement {
+        alphabetical: s.bool(SWITCHES[0].1),
+        by_visibility: s.bool(SWITCHES[1].1),
+        fields: s.bool(SWITCHES[2].1),
+        non_public: s.bool(SWITCHES[3].1),
+    }
+}
+
 /// How deep and how many symbols an outline goes.
 const MAX_DEPTH: u16 = 8;
 const MAX_SYMBOLS: usize = 5_000;
@@ -34,6 +75,113 @@ pub struct Outline {
     pub starts: Vec<usize>,
     /// Each symbol's lines, first to last (S19: its VCS colour).
     pub lines: Vec<(usize, usize)>,
+    /// Each symbol's syntax kind and visibility (S23: sorting and
+    /// filtering).
+    pub kinds: Vec<&'static str>,
+    pub vis: Vec<Option<oxide_syntax::Visibility>>,
+}
+
+/// How the structure is shown (S23, IntelliJ's Structure toolbar): sorted
+/// by name, by visibility (public first), with fields, with what isn't
+/// public.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub alphabetical: bool,
+    pub by_visibility: bool,
+    pub fields: bool,
+    pub non_public: bool,
+}
+
+impl Default for Arrangement {
+    fn default() -> Self {
+        Self {
+            alphabetical: false,
+            by_visibility: false,
+            fields: true,
+            non_public: true,
+        }
+    }
+}
+
+/// A field, as Show Fields means it: a struct's or class's member that
+/// holds a value (`field_declaration`, `property_signature`…).
+fn is_field(kind: &str) -> bool {
+    kind.contains("field") || kind.contains("property")
+}
+
+/// Sort and filter every symbol's children as `a` says (the file's own
+/// order otherwise); nodes keep their ids.
+pub fn arrange(o: &mut Outline, a: Arrangement) {
+    let rank = |v: Option<oxide_syntax::Visibility>| match v {
+        Some(oxide_syntax::Visibility::Public) => 0,
+        None => 1,
+        Some(oxide_syntax::Visibility::Restricted) => 2,
+        Some(oxide_syntax::Visibility::Private) => 3,
+    };
+    for i in 0..o.tree.nodes.len() {
+        let mut kids = std::mem::take(&mut o.tree.nodes[i].children);
+        kids.retain(|&k| {
+            let k = k as usize;
+            (a.fields || !is_field(o.kinds[k]))
+                && (a.non_public
+                    || !matches!(
+                        o.vis[k],
+                        Some(
+                            oxide_syntax::Visibility::Private
+                                | oxide_syntax::Visibility::Restricted
+                        )
+                    ))
+        });
+        if a.by_visibility {
+            kids.sort_by_key(|&k| rank(o.vis[k as usize]));
+        }
+        if a.alphabetical {
+            // Stable: within a visibility when both are on.
+            kids.sort_by(|&x, &y| {
+                let (vx, vy) = (rank(o.vis[x as usize]), rank(o.vis[y as usize]));
+                let by_vis = if a.by_visibility {
+                    vx.cmp(&vy)
+                } else {
+                    std::cmp::Ordering::Equal
+                };
+                by_vis.then_with(|| {
+                    o.tree.nodes[x as usize]
+                        .name
+                        .to_lowercase()
+                        .cmp(&o.tree.nodes[y as usize].name.to_lowercase())
+                })
+            });
+        }
+        o.tree.nodes[i].children = kids;
+    }
+}
+
+/// The structure narrowed to symbols whose names match `query` (fuzzy, as
+/// speed search matches) and the symbols around them (S23: the File
+/// Structure popup as you type).
+pub fn narrowed(full: &FileTree, query: &str) -> FileTree {
+    let mut t = full.clone();
+    if query.is_empty() {
+        return t;
+    }
+    // Bottom up: a node stays if it matches or keeps a child.
+    let n = t.nodes.len();
+    let mut keep = vec![false; n];
+    for i in (1..n).rev() {
+        let own = oxide_ui::fuzzy::fuzzy_match(&t.nodes[i].name, query).is_some();
+        keep[i] = own || t.nodes[i].children.iter().any(|&c| keep[c as usize]);
+    }
+    for i in 0..n {
+        let kids: Vec<u32> = t.nodes[i]
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| keep[c as usize])
+            .collect();
+        t.nodes[i].children = kids;
+        t.nodes[i].is_dir = i == 0 || !t.nodes[i].children.is_empty();
+    }
+    t
 }
 
 /// The rows' VCS colours (S19, IntelliJ's): a symbol whose lines are all
@@ -103,6 +251,8 @@ pub fn outline(
     let mut at = vec![(0, 0)];
     let mut starts = vec![0];
     let mut lines = vec![(0, usize::MAX)];
+    let mut kinds = vec![""];
+    let mut vis = vec![None];
     // Breadth first: (node, its start byte to ask for children; None for
     // the file).
     let mut queue = std::collections::VecDeque::from([(0u32, None::<usize>)]);
@@ -123,6 +273,8 @@ pub fn outline(
             lines.push((sym.line, sym.end_line));
             icons.push(icon(sym.kind, sym.parent_kind));
             marks.push(sym.visibility.map(visibility_mark));
+            kinds.push(sym.kind);
+            vis.push(sym.visibility);
             nodes.push(Node {
                 name: sym.label.into(),
                 parent,
@@ -151,6 +303,8 @@ pub fn outline(
         at,
         starts,
         lines,
+        kinds,
+        vis,
     }
 }
 
@@ -221,6 +375,13 @@ pub struct Structure {
     popup: Option<(WidgetId, WidgetId)>,
     popup_targets: Targets,
     chosen: Rc<Cell<Option<u32>>>,
+    /// How it's sorted and filtered (S23), the tool window's and the
+    /// popup's; whether the popup narrows to what's typed, and its whole
+    /// tree and the text it was last narrowed to.
+    pub arrangement: Arrangement,
+    pub narrow: bool,
+    popup_full: Option<FileTree>,
+    popup_query: String,
 }
 
 impl Structure {
@@ -229,7 +390,31 @@ impl Structure {
         let (view, targets) = (self.view.clone(), self.targets.clone());
         let (host_id, empty_id) = (self.host.clone(), self.empty.clone());
         ToolWindow {
-            controls: crate::Controls::default(),
+            controls: crate::Controls {
+                custom: vec![
+                    crate::ToolControl {
+                        icon: oxide_ui::icons::sort_alphabetically().clone(),
+                        title: SWITCHES[0].2.into(),
+                        action: SORT_ALPHABETICALLY,
+                    },
+                    crate::ToolControl {
+                        icon: oxide_ui::icons::visibility_public().clone(),
+                        title: SWITCHES[1].2.into(),
+                        action: SORT_BY_VISIBILITY,
+                    },
+                    crate::ToolControl {
+                        icon: oxide_ui::icons::show_fields().clone(),
+                        title: SWITCHES[2].2.into(),
+                        action: SHOW_FIELDS,
+                    },
+                    crate::ToolControl {
+                        icon: oxide_ui::icons::visibility_private().clone(),
+                        title: SWITCHES[3].2.into(),
+                        action: SHOW_NON_PUBLIC,
+                    },
+                ],
+                ..Default::default()
+            },
             id: "structure".into(),
             title: "Structure".into(),
             anchor: Anchor::LeftSplit,
@@ -338,7 +523,8 @@ impl Structure {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let o = outline(syntax, primary, e, &path, icon, &file_icon(&name));
+            let mut o = outline(syntax, primary, e, &path, icon, &file_icon(&name));
+            arrange(&mut o, self.arrangement);
             let caret = {
                 let rope = e.buffer.rope();
                 rope.char_to_byte(e.buffer.caret().min(rope.len_chars()))
@@ -432,7 +618,10 @@ impl Structure {
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;
         };
-        let o = outline(syntax, primary, e, path, icon, file_icon);
+        let mut o = outline(syntax, primary, e, path, icon, file_icon);
+        arrange(&mut o, self.arrangement);
+        self.popup_full = Some(o.tree.clone());
+        self.popup_query.clear();
         let caret = {
             let rope = e.buffer.rope();
             rope.char_to_byte(e.buffer.caret().min(rope.len_chars()))
@@ -486,6 +675,40 @@ impl Structure {
         self.popup = Some((overlay, id));
     }
 
+    /// Sorted or filtered differently (S23): built again on the next sync.
+    pub fn rearranged(&mut self) {
+        self.shown = None;
+        self.built = None;
+    }
+
+    /// Each frame with the popup open (S23): narrowed to what's typed.
+    pub fn sync_popup(&mut self, tree: &mut WidgetTree) {
+        let Some((_, view)) = self.popup else {
+            return;
+        };
+        if !self.narrow {
+            return;
+        }
+        let q = tree
+            .get_mut_quiet::<TreeView>(view)
+            .and_then(|v| v.search.as_ref().map(|s| s.text.clone()))
+            .unwrap_or_default();
+        if q == self.popup_query {
+            return;
+        }
+        self.popup_query = q.clone();
+        let Some(full) = &self.popup_full else {
+            return;
+        };
+        let t = narrowed(full, &q);
+        if let Some(v) = tree.get_mut::<TreeView>(view) {
+            v.set_tree(t);
+            v.expand_all();
+        }
+        let f = tree.frame(view);
+        tree.invalidate(f);
+    }
+
     pub fn close_popup(&mut self, tree: &mut WidgetTree) {
         if let Some((overlay, _)) = self.popup.take() {
             tree.close_overlay(overlay);
@@ -509,9 +732,143 @@ impl Structure {
     }
 }
 
+impl crate::Workbench {
+    /// The Structure window's switches shown on or off as the settings
+    /// have them (S23).
+    pub(crate) fn sync_structure_switches(&mut self, tree: &mut WidgetTree) {
+        let a = self.structure.arrangement;
+        let on = [a.alphabetical, a.by_visibility, a.fields, a.non_public];
+        let Some((_, _, kinds, bars)) = self
+            .tool_controls
+            .iter()
+            .find(|(action, ..)| action.as_str() == "toolwindow.structure")
+        else {
+            return;
+        };
+        for (k, kind) in kinds.iter().enumerate() {
+            let crate::ControlKind::Custom(action) = kind else {
+                continue;
+            };
+            let Some(i) = SWITCHES.iter().position(|(s, ..)| s == action) else {
+                continue;
+            };
+            if let Some(&bar) = bars.get(k)
+                && let Some(b) = tree.get_mut_quiet::<oxide_ui::kit::widgets::IconBar>(bar)
+                && let Some(r) = b.set_on(0, on[i])
+            {
+                tree.invalidate(r);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sorting and filtering (S23): by name, by visibility, without
+    /// fields or non-public members; narrowed to matches and their
+    /// parents.
+    #[test]
+    fn the_structure_sorts_filters_and_narrows() {
+        use oxide_syntax::Visibility::{Private, Public};
+        let node = |name: &str, parent: u32, children: Vec<u32>| Node {
+            name: name.into(),
+            parent,
+            children,
+            is_dir: false,
+            depth: 1,
+            kind: None,
+            unloaded: false,
+            member: None,
+            nested: false,
+        };
+        // file: zeta (pub fn), Item (struct: id field, private helper()),
+        // alpha (private fn).
+        let base = || Outline {
+            tree: FileTree {
+                root: PathBuf::from("/p/a.rs"),
+                nodes: vec![
+                    node("a.rs", 0, vec![1, 2, 5]),
+                    node("zeta()", 0, vec![]),
+                    node("Item", 0, vec![3, 4]),
+                    node("id", 2, vec![]),
+                    node("helper()", 2, vec![]),
+                    node("alpha()", 0, vec![]),
+                ],
+                mounts: Vec::new(),
+            },
+            icons: vec![None; 6],
+            marks: vec![None; 6],
+            at: vec![(0, 0); 6],
+            starts: vec![0; 6],
+            lines: vec![(0, 0); 6],
+            kinds: vec![
+                "",
+                "function_item",
+                "struct_item",
+                "field_declaration",
+                "function_item",
+                "function_item",
+            ],
+            vis: vec![
+                None,
+                Some(Public),
+                Some(Public),
+                Some(Public),
+                Some(Private),
+                Some(Private),
+            ],
+        };
+        let names = |o: &Outline, n: usize| -> Vec<String> {
+            o.tree.nodes[n]
+                .children
+                .iter()
+                .map(|&c| o.tree.nodes[c as usize].name.to_string())
+                .collect()
+        };
+        let mut o = base();
+        arrange(&mut o, Arrangement::default());
+        assert_eq!(names(&o, 0), ["zeta()", "Item", "alpha()"], "as written");
+        let mut o = base();
+        arrange(
+            &mut o,
+            Arrangement {
+                alphabetical: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(names(&o, 0), ["alpha()", "Item", "zeta()"]);
+        let mut o = base();
+        arrange(
+            &mut o,
+            Arrangement {
+                by_visibility: true,
+                alphabetical: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            names(&o, 0),
+            ["Item", "zeta()", "alpha()"],
+            "public first, by name within"
+        );
+        let mut o = base();
+        arrange(
+            &mut o,
+            Arrangement {
+                fields: false,
+                non_public: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(names(&o, 0), ["zeta()", "Item"]);
+        assert!(names(&o, 2).is_empty(), "no field, no private helper");
+        let t = narrowed(&base().tree, "help");
+        let kids: Vec<u32> = t.nodes[0].children.clone();
+        assert_eq!(kids, [2], "Item, for its helper()");
+        assert_eq!(t.nodes[2].children, [4]);
+    }
 
     /// VCS colours (S19): a symbol all added, one with a change in it,
     /// one with a deletion inside, one untouched.

@@ -119,6 +119,9 @@ icon!(inline_preserve_case, "inlinePreserveCase.svg");
 icon!(inline_close, "inlineClose.svg");
 icon!(inline_browse, "inlineBrowse.svg");
 icon!(general_filter, "generalFilter.svg");
+// The Structure window's sorting and fields (S23), OxIDE's own drawings.
+icon!(sort_alphabetically, "sortAlphabetically.svg");
+icon!(show_fields, "showFields.svg");
 icon!(general_pin, "generalPin.svg");
 icon!(general_pin_selected, "generalPinSelected.svg");
 icon!(split_right, "splitRight.svg");

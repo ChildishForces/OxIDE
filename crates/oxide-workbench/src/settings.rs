@@ -1554,6 +1554,19 @@ pub fn platform() -> Vec<SettingDef> {
             "Editor/General",
             true,
         ),
+        // The Structure window's switches and File Structure's narrowing
+        // (S23).
+        SettingDef::bool("structure.sort_alphabetically", "Sort alphabetically", "Editor/General", false)
+            .section("File Structure"),
+        SettingDef::bool("structure.sort_by_visibility", "Sort by visibility", "Editor/General", false)
+            .section("File Structure"),
+        SettingDef::bool("structure.show_fields", "Show fields", "Editor/General", true)
+            .section("File Structure"),
+        SettingDef::bool("structure.show_non_public", "Show non-public members", "Editor/General", true)
+            .section("File Structure"),
+        SettingDef::bool("structure.narrow_down", "Narrow down the File Structure popup as you type", "Editor/General", true)
+            .section("File Structure")
+            .help("Typing in File Structure (⌘F12) leaves only the symbols that match and those around them; off, it highlights matches in the whole list."),
         SettingDef::bool(
             "editor.scrollbar_lens",
             "Show code lens on scrollbar hover",

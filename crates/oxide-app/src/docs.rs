@@ -433,6 +433,7 @@ mod tests {
             "problems",
             "find",
             "structure",
+            "bookmarks",
             "run",
             "debug",
             "build",
@@ -530,6 +531,7 @@ mod keymap_presets {
             "terminal",
             "problems",
             "structure",
+            "bookmarks",
             "services",
             "build",
         ];

@@ -28,6 +28,7 @@ mod auto_import;
 mod background;
 pub mod bar_focus;
 mod batch;
+mod bookmarks_window;
 mod branch_widget;
 mod branches;
 mod breadcrumbs;
@@ -2798,6 +2799,11 @@ pub struct Workbench {
     mnemonics: Vec<(char, PathBuf, usize)>,
     /// Their descriptions (S19): file, line, text.
     bookmark_notes: Vec<(PathBuf, usize, String)>,
+    /// Bookmark lists (S23): their names in order (the default first), and
+    /// the bookmarks not in the default one, with their list.
+    bookmark_lists: Vec<String>,
+    bookmark_groups: Vec<(PathBuf, usize, String)>,
+    bookmarks_window: bookmarks_window::BookmarksWindow,
     /// Open Source Code from URL's dialog (S19).
     url_dialog: Option<history_dialogs::TextDialog>,
     /// HTTP Proxy's password and Check Connection's address (S21).
@@ -4202,6 +4208,9 @@ impl Workbench {
         tool_windows.push(problems.tool_window(icon_for.clone()));
         let structure = structure::Structure::default();
         tool_windows.push(structure.tool_window());
+        // Bookmarks (S23, ⌘2).
+        let bookmarks_window = bookmarks_window::BookmarksWindow::default();
+        tool_windows.push(bookmarks_window.tool_window());
         let call_hierarchy = call_hierarchy::CallHierarchy::default();
         tool_windows.push(call_hierarchy.tool_window());
         let coverage = coverage::Coverage::default();
@@ -4905,6 +4914,9 @@ impl Workbench {
             bookmarks: Vec::new(),
             mnemonics: Vec::new(),
             bookmark_notes: Vec::new(),
+            bookmark_lists: Vec::new(),
+            bookmark_groups: Vec::new(),
+            bookmarks_window,
             bookmark_dialog: None,
             url_dialog: None,
             proxy_dialog: None,
@@ -6047,6 +6059,14 @@ impl Workbench {
             g.set_tab_options(tree, tabs);
         }
         oxide_editor::set_text_drag(self.settings.bool(settings::TEXT_DRAG_AND_DROP));
+        // The Structure window's arrangement, its switches shown as set
+        // (S23).
+        let arrangement = structure::arrangement_of(&self.settings);
+        if arrangement != self.structure.arrangement {
+            self.structure.arrangement = arrangement;
+            self.structure.rearranged();
+        }
+        self.sync_structure_switches(tree);
         oxide_editor::set_virtual_space(self.settings.bool(settings::VIRTUAL_SPACE));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
@@ -6179,6 +6199,7 @@ impl Workbench {
         // neither.
         let place = s.text(settings::NAVIGATION_BAR);
         self.show_crumbs = s.bool("appearance.breadcrumbs") && place == "status";
+        self.structure.narrow = s.bool("structure.narrow_down");
         // The editors' breadcrumbs (S23).
         self.editor_crumbs = match s.text(settings::EDITOR_CRUMBS).as_str() {
             "top" => Some(true),
@@ -9258,6 +9279,11 @@ impl Workbench {
                 *p = to;
             }
         }
+        for (p, ..) in &mut self.bookmark_groups {
+            if let Some(to) = moved(p) {
+                *p = to;
+            }
+        }
         let mut changed = Vec::new();
         for b in &mut self.debug.breakpoints.list {
             if let Some(to) = moved(&b.path) {
@@ -9490,6 +9516,8 @@ impl Workbench {
                 self.bookmarks.remove(i);
                 self.mnemonics.retain(|(_, p, l)| *p != path || *l != line);
                 self.bookmark_notes
+                    .retain(|(p, l, _)| *p != path || *l != line);
+                self.bookmark_groups
                     .retain(|(p, l, _)| *p != path || *l != line);
             }
             None => self.bookmarks.push(mark),
@@ -10588,9 +10616,19 @@ impl Workbench {
                             n.1 = to;
                         }
                     }
+                    // Lists too (S23).
+                    for n in &mut self.bookmark_groups {
+                        if n.0 == path
+                            && let Some(&(_, to)) = moves.iter().find(|(o, _)| *o == n.1)
+                        {
+                            n.1 = to;
+                        }
+                    }
                 } else {
                     let kept: Vec<usize> = theirs.iter().map(|t| t.0).collect();
                     self.bookmark_notes
+                        .retain(|n| n.0 != path || kept.contains(&n.1));
+                    self.bookmark_groups
                         .retain(|n| n.0 != path || kept.contains(&n.1));
                 }
                 // Its line bookmarks; one on the file itself stays (D-739).
@@ -20597,6 +20635,16 @@ impl Workbench {
             .filter(|(p, l, _)| ws.bookmarks.contains(&(p.clone(), *l)))
             .cloned()
             .collect();
+        // Bookmark lists (S23).
+        ws.bookmark_lists = serde_json::json!({
+            "lists": self.bookmark_lists,
+            "groups": self
+                .bookmark_groups
+                .iter()
+                .filter(|(p, l, _)| ws.bookmarks.contains(&(p.clone(), *l)))
+                .map(|(p, l, g)| serde_json::json!({ "path": p.to_string_lossy(), "line": l, "list": g }))
+                .collect::<Vec<_>>(),
+        });
         ws.project_view = self.pv.to_json(&self.root_dir);
         ws.terminal = self.terminal.to_json(tree);
         ws.branches = self.branch_memory.to_json();
@@ -20705,6 +20753,25 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.mnemonics = ws.mnemonics.clone();
         self.bookmark_notes = ws.bookmark_notes.clone();
+        // Bookmark lists (S23).
+        self.bookmark_lists = ws.bookmark_lists["lists"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str().map(str::to_string))
+            .collect();
+        self.bookmark_groups = ws.bookmark_lists["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| {
+                Some((
+                    PathBuf::from(g["path"].as_str()?),
+                    g["line"].as_u64()? as usize,
+                    g["list"].as_str()?.to_string(),
+                ))
+            })
+            .collect();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
         // GitHub's accounts (S15): kept for every project.
@@ -22214,6 +22281,19 @@ impl Workbench {
         // Any action closes Context Info.
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
+        }
+        // The Structure window's switches (S23).
+        if let Some((_, key, _)) = structure::SWITCHES.iter().find(|(a, ..)| a == action) {
+            let on = !self.settings.bool(key);
+            self.settings.set(
+                key,
+                Some(serde_json::Value::from(on)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.apply_settings(tree);
+            self.sync_structure_switches(tree);
+            return Some(true);
         }
         // LightEdit's Open Project (S23).
         if *action == light_edit::OPEN_PROJECT {
@@ -34846,6 +34926,8 @@ impl WindowDelegate for Workbench {
         self.track_recent();
         step.done("track_recent");
         self.sync_bookmarks(tree);
+        // The Bookmarks window (S23).
+        self.sync_bookmarks_window(tree);
         step.done("sync_bookmarks");
         self.run_list_popup(tree);
         self.run_paste_popup(tree);
@@ -34870,6 +34952,8 @@ impl WindowDelegate for Workbench {
             let file_icon = |name: &str| language::icon_for_name(&file_icons, name);
             self.structure
                 .sync(tree, &self.syntax, active, &icon, &file_icon);
+            // Narrowed as typed (S23).
+            self.structure.sync_popup(tree);
             if let Some((path, at)) = self.structure.take_chosen(tree) {
                 self.jump(tree, &path, Some(at));
             }
@@ -43086,6 +43170,72 @@ pub(crate) mod tests {
         assert!(shown.starts_with("LightEdit mode"), "{shown}");
         assert!(wb.perform_action_without_cx(&mut tree, &light_edit::OPEN_PROJECT));
         assert_eq!(wb.projects_to_open, [dir.join("a.txt")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Bookmarks window and its lists (S23): bookmarks in the default
+    /// list, a new list, one moved there, the default changed, a list
+    /// renamed and deleted with its bookmarks; kept in the workspace.
+    #[test]
+    fn bookmark_lists_in_the_bookmarks_window() {
+        use bookmarks_window::{MenuAct, Row};
+        let (mut tree, mut wb, dir) = bench();
+        let i = wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let e = wb.editors.docs[i].editor;
+        wb.toggle_bookmark(&mut tree, e);
+        let a = dir.join("a.txt");
+        wb.sync_bookmarks_window(&mut tree);
+        let titles = |wb: &Workbench| -> Vec<String> {
+            wb.bookmarks_window_rows()
+                .into_iter()
+                .map(|r| match r {
+                    Row::Root => "/".into(),
+                    Row::List(l) => format!("list {l}"),
+                    Row::Mark(p, l) => {
+                        format!("{}:{}", p.file_name().unwrap().to_string_lossy(), l + 1)
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(titles(&wb), ["/", "list Bookmarks", "a.txt:1"]);
+        wb.bookmark_answer(&mut tree, MenuAct::NewList, "Parsing".into());
+        wb.bookmark_answer(
+            &mut tree,
+            MenuAct::MoveTo(a.clone(), 0, "Parsing".into()),
+            String::new(),
+        );
+        wb.sync_bookmarks_window(&mut tree);
+        assert_eq!(
+            titles(&wb),
+            ["/", "list Bookmarks", "list Parsing", "a.txt:1"]
+        );
+        assert_eq!(wb.bookmark_list(&a, 0), "Parsing");
+        // Kept with the workspace.
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(
+            ws.bookmark_lists["lists"],
+            serde_json::json!(["Bookmarks", "Parsing"])
+        );
+        // The default changed: new ones go there; the old default's keep.
+        wb.bookmark_answer(
+            &mut tree,
+            MenuAct::MakeDefault("Parsing".into()),
+            String::new(),
+        );
+        assert_eq!(wb.default_list(), "Parsing");
+        assert_eq!(wb.bookmark_list(&a, 0), "Parsing");
+        wb.bookmark_answer(
+            &mut tree,
+            MenuAct::RenameList("Parsing".into()),
+            "Parser".into(),
+        );
+        assert_eq!(wb.bookmark_list(&a, 0), "Parser");
+        wb.bookmark_answer(
+            &mut tree,
+            MenuAct::DeleteList("Parser".into()),
+            String::new(),
+        );
+        assert!(wb.bookmarks.is_empty(), "its bookmarks went with it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

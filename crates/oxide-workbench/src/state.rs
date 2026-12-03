@@ -223,6 +223,9 @@ pub struct Workspace {
     /// files; and editor windows, their frames and arrangements.
     pub editor_layout: Value,
     pub editor_windows: Value,
+    /// Bookmark lists (S23): their names, and which list each bookmark not
+    /// in the default one is in.
+    pub bookmark_lists: Value,
 }
 
 /// Bookmarks as the workspace keeps them: file and line, and the
@@ -308,6 +311,7 @@ impl Workspace {
             "terminal": self.terminal,
             "editor_layout": self.editor_layout,
             "editor_windows": self.editor_windows,
+            "bookmark_lists": self.bookmark_lists,
         })
     }
 
@@ -366,6 +370,7 @@ impl Workspace {
             terminal: v["terminal"].clone(),
             editor_layout: v["editor_layout"].clone(),
             editor_windows: v["editor_windows"].clone(),
+            bookmark_lists: v["bookmark_lists"].clone(),
             problem_levels: v["problem_levels"].clone(),
             stripes: v["stripes"]
                 .as_array()
@@ -563,6 +568,7 @@ mod tests {
             terminal: json!({ "sessions": [{ "name": "Server", "shell": null, "dir": "/p/app" }], "selected": 0 }),
             editor_layout: json!({ "axis": "row", "size": 400.0, "sized": "trailing", "a": { "files": ["src/lib.rs"], "active": "src/lib.rs" }, "b": { "files": ["src/main.rs"], "active": null } }),
             editor_windows: json!([{ "frame": [10.0, 20.0, 700.0, 500.0], "layout": { "files": ["README.md"], "active": "README.md" } }]),
+            bookmark_lists: json!({ "lists": ["Bookmarks", "Parsing"], "groups": [{ "path": "/p/app/src/main.rs", "line": 7, "list": "Parsing" }] }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

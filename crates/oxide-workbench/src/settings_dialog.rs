@@ -2881,6 +2881,7 @@ mod tests {
                 "Code Completion",
                 "Editor Tabs",
                 "Intentions",
+                "File Structure",
                 "Mouse Control",
                 "Auto Import",
                 "Highlight on Caret Movement",
