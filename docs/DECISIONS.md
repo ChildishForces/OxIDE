@@ -12562,6 +12562,19 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Tooltips:** a crumb's tooltip is its whole text, and the `…`'s the crumbs collapsed behind it, joined by `›` (both bars).
 - **Checked:** a widget test (a 220 px bar collapsing the first crumb, the `…`'s tooltip naming it, the last crumb's its text); a workbench test (none by default, Top first in the deck, Bottom last and still last after another tab opens, None hidden); a snapshot of a Rust file with the strip at the bottom showing `work()`.
 
+### D-970 · S23: lens mode on the scrollbar (L476)
+
+- **What:** IntelliJ's code lens on scrollbar hover: with the mouse over the scrollbar (not over a problem's mark, whose message shows as before, D-590), a lens left of the text's right edge (and so of the minimap) shows the seven lines around the line at that point of the file, numbered, in their syntax colours, the line itself marked in the current line's colour. Setting **Show code lens on scrollbar hover** (Editor ▸ General ▸ Appearance, `editor.scrollbar_lens`, on as IntelliJ's).
+- **How:** drawn by the editor in its own bounds on a layer over the text (`draw_lens`), its rect among `fixed_rects` so a scroll repaints rather than blits it; it moves with the mouse, and goes on a scroll, on leaving the bar and on leaving the editor. The lines are shaped as the editor's own (`shaped`, their hints and colours), whatever is in view.
+- **Checked:** an editor test (over the middle of a 200-line file's bar, a lens around line 100 left of the bar and among the fixed rects; a scroll and moving off the bar hide it; off in the settings, none); editor-spike's verifier with five new steps (shown, 1 px down, 40 px down, a scroll under it, back and off), 0 differing pixels each; a snapshot of a 120-line file (lines 62 to 68 beside the minimap). A first snapshot drew it over the minimap, so it now ends at the text's edge.
+
+### D-971 · S23: virtual space (L485)
+
+- **What:** IntelliJ's Allow placement of caret after end of line (Editor ▸ General ▸ Virtual Space, `editor.virtual_space`, off as IntelliJ's): a lone caret may stand past its line's end. → at a line's end goes on into virtual space (← and Backspace step back, deleting nothing); ↑ and ↓ keep the goal column on shorter lines; a click past a line's end puts the caret at the clicked column. Typing there pads the line with spaces up to the caret.
+- **How:** D-213's virtual column (column selection's), for one caret too: `Buffer::virtual_space` (set by the editor from a thread-local before each action and click, as CamelHumps is), `move_virtual` for → and ←, `stand_at_goal` after vertical moves, `place_virtual` for clicks; `insert`'s padding and the editor's drawing of a virtual caret were already there. With soft wrap a line's rows keep their own columns, so vertical moves don't go into virtual space there.
+- **Not done:** IntelliJ's other two Virtual Space options (caret inside tabs; virtual space at the file's bottom, which OxIDE's scrolling past the last line covers).
+- **Checked:** oxide-text tests (→ twice past `ab`, ← and Backspace back without deleting, ↓ from column 9 standing at 9 on a one-char line, typing there padding, a click's column, off: → onto the next line); an editor test (a click 12 columns in on a 5-char line, → to 13, the caret drawn at that column).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

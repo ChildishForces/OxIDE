@@ -1431,6 +1431,7 @@ impl EditorLook {
                 zoom_gestures: s.bool("editor.font.zoom_gestures"),
                 inline_problems: s.bool("editor.inline_problems"),
                 special_chars: s.bool("editor.special_chars"),
+                scrollbar_lens: s.bool("editor.scrollbar_lens"),
                 fold_arrows: if !s.bool(settings::FOLD_OUTLINE) {
                     oxide_editor::FoldArrows::Off
                 } else if s.text(settings::FOLD_ARROWS) == "always" {
@@ -6039,6 +6040,7 @@ impl Workbench {
             g.set_tab_options(tree, tabs);
         }
         oxide_editor::set_text_drag(self.settings.bool(settings::TEXT_DRAG_AND_DROP));
+        oxide_editor::set_virtual_space(self.settings.bool(settings::VIRTUAL_SPACE));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
             self.settings.bool(settings::CAMEL_HUMPS_DOUBLE_CLICK),

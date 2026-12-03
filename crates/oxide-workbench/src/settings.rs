@@ -1023,6 +1023,8 @@ pub const INTENTION_PREVIEW: &str = "editor.intention_preview";
 /// CamelHumps (S23): word moves and deletes by humps, and a double-click
 /// selecting one.
 pub const CAMEL_HUMPS: &str = "editor.smart_keys.camel_humps";
+/// Virtual space (S23): the caret past a line's end.
+pub const VIRTUAL_SPACE: &str = "editor.virtual_space";
 pub const CAMEL_HUMPS_DOUBLE_CLICK: &str = "editor.mouse.camel_humps_double_click";
 /// Dragging selected text in the editor (S22, S23).
 pub const TEXT_DRAG_AND_DROP: &str = "editor.mouse.drag_and_drop";
@@ -1553,6 +1555,13 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         ),
         SettingDef::bool(
+            "editor.scrollbar_lens",
+            "Show code lens on scrollbar hover",
+            "Editor/General",
+            true,
+        )
+        .help("With the mouse over the scrollbar, a preview of the lines there shows beside it, so you can find a place before jumping to it. Over a problem's mark, its message shows instead."),
+        SettingDef::bool(
             "editor.special_chars",
             "Show special characters",
             "Editor/General",
@@ -1793,6 +1802,14 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Mouse Control")
         .help("Selected text can be dragged to move it (⌥ copies), into another editor too. Off, pressing in a selection starts a new one."),
+        SettingDef::bool(
+            VIRTUAL_SPACE,
+            "Allow placement of caret after end of line",
+            "Editor/General",
+            false,
+        )
+        .section("Virtual Space")
+        .help("The caret can stand past the end of a line: → goes on past it, ↑ and ↓ keep their column on shorter lines, and a click there puts it there. Typing there fills the line with spaces up to it; Backspace there steps back."),
         SettingDef::bool(
             CAMEL_HUMPS_DOUBLE_CLICK,
             "Honor \"CamelHumps\" words settings when selecting on double click",
@@ -2671,6 +2688,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.semantic_highlighting", "Appearance"),
         ("editor.inline_problems", "Appearance"),
         ("editor.special_chars", "Appearance"),
+        ("editor.scrollbar_lens", "Appearance"),
         ("editor.method_separators", "Appearance"),
         ("editor.right_margin.show", "Appearance"),
         ("editor.right_margin", "Appearance"),

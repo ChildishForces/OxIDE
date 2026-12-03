@@ -2884,6 +2884,7 @@ mod tests {
                 "Mouse Control",
                 "Auto Import",
                 "Highlight on Caret Movement",
+                "Virtual Space",
                 "On Save",
                 "Soft Wraps"
             ]

@@ -1986,6 +1986,41 @@ mod verify {
             }),
         ));
 
+        // The lens over the scrollbar (S23): shown, moved a pixel and
+        // more, gone with a scroll under it and off the bar.
+        let bar_x = ef.x + ef.w - 5.0;
+        steps.push((
+            "lens: over the scrollbar",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_moved((bar_x, ef.y + 200.0));
+            }),
+        ));
+        steps.push((
+            "lens: 1 px down",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_moved((bar_x, ef.y + 201.0));
+            }),
+        ));
+        steps.push((
+            "lens: 40 px down",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_moved((bar_x, ef.y + 241.0));
+            }),
+        ));
+        steps.push((
+            "lens: a scroll under it",
+            Box::new(move |t: &mut WidgetTree| {
+                t.scroll((bar_x, ef.y + 241.0), 0.0, 20.0, true);
+            }),
+        ));
+        steps.push((
+            "lens: back on the bar, then off it",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_moved((bar_x, ef.y + 150.0));
+                t.mouse_moved((ef.x + 300.0, ef.y + 150.0));
+            }),
+        ));
+
         // Git change markers (D-152): set on rows in view, moved down a
         // row by a new line above them, then cleared.
         steps.push((

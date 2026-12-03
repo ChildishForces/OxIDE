@@ -132,6 +132,8 @@ const ERROR: theme::Token = theme::EDITOR_ERROR;
 const ERROR_STRIPE: theme::Token = theme::EDITOR_ERROR_STRIPE;
 /// A labelled fold's row (a diff's collapsed unchanged lines, D-297).
 const FOLD_ROW: theme::Token = theme::FOLD_ROW;
+/// The scrollbar lens's lines (S23).
+const LENS_LINES: usize = 7;
 const SCROLLBAR: theme::Token = theme::EDITOR_SCROLLBAR;
 /// The scrollbar thumb stays this far from the track's top and bottom.
 const SCROLLBAR_PAD: f32 = 2.0;
@@ -294,6 +296,16 @@ fn camel_humps() -> (bool, bool) {
 }
 
 thread_local! {
+    static VIRTUAL_SPACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// IntelliJ's Allow placement of caret after end of line (S23), for every
+/// editor.
+pub fn set_virtual_space(on: bool) {
+    VIRTUAL_SPACE.with(|c| c.set(on));
+}
+
+thread_local! {
     static SPACE_EXPANDS: std::cell::RefCell<Option<SpaceExpands>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -329,6 +341,9 @@ pub struct Visuals {
     pub special_chars: bool,
     /// The fold arrows in the gutter (S23, IntelliJ's Code Folding page).
     pub fold_arrows: FoldArrows,
+    /// The code under the mouse previewed beside the scrollbar (S23,
+    /// IntelliJ's lens mode).
+    pub scrollbar_lens: bool,
 }
 
 /// When the gutter shows the arrows of blocks that can fold (S23).
@@ -352,6 +367,7 @@ impl Default for Visuals {
             inline_problems: true,
             special_chars: true,
             fold_arrows: FoldArrows::Hover,
+            scrollbar_lens: true,
         }
     }
 }
@@ -769,6 +785,9 @@ pub struct EditorView {
     /// message was drawn (D-590).
     stripe_hover: Option<usize>,
     stripe_tip: Option<Rect>,
+    /// The lens over the scrollbar (S23): the line it's centred on, and
+    /// where it's drawn.
+    lens: Option<(usize, Rect)>,
     /// A button floating at the top right of the text (S22: IntelliJ's
     /// Load Cargo Changes), and whether the mouse is on it.
     floating: Option<FloatingButton>,
@@ -2862,6 +2881,7 @@ impl EditorView {
             problem_level: ProblemLevel::All,
             stripe_hover: None,
             stripe_tip: None,
+            lens: None,
             floating: None,
             floating_hover: false,
             highlight,
@@ -3479,6 +3499,7 @@ impl EditorView {
         self.problems_widget()
             .into_iter()
             .chain(self.stripe_tip)
+            .chain(self.lens.map(|l| l.1))
             .chain(self.floating_rect())
             .chain(self.floating_tip_rect())
             .collect()
@@ -5212,6 +5233,100 @@ impl EditorView {
         ));
     }
 
+    /// The lens for the mouse at window y `y` over the scrollbar (S23):
+    /// the line there and the lens's rect, left of the bar (and the
+    /// minimap), centred on
+    /// the mouse within the editor.
+    fn lens_at(&self, y: f32) -> Option<(usize, Rect)> {
+        let track = self.track_rect();
+        let n = self.buffer.line_count();
+        if track.h <= 0.0 || n == 0 {
+            return None;
+        }
+        let line = (((y - track.y) / track.h) * n as f32)
+            .floor()
+            .clamp(0.0, (n - 1) as f32) as usize;
+        let h = LENS_LINES as f32 * self.line_h + 10.0;
+        let text = self.text_rect();
+        let w = (text.w * 0.6).clamp(200.0, 640.0).min(text.w - 8.0);
+        if w < 120.0 || h > self.bounds.h {
+            return None;
+        }
+        let top = (y - h / 2.0).clamp(self.bounds.y, self.bounds.y + self.bounds.h - h);
+        // Against the text's right edge: left of the minimap, if any.
+        let right = (text.x + text.w).min(track.x);
+        Some((
+            line,
+            Rect::new((right - w - 6.0).round(), top.round(), w.round(), h.round()),
+        ))
+    }
+
+    /// Show the lens (or none), repainting where it was and where it is.
+    fn set_lens(&mut self, cx: &mut EventCx, lens: Option<(usize, Rect)>) {
+        if lens == self.lens {
+            return;
+        }
+        if let Some((_, r)) = self.lens {
+            cx.set_needs_display_in(r);
+        }
+        self.lens = lens;
+        if let Some((_, r)) = self.lens {
+            cx.set_needs_display_in(r);
+        }
+    }
+
+    /// The lens: the lines around its line, numbered, in their colours;
+    /// its line marked.
+    fn draw_lens(&mut self, cx: &mut DrawCx) {
+        let Some((line, r)) = self.lens else {
+            return;
+        };
+        let s = cx.scale;
+        cx.scene.push_layer();
+        cx.scene.quad(
+            Quad::fill(r, theme::BG.get())
+                .rounded(6.0)
+                .border(1.0, theme::POPUP_BORDER.get()),
+        );
+        cx.scene
+            .push_clip(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0));
+        let n = self.buffer.line_count();
+        let first = line
+            .saturating_sub(LENS_LINES / 2)
+            .min(n.saturating_sub(LENS_LINES));
+        let numbers = self.number_style();
+        let num_w = ((n.max(1) as f32).log10().floor() + 1.0) * self.char_w + 16.0;
+        for k in 0..LENS_LINES {
+            let l = first + k;
+            if l >= n {
+                break;
+            }
+            let y = r.y + 5.0 + k as f32 * self.line_h;
+            if l == line {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(r.x + 1.0, y, r.w - 2.0, self.line_h),
+                    theme::CURRENT_LINE.get(),
+                ));
+            }
+            let num = cx.text.shape_line(
+                &(l + 1).to_string(),
+                &[],
+                theme::LINE_NUMBER.get(),
+                &numbers,
+                s,
+            );
+            let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
+            let nx = ((r.x + num_w - 8.0 - num.width / s) * s).round() / s;
+            cx.text.paint_line(cx.scene, &num, (nx, ny));
+            let disp = self.display(l);
+            let shaped = self.shaped(cx, l, &disp);
+            let ty = ((y + (self.line_h - shaped.height / s) / 2.0) * s).round() / s;
+            cx.text
+                .paint_line(cx.scene, &shaped, (((r.x + num_w) * s).round() / s, ty));
+        }
+        cx.scene.pop_clip();
+    }
+
     fn track_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + b.w - self.track_w(), b.y, self.track_w(), b.h)
@@ -6547,6 +6662,7 @@ impl EditorView {
         // CamelHumps (S23): the setting, or the other mode for the
         // `…InDifferentHumpsMode` actions.
         let humps = camel_humps().0;
+        self.buffer.virtual_space = VIRTUAL_SPACE.with(std::cell::Cell::get);
         let other = [
             (MOVE_WORD_LEFT_HUMPS, Motion::WordLeft, false),
             (MOVE_WORD_RIGHT_HUMPS, Motion::WordRight, false),
@@ -8303,6 +8419,8 @@ impl Widget for EditorView {
         }
         self.draw_problems_widget(cx);
         self.draw_floating(cx);
+        // The lens over the scrollbar (S23).
+        self.draw_lens(cx);
         if let (Some(i), Some(t)) = (self.stripe_hover, self.stripe_tip) {
             cx.scene.push_layer();
             let style = oxide_ui::kit::widgets::ui_style(12.0);
@@ -8470,6 +8588,8 @@ impl Widget for EditorView {
                 true
             }
             Event::Scroll { dx, dy, precise } => {
+                // Gone while the text moves under it (S23).
+                self.set_lens(cx, None);
                 if *precise {
                     self.scroll_by(*dx, *dy);
                 } else {
@@ -8877,7 +8997,14 @@ impl Widget for EditorView {
                         let (line, _) = self.buffer.char_to_line_col(at);
                         self.buffer.select_line(line);
                     }
-                    _ => self.buffer.set_caret(at, m.shift_key()),
+                    _ => {
+                        self.buffer.set_caret(at, m.shift_key());
+                        // Past the line's end, with virtual space (S23).
+                        self.buffer.virtual_space = VIRTUAL_SPACE.with(std::cell::Cell::get);
+                        if !m.shift_key() {
+                            self.buffer.place_virtual(self.cell_at(*pos).1);
+                        }
+                    }
                 }
                 self.dragging = *click_count == 1;
                 self.drag_moved = false;
@@ -9015,6 +9142,13 @@ impl Widget for EditorView {
                         cx.set_needs_display_in(t);
                     }
                 }
+                // Over the scrollbar, not a mark: the lens (S23).
+                let lens = (self.visuals.scrollbar_lens
+                    && over_mark.is_none()
+                    && contains(&self.track_rect(), *pos))
+                .then(|| self.lens_at(pos.1))
+                .flatten();
+                self.set_lens(cx, lens);
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
@@ -9092,6 +9226,7 @@ impl Widget for EditorView {
             }
             Event::MouseExited => {
                 self.mouse = None;
+                self.set_lens(cx, None);
                 self.set_hint_hover(cx, None);
                 self.set_gutter_hover(cx, false);
                 self.set_annotation_hover(cx, None);
@@ -10952,6 +11087,7 @@ mod tests {
             inline_problems: true,
             special_chars: true,
             fold_arrows: FoldArrows::Hover,
+            scrollbar_lens: true,
         };
         assert!(e.set_visuals(v.clone()));
         assert!(!e.set_visuals(v.clone()), "once");
@@ -11703,6 +11839,85 @@ text
         tree.perform_action(&EXPAND_REGION);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.row_count(), 9, "fn a open, its inner block still folded");
+    }
+
+    /// Virtual space (S23): a click past a line's end puts the caret
+    /// there, drawn at that column; → goes on past it.
+    #[test]
+    fn virtual_space_clicks_and_moves() {
+        use oxide_ui::kit::actions::*;
+        use winit::event::MouseButton;
+        let (mut tree, id) = in_tree("short\nand a longer line\n");
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut ts = oxide_render::TextSystem::new();
+        tree.paint(&mut scene, &mut ts);
+        set_virtual_space(true);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let r = e.char_rect(0);
+        let at = (r.x + 12.0 * e.char_w, r.y + r.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.caret(), 5);
+        assert_eq!(e.buffer.virtual_col(), Some(12));
+        tree.perform_action(&MOVE_RIGHT);
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .buffer
+                .virtual_col(),
+            Some(13)
+        );
+        tree.paint(&mut scene, &mut ts);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(
+            (e.caret_rect.x - (r.x + 13.0 * e.char_w)).abs() < 1.0,
+            "drawn at the column"
+        );
+        set_virtual_space(false);
+    }
+
+    /// The lens over the scrollbar (S23): over the bar, the lines there
+    /// beside it; off the bar, or a scroll, and it's gone; off in the
+    /// settings, none.
+    #[test]
+    fn the_scrollbar_lens_previews_the_lines_there() {
+        let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut ts = oxide_render::TextSystem::new();
+        tree.paint(&mut scene, &mut ts);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let track = e.track_rect();
+        let mid = (track.x + track.w / 2.0, track.y + track.h / 2.0);
+        tree.mouse_moved(mid);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let (line, r) = e.lens.expect("shown");
+        assert!((95..=105).contains(&line), "{line}");
+        assert!(r.x + r.w <= track.x, "left of the bar");
+        assert!(e.fixed_rects().contains(&r), "kept out of blits");
+        tree.paint(&mut scene, &mut ts);
+        tree.scroll(mid, 0.0, 20.0, true);
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().lens.is_none(),
+            "a scroll hides it"
+        );
+        tree.mouse_moved(mid);
+        tree.mouse_moved((track.x - 200.0, mid.1));
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().lens.is_none(),
+            "off the bar"
+        );
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.set_visuals(Visuals {
+            scrollbar_lens: false,
+            ..Visuals::default()
+        });
+        tree.mouse_moved(mid);
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().lens.is_none(),
+            "off"
+        );
     }
 
     /// Code Folding's settings (S23): the arrows always, or no outline;

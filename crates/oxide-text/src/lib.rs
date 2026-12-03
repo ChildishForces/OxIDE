@@ -348,6 +348,10 @@ pub struct Buffer {
     /// CamelHumps (S23, IntelliJ's): word moves, Delete to Word Start and
     /// End stop at the humps of `camelCase` and `snake_case` words.
     pub camel_humps: bool,
+    /// Virtual space (S23, IntelliJ's): a lone caret may stand past its
+    /// line's end (→ there, ↑↓ keeping the column, a click); typing pads
+    /// the line with spaces up to it.
+    pub virtual_space: bool,
 }
 
 /// How many splices the log keeps.
@@ -469,6 +473,7 @@ impl Buffer {
             break_group: true,
             seen: 0,
             camel_humps: false,
+            virtual_space: false,
         }
     }
 
@@ -489,6 +494,7 @@ impl Buffer {
             break_group: true,
             seen: self.doc.borrow().seq,
             camel_humps: self.camel_humps,
+            virtual_space: self.virtual_space,
         }
     }
 
@@ -1821,7 +1827,78 @@ impl Buffer {
 
     /// Move every caret.
     pub fn move_caret(&mut self, motion: Motion, extend: bool) {
+        // Virtual space (S23): one caret, not selecting.
+        let lone = self.virtual_space && !extend && self.extra.is_empty() && self.sel.is_empty();
+        if lone && self.move_virtual(motion) {
+            return;
+        }
+        let vc = self.virtual_col;
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
+        );
+        // Up or down from virtual space: that column's the goal.
+        if lone
+            && vertical
+            && let Some(v) = vc
+        {
+            self.goal_col = Some(v);
+        }
         self.each_caret(|b, _| b.move_one(motion, extend));
+        if lone && vertical {
+            self.stand_at_goal();
+        }
+    }
+
+    /// → and ← in virtual space (S23): past the line's end and back.
+    /// Whether it moved there.
+    fn move_virtual(&mut self, motion: Motion) -> bool {
+        self.catch_up();
+        let (line, col) = self.char_to_line_col(self.sel.head);
+        let len = self.line_len(line);
+        match motion {
+            Motion::Right if col == len => {
+                let v = self.virtual_col.unwrap_or(len) + 1;
+                self.virtual_col = Some(v);
+                self.goal_col = None;
+                self.break_group = true;
+                true
+            }
+            Motion::Left if self.virtual_col.is_some_and(|v| v > len) && col == len => {
+                let v = self.virtual_col.unwrap_or(len) - 1;
+                self.virtual_col = (v > len).then_some(v);
+                self.break_group = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// After a vertical move: on a line too short for the goal column,
+    /// the caret stands at that column past its end.
+    fn stand_at_goal(&mut self) {
+        let Some(goal) = self.goal_col else {
+            return;
+        };
+        let (line, col) = self.char_to_line_col(self.sel.head);
+        let len = self.line_len(line);
+        if col == len && goal > len && self.folded.wrap().is_none() {
+            self.virtual_col = Some(goal);
+        }
+    }
+
+    /// A click at `col` of the caret's line (S23): past its end, the caret
+    /// stands there (with virtual space on).
+    pub fn place_virtual(&mut self, col: usize) {
+        if !self.virtual_space || !self.extra.is_empty() || !self.sel.is_empty() {
+            return;
+        }
+        let (line, at) = self.char_to_line_col(self.sel.head);
+        let len = self.line_len(line);
+        if at == len && col > len {
+            self.virtual_col = Some(col);
+            self.goal_col = Some(col);
+        }
     }
 
     fn move_one(&mut self, motion: Motion, extend: bool) {
@@ -2347,6 +2424,17 @@ impl Buffer {
     }
 
     pub fn backspace(&mut self) {
+        // In virtual space (S23): a step back, nothing deleted.
+        if self.virtual_space && self.extra.is_empty() && self.sel.is_empty() {
+            let (line, col) = self.char_to_line_col(self.sel.head);
+            let len = self.line_len(line);
+            if col == len
+                && let Some(v) = self.virtual_col.filter(|v| *v > len)
+            {
+                self.virtual_col = (v - 1 > len).then_some(v - 1);
+                return;
+            }
+        }
         self.each_caret(|b, _| b.backspace_one());
     }
 
@@ -4086,6 +4174,41 @@ mod tests {
         b.set_caret(13, false);
         b.move_caret(Motion::WordLeft, false);
         assert_eq!(b.caret(), 12); // before "="
+    }
+
+    /// Virtual space (S23): → past the end, ↑↓ keeping the column there,
+    /// ← and Backspace back, typing padding with spaces; off, none.
+    #[test]
+    fn virtual_space_lets_the_caret_past_the_end() {
+        let mut b = buf("ab\nlonger line\nx\n", 2);
+        b.virtual_space = true;
+        b.move_caret(Motion::Right, false);
+        b.move_caret(Motion::Right, false);
+        assert_eq!(b.caret(), 2, "still at the end");
+        assert_eq!(b.virtual_col(), Some(4));
+        b.move_caret(Motion::Left, false);
+        assert_eq!(b.virtual_col(), Some(3));
+        b.backspace();
+        assert_eq!(b.virtual_col(), None, "back at the end");
+        assert_eq!(b.text(), "ab\nlonger line\nx\n", "nothing deleted");
+        // Down from column 9 of line 1 to the one-char line 2.
+        b.set_caret(b.line_col_to_char(1, 9), false);
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 1));
+        assert_eq!(b.virtual_col(), Some(9));
+        b.insert("!");
+        assert_eq!(b.line(2), "x        !");
+        // A click past the end.
+        b.set_caret(1, false);
+        b.set_caret(2, false);
+        b.place_virtual(6);
+        assert_eq!(b.virtual_col(), Some(6));
+        // Off: → goes on to the next line.
+        b.virtual_space = false;
+        b.set_caret(2, false);
+        b.move_caret(Motion::Right, false);
+        assert_eq!(b.caret(), 3);
+        assert_eq!(b.virtual_col(), None);
     }
 
     /// CamelHumps (S23): moves, deletes and a hump's selection stop at
