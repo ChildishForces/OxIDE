@@ -774,7 +774,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] A Watches tab and dragging expressions from the editor (§2, L378, medium; moved from S19, D-924): Add, Edit, Duplicate, Remove and Remove All Watches exist (D-872, D-924); still no separate Watches tab or drag from the editor
 - [ ] Inline values that change colour; field popup; inline watches (§2, L377, medium): Inline values on first mentioning line only; no changed-value colouring, no popup from the hint, no inline watches
 - [x] Set Execution Point to Cursor (§2, L380, medium; D-950): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
-- [ ] Attach to an Unstarted Process (§2, L389, medium): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
+- [x] Attach to an Unstarted Process (§2, L389, medium; D-952): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
 - [ ] Debug window layout and toolbar customisation (§2, L393, medium): Tabs and toolbar are fixed; no show/hide/move tabs, restore layout or toolbar customisation
 - [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks
 - [x] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large; D-951; bundling and downloading left to S20, Chris's choice): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)

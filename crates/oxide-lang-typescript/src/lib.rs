@@ -394,6 +394,7 @@ impl Language for TypeScript {
                         n == "node" || n == "node.exe"
                     },
                     args: |p| serde_json::json!({ "request": "attach", "processId": p.pid.to_string() }),
+                    wait_for: None,
                 }),
             }],
             comments: vec![CommentContribution {

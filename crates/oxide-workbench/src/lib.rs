@@ -1210,6 +1210,8 @@ enum FilePrompt {
     SshSession,
     /// A terminal session's new name (S12): its view.
     RenameTerminal(WidgetId),
+    /// Attach to an Unstarted Process (S22): its name or path.
+    AttachUnstarted,
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -3754,6 +3756,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CLOSE_PROJECT, "Close Project"),
         (IMPORT_SETTINGS, "Import Settings…"),
         (OPEN_REPL, "Open REPL"),
+        (debug::ATTACH_UNSTARTED, "Attach to an Unstarted Process…"),
         (debug::SET_EXECUTION_POINT, "Set Execution Point to Cursor"),
         (RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…"),
         (INVALIDATE_CACHES, "Invalidate Caches…"),
@@ -8773,6 +8776,7 @@ impl Workbench {
                 }
             }
             FilePrompt::SshSession => self.terminal.request_ssh(name),
+            FilePrompt::AttachUnstarted => self.attach_unstarted(tree, name.trim()),
             FilePrompt::RenameTerminal(view) => self.terminal.rename(tree, view, name),
             FilePrompt::NewDir(dir) => {
                 if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
@@ -13673,13 +13677,64 @@ impl Workbench {
         rows
     }
 
+    /// Attach to an Unstarted Process (S22), as CLion's: the debugger of
+    /// the active file's language that can (else the first) waits for a
+    /// process of this name or path to start, and attaches to it.
+    fn attach_unstarted(&mut self, tree: &mut WidgetTree, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        let ext = self
+            .editors
+            .active()
+            .and_then(|d| language::file_ext(&d.path))
+            .unwrap_or_default();
+        let can = |a: &&language::DebugAdapter| a.attach.and_then(|at| at.wait_for).is_some();
+        let Some(i) = self
+            .debug_adapters
+            .iter()
+            .position(|a| can(&a) && a.extensions.contains(&ext.as_str()))
+            .or_else(|| self.debug_adapters.iter().position(|a| can(&a)))
+        else {
+            self.notice = Some("No debugger here can wait for a process".into());
+            return;
+        };
+        let Some(wait) = self.debug_adapters[i].attach.and_then(|at| at.wait_for) else {
+            return;
+        };
+        let args = wait(name);
+        let p = processes::ProcessInfo {
+            pid: 0,
+            name: name.to_string(),
+            ..Default::default()
+        };
+        self.attach_with(tree, i, &p, format!("Waiting for {name}"), args);
+    }
+
     /// Attach adapter `a`'s debugger to process `p` (S14): a session of
     /// its own, in a tab named after it; Stop detaches.
     fn attach_to(&mut self, tree: &mut WidgetTree, a: usize, p: processes::ProcessInfo) {
+        let Some(at) = self.debug_adapters.get(a).and_then(|ad| ad.attach) else {
+            return;
+        };
+        let args = (at.args)(&p);
+        let name = format!("{} ({})", p.name, p.pid);
+        self.attach_with(tree, a, &p, name, args);
+    }
+
+    /// An attach session: adapter `a`, its `attach` arguments, the tab's
+    /// name; `p` remembered among the recent ones.
+    fn attach_with(
+        &mut self,
+        tree: &mut WidgetTree,
+        a: usize,
+        p: &processes::ProcessInfo,
+        name: String,
+        args: serde_json::Value,
+    ) {
         let Some(adapter) = self.debug_adapters.get(a) else {
             return;
         };
-        let Some(at) = adapter.attach else { return };
         let mut spec = debug::AdapterSpec {
             command: (adapter.command)(&self.settings),
             args: adapter.args.iter().map(|s| s.to_string()).collect(),
@@ -13695,9 +13750,8 @@ impl Workbench {
         if let Some(t) = adapter.tune {
             t(&self.settings, &mut spec);
         }
-        let args = (at.args)(&p);
         let plan = profile::DebugPlan {
-            name: format!("{} ({})", p.name, p.pid),
+            name,
             language: adapter.language,
             build: None,
             launch: Box::new(move |_| Ok(args)),
@@ -20912,6 +20966,7 @@ impl Workbench {
                             MenuItem::Action(run::CHOOSE_RUN),
                             MenuItem::Action(run::CHOOSE_DEBUG),
                             MenuItem::Action(debug::ATTACH_TO_PROCESS),
+                            MenuItem::Action(debug::ATTACH_UNSTARTED),
                             MenuItem::Action(run::EDIT_CONFIGS),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
@@ -32151,6 +32206,16 @@ impl Workbench {
             }
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
+        } else if *action == debug::ATTACH_UNSTARTED {
+            let f = tree.frame(self.main);
+            let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 160.0, f.y + 60.0, 320.0, 1.0);
+            self.file_prompt.show_titled(
+                tree,
+                at,
+                "Attach to an Unstarted Process",
+                "Name or path",
+            );
+            self.file_prompt_for = Some(FilePrompt::AttachUnstarted);
         } else if *action == debug::ATTACH_TO_PROCESS {
             self.show_attach(tree);
         } else if *action == coverage::RUN_WITH_COVERAGE {
@@ -33192,6 +33257,11 @@ impl WindowDelegate for Workbench {
             || (*action == coverage::SHOW_DATA)
             || (*action == coverage::HIDE && self.coverage.showing())
             || (*action == coverage::Coverage::action() && self.coverage.showing())
+            || (*action == debug::ATTACH_UNSTARTED
+                && self
+                    .debug_adapters
+                    .iter()
+                    .any(|a| a.attach.and_then(|at| at.wait_for).is_some()))
             || (*action == debug::ATTACH_TO_PROCESS
                 && self.debug_adapters.iter().any(|a| a.attach.is_some()))
             || *action == debug::VIEW_BREAKPOINTS
@@ -43905,6 +43975,42 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Attach to an Unstarted Process (S22): offered only with a debugger
+    /// that can wait; without one, said so.
+    #[test]
+    fn attach_to_an_unstarted_process_needs_a_debugger_that_waits() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.debug_adapters.clear();
+        assert!(!wb.validate_action(&debug::ATTACH_UNSTARTED));
+        wb.attach_unstarted(&mut tree, "server");
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("No debugger here can wait for a process")
+        );
+        wb.debug_adapters = vec![language::DebugAdapter {
+            force_step_into: None,
+            jump: None,
+            tune: None,
+            language: "test",
+            extensions: vec!["txt"],
+            adapter_id: "test",
+            command: |_| String::new(),
+            args: Vec::new(),
+            transport: oxide_dap::Transport::Stdio,
+            exception_filters: Vec::new(),
+            launch: |_| serde_json::json!({}),
+            console: None,
+            attach: Some(language::DebugAttach {
+                label: "Test",
+                accepts: |_| true,
+                args: |p| serde_json::json!({ "pid": p.pid }),
+                wait_for: Some(|n| serde_json::json!({ "program": n, "waitFor": true })),
+            }),
+        }];
+        assert!(wb.validate_action(&debug::ATTACH_UNSTARTED));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The gutter's clicks (S19): Shift-click makes a logging breakpoint
     /// that doesn't stop, ⌥-click turns one off and on, the middle button
     /// removes one; with Remove breakpoint by the middle button a click
@@ -44038,6 +44144,7 @@ pub(crate) mod tests {
                     label,
                     accepts,
                     args: |p| serde_json::json!({ "request": "attach", "pid": p.pid }),
+                    wait_for: None,
                 }),
             }
         };

@@ -166,6 +166,8 @@ impl Language for Swift {
                     label: "Native (LLDB)",
                     accepts: |_| true,
                     args: |p| serde_json::json!({ "request": "attach", "pid": p.pid }),
+                    // lldb waits for it by name or path (S22).
+                    wait_for: Some(|name| json!({ "request": "attach", "program": name, "waitFor": true })),
                 }),
             }],
             runnables: vec![RunnablesContribution {

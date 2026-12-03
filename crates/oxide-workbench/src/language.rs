@@ -525,6 +525,9 @@ pub struct DebugAttach {
     pub label: &'static str,
     pub accepts: fn(&ProcessInfo) -> bool,
     pub args: fn(&ProcessInfo) -> serde_json::Value,
+    /// Attach to an Unstarted Process (S22): `attach`'s arguments to wait
+    /// for a process of this name or path to start; `None`: it can't.
+    pub wait_for: Option<fn(&str) -> serde_json::Value>,
 }
 
 /// A debug adapter's console (S14): its tab's title and its prompt.

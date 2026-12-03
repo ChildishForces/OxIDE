@@ -206,6 +206,9 @@ pub const EVALUATE_IN_CONSOLE: Action = Action::new("debug.evaluateInConsole");
 pub const SHOW_DISASSEMBLY: Action = Action::new("debug.showDisassembly");
 /// Run ▸ Attach to Process… (⌥⇧F5, S14).
 pub const ATTACH_TO_PROCESS: Action = Action::new("debug.attachToProcess");
+/// Attach to an Unstarted Process (S22): a name or path asked, the
+/// debugger waiting for it to start.
+pub const ATTACH_UNSTARTED: Action = Action::new("debug.attachUnstarted");
 
 /// The Variables tree's menu (IntelliJ's `XDebugger.ValueGroup`, and
 /// `XDebugger.Watches.Tree.Popup`'s watch rows above it), by row id.

@@ -16,6 +16,7 @@ A configuration can be debugged when its type supports debugging. The debugger f
 - **The selected configuration:** {{action:debug.debug}} debugs the configuration selected in the title bar (else the ▶ at the caret). The title bar's **Debug** button does the same.
 - **Any configuration:** {{action:run.chooseDebug}} lists the configurations that can be debugged.
 - **A program that's already running:** {{action:debug.attachToProcess}} (**Run ▸ Attach to Process…**) lists your running processes under each debugger that can attach to them (a native debugger takes any program; a language's runtime, its own processes), the ones you attached to lately first. Type to filter by id, name or command line, and press Enter: a debug session starts, attached, in a tab named after the process. Stopping it detaches the debugger and leaves the program running.
+- **A program that hasn't started yet:** {{action:debug.attachUnstarted}} (**Run ▸ Attach to an Unstarted Process…**) asks for its name or path, then the debugger of the active file's language waits for a process of that name to start and attaches to it as soon as it does, in a tab named "Waiting for name". Start the program however it's started (a script, another app). Native debuggers can wait; debuggers that can't aren't offered.
 
 The **Debug** tool window opens at the bottom ({{action:toolwindow.debug}}). With no session, it lists these ways to start one.
 

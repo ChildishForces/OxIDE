@@ -480,6 +480,8 @@ impl Language for Rust {
                     label: "Native (LLDB)",
                     accepts: |_| true,
                     args: |p| json!({ "request": "attach", "pid": p.pid }),
+                    // lldb waits for it by name or path (S22).
+                    wait_for: Some(|name| json!({ "request": "attach", "program": name, "waitFor": true })),
                 }),
             }],
             // Its run configuration templates (D-174): Cargo, which the

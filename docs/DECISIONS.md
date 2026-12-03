@@ -12427,6 +12427,11 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Type renderers** (Data Views): **Rust compiler's** (the toolchain's pretty-printers, as before) or **None** (LLDB without `initCommands`; GDB without the scripts' directory). RustRover's third choice, its bundled renderers, is JetBrains' own scripts: not available.
 - **Not checked live:** GDB isn't installed here and doesn't run on macOS on Apple silicon; the arguments, launch, console and jump are checked by a test, and GDB's DAP launch arguments were read from its documentation.
 
+### D-952 · S22: Attach to an Unstarted Process (L389)
+
+- **What:** CLion's Attach to an Unstarted Process: **Run ▸ Attach to an Unstarted Process…** asks a name or path; the debugger of the active file's language that can wait (else the first that can) starts a session that waits for the process and attaches as it starts, named "Waiting for name". A language's attach says how (`DebugAttach::wait_for`): Rust's and Swift's lldb-dap attach `{"program": name, "waitFor": true}`, by name or path. The other languages' adapters can't, so the action is off without one that can. Attaching to a running process and to an unstarted one share one path (`attach_with`).
+- **Checked:** lldb-dap (Xcode's) waiting for a small Rust program started 1.5 s later, by its path and by its bare name: both attached (its `process` event) and ran on; a test of the action's availability and its notice without a debugger that waits.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

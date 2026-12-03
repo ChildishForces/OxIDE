@@ -220,6 +220,7 @@ impl Language for Python {
                     label: "Python",
                     accepts: |p| p.name.to_lowercase().starts_with("python"),
                     args: |p| serde_json::json!({ "request": "attach", "processId": p.pid }),
+                    wait_for: None,
                 }),
             }],
             // uv (D-575): installs Python tools such as esbonio (and the

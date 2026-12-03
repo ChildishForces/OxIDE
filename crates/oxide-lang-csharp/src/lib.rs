@@ -369,6 +369,7 @@ impl Language for CSharp {
                         n == "dotnet" || n == "dotnet.exe"
                     },
                     args: |p| serde_json::json!({ "request": "attach", "processId": p.pid }),
+                    wait_for: None,
                 }),
             }],
             ..Default::default()
