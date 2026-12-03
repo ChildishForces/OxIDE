@@ -205,6 +205,14 @@ While a session runs, edit your code and choose **Reload Changed Classes** ({{ac
 
 Type an expression in the field above the Variables tree ("Add a watch: an expression, then Enter") and press Enter to add a watch. Watches are listed first in their own colour and evaluated again at every stop and every change of frame; if one can't be evaluated, the error is shown as its value. Select a watch and press Delete to remove it. Watches are remembered with the project.
 
+You can also select an expression in the editor and drag it onto the Variables tree, the Watches tab or the watch field: it's added as a watch, as IntelliJ's drag and drop does. (Dragging a selection within the editor moves the text; hold ⌥ to copy it instead.)
+
+**More ▸ Layout Settings ▸ Separate Watches** puts the watches in a tab of their own, **Watches**, with its own field, beside Threads & Variables, whose Variables tree then shows the frame's variables alone.
+
+## The Debug window's layout
+
+The toolbar's **More** (⋮) has IntelliJ's **Layout Settings**: tick or untick each view (Threads & Variables, Watches, Console, the debugger's console, Memory View) to show or hide its tab, **Frames** to show or hide the thread picker and frames beside the variables, **Separate Watches** (see [Watches](#watches)), and **Restore Default Layout**. Drag a view's tab along the row to put it elsewhere; the order is kept. **More ▸ Toolbar** ticks and unticks the toolbar's buttons (Rerun, Stop, Resume, Pause, the steps, View Breakpoints, Mute Breakpoints); More itself always stays. The layout is kept in **Settings ▸ Build, Execution, Deployment ▸ Debugger** (Debug Window) and applies to every session.
+
 ## Stop a debug session
 
 {{action:run.stop}} (or **Stop** in the Debug window or the title bar) ends the debug session that's shown (one attached to a running process detaches from it instead, leaving it running). If there's no debug session, it stops the run shown in the Run tool window instead. The session also ends when the program exits; its tab stays, with its console, until you close it or debug its configuration again.

@@ -34,6 +34,19 @@ pub struct HintPart {
     pub icon: Option<oxide_render::Icon>,
 }
 
+/// A selection being dragged (S22).
+#[derive(Clone, Debug, PartialEq)]
+struct TextDrag {
+    range: Range<usize>,
+    /// Where it was pressed (chars, and the point).
+    at: usize,
+    press: (f32, f32),
+    /// Moved far enough to be a drag.
+    active: bool,
+    /// Where it would go in the text, if over it.
+    drop: Option<usize>,
+}
+
 /// A button floating at the top right of an editor's text, under the
 /// problems widget (S22: IntelliJ's Load Cargo Changes): its icon, the
 /// tip shown beside it on hover, and the action a click performs.
@@ -887,6 +900,11 @@ pub struct EditorView {
     /// let go on, for the owner.
     exec_drag: Option<(usize, usize)>,
     exec_moves: Vec<usize>,
+    /// The selection dragged (S22, IntelliJ's drag and drop of text):
+    /// pressed in it, then moved; dropped in the text it moves (⌥ copies),
+    /// dropped elsewhere it's the owner's (a watch).
+    text_drag: Option<TextDrag>,
+    text_drops: Vec<(String, (f32, f32))>,
     debug_values: Vec<(usize, String)>,
     /// The related places of the error at the caret (S21), by start.
     related: Vec<RelatedMark>,
@@ -2830,6 +2848,8 @@ impl EditorView {
             execution_line: None,
             exec_drag: None,
             exec_moves: Vec::new(),
+            text_drag: None,
+            text_drops: Vec::new(),
             debug_values: Vec::new(),
             related: Vec::new(),
             pasted: Vec::new(),
@@ -4119,6 +4139,22 @@ impl EditorView {
         {
             self.exec_moves.push(to);
         }
+    }
+
+    /// Text dragged out of the editor and let go elsewhere since the last
+    /// call (S22): the text, and where (window points).
+    pub fn take_text_drops(&mut self) -> Vec<(String, (f32, f32))> {
+        std::mem::take(&mut self.text_drops)
+    }
+
+    /// The caret where a dragged selection would go, to draw and repaint.
+    fn drop_caret_rect(&self) -> Option<Rect> {
+        self.drop_caret_rect_of(self.text_drag.as_ref()?)
+    }
+
+    fn drop_caret_rect_of(&self, d: &TextDrag) -> Option<Rect> {
+        let r = self.char_rect(d.drop?);
+        Some(Rect::new(r.x - 1.0, r.y, 2.0, r.h))
     }
 
     pub fn take_gutter_clicks(&mut self) -> Vec<GutterClick> {
@@ -7961,6 +7997,10 @@ impl Widget for EditorView {
 
         // The problems widget and a stripe mark's message (D-590), over
         // the text on a layer of their own.
+        // Where a dragged selection would go (S22).
+        if let Some(r) = self.drop_caret_rect() {
+            cx.scene.quad(Quad::fill(r, theme::CARET.get()));
+        }
         self.draw_problems_widget(cx);
         self.draw_floating(cx);
         if let (Some(i), Some(t)) = (self.stripe_hover, self.stripe_tip) {
@@ -8427,6 +8467,27 @@ impl Widget for EditorView {
                 }
                 let m = cx.modifiers();
                 self.column_anchor = None;
+                // Pressed in the selection (S22): it may be dragged.
+                let sel = self.buffer.selected_range();
+                if *click_count == 1
+                    && !m.shift_key()
+                    && !self.column_mode
+                    && self.buffer.selections().len() == 1
+                    && sel.start < sel.end
+                    && sel.start <= at
+                    && at < sel.end
+                    && !self.buffer.read_only()
+                {
+                    self.text_drag = Some(TextDrag {
+                        range: sel,
+                        at,
+                        press: *pos,
+                        active: false,
+                        drop: None,
+                    });
+                    self.dragging = false;
+                    return true;
+                }
                 match click_count {
                     // ⌥⇧-click: add a caret, or remove the one there (D-211).
                     1 if m.alt_key() && m.shift_key() => {
@@ -8459,6 +8520,60 @@ impl Widget for EditorView {
             }
             Event::MouseDragged { pos } if self.thumb_grab.is_some() => {
                 self.drag_thumb(pos.1);
+                true
+            }
+            // The selection dragged (S22): where it would go shown.
+            Event::MouseDragged { pos } if self.text_drag.is_some() => {
+                let old = self.drop_caret_rect();
+                let inside = contains(&self.text_rect(), *pos);
+                let at = inside.then(|| self.hit(pos.0, pos.1, cx.scale()));
+                if let Some(d) = self.text_drag.as_mut() {
+                    let far = (pos.0 - d.press.0).abs() + (pos.1 - d.press.1).abs() > 4.0;
+                    d.active |= far;
+                    d.drop = if d.active { at } else { None };
+                }
+                for r in old.into_iter().chain(self.drop_caret_rect()) {
+                    cx.set_needs_display_in(r);
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } if self.text_drag.is_some() => {
+                let Some(d) = self.text_drag.take() else {
+                    return true;
+                };
+                if let Some(r) = d.drop.map(|_| ()).and(self.drop_caret_rect_of(&d)) {
+                    cx.set_needs_display_in(r);
+                }
+                if !d.active {
+                    // A click in the selection: the caret there.
+                    self.buffer.set_caret(d.at, false);
+                    self.clicks.push(d.at);
+                } else if let Some(to) = d.drop {
+                    if to < d.range.start || to > d.range.end {
+                        let text = self.buffer.rope().slice(d.range.clone()).to_string();
+                        let n = d.range.end - d.range.start;
+                        let copy = cx.modifiers().alt_key();
+                        let mut edits = vec![(to..to, text)];
+                        if !copy {
+                            edits.push((d.range.clone(), String::new()));
+                        }
+                        // Where the text lands, after the edits.
+                        let start = if !copy && to > d.range.end {
+                            to - n
+                        } else {
+                            to
+                        };
+                        self.buffer.apply_edits(edits, start + n);
+                        self.buffer.set_selections(&[Selection {
+                            anchor: start,
+                            head: start + n,
+                        }]);
+                    }
+                } else if !contains(&self.text_rect(), *pos) {
+                    let text = self.buffer.rope().slice(d.range.clone()).to_string();
+                    self.text_drops.push((text, *pos));
+                }
+                cx.set_needs_display();
                 true
             }
             Event::MouseDragged { pos } => {
@@ -9364,6 +9479,55 @@ mod tests {
         assert_eq!(e.scroll_y, 0.0, "the first line in sight");
         e.reveal_caret();
         assert_eq!(e.scroll_y, 0.0, "it stays");
+    }
+
+    /// A selection dragged (S22): let go in the text, it moves there (one
+    /// undo step); let go outside the text, it's the owner's; pressed and
+    /// let go, the caret goes there.
+    #[test]
+    fn a_selection_drags() {
+        use winit::event::MouseButton;
+        let (mut tree, id) = in_tree("alpha beta gamma\nsecond line\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_selections(&[Selection {
+            anchor: 6,
+            head: 10,
+        }]);
+        let at = |e: &EditorView, c: usize| {
+            let r = e.char_rect(c);
+            (r.x + 1.0, r.y + r.h / 2.0)
+        };
+        let (from, to) = (at(e, 7), at(e, 17 + 7));
+        tree.mouse_down(from, MouseButton::Left, 1);
+        tree.mouse_moved(to);
+        tree.mouse_up(to, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "alpha  gamma\nsecond betaline\n");
+        assert_eq!(e.buffer.selected_text(), "beta");
+        e.buffer.undo();
+        assert_eq!(e.buffer.text(), "alpha beta gamma\nsecond line\n");
+        // Out of the text: the owner's.
+        e.buffer.set_selections(&[Selection { anchor: 0, head: 5 }]);
+        let from = at(e, 1);
+        let out = (e.bounds.x + e.bounds.w + 40.0, from.1);
+        tree.mouse_down(from, MouseButton::Left, 1);
+        tree.mouse_moved(out);
+        tree.mouse_up(out, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.take_text_drops(), [("alpha".to_string(), out)]);
+        assert_eq!(
+            e.buffer.text(),
+            "alpha beta gamma\nsecond line\n",
+            "unchanged"
+        );
+        // Pressed and let go: a caret.
+        e.buffer.set_selections(&[Selection { anchor: 0, head: 5 }]);
+        let from = at(e, 2);
+        tree.mouse_down(from, MouseButton::Left, 1);
+        tree.mouse_up(from, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.buffer.sel.is_empty());
+        assert_eq!(e.buffer.caret(), 2);
     }
 
     /// The execution line's number dragged (S22): the line let go on is

@@ -6019,6 +6019,8 @@ impl Workbench {
         // The Debugger page (S19).
         self.debug
             .set_prefs(debug::Prefs::from_settings(&self.settings));
+        // The Debug window's layout (S22).
+        self.debug.layout = debug::Layout::from_settings(&self.settings);
         if self.debug.breakpoints.apply_settings(&self.settings) {
             self.debug.exceptions_changed();
         }
@@ -14516,10 +14518,28 @@ impl Workbench {
                 debug::EmptyLink::Help => self.show_docs(tree, Some("debugger")),
             }
         }
+        // Layout Settings and Toolbar chosen in the window (S22): kept.
+        if let Some(l) = self.debug.take_layout_change() {
+            for (k, v) in l.to_settings() {
+                self.settings.set(k, Some(v), settings::Scope::Global);
+            }
+            self.save_settings();
+        }
         self.debug.sync_empty(tree);
         let docs = self.all_docs();
         for (editor, path) in &docs {
             let f = tree.frame(*editor);
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            // Text dropped on the watches (S22, IntelliJ's): a watch.
+            let drops = e.take_text_drops();
+            for (text, at) in drops {
+                let expr = text.trim().to_string();
+                if !expr.is_empty() && !expr.contains('\n') && self.debug.over_watches(tree, at) {
+                    self.debug.push_request(debug::Request::AddWatch(expr));
+                }
+            }
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
@@ -43864,6 +43884,105 @@ pub(crate) mod tests {
         assert_eq!(tree.window_ids().len(), windows, "closed");
         wb.debug.stop_all();
         let _ = std::fs::remove_dir_all(src.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Debug window's layout (S22): Separate Watches puts the watches
+    /// in a tab of their own (the Variables tree the rest, its rows still
+    /// the whole tree's); views and toolbar buttons hidden from More;
+    /// the layout kept in the settings and restored.
+    #[test]
+    fn the_debug_windows_layout_is_set_from_its_menu() {
+        use debug::session_tests as t;
+        let (mut tree, mut wb, dir) = bench();
+        let fake = t::Fake::start(t::rich);
+        let (p, s) = t::plan("A", &fake);
+        wb.debug.start(p, s, &debug::Waker::new(|| {}), false);
+        let until =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !done(wb) && std::time::Instant::now() < end {
+                    wb.run_debug(tree);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                wb.run_debug(tree);
+            };
+        until(&mut wb, &mut tree, &|wb| wb.debug.running());
+        wb.debug
+            .push_request(debug::Request::AddWatch("count".into()));
+        until(&mut wb, &mut tree, &|_| {
+            !fake.requests("configurationDone").is_empty()
+        });
+        fake.event(
+            "stopped",
+            serde_json::json!({ "reason": "breakpoint", "threadId": 1 }),
+        );
+        until(&mut wb, &mut tree, &|wb| {
+            wb.debug.session().is_some_and(|s| s.vars.len() >= 3)
+        });
+        let (watch_vars, vars, toolbar, bar) = wb.debug.layout_ids_for_tests().unwrap();
+        let titles = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar)
+                .map(|b| b.tabs().iter().map(|t| t.title.clone()).collect::<Vec<_>>())
+                .unwrap()
+        };
+        // Separate Watches.
+        wb.debug
+            .more_for_tests(debug::MORE_SEPARATE_WATCHES_FOR_TESTS);
+        wb.run_debug(&mut tree);
+        assert!(wb.settings.bool(debug::SEPARATE_WATCHES), "kept");
+        assert_eq!(titles(&mut tree)[..2], ["Threads & Variables", "Watches"]);
+        let (w, v) = {
+            let w = wb.debug.var_rows_for_tests(&mut tree, watch_vars);
+            let v = wb.debug.var_rows_for_tests(&mut tree, vars);
+            (w, v)
+        };
+        assert_eq!(w, ["count"]);
+        // The locals (the program has a `count` too).
+        assert_eq!(v, ["count", "todo"]);
+        // The Console hidden; Step Out off the toolbar.
+        let console = wb
+            .debug
+            .all_views_for_tests()
+            .iter()
+            .position(|t| t == "Console")
+            .unwrap();
+        wb.debug
+            .more_for_tests(debug::MORE_VIEW_FOR_TESTS + console);
+        wb.debug.more_for_tests(debug::MORE_TOOL_FOR_TESTS + 6);
+        wb.run_debug(&mut tree);
+        assert!(!titles(&mut tree).contains(&"Console".to_string()));
+        assert!(
+            !tree
+                .get_mut_quiet::<oxide_ui::kit::widgets::IconBar>(toolbar)
+                .unwrap()
+                .shown(6)
+        );
+        assert_eq!(
+            crate::settings::list_items(&wb.settings.get(debug::HIDDEN_TOOLS)),
+            ["Step Out"]
+        );
+        // A tab dragged first: kept in that order.
+        wb.debug.push_request(debug::Request::MoveView(1, 0));
+        wb.run_debug(&mut tree);
+        wb.run_debug(&mut tree);
+        assert_eq!(titles(&mut tree)[..2], ["Watches", "Threads & Variables"]);
+        assert_eq!(
+            crate::settings::list_items(&wb.settings.get(debug::VIEW_ORDER))[0],
+            "Watches"
+        );
+        // Restored.
+        wb.debug
+            .more_for_tests(debug::MORE_RESTORE_LAYOUT_FOR_TESTS);
+        wb.run_debug(&mut tree);
+        assert!(titles(&mut tree).contains(&"Console".to_string()));
+        assert!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::IconBar>(toolbar)
+                .unwrap()
+                .shown(6)
+        );
+        assert!(!wb.settings.bool(debug::SEPARATE_WATCHES));
+        wb.debug.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

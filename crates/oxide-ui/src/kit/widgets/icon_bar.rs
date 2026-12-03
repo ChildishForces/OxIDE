@@ -42,6 +42,9 @@ pub struct IconBar {
     menus: Vec<usize>,
     /// Hover and pressed fills `SMALL_FILL` square, not the button's.
     small_hover: bool,
+    /// Buttons left out (S22: a customised toolbar), by index; the others
+    /// close up, a group's separator going with its last shown button.
+    hidden: Vec<bool>,
 }
 
 impl IconBar {
@@ -59,7 +62,55 @@ impl IconBar {
             vertical: false,
             menus: Vec::new(),
             small_hover: false,
+            hidden: Vec::new(),
         }
+    }
+
+    /// Show or leave out button `i` (S22); returns whether that changed
+    /// (lay it out again then: its width changes).
+    pub fn set_hidden(&mut self, i: usize, hidden: bool) -> bool {
+        if self.hidden.len() <= i {
+            self.hidden.resize(i + 1, false);
+        }
+        if self.hidden[i] == hidden {
+            return false;
+        }
+        self.hidden[i] = hidden;
+        if hidden && self.hover == Some(i) {
+            self.hover = None;
+        }
+        true
+    }
+
+    /// Whether button `i` is shown.
+    pub fn shown(&self, i: usize) -> bool {
+        !self.hidden.get(i).copied().unwrap_or(false)
+    }
+
+    /// The group button `i` is in.
+    fn group_of(&self, i: usize) -> usize {
+        self.group_starts.iter().filter(|&&g| g <= i).count()
+    }
+
+    /// Before shown button `i`: the shown buttons, and the separators
+    /// (one after each earlier group with a shown button).
+    fn slot(&self, i: usize) -> (usize, usize) {
+        let g = self.group_of(i);
+        let mut groups: Vec<usize> = (0..i)
+            .filter(|&j| self.shown(j))
+            .map(|j| self.group_of(j))
+            .filter(|&k| k < g)
+            .collect();
+        groups.dedup();
+        ((0..i).filter(|&j| self.shown(j)).count(), groups.len())
+    }
+
+    /// A separator goes before shown button `i`: it's its group's first
+    /// shown one, after another group's.
+    fn sep_before(&self, i: usize) -> bool {
+        let g = self.group_of(i);
+        let first_in_group = !(0..i).any(|j| self.shown(j) && self.group_of(j) == g);
+        first_in_group && (0..i).any(|j| self.shown(j))
     }
 
     /// Draw the hover and pressed fills 20 px square, centred on the
@@ -131,11 +182,6 @@ impl IconBar {
         self
     }
 
-    /// The separators before button `i`.
-    fn seps_before(&self, i: usize) -> usize {
-        self.group_starts.iter().filter(|&&g| g <= i).count()
-    }
-
     pub fn on_click(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -168,27 +214,21 @@ impl IconBar {
     }
 
     fn rect(&self, b: Rect, i: usize) -> Rect {
+        let (n, seps) = self.slot(i);
+        let along = n as f32 * (BTN + GAP) + seps as f32 * SEP;
         if self.vertical {
-            return Rect::new(
-                b.x + (b.w - BTN) / 2.0,
-                b.y + i as f32 * (BTN + GAP) + self.seps_before(i) as f32 * SEP,
-                BTN,
-                BTN,
-            );
+            return Rect::new(b.x + (b.w - BTN) / 2.0, b.y + along, BTN, BTN);
         }
-        Rect::new(
-            b.x + i as f32 * (BTN + GAP) + self.seps_before(i) as f32 * SEP,
-            b.y + (b.h - BTN) / 2.0,
-            BTN,
-            BTN,
-        )
+        Rect::new(b.x + along, b.y + (b.h - BTN) / 2.0, BTN, BTN)
     }
 
     fn at(&self, b: Rect, pos: (f32, f32)) -> Option<usize> {
-        (0..self.buttons.len()).find(|&i| {
-            let r = self.rect(b, i);
-            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
-        })
+        (0..self.buttons.len())
+            .filter(|&i| self.shown(i))
+            .find(|&i| {
+                let r = self.rect(b, i);
+                pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+            })
     }
 }
 
@@ -210,8 +250,9 @@ impl Widget for IconBar {
     }
 
     fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        let n = self.buttons.len() as f32;
-        let seps = self.group_starts.len() as f32 * SEP;
+        let shown: Vec<usize> = (0..self.buttons.len()).filter(|&i| self.shown(i)).collect();
+        let n = shown.len() as f32;
+        let seps = shown.iter().filter(|&&i| self.sep_before(i)).count() as f32 * SEP;
         let along = (n * (BTN + GAP) - GAP + seps).max(0.0);
         if self.vertical {
             (BTN + 2.0, along)
@@ -228,6 +269,9 @@ impl Widget for IconBar {
         let b = cx.bounds();
         self.bounds = b;
         for (i, (icon, _, enabled)) in self.buttons.iter().enumerate() {
+            if !self.shown(i) {
+                continue;
+            }
             let r = self.rect(b, i);
             let fill = self.fill_rect(r);
             if self.on.get(i).copied().unwrap_or(false) {
@@ -238,7 +282,7 @@ impl Widget for IconBar {
                     .quad(Quad::fill(fill, theme::ICON_HOVER.get()).rounded(4.0));
             }
             // A group's separator: a short line in the gap before it.
-            if self.group_starts.contains(&i) {
+            if self.sep_before(i) {
                 let line = if self.vertical {
                     let y = (r.y - GAP - SEP / 2.0).round();
                     Rect::new(r.x + 5.0, y, r.w - 10.0, 1.0)
@@ -326,5 +370,26 @@ mod tests {
         assert_eq!(bar.fill_rect(r), r);
         let small = IconBar::new(Vec::new()).small_hover();
         assert_eq!(small.fill_rect(r), Rect::new(13.0, 23.0, 20.0, 20.0));
+    }
+
+    /// Buttons left out (S22): the others close up, and a group whose
+    /// buttons are all hidden takes its separator with it.
+    #[test]
+    fn hidden_buttons_close_up() {
+        let icon = || crate::icons::run_rerun().clone();
+        let mut bar =
+            IconBar::new((0..5).map(|i| (icon(), format!("b{i}"))).collect()).groups(&[2, 2, 1]);
+        let b = Rect::new(0.0, 0.0, 300.0, BTN + 2.0);
+        assert_eq!(bar.rect(b, 2).x, 2.0 * (BTN + GAP) + SEP);
+        assert!(bar.set_hidden(0, true));
+        assert!(!bar.set_hidden(0, true));
+        assert_eq!(bar.rect(b, 1).x, 0.0, "the first now");
+        assert_eq!(bar.rect(b, 2).x, (BTN + GAP) + SEP);
+        // The middle group hidden: one separator between the others.
+        bar.set_hidden(2, true);
+        bar.set_hidden(3, true);
+        assert_eq!(bar.rect(b, 4).x, (BTN + GAP) + SEP);
+        assert_eq!(bar.at(b, (1.0, 5.0)), Some(1));
+        assert!(!bar.shown(3));
     }
 }

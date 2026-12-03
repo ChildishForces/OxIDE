@@ -105,6 +105,49 @@ pub const CLICK_RUNS_TO_CURSOR: &str = "debugger.click_runs_to_cursor";
 pub const REMOVE_BREAKPOINT: &str = "debugger.remove_breakpoint";
 pub const HEX: &str = "debugger.hex";
 pub const HOVER_VALUES: &str = "debugger.hover_values";
+/// The Debug window's layout (S22).
+pub const SEPARATE_WATCHES: &str = "debugger.layout.separate_watches";
+pub const HIDE_FRAMES: &str = "debugger.layout.hide_frames";
+pub const HIDDEN_VIEWS: &str = "debugger.layout.hidden_views";
+pub const HIDDEN_TOOLS: &str = "debugger.layout.hidden_tools";
+pub const VIEW_ORDER: &str = "debugger.layout.view_order";
+
+impl Layout {
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        let list = |k: &str| crate::settings::list_items(&s.get(k));
+        Self {
+            view_order: list(VIEW_ORDER),
+            hidden_views: list(HIDDEN_VIEWS),
+            hide_frames: s.bool(HIDE_FRAMES),
+            separate_watches: s.bool(SEPARATE_WATCHES),
+            hidden_tools: list(HIDDEN_TOOLS),
+        }
+    }
+
+    /// As settings, to keep (key, value).
+    pub fn to_settings(&self) -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            (SEPARATE_WATCHES, serde_json::json!(self.separate_watches)),
+            (HIDE_FRAMES, serde_json::json!(self.hide_frames)),
+            (HIDDEN_VIEWS, serde_json::json!(self.hidden_views)),
+            (VIEW_ORDER, serde_json::json!(self.view_order)),
+            (HIDDEN_TOOLS, serde_json::json!(self.hidden_tools)),
+        ]
+    }
+}
+
+/// The Debug window's layout (S22, IntelliJ's Layout Settings and its
+/// toolbar's customisation): views and toolbar buttons left out (by
+/// title), the frames hidden, and the watches in a tab of their own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// The views' order, by title, where they've been dragged.
+    pub view_order: Vec<String>,
+    pub hidden_views: Vec<String>,
+    pub hide_frames: bool,
+    pub separate_watches: bool,
+    pub hidden_tools: Vec<String>,
+}
 
 /// The Debugger page's settings, as the debugger uses them (S19).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2404,6 +2447,8 @@ pub enum Request {
     Mute,
     /// The toolbar's More (⋮) menu, and a row chosen in it.
     More,
+    /// A view's tab dragged from one place to another (S22).
+    MoveView(usize, usize),
     MoreChosen(usize),
     /// Show Execution Point (⌥F10, S14): the stopped thread's top frame.
     ShowExecutionPoint,
@@ -2451,6 +2496,10 @@ struct Frames {
 /// removes one).
 struct Vars {
     tree: VarTree,
+    /// The rows it shows start this far into its tree's (S22: Separate
+    /// Watches splits the frame's tree in two); its requests name rows
+    /// of the whole tree.
+    offset: usize,
     /// How many of the rows are watches.
     watches: usize,
     rows: Vec<VarRow>,
@@ -2810,9 +2859,11 @@ impl Widget for Vars {
                         let me = cx.id();
                         cx.focus(me);
                         self.selected = Some(i);
-                        self.requests
-                            .borrow_mut()
-                            .push(Request::RowMenu(self.tree, i, *pos));
+                        self.requests.borrow_mut().push(Request::RowMenu(
+                            self.tree,
+                            i + self.offset,
+                            *pos,
+                        ));
                         cx.set_needs_display();
                     } else if self.tree == VarTree::Frame {
                         // Below the rows: New Watch and the like.
@@ -2833,7 +2884,7 @@ impl Widget for Vars {
                     if pos.0 < chevron_x || *click_count == 2 {
                         self.requests
                             .borrow_mut()
-                            .push(Request::Toggle(self.tree, i));
+                            .push(Request::Toggle(self.tree, i + self.offset));
                     }
                     cx.set_needs_display();
                 }
@@ -2859,23 +2910,27 @@ impl Widget for Vars {
             if (*action == actions::MOVE_RIGHT) != open {
                 self.requests
                     .borrow_mut()
-                    .push(Request::Toggle(self.tree, i));
+                    .push(Request::Toggle(self.tree, i + self.offset));
             }
         } else if (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
             && i < self.watches
         {
-            self.requests.borrow_mut().push(Request::RemoveWatch(i));
+            self.requests
+                .borrow_mut()
+                .push(Request::RemoveWatch(i + self.offset));
         } else if *action == SET_VALUE && self.tree == VarTree::Frame && i >= self.watches {
             let b = cx.bounds();
             let x = self.value_x.get(&i).copied().unwrap_or(120.0);
             let at = Rect::new(b.x + x - 2.0, b.y + i as f32 * ROW, 1.0, ROW);
-            self.requests.borrow_mut().push(Request::SetValue(i, at));
+            self.requests
+                .borrow_mut()
+                .push(Request::SetValue(i + self.offset, at));
         } else if let Some(id) = row_key(action) {
             // Copy Value (⌘C), Jump to Source (F4, ⌘↓), Jump to Type
             // Source (⇧F4): the selected row's (S14).
             self.requests
                 .borrow_mut()
-                .push(Request::RowAction(self.tree, i, id));
+                .push(Request::RowAction(self.tree, i + self.offset, id));
         } else {
             return false;
         }
@@ -3063,6 +3118,8 @@ fn row_key(action: &Action) -> Option<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKey {
     WatchEnter,
+    /// The Watches tab's field (S22).
+    WatchEnter2,
     EvalEnter,
     EvalEscape,
     /// The console's input (S14): Enter, and ↑↓ through its history.
@@ -3159,10 +3216,31 @@ const MORE_EXECUTION_POINT: usize = 1;
 const MORE_EVALUATE: usize = 2;
 const MORE_UNMUTE_ON_STOP: usize = 3;
 const MORE_DISASSEMBLY: usize = 4;
+/// Layout Settings' rows (S22): Frames, Separate Watches, Restore
+/// Default Layout, then each view (from `MORE_VIEW`) and each toolbar
+/// button (from `MORE_TOOL`).
+const MORE_FRAMES: usize = 10;
+const MORE_SEPARATE_WATCHES: usize = 11;
+const MORE_RESTORE_LAYOUT: usize = 12;
+const MORE_VIEW: usize = 100;
+const MORE_TOOL: usize = 200;
+#[cfg(test)]
+pub const MORE_SEPARATE_WATCHES_FOR_TESTS: usize = MORE_SEPARATE_WATCHES;
+#[cfg(test)]
+pub const MORE_RESTORE_LAYOUT_FOR_TESTS: usize = MORE_RESTORE_LAYOUT;
+#[cfg(test)]
+pub const MORE_VIEW_FOR_TESTS: usize = MORE_VIEW;
+#[cfg(test)]
+pub const MORE_TOOL_FOR_TESTS: usize = MORE_TOOL;
 
 /// The session's views, tabs at the toolbar's start (IntelliJ's Threads
 /// & Variables and Console).
 const VIEWS: [&str; 2] = ["Threads & Variables", "Console"];
+
+/// A toolbar button's title without its keys ("Rerun  ⌘R": "Rerun").
+fn tool_title(t: &str) -> &str {
+    t.split("  ").next().unwrap_or(t).trim()
+}
 
 fn toolbar_icons() -> Vec<Icon> {
     use oxide_ui::icons as i;
@@ -3202,6 +3280,14 @@ struct Ids {
     memory_box: WidgetId,
     memory_field: WidgetId,
     memory_grid: WidgetId,
+    /// The Frames' side, and the watch field's row (S22: hidden as the
+    /// layout says).
+    frames_box: WidgetId,
+    watch_row: WidgetId,
+    /// The Watches tab (S22: Separate Watches): its box, field and tree.
+    watches_box: WidgetId,
+    watch2: WidgetId,
+    watch_vars: WidgetId,
 }
 
 /// Evaluate Expression's popup: its overlay, field and result tree.
@@ -3243,6 +3329,16 @@ pub struct Debug {
     pub unmute_on_stop: bool,
     /// The Debugger page's settings (S19).
     pub prefs: Prefs,
+    /// The window's layout (S22), and a change made from its menus for
+    /// the workbench to keep.
+    pub layout: Layout,
+    layout_changed: Option<Layout>,
+    /// The toolbar buttons last hidden.
+    shown_hidden_tools: Vec<String>,
+    /// Every view the window could show now (the Layout menu's rows).
+    all_views: Vec<String>,
+    /// The Separate Watches the trees were last split for.
+    split_shown: Option<bool>,
     /// Force Step Over or Force Run to Cursor under way (S19): only Run
     /// to Cursor's breakpoint is sent until the next stop.
     forcing: bool,
@@ -3674,12 +3770,16 @@ impl Debug {
                 // The session's views (IntelliJ's Threads & Variables,
                 // Console), then its toolbar.
                 let t = tab_for_bar.clone();
+                let rv = r.clone();
                 let views = tree.add_child(
                     bar_row,
                     TabBar::new()
                         .inline()
                         .small()
-                        .on_select(move |_, i| *t.borrow_mut() = i),
+                        .on_select(move |_, i| *t.borrow_mut() = i)
+                        // A tab dragged to another place (S22): the
+                        // layout's order.
+                        .on_reorder(move |_, a, b| rv.borrow_mut().push(Request::MoveView(a, b))),
                 );
                 if let Some(b) = tree.get_mut_quiet::<TabBar>(views) {
                     b.set_tabs(
@@ -3776,14 +3876,58 @@ impl Debug {
                     doc,
                     Vars {
                         tree: VarTree::Frame,
+                        offset: 0,
                         value_x: Default::default(),
                         watches: 0,
                         rows: Vec::new(),
                         selected: None,
                         message: "Variables appear here when the program stops".into(),
-                        requests: r,
+                        requests: r.clone(),
                     },
                 );
+                // The Watches tab (S22): a field over the watches alone,
+                // shown with Separate Watches.
+                let watches_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
+                let watch2_row = tree.add_child(
+                    watches_box,
+                    Keys {
+                        enter: BoxKey::WatchEnter2,
+                        escape: None,
+                        updown: None,
+                        tab: None,
+                        keys: keys.clone(),
+                        style: Style {
+                            flex_shrink: 0.0,
+                            flex_direction: FlexDirection::Column,
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: pad(6.0),
+                                right: pad(6.0),
+                                top: pad(4.0),
+                                bottom: pad(4.0),
+                            },
+                            ..Default::default()
+                        },
+                    },
+                );
+                let watch2 = tree.add_child(
+                    watch2_row,
+                    TextField::new("Add a watch: an expression, then Enter"),
+                );
+                let (_, wdoc) = scroll_view(tree, watches_box, Style::default());
+                let watch_vars = tree.add_child(
+                    wdoc,
+                    Vars {
+                        tree: VarTree::Frame,
+                        offset: 0,
+                        value_x: Default::default(),
+                        watches: 0,
+                        rows: Vec::new(),
+                        selected: None,
+                        message: "Watches appear here when the program stops".into(),
+                        requests: r.clone(),
+                    },
+                );
+                tree.set_hidden(watches_box, true);
                 let console_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
                 let mut console = EditorView::new("", None, Box::new(|_| Vec::new()))
                     .plain("")
@@ -3924,6 +4068,11 @@ impl Debug {
                     memory_box,
                     memory_field,
                     memory_grid,
+                    frames_box: left,
+                    watch_row,
+                    watches_box,
+                    watch2,
+                    watch_vars,
                 });
                 // Nothing to debug yet: how to start (D-239).
                 let content = empty_state(tree, &DEBUG_HINTS, &empty_links);
@@ -4277,6 +4426,18 @@ impl Debug {
                 self.more_wanted = true;
                 return out;
             }
+            // The shown views' new order, kept (S22).
+            Request::MoveView(a, b) => {
+                let mut order = self.shown_views.clone();
+                if a < order.len() && b < order.len() {
+                    let v = order.remove(a);
+                    order.insert(b, v);
+                    self.layout.view_order = order;
+                    self.layout_changed = Some(self.layout.clone());
+                    *self.tab.borrow_mut() = b;
+                }
+                return out;
+            }
             Request::MoreChosen(i) => {
                 return match i {
                     MORE_RUN_TO_CURSOR => self.act(Request::RunToCursor),
@@ -4285,6 +4446,47 @@ impl Debug {
                     MORE_DISASSEMBLY => self.act(Request::ShowDisassembly),
                     MORE_UNMUTE_ON_STOP => {
                         self.unmute_on_stop = !self.unmute_on_stop;
+                        out
+                    }
+                    // Layout Settings (S22).
+                    MORE_FRAMES => {
+                        self.layout.hide_frames = !self.layout.hide_frames;
+                        self.layout_changed = Some(self.layout.clone());
+                        out
+                    }
+                    MORE_SEPARATE_WATCHES => {
+                        self.layout.separate_watches = !self.layout.separate_watches;
+                        self.layout_changed = Some(self.layout.clone());
+                        out
+                    }
+                    MORE_RESTORE_LAYOUT => {
+                        self.layout = Layout::default();
+                        self.layout_changed = Some(self.layout.clone());
+                        out
+                    }
+                    i if (MORE_VIEW..MORE_TOOL).contains(&i) => {
+                        if let Some(t) = self.all_views.get(i - MORE_VIEW).cloned() {
+                            let h = &mut self.layout.hidden_views;
+                            if h.contains(&t) {
+                                h.retain(|x| *x != t);
+                            } else {
+                                h.push(t);
+                            }
+                            self.layout_changed = Some(self.layout.clone());
+                        }
+                        out
+                    }
+                    i if i >= MORE_TOOL => {
+                        if let Some((_, title)) = TOOLBAR.get(i - MORE_TOOL) {
+                            let t = tool_title(title).to_string();
+                            let h = &mut self.layout.hidden_tools;
+                            if h.contains(&t) {
+                                h.retain(|x| *x != t);
+                            } else {
+                                h.push(t);
+                            }
+                            self.layout_changed = Some(self.layout.clone());
+                        }
                         out
                     }
                     _ => out,
@@ -5211,17 +5413,43 @@ impl Debug {
         // console where the shown session's adapter has one (S14).
         let debugger_console = self.session().and_then(|s| s.adapter.console);
         let memory_view = self.session().is_some_and(|s| s.can_read_memory);
-        let mut views: Vec<String> = VIEWS.iter().map(|v| v.to_string()).collect();
-        let mut boxes = vec![Some(ids.debugger), tree.parent(ids.console)];
+        let mut all: Vec<(String, Option<WidgetId>)> =
+            vec![(VIEWS[0].to_string(), Some(ids.debugger))];
+        // Separate Watches (S22): a tab of their own after it.
+        if self.layout.separate_watches {
+            all.push(("Watches".into(), Some(ids.watches_box)));
+        }
+        all.push((VIEWS[1].to_string(), tree.parent(ids.console)));
         if let Some(c) = debugger_console {
-            views.push(c.title.to_string());
-            boxes.push(tree.parent(ids.repl));
+            all.push((c.title.to_string(), tree.parent(ids.repl)));
         }
         // CLion's Memory View, for a debugger that reads memory (S14).
         if memory_view {
-            views.push("Memory View".into());
-            boxes.push(Some(ids.memory_box));
+            all.push(("Memory View".into(), Some(ids.memory_box)));
         }
+        // Those the layout leaves out (S22), one always kept.
+        self.all_views = all.iter().map(|(t, _)| t.clone()).collect();
+        let kept: Vec<(String, Option<WidgetId>)> = all
+            .iter()
+            .filter(|(t, _)| !self.layout.hidden_views.contains(t))
+            .cloned()
+            .collect();
+        let mut kept = if kept.is_empty() {
+            all[..1].to_vec()
+        } else {
+            kept
+        };
+        // In the order they were dragged to (others after, as they come).
+        let rank = |t: &String| {
+            self.layout
+                .view_order
+                .iter()
+                .position(|o| o == t)
+                .unwrap_or(usize::MAX)
+        };
+        kept.sort_by_key(|(t, _)| rank(t));
+        let views: Vec<String> = kept.iter().map(|(t, _)| t.clone()).collect();
+        let boxes: Vec<Option<WidgetId>> = kept.iter().map(|(_, b)| *b).collect();
         let mut tab = *self.tab.borrow();
         if tab >= views.len() {
             tab = 0;
@@ -5247,6 +5475,7 @@ impl Debug {
         let shown = boxes.get(tab).copied().flatten();
         for b in [
             Some(ids.debugger),
+            Some(ids.watches_box),
             tree.parent(ids.console),
             tree.parent(ids.repl),
             Some(ids.memory_box),
@@ -5270,10 +5499,40 @@ impl Debug {
                 }
             }
         }
+        // The layout (S22): the frames' side, the watch field (in the
+        // Watches tab when separate), the toolbar's buttons.
+        for (w, hide) in [
+            (ids.frames_box, self.layout.hide_frames),
+            (ids.watch_row, self.layout.separate_watches),
+        ] {
+            if tree.is_hidden(w) != hide {
+                tree.set_hidden(w, hide);
+                tree.set_needs_layout();
+            }
+        }
+        if self.layout.hidden_tools != self.shown_hidden_tools
+            && let Some(b) = tree.get_mut::<IconBar>(ids.toolbar)
+        {
+            self.shown_hidden_tools = self.layout.hidden_tools.clone();
+            for (i, (_, title)) in TOOLBAR.iter().enumerate() {
+                let hide = i != MORE_BUTTON
+                    && self
+                        .layout
+                        .hidden_tools
+                        .iter()
+                        .any(|t| tool_title(title) == t);
+                b.set_hidden(i, hide);
+            }
+            tree.set_needs_layout();
+        }
         // Follow the output, after the layout that sized the view.
         let repl_shown = shown.is_some() && shown == tree.parent(ids.repl);
         for (view, end, shown) in [
-            (ids.console, &mut self.console_end, tab == 1),
+            (
+                ids.console,
+                &mut self.console_end,
+                shown.is_some() && shown == tree.parent(ids.console),
+            ),
             (ids.repl, &mut self.repl_end, repl_shown),
         ] {
             let h = tree.frame(view).h;
@@ -5298,14 +5557,19 @@ impl Debug {
         let keys: Vec<BoxKey> = self.keys.borrow_mut().drain(..).collect();
         for k in keys {
             match k {
-                BoxKey::WatchEnter => {
+                BoxKey::WatchEnter | BoxKey::WatchEnter2 => {
+                    let field = if k == BoxKey::WatchEnter {
+                        ids.watch
+                    } else {
+                        ids.watch2
+                    };
                     let text = tree
-                        .get_mut_quiet::<TextField>(ids.watch)
+                        .get_mut_quiet::<TextField>(field)
                         .map(|f| f.text().to_string())
                         .unwrap_or_default();
                     if !text.trim().is_empty() {
                         self.requests.borrow_mut().push(Request::AddWatch(text));
-                        if let Some(f) = tree.get_mut::<TextField>(ids.watch) {
+                        if let Some(f) = tree.get_mut::<TextField>(field) {
                             f.set_text("");
                         }
                     }
@@ -5508,6 +5772,11 @@ impl Debug {
         let Some(s) = self.sessions.get_mut(self.current) else {
             return;
         };
+        // Separate Watches switched (S22): the trees split again.
+        if self.split_shown != Some(self.layout.separate_watches) {
+            self.split_shown = Some(self.layout.separate_watches);
+            s.changed = true;
+        }
         if Some(s.id) != self.shown_session {
             self.shown_session = Some(s.id);
             s.changed = true;
@@ -5585,10 +5854,35 @@ impl Debug {
             Phase::Stopped => "No variables",
             Phase::Ended => "The session has ended",
         };
+        // Separate Watches (S22): the watches and what's under them in
+        // their tab, the rest here.
+        let split = if self.layout.separate_watches {
+            s.vars
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.depth == 0)
+                .map(|(i, _)| i)
+                .nth(s.watch_count)
+                .unwrap_or(s.vars.len())
+        } else {
+            0
+        };
         if let Some(v) = tree.get_mut::<Vars>(ids.vars) {
-            v.rows = s.vars.clone();
-            v.watches = s.watch_count;
+            v.rows = s.vars[split..].to_vec();
+            v.offset = split;
+            v.watches = if split > 0 { 0 } else { s.watch_count };
             v.message = message.into();
+            v.selected = v.selected.filter(|&i| i < v.rows.len());
+        }
+        if let Some(v) = tree.get_mut::<Vars>(ids.watch_vars) {
+            v.rows = s.vars[..split].to_vec();
+            v.offset = 0;
+            v.watches = if split > 0 { s.watch_count } else { 0 };
+            v.message = if self.watches.is_empty() {
+                "No watches: add one above".into()
+            } else {
+                message.into()
+            };
             v.selected = v.selected.filter(|&i| i < v.rows.len());
         }
         // The thread picker: the threads, the shown one chosen.
@@ -5797,6 +6091,7 @@ impl Debug {
             doc,
             Vars {
                 tree: VarTree::Inspect(n),
+                offset: 0,
                 value_x: Default::default(),
                 watches: 0,
                 rows: Vec::new(),
@@ -5828,6 +6123,40 @@ impl Debug {
 
     /// The console's input field and the views' tab bar (tests).
     #[cfg(test)]
+    /// The Watches tab's tree, the Variables tree, the toolbar and the
+    /// views' bar (tests).
+    #[cfg(test)]
+    pub fn layout_ids_for_tests(&self) -> Option<(WidgetId, WidgetId, WidgetId, WidgetId)> {
+        let ids = (*self.ids.borrow())?;
+        Some((ids.watch_vars, ids.vars, ids.toolbar, ids.bar))
+    }
+
+    /// A Vars tree's rows' names (tests).
+    #[cfg(test)]
+    pub fn var_rows_for_tests(&self, tree: &mut WidgetTree, id: WidgetId) -> Vec<String> {
+        tree.get_mut_quiet::<Vars>(id)
+            .map(|v| {
+                v.rows
+                    .iter()
+                    .filter(|r| r.depth == 0)
+                    .map(|r| r.var.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Every view the window could show (tests).
+    #[cfg(test)]
+    pub fn all_views_for_tests(&self) -> &[String] {
+        &self.all_views
+    }
+
+    /// A More menu row chosen, as a click would (tests).
+    #[cfg(test)]
+    pub fn more_for_tests(&mut self, id: usize) -> Vec<Effect> {
+        self.act(Request::MoreChosen(id))
+    }
+
     pub fn repl_ids_for_tests(&self) -> Option<(WidgetId, WidgetId, WidgetId)> {
         self.ids
             .borrow()
@@ -6021,6 +6350,47 @@ impl Debug {
             MenuEntry::Separator,
             MenuEntry::Item(unmute),
         ];
+        // Layout Settings and Toolbar (S22): what shows, ticked.
+        let check = |title: &str, id: usize, on: bool| -> MenuEntry {
+            let row = MenuRow::new(title, id);
+            if on {
+                row.icon(oxide_ui::icons::actions_checked()).into()
+            } else {
+                row.into()
+            }
+        };
+        let mut layout: Vec<MenuEntry> = self
+            .all_views
+            .iter()
+            .enumerate()
+            .map(|(i, t)| check(t, MORE_VIEW + i, !self.layout.hidden_views.contains(t)))
+            .collect();
+        layout.push(check("Frames", MORE_FRAMES, !self.layout.hide_frames));
+        layout.push(MenuEntry::Separator);
+        layout.push(check(
+            "Separate Watches",
+            MORE_SEPARATE_WATCHES,
+            self.layout.separate_watches,
+        ));
+        layout.push(MenuEntry::Separator);
+        layout.push(MenuRow::new("Restore Default Layout", MORE_RESTORE_LAYOUT).into());
+        let tools: Vec<MenuEntry> = TOOLBAR
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != MORE_BUTTON)
+            .map(|(i, (_, title))| {
+                let t = tool_title(title);
+                check(
+                    t,
+                    MORE_TOOL + i,
+                    !self.layout.hidden_tools.iter().any(|h| h == t),
+                )
+            })
+            .collect();
+        let mut entries = entries;
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::submenu("Layout Settings", layout).into());
+        entries.push(MenuRow::submenu("Toolbar", tools).into());
         let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let menu = ContextMenu::show(tree, entries, (r.x, r.y + r.h), chosen.clone());
         self.more_menu = Some((menu, chosen));
@@ -6051,6 +6421,7 @@ impl Debug {
             doc,
             Vars {
                 tree: kind,
+                offset: 0,
                 value_x: Default::default(),
                 watches: 0,
                 rows: Vec::new(),
@@ -6236,6 +6607,43 @@ impl Debug {
             .and_then(|l| l.split(':').next().map(str::to_string))
             .unwrap_or_default();
         inline_values(text, line, &function, s.locals())
+    }
+
+    /// A layout change made from the window's menus (S22), for the
+    /// workbench to keep in the settings.
+    pub fn take_layout_change(&mut self) -> Option<Layout> {
+        self.layout_changed.take()
+    }
+
+    /// Whether `pos` (window points) is over the watches (S22): the
+    /// Variables tree or the watch field, shown; text dropped there is
+    /// added as a watch.
+    pub fn over_watches(&self, tree: &WidgetTree, pos: (f32, f32)) -> bool {
+        let Some(ids) = *self.ids.borrow() else {
+            return false;
+        };
+        // Shown: neither it nor what holds it hidden (another view's tab,
+        // the window closed).
+        let shown = |mut w: WidgetId| loop {
+            if tree.is_hidden(w) {
+                return false;
+            }
+            match tree.parent(w) {
+                Some(p) => w = p,
+                None => return true,
+            }
+        };
+        [ids.vars, ids.watch, ids.watch_vars, ids.watch2]
+            .into_iter()
+            .any(|w| {
+                let f = tree.frame(w);
+                shown(w)
+                    && f.w > 0.0
+                    && pos.0 >= f.x
+                    && pos.0 < f.x + f.w
+                    && pos.1 >= f.y
+                    && pos.1 < f.y + f.h
+            })
     }
 
     /// Run to Cursor: a temporary breakpoint at `line` of `path` (unless

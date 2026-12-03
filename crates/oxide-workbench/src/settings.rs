@@ -1956,6 +1956,48 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Data Views")
         .help("Variables, watches and values are shown in hexadecimal, where the debugger can format them so. The Variables menu's View as Hex switches it too."),
+        // The Debug window's layout (S22): its More ▸ Layout Settings and
+        // Toolbar set these.
+        SettingDef::bool(
+            crate::debug::SEPARATE_WATCHES,
+            "Separate Watches",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .section("Debug Window")
+        .help("The watches in a tab of their own beside Threads & Variables, rather than above the variables."),
+        SettingDef::bool(
+            crate::debug::HIDE_FRAMES,
+            "Hide frames",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .section("Debug Window")
+        .help("Threads & Variables shows the variables alone, without the thread picker and frames."),
+        SettingDef::list(
+            crate::debug::HIDDEN_VIEWS,
+            "Hidden views",
+            crate::debug::SETTINGS_PAGE,
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .section("Debug Window")
+        .help("The Debug window's tabs left out, by title (Console, Memory View…); its More ▸ Layout Settings ticks and unticks them."),
+        SettingDef::list(
+            crate::debug::VIEW_ORDER,
+            "Views' order",
+            crate::debug::SETTINGS_PAGE,
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .section("Debug Window")
+        .help("The Debug window's tabs in the order they were dragged to, by title."),
+        SettingDef::list(
+            crate::debug::HIDDEN_TOOLS,
+            "Hidden toolbar buttons",
+            crate::debug::SETTINGS_PAGE,
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .section("Debug Window")
+        .help("The Debug window's toolbar buttons left out, by title (Step Out, Mute Breakpoints…); its More ▸ Toolbar ticks and unticks them."),
         SettingDef::bool(
             "build.show_first_error",
             "Automatically show first error in editor",
