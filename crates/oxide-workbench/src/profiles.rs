@@ -335,6 +335,11 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.folder_kinds.iter().copied())
             .collect();
+        // File nesting's rules of the active profiles (S22).
+        self.profile_nesting = parts
+            .iter()
+            .flat_map(|p| p.contributions.nested_files.iter().map(|r| r.to_string()))
+            .collect();
         let mut excluded = self.profile_state.base_excluded.clone();
         excluded.extend(
             parts
@@ -398,6 +403,8 @@ impl Workbench {
                 self.rescan_project(tree);
             }
         }
+        // Their file nesting (S22), arranged into the tree.
+        self.apply_project_view_appearance(tree);
         // The profiles' environment for the servers (D-754).
         self.sync_env();
         let ids = self.profile_state.active.clone();

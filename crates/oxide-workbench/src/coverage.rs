@@ -670,6 +670,8 @@ impl Coverage {
                 depth,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
         }
         if nodes.is_empty() {
@@ -774,6 +776,8 @@ fn empty_tree() -> FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     }

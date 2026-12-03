@@ -19,6 +19,7 @@ While the profile is active:
 - rust-analyzer runs Clippy after every save;
 - the `target` folder is excluded from the project;
 - `Cargo.toml` and `Cargo.lock` get Cargo's icons in the Project view and on editor tabs;
+- with **File Nesting** on (the Project view's **Options ▸ Appearance**), `Cargo.lock` shows under the `Cargo.toml` beside it;
 - in each package (a folder with a `Cargo.toml`), `src` and `examples` are marked as source folders, and `tests` and `benches` as test source folders, in the [Project view](doc:project-view).
 
 ## rust-analyzer
@@ -393,7 +394,7 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build
 
 ## New Rust projects
 
-{{action:ide.newProject}} offers four Rust templates, as RustRover's. Each one writes its files without running a tool:
+{{action:ide.newProject}} offers RustRover's Rust templates. The first four write their files without running a tool:
 
 | Template | Files |
 |---|---|
@@ -402,7 +403,15 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build
 | **Procedural Macro** | a `proc-macro = true` crate using `syn`, `quote` and `proc-macro2`, with a `#[derive(HelloMacro)]`, as RustRover's proc-macro template |
 | **WebAssembly Lib** | a `cdylib` crate for wasm-pack: `wasm-bindgen`, a `greet` function, the panic hook (`src/utils.rs`) and a browser test (`tests/web.rs`), as the wasm-pack template |
 
-Under the template, the dialog shows the toolchain it'll use, where it is, and whether the standard library's sources are installed. Without a toolchain, **Install Rustup** installs rustup and the stable toolchain there and then; without the standard library's sources, **Download via Rustup** installs them. The line says what's under way, and the toolchain shows once it's done (or why it failed).
+**Custom template (cargo-generate)** makes the project from a [cargo-generate](https://github.com/cargo-generate/cargo-generate) template, as RustRover's custom templates do:
+
+- **Template repository** is a Git repository's URL, or a folder on this computer.
+- **Branch** (optional) is the repository's branch to use, and **Subfolder** (optional) the template's folder within it.
+- **Values** (optional) answers the template's questions, `name=value` each, separated by spaces. Questions you don't answer take the template's defaults; cargo-generate fails, and the dialog says why, if one has no default.
+
+OxIDE runs your `cargo generate` (it fetches the template over the network) into the project's folder, naming the package from the folder as the other templates do, and makes the Git repository itself if you asked for one. The dialog remembers what you typed for next time. Under the template it shows cargo-generate's version; if it isn't installed, **Install cargo-generate** runs `cargo install cargo-generate`.
+
+Under the other templates, the dialog shows the toolchain it'll use, where it is, and whether the standard library's sources are installed. Without a toolchain, **Install Rustup** installs rustup and the stable toolchain there and then; without the standard library's sources, **Download via Rustup** installs them. The line says what's under way, and the toolchain shows once it's done (or why it failed).
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 

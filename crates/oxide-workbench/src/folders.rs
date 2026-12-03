@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use oxide_ui::tree::{FolderKind, KindOf, ScanRules};
+use oxide_ui::tree::{FolderKind, KindOf, MembersOf, NestingRule, ScanRules, SortBy};
 use serde_json::{Value, json};
 
 /// Never shown: version control's and other IDEs' folders.
@@ -33,6 +33,14 @@ pub struct Folders {
     /// Ignored names (D-732, Settings ▸ Editor ▸ File Types): files and
     /// folders left out everywhere, `*` and `?` wildcards.
     pub ignored: Vec<String>,
+    /// The Project view's appearance (S22): Sort By, Folders Always on
+    /// Top (off: mixed), Show Excluded Files (off: hidden), File Nesting
+    /// and Show Members.
+    pub sort: SortBy,
+    pub folders_mixed: bool,
+    pub hide_excluded: bool,
+    pub nesting: Vec<NestingRule>,
+    pub members: Option<MembersOf>,
 }
 
 /// IntelliJ's Ignored Files and Folders, as it ships them (D-732).
@@ -71,6 +79,11 @@ impl Folders {
             kind_of: self.kinds.clone(),
             marks: self.marks.clone(),
             ignored: self.ignored.clone(),
+            sort: self.sort,
+            folders_mixed: self.folders_mixed,
+            hide_excluded: self.hide_excluded,
+            nesting: self.nesting.clone(),
+            members: self.members.clone(),
         }
     }
 
@@ -162,6 +175,7 @@ mod tests {
             kinds: vec![by_manifest],
             marks: BTreeMap::new(),
             ignored: Vec::new(),
+            ..Default::default()
         }
     }
 

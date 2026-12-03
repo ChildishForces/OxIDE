@@ -112,6 +112,11 @@ impl LanguageProfile for PythonProfile {
         let view: Rc<window::View> = Rc::default();
         let shown = view.clone();
         Contributions {
+            // File nesting (S22): the lock files under their manifest.
+            nested_files: vec![
+                "pyproject.toml: poetry.lock; uv.lock; pdm.lock; Pipfile.lock",
+                "Pipfile: Pipfile.lock",
+            ],
             excluded_dirs: vec![
                 ".venv",
                 "venv",

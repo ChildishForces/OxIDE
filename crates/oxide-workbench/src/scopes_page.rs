@@ -125,6 +125,8 @@ pub fn files_tree(root: &Path, files: &[String]) -> FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     };
@@ -149,6 +151,8 @@ pub fn files_tree(root: &Path, files: &[String]) -> FileTree {
                         depth,
                         kind: None,
                         unloaded: false,
+                        member: None,
+                        nested: false,
                     });
                     t.nodes[at as usize].children.push(id);
                     id

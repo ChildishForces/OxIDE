@@ -116,6 +116,55 @@ struct NewHandles {
     details: Option<State<String>>,
     /// A template's button pressed (S19): its index in its actions.
     pressed: Rc<Cell<Option<usize>>>,
+    /// Its fields' values (S22), the first `fields.len()` of these.
+    fields: Vec<State<String>>,
+    /// The template whose remembered values the fields hold.
+    filled: Option<String>,
+    /// A template's tool making the project (S22): what it's doing.
+    busy: Option<State<String>>,
+}
+
+/// The most fields a template has (S22).
+const MAX_FIELDS: usize = 4;
+
+/// The file New Project keeps its templates' fields' last values in.
+fn fields_file() -> Option<PathBuf> {
+    crate::state::data_dir().map(|d| d.join("new-project.json"))
+}
+
+/// A template's key among the remembered values.
+fn template_key(t: &ProjectTemplate) -> String {
+    format!("{}/{}", t.group, t.name)
+}
+
+/// The last values a template's fields had (S22).
+fn remembered(t: &ProjectTemplate) -> Vec<String> {
+    let all: serde_json::Value = fields_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    all[template_key(t)]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn remember(t: &ProjectTemplate, values: &[String]) {
+    let Some(file) = fields_file() else { return };
+    let mut all: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    all[template_key(t)] = serde_json::json!(values);
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&file, all.to_string());
 }
 
 #[derive(Clone)]
@@ -180,8 +229,12 @@ impl Component for NewForm {
         let location = cx.state(|| self.location.clone());
         let git = cx.state(|| true);
         let details = cx.state(String::new);
+        let fields: Vec<State<String>> = (0..MAX_FIELDS).map(|_| cx.state(String::new)).collect();
+        let busy = cx.state(String::new);
         {
             let mut h = self.handles.borrow_mut();
+            h.fields = fields.clone();
+            h.busy = Some(busy);
             h.details = Some(details);
             h.template = Some(template);
             h.name = Some(name);
@@ -206,7 +259,25 @@ impl Component for NewForm {
             .map(|t| t.description)
             .unwrap_or_default();
         let dir = new_folder(&location.get(), &name.get());
-        let problem = name_error(&name.get()).or_else(|| folder_error(&dir));
+        let chosen = self.template(&template.get());
+        let problem = name_error(&name.get())
+            .or_else(|| folder_error(&dir))
+            .or_else(|| chosen.and_then(|t| field_error(t, &fields)));
+        // Its fields (S22: a template's Git URL).
+        let field_views: Vec<oxide_ui::kit::view::AnyView> = chosen
+            .map(|t| t.fields.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .zip(fields.iter().copied())
+            .map(|(f, s)| {
+                vstack![
+                    label(format!("{}:", f.label)).size(12.0).secondary(),
+                    text_field(f.placeholder, s).width(392.0),
+                ]
+                .spacing(8.0)
+                .boxed()
+            })
+            .collect();
         let chooser = self.chooser.clone();
         // Its buttons that apply now (S19: Install Rustup…).
         let pressed = self.handles.borrow().pressed.clone();
@@ -229,6 +300,7 @@ impl Component for NewForm {
             // Its toolchain (D-755), as RustRover's New Project shows it.
             details_view(details.get()),
             oxide_ui::kit::view::hstack(buttons).spacing(8.0),
+            oxide_ui::kit::view::vstack(field_views).spacing(8.0),
             label("Name:").size(12.0).secondary(),
             text_field("", name).width(392.0),
             label("Location:").size(12.0).secondary(),
@@ -239,6 +311,7 @@ impl Component for NewForm {
             .spacing(8.0),
             toggle("Create Git repository", git),
             match problem {
+                _ if !busy.get().is_empty() => label(busy.get()).size(12.0).secondary(),
                 Some(e) => label(e).size(12.0).color(oxide_ui::theme::ERROR_TEXT),
                 None => label(format!("Creates {}", super::recent::tilde(&dir)))
                     .size(12.0)
@@ -251,6 +324,18 @@ impl Component for NewForm {
     }
 }
 
+/// Why a template's fields can't be used yet: a required one empty.
+fn field_error(t: &ProjectTemplate, fields: &[State<String>]) -> Option<String> {
+    t.fields
+        .iter()
+        .zip(fields)
+        .find(|(f, s)| f.required && s.get().trim().is_empty())
+        .map(|(f, _)| format!("Enter the {}", f.label.to_lowercase()))
+}
+
+/// A template's tool at work (S22): its answer, once it's done.
+type Generating = Arc<Mutex<Option<Result<(), String>>>>;
+
 /// An open New Project dialog.
 pub struct NewProjectDialog {
     pub overlay: WidgetId,
@@ -259,6 +344,8 @@ pub struct NewProjectDialog {
     templates: Rc<Vec<ProjectTemplate>>,
     chooser: Rc<Chooser>,
     error: Option<String>,
+    /// A template's tool making the project (S22), and where.
+    generating: Option<(Generating, PathBuf, bool)>,
 }
 
 impl NewProjectDialog {
@@ -272,6 +359,8 @@ impl NewProjectDialog {
             files: |_| Vec::new(),
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         }];
         all.extend(templates);
         let templates = Rc::new(all);
@@ -308,6 +397,7 @@ impl NewProjectDialog {
             templates,
             chooser,
             error: None,
+            generating: None,
         }
     }
 
@@ -360,20 +450,114 @@ impl NewProjectDialog {
                 (a.run)(std::sync::Arc::new(move || w.wake()));
             }
         }
+        let chosen = template
+            .get()
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| self.templates.get(i))
+            .cloned();
+        let (fields, busy) = {
+            let h = self.handles.borrow();
+            (h.fields.clone(), h.busy?)
+        };
+        // A template chosen: its fields' last values (S22).
+        if let Some(t) = &chosen {
+            let key = template_key(t);
+            if self.handles.borrow().filled.as_ref() != Some(&key) {
+                self.handles.borrow_mut().filled = Some(key);
+                let last = remembered(t);
+                for (i, s) in fields.iter().enumerate() {
+                    let v = last.get(i).cloned().unwrap_or_default();
+                    if s.get() != v {
+                        s.set(v);
+                    }
+                }
+            }
+        }
+        // A template's tool at work (S22): done, or still going.
+        if let Some((done, dir, git)) = &self.generating {
+            let answer = done.lock().ok().and_then(|mut d| d.take());
+            match answer {
+                None => {
+                    Dialog::set_default_enabled(tree, self.overlay, false);
+                    // Cancel: the tool finishes on its own; its folder
+                    // is left as it makes it.
+                    if self.choice.take().is_some_and(|c| c != 0) {
+                        tree.close_overlay(self.overlay);
+                        return Some(None);
+                    }
+                    return None;
+                }
+                Some(result) => {
+                    let (dir, git) = (dir.clone(), *git);
+                    self.generating = None;
+                    busy.set(String::new());
+                    return match result {
+                        Ok(()) => {
+                            if git && !dir.join(".git").exists() {
+                                let _ = oxide_git::cli::git(&dir, &["init", "-q"]);
+                            }
+                            let _ = crate::trust::trust_project(&dir);
+                            tree.close_overlay(self.overlay);
+                            Some(Some(dir))
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            None
+                        }
+                    };
+                }
+            }
+        }
         let dir = new_folder(&location.get(), &name.get());
-        let ok = name_error(&name.get()).is_none() && folder_error(&dir).is_none();
+        let ok = name_error(&name.get()).is_none()
+            && folder_error(&dir).is_none()
+            && chosen
+                .as_ref()
+                .is_none_or(|t| field_error(t, &fields).is_none());
         Dialog::set_default_enabled(tree, self.overlay, ok);
         let c = self.choice.take()?;
         if c != 0 {
             tree.close_overlay(self.overlay);
             return Some(None);
         }
-        let t = template
-            .get()
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| self.templates.get(i))
-            .cloned()?;
+        let t = chosen?;
+        let values: Vec<String> = fields
+            .iter()
+            .take(t.fields.len())
+            .map(|s| s.get().trim().to_string())
+            .collect();
+        if !t.fields.is_empty() {
+            remember(&t, &values);
+        }
+        // A tool makes it (S22): on a thread, the dialog saying so.
+        if let Some(generate) = t.generate {
+            let request = crate::language::GenerateRequest {
+                location: expand(&location.get()),
+                dir: dir.clone(),
+                name: name.get().trim().to_string(),
+                values,
+            };
+            let done: Generating = Arc::default();
+            let (d, w) = (done.clone(), cx.waker());
+            busy.set(format!(
+                "Making {} with {}…",
+                super::recent::tilde(&dir),
+                t.name
+            ));
+            let _ = std::thread::Builder::new()
+                .name("new-project".into())
+                .spawn(move || {
+                    let r = generate(&request);
+                    if let Ok(mut d) = d.lock() {
+                        *d = Some(r);
+                    }
+                    w.wake();
+                });
+            self.generating = Some((done, dir, git.get()));
+            Dialog::set_default_enabled(tree, self.overlay, false);
+            return None;
+        }
         match create(&dir, &t, &name.get(), git.get()) {
             Ok(()) => {
                 // A project OxIDE made is trusted (D-750), as IntelliJ's.
@@ -722,6 +906,8 @@ mod tests {
             files: |name| vec![("src/main.txt".into(), format!("hello {name}"))],
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         };
         assert_eq!(folder_error(&dir), None);
         create(&dir, &t, " demo ", true).unwrap();

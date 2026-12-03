@@ -1471,6 +1471,71 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Project View")
         .help("Files with errors, and the folders holding them, get a red wave under their names in the Project view."),
+        // Its appearance (S22), its Options ▸ Appearance and Sort By.
+        SettingDef::bool(
+            crate::project_view::SHOW_MEMBERS,
+            "Show members",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .section("Project View")
+        .help("A source file in the Project view opens to show its types, functions and the rest, as the Structure window does; double-click one to go to it."),
+        SettingDef::bool(
+            crate::project_view::SHOW_EXCLUDED,
+            "Show excluded files",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .section("Project View")
+        .help("Excluded folders (build output such as target) show in the Project view, in orange; off, they're left out."),
+        SettingDef::bool(
+            crate::project_view::FOLDERS_ON_TOP,
+            "Folders always on top",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .section("Project View")
+        .help("Folders come before files in the Project view; off, they're sorted among them."),
+        SettingDef::bool(
+            crate::project_view::FILE_DETAILS,
+            "Show file details",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .section("Project View")
+        .help("Each file in the Project view shows its size and when it last changed."),
+        SettingDef::choice(
+            crate::project_view::SORT,
+            "Sort by",
+            "Appearance & Behavior/Appearance",
+            &[
+                ("name", "Name"),
+                ("type", "Type"),
+                ("modified", "Modification Time"),
+            ],
+            "name",
+        )
+        .section("Project View")
+        .help("The order of each folder's files: by name, by type (extension), or the most recently changed first."),
+        SettingDef::bool(
+            crate::project_view::FILE_NESTING,
+            "File nesting",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .section("Project View")
+        .help("Files made from another, or belonging to it, show under it in the Project view (a.js and a.js.map under a.ts), by the rules below."),
+        SettingDef {
+            default: crate::project_view::nesting_default(),
+            ..SettingDef::list(
+                crate::project_view::NESTING_RULES,
+                "File nesting rules",
+                "Appearance & Behavior/Appearance",
+                oxide_ui::kit::widgets::ListItems::Text,
+            )
+        }
+        .section("Project View")
+        .help("One rule a row: the holder's suffix, a colon, then the suffixes of the files under it, separated by semicolons (.ts: .js; .js.map). A whole name is a suffix too. The project's tools add their own (a manifest's lock file under it)."),
         // IntelliJ's Editor ▸ File Types ▸ Ignored Files and Folders (D-732).
         SettingDef::text(
             "files.ignored",

@@ -992,6 +992,8 @@ fn node(name: &str, parent: u32, depth: u16, is_dir: bool) -> Node {
         depth,
         kind: None,
         unloaded: false,
+        member: None,
+        nested: false,
     }
 }
 

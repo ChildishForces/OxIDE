@@ -12,6 +12,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: executable,
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         },
         ProjectTemplate {
             group: "Swift",
@@ -20,6 +22,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: library,
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         },
     ]
 }

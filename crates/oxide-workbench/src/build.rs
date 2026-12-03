@@ -834,6 +834,8 @@ fn root_node(children: Vec<u32>) -> Node {
         depth: 0,
         kind: None,
         unloaded: false,
+        member: None,
+        nested: false,
     }
 }
 
@@ -898,6 +900,8 @@ fn show_tree(
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         nodes[parent as usize].children.push(id);
         nodes[parent as usize].is_dir = true;

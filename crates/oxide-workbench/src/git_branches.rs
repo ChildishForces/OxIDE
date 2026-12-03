@@ -193,6 +193,8 @@ impl BranchPane {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }];
         self.nodes = vec![None];
         // Open nodes above the row being added: (row depth, node).
@@ -225,6 +227,8 @@ impl BranchPane {
                 depth: nodes[parent as usize].depth + 1,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
             nodes[parent as usize].children.push(id);
             if is_dir {
@@ -327,6 +331,8 @@ pub fn view(pane: &Pane, events: &PaneEvents) -> TreeView {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     })

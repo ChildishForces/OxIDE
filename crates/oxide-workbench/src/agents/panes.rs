@@ -350,6 +350,8 @@ pub(super) fn sync_changes(
             depth: 1,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         let (a, r) = step_counts(steps);
         details.push(Some(line_counts(a, r, made)));
@@ -424,6 +426,8 @@ pub(super) fn sync_git(
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         nodes[parent as usize].children.push(id);
         id

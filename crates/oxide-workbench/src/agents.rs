@@ -4680,6 +4680,8 @@ impl Agents {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }];
         let mut rows = vec![PanelRow::Project];
         let mut details = vec![None];
@@ -4697,6 +4699,8 @@ impl Agents {
                 depth: 1,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
             rows.push(PanelRow::Session(r.id.clone()));
             // Its state while it's open (D-474): the attention colour
@@ -4745,6 +4749,8 @@ impl Agents {
                     depth: 1 + sub.depth,
                     kind: None,
                     unloaded: false,
+                    member: None,
+                    nested: false,
                 });
                 path.push(k);
                 rows.push(PanelRow::Subagent {
@@ -5071,6 +5077,8 @@ fn root_node(children: Vec<u32>) -> Node {
         depth: 0,
         kind: None,
         unloaded: false,
+        member: None,
+        nested: false,
     }
 }
 

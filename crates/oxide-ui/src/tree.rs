@@ -138,6 +138,57 @@ impl FolderKind {
 /// profile's: `src` beside a package manifest is a sources root). No disk.
 pub type KindOf = fn(name: &str, siblings: &[&str]) -> Option<FolderKind>;
 
+/// How a folder's entries are ordered (S22: the Project view's Sort By).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortBy {
+    #[default]
+    Name,
+    /// By extension, then name.
+    Type,
+    /// The most recently changed first.
+    Modified,
+}
+
+/// A symbol in a file (S22: the Project view's Show Members): its label,
+/// line (0-based), icon and the symbols inside it.
+#[derive(Clone)]
+pub struct Member {
+    pub label: String,
+    pub line: u32,
+    pub icon: Option<oxide_render::Icon>,
+    pub children: Vec<Member>,
+}
+
+/// A file's members, read when it's expanded (S22): which files have
+/// them (by name), and reading them.
+#[derive(Clone)]
+pub struct MembersOf {
+    pub applies: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub read: ReadMembers,
+}
+
+/// Reads a file's members (S22).
+pub type ReadMembers = std::sync::Arc<dyn Fn(&Path) -> Vec<Member> + Send + Sync>;
+
+/// A member opened (S22): its file and line.
+type OnOpenMember = Box<dyn FnMut(&mut EventCx, PathBuf, u32)>;
+
+/// A member node's own (S22): its line in its file, and its icon.
+#[derive(Clone)]
+pub struct MemberInfo {
+    pub line: u32,
+    pub icon: Option<oxide_render::Icon>,
+}
+
+/// File nesting's rule (S22, IntelliJ's File Nesting): files named
+/// `base` + one of `children` go under the file `base` + `parent` beside
+/// them (`.js` holds `.js.map`; `Cargo.toml` holds `Cargo.lock`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NestingRule {
+    pub parent: String,
+    pub children: Vec<String>,
+}
+
 /// How a project's folders are read (D-382).
 #[derive(Clone, Default)]
 pub struct ScanRules {
@@ -157,6 +208,17 @@ pub struct ScanRules {
     /// Ignored names (D-732, IntelliJ's Ignored Files and Folders): files
     /// and folders never shown, `*` and `?` wildcards (`*.pyc`).
     pub ignored: Vec<String>,
+    /// The order of a folder's entries (S22).
+    pub sort: SortBy,
+    /// Folders among the files rather than first (S22: Folders Always on
+    /// Top turned off).
+    pub folders_mixed: bool,
+    /// Excluded folders left out (S22: Show Excluded Files turned off).
+    pub hide_excluded: bool,
+    /// File nesting (S22); none: off.
+    pub nesting: Vec<NestingRule>,
+    /// Files' members under them (S22); `None`: off.
+    pub members: Option<MembersOf>,
 }
 
 /// Whether `name` matches `pattern`: `*` any run of characters, `?` any
@@ -213,6 +275,36 @@ impl ScanRules {
     }
 }
 
+/// A folder's entries in the rules' order (S22): folders first unless
+/// mixed, then by name, type or time changed.
+fn sort_entries(e: &mut [(String, bool, Option<std::time::SystemTime>)], rules: &ScanRules) {
+    e.sort_by(|a, b| entry_order((&a.0, a.1, a.2), (&b.0, b.1, b.2), rules));
+}
+
+/// Two entries' order (S22): name, whether a folder, time changed.
+fn entry_order(
+    a: (&str, bool, Option<std::time::SystemTime>),
+    b: (&str, bool, Option<std::time::SystemTime>),
+    rules: &ScanRules,
+) -> std::cmp::Ordering {
+    let ext = |n: &str| match n.rsplit_once('.') {
+        Some((b, x)) if !b.is_empty() => x.to_lowercase(),
+        _ => String::new(),
+    };
+    let dirs = if rules.folders_mixed {
+        std::cmp::Ordering::Equal
+    } else {
+        b.1.cmp(&a.1)
+    };
+    let by = match rules.sort {
+        SortBy::Name => std::cmp::Ordering::Equal,
+        SortBy::Type => ext(a.0).cmp(&ext(b.0)),
+        SortBy::Modified => b.2.cmp(&a.2),
+    };
+    dirs.then(by)
+        .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+}
+
 #[derive(Clone)]
 pub struct Node {
     pub name: Box<str>,
@@ -222,9 +314,23 @@ pub struct Node {
     pub depth: u16,
     /// A folder's kind (D-382).
     pub kind: Option<FolderKind>,
-    /// A folder whose contents haven't been read yet (an excluded one's):
-    /// [`FileTree::load`] reads them when it's expanded.
+    /// A folder whose contents haven't been read yet (an excluded one's),
+    /// or a file whose members haven't (S22): [`FileTree::load`] reads
+    /// them when it's expanded.
     pub unloaded: bool,
+    /// A symbol of the file above it, not a file (S22: Show Members).
+    pub member: Option<Box<MemberInfo>>,
+    /// A file shown under another file beside it (S22: File Nesting),
+    /// whose path leaves that file out.
+    pub nested: bool,
+}
+
+impl Node {
+    /// Whether it opens to show what's under it: a folder, or a file with
+    /// nested files or members (S22), or a node given children.
+    pub fn expands(&self) -> bool {
+        self.is_dir || self.unloaded || !self.children.is_empty()
+    }
 }
 
 #[derive(Clone)]
@@ -285,6 +391,8 @@ impl FileTree {
                 depth: 0,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             }],
             mounts: Vec::new(),
         };
@@ -307,6 +415,8 @@ impl FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }];
         let mut tree = Self {
             root: root.to_path_buf(),
@@ -335,21 +445,22 @@ impl FileTree {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
-        let mut children: Vec<(String, bool)> = entries
+        let mut listed: Vec<(String, bool, Option<std::time::SystemTime>)> = entries
             .filter_map(Result::ok)
             .map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir()) && !rules.is_bundle(&name);
-                (name, is_dir)
+                let modified = (rules.sort == SortBy::Modified)
+                    .then(|| e.metadata().and_then(|m| m.modified()).ok())
+                    .flatten();
+                (name, is_dir, modified)
             })
-            .filter(|(name, is_dir)| {
+            .filter(|(name, is_dir, _)| {
                 !(*is_dir && rules.hidden.iter().any(|h| h == name)) && !rules.is_ignored(name)
             })
             .collect();
-        children.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        });
+        sort_entries(&mut listed, rules);
+        let children: Vec<(String, bool)> = listed.into_iter().map(|(n, d, _)| (n, d)).collect();
         let names: Vec<&str> = children.iter().map(|(n, _)| n.as_str()).collect();
         // Inside an excluded folder nothing is read ahead.
         let inside_excluded = {
@@ -379,8 +490,16 @@ impl FileTree {
             let kind = (*is_dir && !mounted)
                 .then(|| rules.kind(&child_rel, name, &names))
                 .flatten();
-            let unloaded =
-                *is_dir && (inside_excluded || kind == Some(FolderKind::Excluded) || !recurse);
+            // Show Excluded Files off (S22): not listed at all.
+            if rules.hide_excluded && kind == Some(FolderKind::Excluded) {
+                continue;
+            }
+            let unloaded = if *is_dir {
+                inside_excluded || kind == Some(FolderKind::Excluded) || !recurse
+            } else {
+                // Its members, read when it's expanded (S22).
+                rules.members.as_ref().is_some_and(|m| (m.applies)(name))
+            };
             if *is_dir && !unloaded {
                 next.push(child);
             }
@@ -392,11 +511,65 @@ impl FileTree {
                 depth,
                 kind,
                 unloaded,
+                member: None,
+                nested: false,
             });
             self.nodes[id as usize].children.push(child);
         }
         self.nodes[id as usize].unloaded = false;
+        self.nest(id, &rules.nesting);
         next
+    }
+
+    /// File nesting (S22): `id`'s files a rule puts under a file beside
+    /// them moved there, in their order.
+    fn nest(&mut self, id: u32, rules: &[NestingRule]) {
+        if rules.is_empty() {
+            return;
+        }
+        let kids = self.nodes[id as usize].children.clone();
+        let files: HashMap<&str, u32> = kids
+            .iter()
+            .filter(|&&c| !self.nodes[c as usize].is_dir)
+            .map(|&c| (&*self.nodes[c as usize].name, c))
+            .collect();
+        let mut moves: Vec<(u32, u32)> = Vec::new();
+        for &c in &kids {
+            let n = &self.nodes[c as usize];
+            if n.is_dir {
+                continue;
+            }
+            let holder = rules.iter().find_map(|r| {
+                r.children.iter().find_map(|suffix| {
+                    let base = n.name.strip_suffix(suffix.as_str())?;
+                    let parent = format!("{base}{}", r.parent);
+                    files.get(parent.as_str()).copied().filter(|&p| p != c)
+                })
+            });
+            if let Some(p) = holder {
+                moves.push((c, p));
+            }
+        }
+        // One level, as IntelliJ's: a file that's nested holds nothing,
+        // so what it would hold goes to its own holder (`a.js.map` under
+        // `a.ts` when `a.js` is there too).
+        let holder: HashMap<u32, u32> = moves.iter().copied().collect();
+        for (c, mut p) in moves {
+            for _ in 0..8 {
+                match holder.get(&p) {
+                    Some(&q) if q != c => p = q,
+                    _ => break,
+                }
+            }
+            if holder.contains_key(&p) || p == c {
+                continue;
+            }
+            self.nodes[id as usize].children.retain(|&k| k != c);
+            self.nodes[c as usize].parent = p;
+            self.nodes[c as usize].nested = true;
+            self.nodes[c as usize].depth = self.nodes[p as usize].depth + 1;
+            self.nodes[p as usize].children.push(c);
+        }
     }
 
     /// The tree without the files and folders `drop` names (by name and
@@ -441,6 +614,83 @@ impl FileTree {
 
     /// The tree with the nodes `keep` says (by id; a dropped one's
     /// children go with it).
+    /// The tree arranged by `rules`' order, nesting, excluded folders
+    /// and members (S22), in memory: for one read before they were known
+    /// (the window's first scan). Members already read stay.
+    pub fn arrange(&mut self, rules: &ScanRules) {
+        if rules.hide_excluded
+            && self
+                .nodes
+                .iter()
+                .any(|n| n.kind == Some(FolderKind::Excluded))
+        {
+            let keep: Vec<bool> = self
+                .nodes
+                .iter()
+                .map(|n| n.kind != Some(FolderKind::Excluded))
+                .collect();
+            // Mounted folders would be lost: they come later anyway.
+            if self.mounts.is_empty() {
+                *self = self.retain_ids(&keep);
+            }
+        }
+        for id in 0..self.nodes.len() as u32 {
+            let n = &self.nodes[id as usize];
+            if !n.is_dir || n.unloaded {
+                continue;
+            }
+            // Nested files back beside their holders, to be nested again.
+            let kids = n.children.clone();
+            let mut all: Vec<u32> = Vec::new();
+            for c in kids {
+                all.push(c);
+                let held: Vec<u32> = self.nodes[c as usize]
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|&k| self.nodes[k as usize].nested)
+                    .collect();
+                self.nodes[c as usize]
+                    .children
+                    .retain(|k| !held.contains(k));
+                for k in held {
+                    self.nodes[k as usize].nested = false;
+                    self.nodes[k as usize].parent = id;
+                    self.nodes[k as usize].depth = self.nodes[id as usize].depth + 1;
+                    all.push(k);
+                }
+            }
+            let dir = self.root.join(self.path(id));
+            let time = |name: &str| {
+                (rules.sort == SortBy::Modified)
+                    .then(|| {
+                        std::fs::metadata(dir.join(name))
+                            .and_then(|m| m.modified())
+                            .ok()
+                    })
+                    .flatten()
+            };
+            let mut keyed: Vec<(u32, Option<std::time::SystemTime>)> = all
+                .iter()
+                .map(|&c| (c, time(&self.nodes[c as usize].name)))
+                .collect();
+            keyed.sort_by(|a, b| {
+                let (x, y) = (&self.nodes[a.0 as usize], &self.nodes[b.0 as usize]);
+                entry_order((&x.name, x.is_dir, a.1), (&y.name, y.is_dir, b.1), rules)
+            });
+            self.nodes[id as usize].children = keyed.into_iter().map(|k| k.0).collect();
+            self.nest(id, &rules.nesting);
+        }
+        // Members to read when a file's expanded.
+        if let Some(m) = &rules.members {
+            for n in &mut self.nodes {
+                if !n.is_dir && n.member.is_none() {
+                    n.unloaded = n.unloaded || (m.applies)(&n.name);
+                }
+            }
+        }
+    }
+
     fn retain_ids(&self, keep: &[bool]) -> Self {
         let mut out = Self {
             root: self.root.clone(),
@@ -480,11 +730,64 @@ impl FileTree {
         let Some(n) = self.nodes.get(id as usize) else {
             return false;
         };
-        if !n.is_dir || !n.unloaded {
+        if !n.unloaded {
             return false;
+        }
+        if !n.is_dir {
+            // A file's members (S22).
+            self.nodes[id as usize].unloaded = false;
+            let Some(m) = &rules.members else {
+                return true;
+            };
+            let members = (m.read)(&self.root.join(self.path(id)));
+            self.add_members(id, members);
+            return true;
         }
         self.read_dir(id, rules, false);
         true
+    }
+
+    /// `members` under node `id` (S22), and theirs under them.
+    pub fn add_members(&mut self, id: u32, members: Vec<Member>) {
+        let mut stack: Vec<(u32, Member)> = members.into_iter().rev().map(|m| (id, m)).collect();
+        while let Some((parent, m)) = stack.pop() {
+            let child = self.nodes.len() as u32;
+            let depth = self.nodes[parent as usize].depth + 1;
+            self.nodes.push(Node {
+                name: m.label.into(),
+                parent,
+                children: Vec::new(),
+                is_dir: false,
+                depth,
+                kind: None,
+                unloaded: false,
+                member: Some(Box::new(MemberInfo {
+                    line: m.line,
+                    icon: m.icon,
+                })),
+                nested: false,
+            });
+            self.nodes[parent as usize].children.push(child);
+            stack.extend(m.children.into_iter().rev().map(|c| (child, c)));
+        }
+    }
+
+    /// `id`'s child called `name`: one of its own, or a file nested under
+    /// one of its files (S22).
+    fn child_named(&self, id: u32, name: &str) -> Option<u32> {
+        let kids = &self.nodes[id as usize].children;
+        kids.iter()
+            .copied()
+            .find(|&c| {
+                *self.nodes[c as usize].name == *name && self.nodes[c as usize].member.is_none()
+            })
+            .or_else(|| {
+                kids.iter()
+                    .flat_map(|&c| self.nodes[c as usize].children.iter().copied())
+                    .find(|&c| {
+                        self.nodes[c as usize].nested && *self.nodes[c as usize].name == *name
+                    })
+            })
     }
 
     /// The node at `path` (absolute, under the root), if the tree has it
@@ -499,29 +802,26 @@ impl FileTree {
         {
             let mut id = m;
             for part in rel.components() {
-                let name = part.as_os_str().to_string_lossy();
-                id = *self.nodes[id as usize]
-                    .children
-                    .iter()
-                    .find(|&&c| *self.nodes[c as usize].name == *name)?;
+                id = self.child_named(id, &part.as_os_str().to_string_lossy())?;
             }
             return Some(id);
         }
         let rel = path.strip_prefix(&self.root).ok()?;
         let mut id = 0u32;
         for part in rel.components() {
-            let name = part.as_os_str().to_string_lossy();
-            id = *self.nodes[id as usize]
-                .children
-                .iter()
-                .find(|&&c| *self.nodes[c as usize].name == *name)?;
+            id = self.child_named(id, &part.as_os_str().to_string_lossy())?;
         }
         Some(id)
     }
 
-    /// Path of `id` relative to the root, `/`-separated.
+    /// Path of `id` relative to the root, `/`-separated. A member's is its
+    /// file's, and a nested file's leaves out the file it's under (S22).
     pub fn path(&self, mut id: u32) -> String {
         let mut parts: Vec<&str> = Vec::new();
+        // A member's: its file's.
+        while id != 0 && self.nodes[id as usize].member.is_some() {
+            id = self.nodes[id as usize].parent;
+        }
         while id != 0 {
             // A mounted folder's: from its own place (absolute).
             if let Some((_, dir)) = self.mounts.iter().find(|(m, _)| *m == id) {
@@ -533,7 +833,12 @@ impl FileTree {
                 return s;
             }
             parts.push(&*self.nodes[id as usize].name);
+            // A nested file's holder isn't in its path.
+            let nested = self.nodes[id as usize].nested;
             id = self.nodes[id as usize].parent;
+            if nested && id != 0 {
+                id = self.nodes[id as usize].parent;
+            }
         }
         parts.reverse();
         parts.join("/")
@@ -564,6 +869,8 @@ impl FileTree {
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         if let Some(p) = under {
             self.nodes[p as usize].children.push(id);
@@ -727,6 +1034,8 @@ pub struct TreeView {
     /// Unloaded nodes are filled by the owner, not read from disk (a call
     /// hierarchy, D-596): those expanded, for `take_loads`.
     owner_loads: bool,
+    /// A member opened (S22).
+    on_open_member: Option<OnOpenMember>,
     loads: Vec<u32>,
     /// A double-click opens a node with children rather than expanding
     /// it (its arrow still expands it): for trees whose parents are
@@ -809,6 +1118,8 @@ pub struct TreeView {
     /// The detail columns' colours (muted where not given; D-264).
     detail_colors: Vec<Option<crate::theme::Paint>>,
     detail_widths: Vec<f32>,
+    /// Details after the names (S22).
+    details_inline: bool,
     /// Single cells' colours over their columns' (D-474).
     node_detail_colors: Vec<Option<Vec<Option<crate::theme::Paint>>>>,
     /// Checkable (D-436): a box before each row's icon, and the nodes
@@ -962,6 +1273,7 @@ impl TreeView {
             pending_preview: None,
             on_open_node: None,
             owner_loads: false,
+            on_open_member: None,
             loads: Vec::new(),
             double_click_opens: false,
             on_menu: None,
@@ -995,6 +1307,7 @@ impl TreeView {
             node_details: Vec::new(),
             detail_colors: Vec::new(),
             detail_widths: Vec::new(),
+            details_inline: false,
             node_detail_colors: Vec::new(),
             checks: None,
             problems: Default::default(),
@@ -1100,6 +1413,13 @@ impl TreeView {
             && id != 0
         {
             return i.clone();
+        }
+        // A member's (S22).
+        if let Some(m) = &node.member {
+            return m
+                .icon
+                .clone()
+                .unwrap_or_else(|| crate::icons::for_file("").clone());
         }
         // A folder's kind (D-382).
         if let Some(k) = node.kind {
@@ -1210,6 +1530,12 @@ impl TreeView {
     /// A file row clicked once, or Space on one (unless speed search is
     /// open): `f` gets its path and whether it was Space (D-587), to show
     /// it in a preview tab.
+    /// A member opened (S22: Show Members): its file and line (0-based).
+    pub fn on_open_member(mut self, f: impl FnMut(&mut EventCx, PathBuf, u32) + 'static) -> Self {
+        self.on_open_member = Some(Box::new(f));
+        self
+    }
+
     pub fn on_preview(mut self, f: impl FnMut(&mut EventCx, PathBuf, bool) + 'static) -> Self {
         self.on_preview = Some(Box::new(f));
         self
@@ -1302,9 +1628,12 @@ impl TreeView {
     }
 
     /// The selected rows' files (see [`Self::selected_nodes`]).
+    /// The selected files and folders; a member (S22) isn't one, so a
+    /// file's operations (Delete, Rename) never reach its file through it.
     pub fn selected_paths(&self) -> Vec<PathBuf> {
         self.selected_nodes()
             .into_iter()
+            .filter(|&n| self.tree.nodes[n as usize].member.is_none())
             .map(|n| self.tree.root.join(self.tree.path(n)))
             .collect()
     }
@@ -1348,12 +1677,12 @@ impl TreeView {
     /// them already are.
     fn drop_target_at(&self, pos: (f32, f32), from: u32) -> Option<u32> {
         let row = self.row_at(pos.0, pos.1)?;
-        let node = self.rows[row];
-        let dir = if self.tree.nodes[node as usize].is_dir {
-            node
-        } else {
-            self.tree.nodes[node as usize].parent
-        };
+        let mut dir = self.rows[row];
+        // A file's folder: past a nested file's holder and a member's file
+        // (S22).
+        while dir != 0 && !self.tree.nodes[dir as usize].is_dir {
+            dir = self.tree.nodes[dir as usize].parent;
+        }
         let moving = self.dragged(from);
         if moving
             .iter()
@@ -1464,6 +1793,13 @@ impl TreeView {
         }
         if let Some(node) = self.pending_open.take() {
             let path = self.tree.root.join(self.tree.path(node));
+            // A member (S22): its line, if the owner takes it.
+            if let Some(m) = &self.tree.nodes[node as usize].member
+                && let Some(f) = &mut self.on_open_member
+            {
+                f(cx, path, m.line);
+                return;
+            }
             if let Some(f) = &mut self.on_open {
                 f(cx, path);
             }
@@ -1556,9 +1892,16 @@ impl TreeView {
         &self.node_details
     }
 
+    /// Details drawn after each name, joined by commas, rather than in
+    /// columns at the right (S22: the Project view's File Details, as
+    /// IntelliJ's).
+    pub fn set_details_inline(&mut self, inline: bool) {
+        self.details_inline = inline;
+    }
+
     /// Where the detail columns start (window px), if there are any.
     fn details_left(&self, bounds: Rect) -> Option<f32> {
-        if self.detail_widths.is_empty() {
+        if self.detail_widths.is_empty() || self.details_inline {
             return None;
         }
         let total: f32 =
@@ -1617,7 +1960,7 @@ impl TreeView {
     pub fn set_expanded(&mut self, row: usize, expand: bool) {
         let id = self.rows[row];
         let node = &self.tree.nodes[id as usize];
-        if !node.is_dir || self.expanded[id as usize] == expand {
+        if !node.expands() || self.expanded[id as usize] == expand {
             return;
         }
         if expand {
@@ -1661,7 +2004,9 @@ impl TreeView {
             self.content_w = 0.0;
             let was = std::mem::take(&mut self.expanded);
             self.expanded = (0..tree.nodes.len())
-                .map(|i| i == 0 || (tree.nodes[i].is_dir && was.get(i).copied().unwrap_or(false)))
+                .map(|i| {
+                    i == 0 || (tree.nodes[i].expands() && was.get(i).copied().unwrap_or(false))
+                })
                 .collect();
             self.tree = tree;
             self.labels.clear();
@@ -1672,7 +2017,7 @@ impl TreeView {
         }
         let old = &self.tree;
         let expanded: std::collections::HashSet<String> = (1..old.nodes.len())
-            .filter(|&i| self.expanded[i])
+            .filter(|&i| self.expanded[i] && old.nodes[i].member.is_none())
             .map(|i| old.path(i as u32))
             .collect();
         let selected = old.path(self.selected_node());
@@ -1690,7 +2035,14 @@ impl TreeView {
             i += 1;
         }
         self.expanded = (0..tree.nodes.len())
-            .map(|i| i == 0 || (tree.nodes[i].is_dir && expanded.contains(&tree.path(i as u32))))
+            .map(|i| {
+                let n = &tree.nodes[i];
+                // Members aren't kept open: their paths are their file's.
+                i == 0
+                    || (n.expands()
+                        && n.member.is_none()
+                        && expanded.contains(&tree.path(i as u32)))
+            })
             .collect();
         self.tree = tree;
         self.labels.clear();
@@ -1711,7 +2063,7 @@ impl TreeView {
         let selected = self.selected_node();
         // Not into unread (excluded) folders: they stay closed (D-382).
         for (i, n) in self.tree.nodes.iter().enumerate() {
-            self.expanded[i] = n.is_dir && !n.unloaded;
+            self.expanded[i] = n.expands() && !n.unloaded;
         }
         self.reset_rows();
         self.selected = self.rows.iter().position(|&r| r == selected).unwrap_or(0);
@@ -2213,7 +2565,7 @@ impl TreeView {
             self.select(self.selected.saturating_sub(1));
         } else if *a == MOVE_RIGHT {
             let row = self.selected;
-            if self.tree.nodes[self.rows[row] as usize].is_dir {
+            if self.tree.nodes[self.rows[row] as usize].expands() {
                 if self.is_expanded(row) {
                     self.select((row + 1).min(last));
                 } else {
@@ -2224,7 +2576,7 @@ impl TreeView {
         } else if *a == MOVE_LEFT {
             let row = self.selected;
             let id = self.rows[row];
-            if self.tree.nodes[id as usize].is_dir && self.is_expanded(row) {
+            if self.tree.nodes[id as usize].expands() && self.is_expanded(row) {
                 self.set_expanded(row, false);
                 changed_from = Some(row);
             } else if id != 0 {
@@ -2443,7 +2795,7 @@ impl Widget for TreeView {
             let x = bounds.x + indent - self.scroll_x;
             let label_x = self.label_x(id);
             let iy = y + (row_height() - ICON) / 2.0;
-            if node.is_dir && (node.unloaded || !node.children.is_empty()) {
+            if node.unloaded || !node.children.is_empty() {
                 let chevron = if self.expanded[id as usize] {
                     crate::icons::chevron_down()
                 } else {
@@ -2611,7 +2963,28 @@ impl Widget for TreeView {
                     .paint_icon(cx.scene, icon, (lx + line.width / s + 4.0, iy), ICON, 1.0);
                 badge_w = ICON + 4.0;
             }
-            let mut right = indent + label_x + line.width / s + badge_w + 8.0;
+            // Inline details (S22): after the name, muted.
+            let mut inline_w = 0.0;
+            if self.details_inline
+                && let Some(Some(cols)) = self.node_details.get(id as usize)
+            {
+                let text = cols
+                    .iter()
+                    .filter(|c| !c.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !text.is_empty() {
+                    let shaped =
+                        cx.text
+                            .shape_line(&text, &[], theme::TEXT_MUTED.get(), &self.style, s);
+                    let tx = ((lx + line.width / s + badge_w + 8.0) * s).round() / s;
+                    let ty = y + (row_height() - shaped.height / s) / 2.0;
+                    cx.text.paint_line(cx.scene, &shaped, (tx, ty));
+                    inline_w = shaped.width / s + 8.0;
+                }
+            }
+            let mut right = indent + label_x + line.width / s + badge_w + inline_w + 8.0;
             // A label clipped short of the details: wide enough to scroll
             // it out from under them, the details still showing (D-368).
             if let Some(dl) = details_left.filter(|_| has_details) {
@@ -2777,6 +3150,12 @@ impl Widget for TreeView {
                     self.clear_extra();
                 }
                 self.select(row);
+                // A member (S22) has no file menu: its file's rows would
+                // act on the file.
+                if self.tree.nodes[self.rows[row] as usize].member.is_some() {
+                    cx.set_needs_display();
+                    return true;
+                }
                 let path = self.tree.root.join(self.tree.path(self.rows[row]));
                 if let Some(f) = &mut self.on_menu {
                     f(cx, path, *pos);
@@ -2797,6 +3176,9 @@ impl Widget for TreeView {
                 let arrow_x = self.bounds.x + LEFT + depth * INDENT - self.scroll_x;
                 let node = self.rows[row];
                 let is_dir = self.tree.nodes[node as usize].is_dir;
+                // A file with nested files or members (S22): its arrow
+                // opens it.
+                let expands = self.tree.nodes[node as usize].expands();
                 // A checkable tree's box (D-436): checks the row.
                 let box_x = arrow_x + ICON_X;
                 if self.checks.is_some() && pos.0 >= box_x - 3.0 && pos.0 < box_x + ICON + 2.0 {
@@ -2830,8 +3212,9 @@ impl Widget for TreeView {
                         target: None,
                     });
                     self.toggle_on_up = Some(node);
-                } else if is_dir
-                    && ((*click_count == 2 && !single && !opens) || on_arrow || single_open)
+                } else if (is_dir
+                    && ((*click_count == 2 && !single && !opens) || on_arrow || single_open))
+                    || (!is_dir && expands && on_arrow)
                 {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
@@ -3179,7 +3562,7 @@ impl Widget for TreeView {
             item.add_action(AkAction::Focus);
             item.add_action(AkAction::Click);
             item.add_action(AkAction::ScrollIntoView);
-            if node.is_dir {
+            if node.expands() {
                 item.set_expanded(self.expanded[id as usize]);
                 item.add_action(if self.expanded[id as usize] {
                     AkAction::Collapse
@@ -3447,6 +3830,8 @@ mod tests {
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         };
         let tree = FileTree {
             root: PathBuf::from("/x/a.rs"),
@@ -3538,6 +3923,8 @@ mod tests {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }];
         let mut add = |name: &str, parent: u32, is_dir: bool, depth: u16, children: Vec<u32>| {
             nodes.push(Node {
@@ -3548,6 +3935,8 @@ mod tests {
                 depth,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
         };
         add("a", 0, true, 1, vec![4, 5]); // 1
@@ -4358,6 +4747,8 @@ mod tests {
             depth,
             kind: None,
             unloaded,
+            member: None,
+            nested: false,
         };
         let first = FileTree {
             root: PathBuf::new(),
@@ -4388,5 +4779,123 @@ mod tests {
         assert_eq!(v.row_count(), 4, "the second `new` open, the first not");
         assert_eq!(v.node_at(3), 3);
         assert_eq!(v.selected_node(), 2);
+    }
+
+    /// The Project view's appearance (S22): Sort By, Folders Always on
+    /// Top, Show Excluded Files, File Nesting and Show Members.
+    #[test]
+    fn sorting_nesting_hiding_and_members() {
+        let root = std::env::temp_dir().join(format!("oxide-tree-s22-{}", line!()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["b_dir", "target", "z_dir"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in [
+            "pkg.json", "pkg.lock", "a.ts", "a.js", "a.js.map", "c.md", "B.rs",
+        ] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let names = |t: &FileTree, id: u32| -> Vec<String> {
+            t.nodes[id as usize]
+                .children
+                .iter()
+                .map(|&c| t.nodes[c as usize].name.to_string())
+                .collect()
+        };
+        let mut rules = ScanRules {
+            excluded: vec!["target".into()],
+            ..Default::default()
+        };
+        let t = FileTree::scan_rules(&root, &rules).unwrap();
+        assert_eq!(
+            names(&t, 0),
+            [
+                "b_dir", "target", "z_dir", "a.js", "a.js.map", "a.ts", "B.rs", "c.md", "pkg.json",
+                "pkg.lock"
+            ]
+        );
+        // By type, folders mixed in.
+        rules.sort = SortBy::Type;
+        rules.folders_mixed = true;
+        let t = FileTree::scan_rules(&root, &rules).unwrap();
+        assert_eq!(
+            names(&t, 0),
+            [
+                "b_dir", "target", "z_dir", "a.js", "pkg.json", "pkg.lock", "a.js.map", "c.md",
+                "B.rs", "a.ts"
+            ]
+        );
+        // Excluded folders hidden; nesting one level.
+        rules.sort = SortBy::Name;
+        rules.folders_mixed = false;
+        rules.hide_excluded = true;
+        rules.nesting = vec![
+            NestingRule {
+                parent: ".ts".into(),
+                children: vec![".js".into(), ".js.map".into()],
+            },
+            NestingRule {
+                parent: ".js".into(),
+                children: vec![".js.map".into()],
+            },
+            NestingRule {
+                parent: "pkg.json".into(),
+                children: vec!["pkg.lock".into()],
+            },
+        ];
+        let t = FileTree::scan_rules(&root, &rules).unwrap();
+        assert_eq!(
+            names(&t, 0),
+            ["b_dir", "z_dir", "a.ts", "B.rs", "c.md", "pkg.json"]
+        );
+        let ts = t.find(&root.join("a.ts")).unwrap();
+        assert_eq!(names(&t, ts), ["a.js", "a.js.map"]);
+        let map = t.find(&root.join("a.js.map")).unwrap();
+        assert_eq!(t.path(map), "a.js.map");
+        assert!(t.nodes[map as usize].nested);
+        let lock = t.find(&root.join("pkg.lock")).unwrap();
+        assert_eq!(t.path(lock), "pkg.lock");
+        assert!(t.nodes[ts as usize].expands() && !t.nodes[ts as usize].is_dir);
+        // Members, read when a file's expanded.
+        rules.members = Some(MembersOf {
+            applies: std::sync::Arc::new(|n: &str| n.ends_with(".rs")),
+            read: std::sync::Arc::new(|p: &Path| {
+                assert!(p.ends_with("B.rs"));
+                vec![Member {
+                    label: "S".into(),
+                    line: 2,
+                    icon: None,
+                    children: vec![Member {
+                        label: "f()".into(),
+                        line: 4,
+                        icon: None,
+                        children: Vec::new(),
+                    }],
+                }]
+            }),
+        });
+        let t = FileTree::scan_rules(&root, &rules).unwrap();
+        let rs = t.find(&root.join("B.rs")).unwrap();
+        assert!(
+            t.nodes[rs as usize].unloaded
+                && !t.nodes[t.find(&root.join("c.md")).unwrap() as usize].unloaded
+        );
+        let mut v = TreeView::new(t);
+        v.set_scan_rules(rules.clone());
+        let row = v.rows.iter().position(|&r| r == rs).unwrap();
+        v.set_expanded(row, true);
+        assert_eq!(names(&v.tree, rs), ["S"]);
+        let s_node = v.tree.nodes[rs as usize].children[0];
+        assert_eq!(names(&v.tree, s_node), ["f()"]);
+        assert_eq!(v.tree.path(s_node), "B.rs");
+        assert_eq!(
+            v.tree.nodes[s_node as usize].member.as_ref().unwrap().line,
+            2
+        );
+        // A member is never a selected path (Delete would take its file).
+        let srow = v.rows.iter().position(|&r| r == s_node).unwrap();
+        v.select(srow);
+        assert!(v.selected_paths().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

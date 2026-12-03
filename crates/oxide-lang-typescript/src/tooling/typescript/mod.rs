@@ -67,6 +67,8 @@ impl LanguageProfile for TypeScriptProfile {
     fn activate(&self, root: &Path) -> Contributions {
         let notice_root = root.to_path_buf();
         Contributions {
+            // File nesting (S22): the lock files under their manifest.
+            nested_files: vec!["package.json: package-lock.json; npm-shrinkwrap.json; yarn.lock; pnpm-lock.yaml; bun.lockb; bun.lock"],
             // Installing packages (S19): the notices and their task.
             actions: vec![(install::INSTALL, "Install Dependencies".into(), None)],
             tasks: vec![Box::new(install::InstallTask::new(root.to_path_buf()))],

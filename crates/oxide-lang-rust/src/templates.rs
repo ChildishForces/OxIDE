@@ -14,6 +14,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: binary,
             details,
             actions: crate::tooling::rust::toolchain::new_project_actions(),
+            fields: Vec::new(),
+            generate: None,
         },
         ProjectTemplate {
             group: "Rust",
@@ -22,6 +24,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: library,
             details,
             actions: crate::tooling::rust::toolchain::new_project_actions(),
+            fields: Vec::new(),
+            generate: None,
         },
         // RustRover's cargo-generate templates (D-755), written as they
         // write them: intellij-rust's procmacro quickstart and
@@ -33,6 +37,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: proc_macro,
             details,
             actions: crate::tooling::rust::toolchain::new_project_actions(),
+            fields: Vec::new(),
+            generate: None,
         },
         ProjectTemplate {
             group: "Rust",
@@ -41,7 +47,11 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: wasm_lib,
             details,
             actions: crate::tooling::rust::toolchain::new_project_actions(),
+            fields: Vec::new(),
+            generate: None,
         },
+        // RustRover's custom templates (S22): cargo-generate's.
+        crate::tooling::rust::generate::template(),
     ]
 }
 
@@ -173,6 +183,6 @@ mod tests {
         let w = wasm_lib("web");
         assert!(w[0].1.contains("crate-type = [\"cdylib\", \"rlib\"]"));
         assert!(w[1].1.contains("alert(\"Hello, web!\")"));
-        assert_eq!(all().len(), 4);
+        assert_eq!(all().len(), 5, "and cargo-generate's (S22)");
     }
 }

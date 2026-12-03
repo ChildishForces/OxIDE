@@ -243,6 +243,12 @@ impl Entry {
     }
 }
 
+/// A grammar's icon for a symbol of a kind inside another (S22).
+pub type SymbolIconFn = fn(&str, Option<&str>) -> Option<oxide_render::Icon>;
+
+/// Files the Project view reads members of at most (S22).
+const MEMBERS_MAX_BYTES: u64 = 512 * 1024;
+
 pub struct Syntax {
     grammars: Arc<Vec<Entry>>,
     /// Finds grammars by injection language name.
@@ -321,6 +327,76 @@ impl Syntax {
                 .iter()
                 .any(|e| e.extensions.contains(&ext.as_str()))
         })
+    }
+
+    /// The Project view's Show Members (S22): files whose grammar has
+    /// symbols, and reading a file's from its text (parsed then, when it's
+    /// expanded), their icons from `icons` (a grammar's name and its icon
+    /// for a symbol of a kind in another).
+    pub fn members_of(
+        &self,
+        icons: Vec<(&'static str, SymbolIconFn)>,
+    ) -> oxide_ui::tree::MembersOf {
+        let grammars = self.grammars.clone();
+        let find = move |name: &str| -> Option<Arc<Grammar>> {
+            let ext = crate::language::file_ext(Path::new(name))?;
+            grammars
+                .iter()
+                .find(|e| e.extensions.contains(&ext.as_str()))?
+                .get()
+                .filter(|g| g.has_symbols())
+        };
+        let find = Arc::new(find);
+        let languages = self.languages.clone();
+        let f = find.clone();
+        oxide_ui::tree::MembersOf {
+            applies: Arc::new(move |name: &str| f(name).is_some()),
+            read: Arc::new(move |path: &Path| {
+                let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                    return Vec::new();
+                };
+                let Some(g) = find(&name) else {
+                    return Vec::new();
+                };
+                // Big files aren't read (as the outline's limits).
+                match std::fs::metadata(path) {
+                    Ok(m) if m.len() <= MEMBERS_MAX_BYTES => {}
+                    _ => return Vec::new(),
+                }
+                let Ok(text) = std::fs::read_to_string(path) else {
+                    return Vec::new();
+                };
+                let rope = Rope::from_str(&text);
+                let doc = oxide_syntax::SyntaxDoc::new(g.clone(), &languages, &rope);
+                let icon = |kind: &str, parent: Option<&str>| {
+                    icons
+                        .iter()
+                        .filter(|(n, _)| *n == g.name)
+                        .find_map(|(_, f)| f(kind, parent))
+                };
+                fn walk(
+                    doc: &oxide_syntax::SyntaxDoc,
+                    rope: &Rope,
+                    parent: Option<usize>,
+                    depth: usize,
+                    icon: &dyn Fn(&str, Option<&str>) -> Option<oxide_render::Icon>,
+                ) -> Vec<oxide_ui::tree::Member> {
+                    if depth > 3 {
+                        return Vec::new();
+                    }
+                    doc.symbol_children(rope, parent)
+                        .into_iter()
+                        .map(|s| oxide_ui::tree::Member {
+                            icon: icon(s.kind, s.parent_kind),
+                            children: walk(doc, rope, Some(s.start), depth + 1, icon),
+                            label: s.label,
+                            line: s.line as u32,
+                        })
+                        .collect()
+                }
+                walk(&doc, &rope, None, 0, &icon)
+            }),
+        }
     }
 
     fn grammar_for(&self, path: &Path) -> Option<Arc<Grammar>> {

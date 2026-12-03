@@ -2054,6 +2054,8 @@ fn file_tree() -> FileTree {
         depth: 0,
         kind: None,
         unloaded: false,
+        member: None,
+        nested: false,
     }];
     let mut add = |name: &str, parent: u32, is_dir: bool, depth: u16, children: Vec<u32>| {
         nodes.push(Node {
@@ -2064,6 +2066,8 @@ fn file_tree() -> FileTree {
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         })
     };
     add("src", 0, true, 1, vec![2, 3, 4]); // 1

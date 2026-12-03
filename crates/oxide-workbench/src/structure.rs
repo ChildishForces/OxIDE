@@ -95,6 +95,8 @@ pub fn outline(
         depth: 0,
         kind: None,
         unloaded: false,
+        member: None,
+        nested: false,
     }];
     let mut icons = vec![Some(file_icon.clone())];
     let mut marks = vec![None];
@@ -129,6 +131,8 @@ pub fn outline(
                 depth,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
             queue.push_back((id, Some(sym.start)));
         }
@@ -248,6 +252,8 @@ impl Structure {
                         depth: 0,
                         kind: None,
                         unloaded: false,
+                        member: None,
+                        nested: false,
                     }],
                     mounts: Vec::new(),
                 };
@@ -520,6 +526,8 @@ mod tests {
             depth: 1,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         };
         let mut nodes = vec![
             node("f.rs", 0),

@@ -58,6 +58,92 @@ const BEHAVIOR: [(&str, &str); 4] = [
     ("Enable Preview Tab", "editor.preview_tab"),
 ];
 
+/// The Project view's appearance settings (S22).
+pub const SHOW_MEMBERS: &str = "project_view.show_members";
+pub const SHOW_EXCLUDED: &str = "project_view.show_excluded";
+pub const FOLDERS_ON_TOP: &str = "project_view.folders_on_top";
+pub const FILE_DETAILS: &str = "project_view.file_details";
+pub const SORT: &str = "project_view.sort";
+pub const FILE_NESTING: &str = "project_view.file_nesting";
+pub const NESTING_RULES: &str = "project_view.nesting_rules";
+
+/// The Options ▸ Appearance rows (S22): title and setting.
+const APPEARANCE: [(&str, &str); 5] = [
+    ("Show Members", SHOW_MEMBERS),
+    ("Show Excluded Files", SHOW_EXCLUDED),
+    ("Folders Always on Top", FOLDERS_ON_TOP),
+    ("File Details", FILE_DETAILS),
+    ("File Nesting", FILE_NESTING),
+];
+
+/// The Options ▸ Sort By rows (S22): title and value.
+const SORTS: [(&str, &str); 3] = [
+    ("Name", "name"),
+    ("Type", "type"),
+    ("Modification Time", "modified"),
+];
+
+/// IntelliJ's file nesting rules for files made from others (S22): maps
+/// and minified copies. A project's tools add theirs (their profiles'
+/// `nested_files`: a manifest's lock file under it).
+pub fn nesting_default() -> Value {
+    json!([
+        ".ts: .js; .js.map; .d.ts",
+        ".tsx: .js; .js.map; .jsx",
+        ".js: .js.map; .min.js; .min.js.map",
+        ".css: .css.map; .min.css; .min.css.map",
+        ".scss: .css; .css.map; .min.css",
+        ".less: .css; .css.map; .min.css",
+    ])
+}
+
+/// The rules of the setting's rows: `parent: child; child`, bad rows
+/// skipped.
+pub fn nesting_rules(rows: &Value) -> Vec<oxide_ui::tree::NestingRule> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let (parent, children) = r.as_str()?.split_once(':')?;
+            let children: Vec<String> = children
+                .split(';')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect();
+            let parent = parent.trim();
+            (!parent.is_empty() && !children.is_empty()).then(|| oxide_ui::tree::NestingRule {
+                parent: parent.to_string(),
+                children,
+            })
+        })
+        .collect()
+}
+
+/// A file's details (S22: File Details): its size, and when it changed.
+fn file_details(path: &Path) -> Option<Vec<String>> {
+    let m = std::fs::metadata(path).ok()?;
+    if m.is_dir() {
+        return None;
+    }
+    let size = match m.len() {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1024 * 1024 => format!("{:.1} KB", n as f64 / 1024.0),
+        n => format!("{:.1} MB", n as f64 / (1024.0 * 1024.0)),
+    };
+    let secs = |t: std::time::SystemTime| {
+        t.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    let now = secs(std::time::SystemTime::now());
+    let when = m
+        .modified()
+        .ok()
+        .map(|t| oxide_git::when(secs(t), oxide_ui::local_utc_offset(), now))
+        .unwrap_or_default();
+    Some(vec![size, when])
+}
+
 /// A context menu row's work (D-733, D-734).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -137,6 +223,11 @@ pub(crate) struct State {
     badges_for: Option<Vec<(PathBuf, usize)>>,
     /// The ignored names applied (D-732); `None` before the first.
     ignored: Option<Vec<String>>,
+    /// The appearance applied (S22): sort, folders mixed, excluded
+    /// hidden, nesting, members; `None` before the first.
+    appearance: Option<Appearance>,
+    /// What the file details were worked out for (S22).
+    details_for: Option<(bool, u64, PathBuf)>,
     /// The project's scopes and file colours (D-735), and whether
     /// they've been read.
     pub scopes: Scopes,
@@ -175,6 +266,14 @@ pub(crate) struct State {
     pub full_tree: Option<oxide_ui::tree::FileTree>,
     pub scoped_for: Option<ScopeKey>,
 }
+
+type Appearance = (
+    oxide_ui::tree::SortBy,
+    bool,
+    bool,
+    Vec<oxide_ui::tree::NestingRule>,
+    bool,
+);
 
 /// What a scope's files were worked out for: the scopes' and folders'
 /// generation, and a hash of the open, current and changed files it
@@ -251,10 +350,159 @@ impl Workbench {
                 }
             })
             .collect();
+        // Appearance and Sort By (S22).
+        let appearance: Vec<MenuEntry> = APPEARANCE
+            .iter()
+            .map(|(title, key)| {
+                acts.push(ToolMenuAct::Toggle(key));
+                let row = MenuRow::new(*title, acts.len() - 1);
+                if self.settings.bool(key) {
+                    row.icon(checked).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
+        let sort = self.settings.text(SORT);
+        let sorts: Vec<MenuEntry> = SORTS
+            .iter()
+            .map(|(title, value)| {
+                acts.push(ToolMenuAct::Sort(value));
+                let row = MenuRow::new(*title, acts.len() - 1);
+                if sort == *value {
+                    row.icon(checked).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
         vec![
+            MenuRow::submenu("Appearance", appearance).into(),
+            MenuRow::submenu("Sort By", sorts).into(),
             MenuRow::submenu("Behavior", rows).into(),
             MenuEntry::Separator,
         ]
+    }
+
+    /// A Sort By row chosen (S22).
+    pub(crate) fn set_view_sort(&mut self, tree: &mut WidgetTree, value: &str) {
+        self.settings
+            .set(SORT, Some(Value::from(value)), settings::Scope::Global);
+        self.save_settings();
+        self.apply_settings(tree);
+    }
+
+    /// The Project view's appearance (S22) from the settings, into the
+    /// folders' rules: the project scanned again when it changes.
+    pub(crate) fn apply_project_view_appearance(&mut self, tree: &mut WidgetTree) {
+        let sort = match self.settings.text(SORT).as_str() {
+            "type" => oxide_ui::tree::SortBy::Type,
+            "modified" => oxide_ui::tree::SortBy::Modified,
+            _ => oxide_ui::tree::SortBy::Name,
+        };
+        let nesting = if self.settings.bool(FILE_NESTING) {
+            let mut rows = self.settings.get(NESTING_RULES);
+            if let Some(a) = rows.as_array_mut() {
+                a.extend(self.profile_nesting.iter().map(|r| Value::from(r.as_str())));
+            }
+            nesting_rules(&rows)
+        } else {
+            Vec::new()
+        };
+        let members = self.settings.bool(SHOW_MEMBERS);
+        let key = (
+            sort,
+            !self.settings.bool(FOLDERS_ON_TOP),
+            !self.settings.bool(SHOW_EXCLUDED),
+            nesting,
+            members,
+        );
+        if self.pv.appearance.as_ref() == Some(&key) {
+            return;
+        }
+        // Read again only for what the tree can't be arranged into from
+        // what it has: excluded folders shown again, members dropped.
+        let scan = self
+            .pv
+            .appearance
+            .as_ref()
+            .is_some_and(|old| (old.2 && !key.2) || (old.4 && !key.4));
+        let (sort, mixed, hide, nesting, members) = key.clone();
+        self.pv.appearance = Some(key);
+        self.folders.sort = sort;
+        self.folders.folders_mixed = mixed;
+        self.folders.hide_excluded = hide;
+        self.folders.nesting = nesting;
+        self.folders.members = members.then(|| {
+            let icons = self
+                .symbol_icons
+                .iter()
+                .map(|i| (i.grammar, i.icon))
+                .collect();
+            self.syntax.members_of(icons)
+        });
+        if !scan {
+            // Arranged in memory rather than read again (the window's
+            // first scan was made without them).
+            let rules = self.folders.rules();
+            for v in self.project_trees(tree) {
+                if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
+                    let mut arranged = t.tree.clone();
+                    arranged.arrange(&rules);
+                    t.set_scan_rules(rules.clone());
+                    t.set_tree(arranged);
+                    let f = tree.frame(v);
+                    tree.invalidate(f);
+                }
+            }
+            self.pv.full_tree = None;
+            self.pv.scoped_for = None;
+        } else {
+            self.rescan_project(tree);
+        }
+    }
+
+    /// File Details (S22): each file's size and time, for the project
+    /// tree's nodes, when it's on (else none). Worked out when the tree
+    /// changes.
+    pub(crate) fn apply_file_details(&mut self, tree: &mut WidgetTree) {
+        let on = self.settings.bool(FILE_DETAILS);
+        for v in self.project_trees(tree) {
+            let Some(t) = tree.get_mut_quiet::<TreeView>(v) else {
+                continue;
+            };
+            let key = (
+                on,
+                t.tree.nodes.len() as u64 ^ (self.pv.generation << 32),
+                t.tree.root.clone(),
+            );
+            let have = t.node_details().iter().any(Option::is_some);
+            if !on && !have {
+                continue;
+            }
+            if on && have && self.pv.details_for.as_ref() == Some(&key) {
+                continue;
+            }
+            let details: Vec<Option<Vec<String>>> = if on {
+                (0..t.tree.nodes.len() as u32)
+                    .map(|i| {
+                        let n = &t.tree.nodes[i as usize];
+                        if n.is_dir || n.member.is_some() {
+                            None
+                        } else {
+                            file_details(&t.tree.root.join(t.tree.path(i)))
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            t.set_details_inline(true);
+            t.set_node_details(details);
+            self.pv.details_for = Some(key);
+            let f = tree.frame(v);
+            tree.invalidate(f);
+        }
     }
 
     /// A Behavior row chosen: its setting turned over, saved and applied.
@@ -271,6 +519,7 @@ impl Workbench {
 
     /// Settings the Project view follows (D-730, D-732), applied.
     pub(crate) fn apply_project_view_settings(&mut self, tree: &mut WidgetTree) {
+        self.apply_project_view_appearance(tree);
         let dirs = self.settings.bool("project_view.single_click_dirs");
         for v in self.project_trees(tree) {
             if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
@@ -352,6 +601,7 @@ impl Workbench {
         self.sync_scope_views(tree);
         self.sync_scratches(tree);
         self.sync_problem_marks(tree);
+        self.apply_file_details(tree);
         self.sync_badges(tree);
         self.sync_file_colors(tree);
         self.sync_inspection_scopes(tree);
@@ -1738,6 +1988,86 @@ mod tests {
         }
     }
 
+    /// Options ▸ Appearance and Sort By (S22): nesting by default,
+    /// excluded folders hidden, folders among files, by type, and file
+    /// details, each applied to the tree.
+    #[test]
+    fn appearance_options_rearrange_the_tree() {
+        let (mut tree, mut wb, dir) = bench("appearance");
+        std::fs::write(dir.join("pkg.lock"), "# lock\n").unwrap();
+        std::fs::write(dir.join("pkg.json"), "{}\n").unwrap();
+        // A profile's rule (a manifest's lock file under it).
+        wb.profile_nesting = vec!["pkg.json: pkg.lock".into()];
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        wb.folders
+            .marks
+            .insert("target".into(), Some(oxide_ui::tree::FolderKind::Excluded));
+        wb.sync_project_view(&mut tree);
+        wb.rescan_project(&mut tree);
+        wb.apply_project_view_appearance(&mut tree);
+        let top = |wb: &Workbench, tree: &mut WidgetTree| -> Vec<String> {
+            let v = view(wb, tree);
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            t.tree.nodes[0]
+                .children
+                .iter()
+                .map(|&c| t.tree.nodes[c as usize].name.to_string())
+                .collect()
+        };
+        let names = top(&wb, &mut tree);
+        assert!(names.contains(&"target".to_string()), "{names:?}");
+        assert!(
+            !names.contains(&"pkg.lock".to_string()),
+            "nested: {names:?}"
+        );
+        {
+            let v = view(&wb, &mut tree);
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            let lock = t.tree.find(&dir.join("pkg.lock")).unwrap();
+            let holder = t.tree.nodes[lock as usize].parent;
+            assert_eq!(&*t.tree.nodes[holder as usize].name, "pkg.json");
+            assert_eq!(t.tree.path(lock), "pkg.lock");
+        }
+        wb.toggle_view_option(&mut tree, SHOW_EXCLUDED);
+        wb.toggle_view_option(&mut tree, FILE_NESTING);
+        let names = top(&wb, &mut tree);
+        assert!(!names.contains(&"target".to_string()), "{names:?}");
+        assert!(names.contains(&"pkg.lock".to_string()), "{names:?}");
+        wb.toggle_view_option(&mut tree, FOLDERS_ON_TOP);
+        wb.set_view_sort(&mut tree, "type");
+        let names = top(&wb, &mut tree);
+        let at = |n: &str| names.iter().position(|x| x == n).unwrap();
+        // Folders among the files, by extension: "src" (none) first,
+        // then .json, .lock, .md.
+        assert!(at("src") < at("pkg.json") && at("pkg.json") < at("pkg.lock"));
+        assert!(at("pkg.lock") < at("README.md"), "{names:?}");
+        // File Details: sizes after the files' names.
+        wb.toggle_view_option(&mut tree, FILE_DETAILS);
+        wb.sync_project_view(&mut tree);
+        let v = view(&wb, &mut tree);
+        let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+        let lock = t.tree.find(&dir.join("pkg.lock")).unwrap();
+        let d = t.node_details()[lock as usize].clone().unwrap();
+        assert_eq!(d[0], "7 B");
+        let src = t.tree.find(&dir.join("src")).unwrap();
+        assert!(t.node_details()[src as usize].is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nesting_rules_read_from_their_rows() {
+        let r = nesting_rules(&json!([
+            ".ts: .js; .js.map",
+            "bad",
+            "x:",
+            "pkg.json:pkg.lock"
+        ]));
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].children, [".js", ".js.map"]);
+        assert_eq!(r[1].parent, "pkg.json");
+        assert_eq!(nesting_rules(&nesting_default()).len(), 6);
+    }
+
     /// Options ▸ Behavior (D-730): the toggles, checked as their settings
     /// are; a single click on a folder opens it when that's on; Always
     /// Select Opened File selects the editor's file in the tree.
@@ -1746,8 +2076,12 @@ mod tests {
         let (mut tree, mut wb, dir) = bench("options");
         let mut acts = Vec::new();
         let rows = wb.project_view_options(&mut acts);
-        assert_eq!(rows.len(), 2, "Behavior ▸ and a separator");
-        assert_eq!(acts.len(), 4);
+        assert_eq!(
+            rows.len(),
+            4,
+            "Appearance ▸, Sort By ▸, Behavior ▸ and a separator"
+        );
+        assert_eq!(acts.len(), 5 + 3 + 4);
         assert!(!wb.settings.bool("project_view.single_click_dirs"));
         wb.toggle_view_option(&mut tree, "project_view.single_click_dirs");
         assert!(wb.settings.bool("project_view.single_click_dirs"));

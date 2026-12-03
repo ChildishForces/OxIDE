@@ -28,7 +28,7 @@ Hover over the Project window to show its header's buttons:
 | Select Opened File | Selects the file you're editing in the tree, opening its folders |
 | Expand All | Opens every folder |
 | Collapse All | Closes every folder |
-| Options (⋮) | Behavior ▸ (see [Options](#options)), Move To ▸ another place, or Hide |
+| Options (⋮) | Appearance ▸, Sort By ▸ and Behavior ▸ (see [Options](#options)), Move To ▸ another place, or Hide |
 | Hide (—) | Hides the Project window |
 
 When the window is narrow, Select Opened File, Expand All and Collapse All drop out of the header first, then New….
@@ -43,6 +43,20 @@ The header's **Options** (⋮) ▸ **Behavior** has the Project view's behaviour
 | Open Files with Single Click | Clicking a file once opens it (in the preview tab, if that's on), the focus staying in the tree |
 | Open Directories with Single Click | Clicking a folder once opens or closes it |
 | Enable Preview Tab | A file clicked once shows in the preview tab (**Settings ▸ Editor ▸ General ▸ Enable preview tab**) |
+
+**Options ▸ Appearance** changes what the tree shows:
+
+| Option | What it does |
+|---|---|
+| Show Members | A source file opens, by its arrow, to show its types, functions and the rest, as the [Structure](doc:navigation#the-structure-tool-window) window does. Open one (double-click or Enter) to go to it. Files over 512 KB don't show theirs |
+| Show Excluded Files | Excluded folders (build output such as `target`) show, in orange; off, they're left out of the tree (on by default) |
+| Folders Always on Top | Folders come before files; off, they're sorted among them (on by default) |
+| File Details | Each file shows its size and when it last changed, after its name |
+| File Nesting | Files made from another file, or belonging to it, show under it: `a.js` and `a.js.map` under `a.ts`, a project's lock file under its manifest (on by default) |
+
+**Options ▸ Sort By** orders each folder's files by **Name**, by **Type** (their extension) or by **Modification Time** (the most recently changed first).
+
+File nesting follows the rules in **Settings ▸ Appearance & Behavior ▸ Appearance ▸ File nesting rules**, one a row: the holder's suffix, a colon, then the suffixes of the files under it, separated by semicolons (`.ts: .js; .js.map`). A whole name works as a suffix too. The project's tools add rules of their own for their files, such as a lock file under its manifest; see the language's page. A file is nested one level only, as in IntelliJ: when `a.js` is under `a.ts`, `a.js.map` goes under `a.ts` as well.
 
 ## Views of the project
 

@@ -170,6 +170,8 @@ fn empty(root: &Path) -> FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     }

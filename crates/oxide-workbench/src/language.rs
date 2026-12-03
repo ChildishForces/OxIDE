@@ -366,6 +366,37 @@ pub struct ProjectTemplate {
     /// Buttons under the lines while they apply (S19: RustRover's Install
     /// Rustup and Download via Rustup in New Project).
     pub actions: Vec<TemplateAction>,
+    /// Fields New Project asks for besides the name and location (S22:
+    /// a template's Git URL), their last values remembered.
+    pub fields: Vec<TemplateField>,
+    /// Makes the project by running a tool instead of writing `files`
+    /// (S22: cargo-generate), on a thread of its own while New Project
+    /// says so; it makes `request.dir`.
+    pub generate: Option<Generate>,
+}
+
+/// Makes a project for a template (S22).
+pub type Generate = fn(&GenerateRequest) -> Result<(), String>;
+
+/// A field of a template's (S22).
+#[derive(Clone, Copy)]
+pub struct TemplateField {
+    pub label: &'static str,
+    /// Shown while it's empty.
+    pub placeholder: &'static str,
+    /// Create stays off while it's empty.
+    pub required: bool,
+}
+
+/// What a template's `generate` makes (S22).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenerateRequest {
+    /// The folder the project goes in, and its own folder in that.
+    pub location: std::path::PathBuf,
+    pub dir: std::path::PathBuf,
+    pub name: String,
+    /// The template's fields' values, in their order, trimmed.
+    pub values: Vec<String>,
 }
 
 /// A New Project button (S19): its title, whether it shows now (never

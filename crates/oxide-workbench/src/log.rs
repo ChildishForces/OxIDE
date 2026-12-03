@@ -1344,6 +1344,8 @@ pub fn changes_tree(
                 depth: 0,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             }],
             mounts: Vec::new(),
         },
@@ -1362,6 +1364,8 @@ pub fn changes_tree(
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         out.tree.nodes[parent as usize].children.push(id);
         out.icons.push(None);

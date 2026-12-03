@@ -50,6 +50,8 @@ impl ListPopup {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }];
         let mut names: Vec<String> = Vec::new();
         let mut icons = vec![None];
@@ -70,6 +72,8 @@ impl ListPopup {
                 depth: 1,
                 kind: None,
                 unloaded: false,
+                member: None,
+                nested: false,
             });
             icons.push(r.icon.clone());
             spans.push((!muted.is_empty()).then(|| {

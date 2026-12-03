@@ -294,6 +294,7 @@ fn project_tool_window(
             let files = FileTree::scan_rules(&root, &rules)
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
+            let members = wb.clone();
             let previews = wb.clone();
             let menus = wb.clone();
             let drops = wb.clone();
@@ -310,6 +311,11 @@ fn project_tool_window(
                         (!is_dir).then(|| language::icon_for_name(&icons.borrow().icons, name))
                     })
                     .on_open(move |_, path| handle.open(path))
+                    // Show Members (S22): a member opens at its line.
+                    .on_open_member({
+                        let h = members.clone();
+                        move |_, path, line| h.open_at(path, (line, 0))
+                    })
                     // A click or Space: the preview tab (D-587).
                     .on_preview(move |_, path, space| previews.preview(path, space))
                     .on_menu(move |_, path, at| menus.project_menu(path, at))

@@ -87,6 +87,8 @@ impl LanguageProfile for GoProfile {
         );
         let shown = view.clone();
         Contributions {
+            // File nesting (S22): the lock files under their manifest.
+            nested_files: vec!["go.mod: go.sum; go.work.sum", "go.work: go.work.sum"],
             folder_kinds: vec![folder_kind],
             settings: vec![SettingDef::bool(
                 "go.sync_on_change",

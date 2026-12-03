@@ -157,6 +157,11 @@ impl Grammar {
 
     /// The node kinds that are symbols in breadcrumbs (D-143), with a
     /// suffix for each label.
+    /// Whether it names symbols (an outline, members in the Project view).
+    pub fn has_symbols(&self) -> bool {
+        !self.symbol_kinds.is_empty()
+    }
+
     pub fn with_symbols(mut self, kinds: &[(&'static str, &'static str)]) -> Self {
         self.symbol_kinds = kinds.to_vec();
         self

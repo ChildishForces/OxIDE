@@ -13,6 +13,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: typescript,
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         },
         ProjectTemplate {
             group: "JavaScript",
@@ -21,6 +23,8 @@ pub fn all() -> Vec<ProjectTemplate> {
             files: javascript,
             details: None,
             actions: Vec::new(),
+            fields: Vec::new(),
+            generate: None,
         },
     ]
 }

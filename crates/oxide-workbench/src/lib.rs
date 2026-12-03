@@ -1345,6 +1345,8 @@ enum ToolMenuAct {
     Help,
     /// A Project view option (D-730): its setting, turned on or off.
     Toggle(&'static str),
+    /// The Project view's Sort By (S22).
+    Sort(&'static str),
 }
 
 /// An open tool window Options menu: its overlay, the row chosen, the
@@ -2338,6 +2340,8 @@ pub struct Workbench {
     /// What the project's folders are (D-382): excluded names, profiles'
     /// kinds, the user's marks.
     folders: folders::Folders,
+    /// The active profiles' file nesting rules (S22).
+    profile_nesting: Vec<String>,
     /// Settings ▸ Plugins (D-381): who manages plugins (the app's), the
     /// page while it shows, and Restart OxIDE asked.
     plugin_manager: Option<Box<dyn plugins_page::PluginManager>>,
@@ -4596,6 +4600,7 @@ impl Workbench {
             debug_consent: None,
             debug_downloads: Default::default(),
             folders: Default::default(),
+            profile_nesting: Vec::new(),
             plugin_manager: None,
             diagrams: None,
             plugins_page: None,
@@ -6601,6 +6606,7 @@ impl Workbench {
                             self.move_tool_window(tree, &action, *to, true);
                         }
                         Some(ToolMenuAct::Toggle(key)) => self.toggle_view_option(tree, key),
+                        Some(ToolMenuAct::Sort(value)) => self.set_view_sort(tree, value),
                         Some(ToolMenuAct::ViewMode(m)) => self.set_view_mode(tree, &action, *m),
                         Some(ToolMenuAct::Hide) => self.hide_tool(tree, &action),
                         Some(ToolMenuAct::Help) => {
@@ -34698,6 +34704,8 @@ mod tests {
                     depth: 0,
                     kind: None,
                     unloaded: false,
+                    member: None,
+                    nested: false,
                 }],
                 mounts: Vec::new(),
             })

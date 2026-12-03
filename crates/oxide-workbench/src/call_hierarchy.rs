@@ -424,6 +424,8 @@ impl CallHierarchy {
                     depth: e.depth,
                     kind: None,
                     unloaded: open && e.children.is_none(),
+                    member: None,
+                    nested: false,
                 }
             })
             .collect();
@@ -573,6 +575,8 @@ fn empty_tree() -> FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     }

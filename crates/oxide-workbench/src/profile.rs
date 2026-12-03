@@ -109,6 +109,9 @@ pub struct Contributions {
     /// Folder names to leave out of the project view and search (build
     /// output, e.g. `target`).
     pub excluded_dirs: Vec<&'static str>,
+    /// File nesting rules for the tool's files (S22), as the setting's
+    /// rows: `Cargo.toml: Cargo.lock`.
+    pub nested_files: Vec<&'static str>,
     /// What folders are from their names and what's beside them (D-382):
     /// sources, tests, resources (`src` beside `Cargo.toml`).
     pub folder_kinds: Vec<oxide_ui::tree::KindOf>,
@@ -823,6 +826,7 @@ pub fn activate(
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
+        all.nested_files.extend(c.nested_files);
         all.folder_kinds.extend(c.folder_kinds);
         all.file_icons.extend(c.file_icons);
         all.server_settings.extend(c.server_settings);

@@ -16,6 +16,7 @@ mod crates_io;
 mod diagrams;
 mod features;
 mod fmt;
+pub mod generate;
 pub mod linter;
 mod manifest;
 mod model;
@@ -122,6 +123,7 @@ impl LanguageProfile for RustProfile {
             build_files: vec!["build.rs", "Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"],
             // Cargo's build output.
             excluded_dirs: vec!["target"],
+            nested_files: vec!["Cargo.toml: Cargo.lock"],
             folder_kinds: vec![folder_kind],
             // Agents' worktrees build into the project's own target folder
             // (D-267): no build from scratch per worktree. Cargo locks it,

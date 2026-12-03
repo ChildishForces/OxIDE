@@ -176,6 +176,8 @@ fn empty_tree() -> FileTree {
             depth: 0,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         }],
         mounts: Vec::new(),
     }
@@ -877,6 +879,8 @@ fn build(
             depth,
             kind: None,
             unloaded: false,
+            member: None,
+            nested: false,
         });
         tab.tree.nodes[parent as usize].children.push(id);
         tab.iconless.push(icon.is_none());
