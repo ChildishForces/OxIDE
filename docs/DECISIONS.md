@@ -12484,6 +12484,28 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **A stale thread list, fixed:** lldb-dap's first `threads` answer after a stop can be stale: a placeholder `Thread 1` without the thread that stopped, so the thread picker named the wrong thread and only one stack was read (seen live: stopped in a worker thread, the picker said "Thread 1"). Measured with a DAP probe: a second request at once gets both threads with their names. When the stopped thread is missing, the list is asked for again, once a stop.
 - **Checked:** tests of the merge (shared frames in one box, branches under it), of every thread's stack read at a stop and a frame of another thread chosen, of the layout (children above, side by side) and a click on a shared box's row, and of the stale list asked for again (fake adapter). Live, with lldb-dap on a two-thread program stopped in its worker: two boxes, `main` (in `sleep`) and `worker` (in `work`, outlined).
 
+### D-960 · S23: a shortcut for an intention (L570)
+
+- **What:** IntelliJ's Assign Shortcut on an intention's Alt+Enter submenu. Every row of ⌥⏎'s list that's an intention (a server's code action or OxIDE's own, not the workbench's rows such as a breakpoint's) has **Assign Shortcut…** last on its submenu. It makes the intention an action, `intention:<title>`, registered as "Intention: <title>" (Find Action, the Keymap page) and kept in the setting `keymap.intention_actions`, then opens the Keymap page at it recording, as Find Action's ⌥⏎ does (S19).
+- **Performed,** the action asks for the caret's context actions as ⌥⏎ does (the server's and the language's) and applies the row with that title, without the list (`CtxActions::wanted`); where none has it, the notice "“…” isn't available here".
+- **Known by title:** IntelliJ keys an intention by its class; a server's code actions have no stable id across servers, only a title (and a kind shared by many). So an action whose title names what's at the caret only matches where the title is the same. Revisit if a server gives its actions stable ids.
+- **Checked:** a test with a language intention: its submenu ends with Assign Shortcut…; choosing it keeps the title, registers the action and asks the Keymap page to record; the action applies the intention without the list, and says when it isn't offered.
+
+### D-961 · S23: CamelHumps word moves and double-click (L454)
+
+- **What:** IntelliJ's Use "CamelHumps" words (Settings ▸ Editor ▸ Smart Keys, `editor.smart_keys.camel_humps`, off as in IntelliJ): moving by word and deleting to a word's start or end stop at the humps of `camelCase`, acronyms (`HTTPRequest`: `HTTP|Request`) and `snake_case`. The rule is ported from IntelliJ Community's `EditorActionUtil.isHumpBound` (Apache-2.0; `oxide-text/third-party/`), a stop being a hump's start or end. Past a word's last hump, a move goes on as it does without humps (to the next word's start).
+- **Double-click:** Honor "CamelHumps" words settings when selecting on double click (Editor ▸ General ▸ Mouse Control, on as in IntelliJ): with humps on, a double-click selects the hump (`Buffer::select_hump`).
+- **The other mode:** IntelliJ's six `…InDifferentHumpsMode` actions (next and previous word, with selection or without, delete to word start and end), unbound in IntelliJ's macOS keymap and so here; the predefined keymaps that bind them (Xcode, Sublime Text) do through `intellij-ids.tsv`. **Delete to Word End** (⌥⌦, IntelliJ's `EditorDeleteToWordEnd`) was missing and is added.
+- **Where:** the flag is a `Buffer` field the editor sets from a thread-local (`oxide_editor::set_camel_humps`) as each word action runs, as `set_space_expansion` does; the workbench sets it when settings apply.
+- **Checked:** tests of the stops both ways, the hump selection, deletes by humps (oxide-text), and the editor's actions in both modes and a double-click selecting `Request` in `parseHttpRequest`.
+
+### D-962 · S23: drag and drop text, between editors and off (L455)
+
+- **Re-checked:** dragging a selection to move it (⌥ copies) and onto the watches came with D-954. Left of IntelliJ's: dropping into another editor, and Editor ▸ General ▸ Mouse Control ▸ **Enable Drag'n'Drop functionality in editor**.
+- **Between editors:** text let go outside its editor is reported as a `TextDrop` (the text, the point, ⌥, the range and the text's version). The workbench finds the editor under the point by hit-testing (so only one that's shown), inserts the text there at the character under the point, selected, as one undo step (`EditorView::drop_text`), and unless ⌥ copied it takes it out of the source, if the source hasn't changed meanwhile. Into another view of the same text (a split), the range moves past an insertion before it, and a drop inside the dragged text does nothing.
+- **The setting** (`editor.mouse.drag_and_drop`, on): off, a press in the selection starts a new selection, as IntelliJ's.
+- **Checked:** tests of a drop into another file's editor copied and moved, and none off any editor; the editor's `drop_text` (inserted and selected; not off the text); and a press in the selection with dragging off selecting anew.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

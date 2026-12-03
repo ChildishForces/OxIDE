@@ -90,6 +90,7 @@ mod inspect;
 mod inspect_code;
 pub mod inspections;
 mod inspections_page;
+mod intention_keys;
 mod intentions;
 pub mod intentions_query;
 pub mod keymap_page;
@@ -2667,6 +2668,11 @@ pub struct Workbench {
     /// External Tools (D-818): the user's, their settings page, a run's
     /// questions and the runs under way.
     ext_tools: tool_runs::ExternalTools,
+    /// The intentions given actions (S23), as last registered.
+    intention_actions_installed: Option<Vec<String>>,
+    /// An intention's action performed (S23): the title to apply when the
+    /// caret's context actions come.
+    wanted_intention: Option<String>,
     /// An editor tab's context menu open (D-230, D-231): its overlay, the
     /// row chosen, its tab's file, and what each row id does.
     tab_menu: Option<OpenTabMenu>,
@@ -4772,6 +4778,8 @@ impl Workbench {
             folder_history: None,
             label_dialog: None,
             ext_tools: Default::default(),
+            intention_actions_installed: None,
+            wanted_intention: None,
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
             tab_menu: None,
@@ -5948,6 +5956,11 @@ impl Workbench {
             self.proxy_applied = Some(key);
         }
         oxide_editor::set_safe_write(self.settings.bool(settings::SAFE_WRITE));
+        oxide_editor::set_text_drag(self.settings.bool(settings::TEXT_DRAG_AND_DROP));
+        oxide_editor::set_camel_humps(
+            self.settings.bool(settings::CAMEL_HUMPS),
+            self.settings.bool(settings::CAMEL_HUMPS_DOUBLE_CLICK),
+        );
         self.settings_gen += 1;
         self.service_window.settings_changed(&self.settings);
         self.sync_env();
@@ -11676,6 +11689,104 @@ impl Workbench {
         }
     }
 
+    /// Text dragged out of `source` and let go over another editor (S23,
+    /// IntelliJ's): inserted there, and taken out of `source` unless ⌥
+    /// copied it. Into another view of the same text, never inside the
+    /// text dragged.
+    fn drop_text_between_editors(
+        &mut self,
+        tree: &mut WidgetTree,
+        source: WidgetId,
+        docs: &[(WidgetId, PathBuf)],
+        d: oxide_editor::TextDrop,
+    ) {
+        // What's under the point, as drawn.
+        let hit = tree.hit_test(d.at);
+        let Some(target) = docs
+            .iter()
+            .map(|(e, _)| *e)
+            .filter(|e| *e != source)
+            .find(|e| hit.is_some_and(|h| tree.is_descendant_or_self(h, *e)))
+        else {
+            return;
+        };
+        let Some(src) = tree.get_mut_quiet::<EditorView>(source) else {
+            return;
+        };
+        if src.buffer.version() != d.version {
+            return;
+        }
+        let src_buffer = src.buffer.share();
+        let Some(t) = tree.get_mut_quiet::<EditorView>(target) else {
+            return;
+        };
+        let shared = t.buffer.shares_text_with(&src_buffer);
+        let Some(to) = t.drop_point(d.at) else {
+            return;
+        };
+        if shared && d.range.start <= to && to <= d.range.end {
+            return;
+        }
+        if !t.drop_text(d.at, &d.text) {
+            return;
+        }
+        let f = tree.frame(target);
+        tree.invalidate(f);
+        if d.copy {
+            return;
+        }
+        // Moved: out of the source, past the insertion if it was before.
+        let n = d.text.chars().count();
+        let range = if shared && to <= d.range.start {
+            d.range.start + n..d.range.end + n
+        } else {
+            d.range.clone()
+        };
+        if let Some(src) = tree.get_mut_quiet::<EditorView>(source) {
+            src.buffer
+                .apply_edits(vec![(range.clone(), String::new())], range.start);
+        }
+        let f = tree.frame(source);
+        tree.invalidate(f);
+    }
+
+    /// One of OxIDE's intentions chosen: its edits, if the text is still
+    /// the version it was found for; the caret where it puts it.
+    fn apply_native_intention(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        version: u64,
+        i: language::Intention,
+    ) {
+        let rects = match tree.get_mut_quiet::<EditorView>(editor) {
+            Some(e) if e.buffer.version() == version => {
+                let edits = intentions::char_edits(&e.buffer.rope(), &i);
+                let rects = e.apply_edits_keeping_caret(edits);
+                // Where the intention puts it (Surround With's
+                // condition).
+                if let Some(at) = i.caret {
+                    let rope = e.buffer.rope().clone();
+                    let at = rope.byte_to_char(at.min(rope.len_bytes()));
+                    e.buffer.set_caret(at, false);
+                }
+                rects
+            }
+            _ => {
+                self.notice = Some(format!("The file changed: “{}” not applied", i.title));
+                Vec::new()
+            }
+        };
+        for r in rects {
+            tree.invalidate(r);
+        }
+        // The caret moved too.
+        if i.caret.is_some() {
+            let f = tree.frame(editor);
+            tree.invalidate(f);
+        }
+    }
+
     /// Apply a server's code action: its edit, then its command if it has
     /// one too (LSP's order); resolved first if its edit isn't known.
     fn apply_server_action(
@@ -11760,6 +11871,21 @@ impl Workbench {
                     intentions::Entry::Native(_) => Vec::new(),
                 })
                 .collect();
+            // Every intention's Assign Shortcut… (S23), last on its
+            // submenu.
+            for (e, opts) in entries.iter().zip(options.iter_mut()) {
+                if matches!(e, intentions::Entry::Command(_)) {
+                    continue;
+                }
+                opts.push(intentions::Command {
+                    title: "Assign Shortcut…".into(),
+                    icon: None,
+                    preview: String::new(),
+                    tag: self.ctx_commands.len(),
+                });
+                self.ctx_commands
+                    .push(CtxCommand::AssignShortcut(e.title().to_string()));
+            }
             let mut k = 0;
             problems.retain(|(m, line, ..)| {
                 let first = k == 0;
@@ -11789,6 +11915,23 @@ impl Workbench {
             match current {
                 // Typed meanwhile: what was found is out of date.
                 None => {}
+                // An intention's shortcut (S23): the row with its title
+                // applied, as if chosen.
+                Some(_) if c.wanted.is_some() => {
+                    let want = c.wanted.unwrap_or_default();
+                    match entries.into_iter().find(|e| e.title() == want) {
+                        Some(intentions::Entry::Server(a)) => {
+                            self.apply_server_action(tree, c.editor, &a)
+                        }
+                        Some(intentions::Entry::Native(i)) => {
+                            self.apply_native_intention(tree, c.editor, c.version, i)
+                        }
+                        Some(intentions::Entry::Command(cmd)) => {
+                            self.run_ctx_command(tree, cmd.tag)
+                        }
+                        None => self.notice = Some(format!("“{want}” isn't available here")),
+                    }
+                }
                 Some(_) if entries.is_empty() => {
                     self.notice = Some(c.empty.into());
                 }
@@ -11830,32 +11973,7 @@ impl Workbench {
                 self.apply_server_action(tree, editor, &action);
             }
             Some(intentions::Chosen::Native(editor, version, i)) => {
-                let rects = match tree.get_mut_quiet::<EditorView>(editor) {
-                    Some(e) if e.buffer.version() == version => {
-                        let edits = intentions::char_edits(&e.buffer.rope(), &i);
-                        let rects = e.apply_edits_keeping_caret(edits);
-                        // Where the intention puts it (Surround With's
-                        // condition).
-                        if let Some(at) = i.caret {
-                            let rope = e.buffer.rope().clone();
-                            let at = rope.byte_to_char(at.min(rope.len_bytes()));
-                            e.buffer.set_caret(at, false);
-                        }
-                        rects
-                    }
-                    _ => {
-                        self.notice = Some(format!("The file changed: “{}” not applied", i.title));
-                        Vec::new()
-                    }
-                };
-                for r in rects {
-                    tree.invalidate(r);
-                }
-                // The caret moved too.
-                if i.caret.is_some() {
-                    let f = tree.frame(editor);
-                    tree.invalidate(f);
-                }
+                self.apply_native_intention(tree, editor, version, i);
             }
             None => {}
         }
@@ -12405,6 +12523,7 @@ impl Workbench {
                 Ask::Refactor(r) => Some(r),
                 _ => None,
             },
+            wanted: self.wanted_intention.take(),
             command_options: problem_commands.options,
             problem_options: problem_commands.problems,
         });
@@ -14599,13 +14718,16 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
-            // Text dropped on the watches (S22, IntelliJ's): a watch.
+            // Text dropped on the watches (S22, IntelliJ's): a watch; on
+            // another editor (S23): there.
             let drops = e.take_text_drops();
-            for (text, at) in drops {
-                let expr = text.trim().to_string();
-                if !expr.is_empty() && !expr.contains('\n') && self.debug.over_watches(tree, at) {
+            for d in drops {
+                let expr = d.text.trim().to_string();
+                if !expr.is_empty() && !expr.contains('\n') && self.debug.over_watches(tree, d.at) {
                     self.debug.push_request(debug::Request::AddWatch(expr));
+                    continue;
                 }
+                self.drop_text_between_editors(tree, *editor, &docs, d);
             }
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
@@ -15611,6 +15733,7 @@ impl Workbench {
                 }
             }
             Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
+            Some(CtxCommand::AssignShortcut(title)) => self.assign_intention_shortcut(tree, &title),
             Some(CtxCommand::ConfigureLiveTemplates) => {
                 self.settings_dialog.show(tree, &self.settings, true);
                 self.settings_dialog
@@ -21728,6 +21851,10 @@ impl Workbench {
         // Any action closes Context Info.
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
+        }
+        // An intention's shortcut (S23).
+        if let Some(title) = action.as_str().strip_prefix(intention_keys::PREFIX) {
+            return Some(self.perform_intention_action(title));
         }
         if let Some(id) = action.as_str().strip_prefix(ASSIGN_SHORTCUT_PREFIX) {
             self.assign_shortcut = Some(Action(id.to_string().into()));
@@ -33161,7 +33288,10 @@ impl WindowDelegate for Workbench {
     /// applied, whenever they change; the actions for the Keymap page.
     /// External Tools' actions and menu items (D-818).
     fn actions(&mut self, registry: &mut ActionRegistry, menu: &mut Option<MenuBar>) -> bool {
-        self.install_tool_actions(registry, menu)
+        let tools = self.install_tool_actions(registry, menu);
+        // Intentions given shortcuts (S23).
+        let intentions = self.install_intention_actions(registry);
+        tools || intentions
     }
 
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
@@ -34461,6 +34591,9 @@ struct CtxActions {
     empty: &'static str,
     /// Only a refactoring's actions (D-597).
     only: Option<intentions::Refactoring>,
+    /// An intention's shortcut (S23): apply the row with this title, no
+    /// list.
+    wanted: Option<String>,
     /// The problems' options at the caret (D-710): by command row, and by
     /// problem message (for a server's fix of it, else a row of their own).
     command_options: std::collections::HashMap<usize, Vec<intentions::Command>>,
@@ -34480,6 +34613,8 @@ enum CtxCommand {
     ConfigureLiveTemplates,
     /// A problem's fix or option (D-710).
     Inspection(inspect::InspectionCommand),
+    /// A row's Assign Shortcut… (S23): its title.
+    AssignShortcut(String),
 }
 
 /// What a breakpoint's ⌥⏎ row does (S22).
@@ -42299,6 +42434,55 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Text dragged from one editor to another (S23, IntelliJ's): moved
+    /// there, or copied with ⌥; never into the text dragged.
+    #[test]
+    fn text_drags_between_editors() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let target = wb.editors.docs[0].editor;
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        let source = wb.editors.active().unwrap().editor;
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let text_of =
+            |tree: &mut WidgetTree, e| tree.get_mut_quiet::<EditorView>(e).unwrap().buffer.text();
+        let (a0, b0) = (text_of(&mut tree, target), text_of(&mut tree, source));
+        let into_a = {
+            let e = tree.get_mut_quiet::<EditorView>(target).unwrap();
+            let r = e.char_rect(0);
+            (r.x + 1.0, r.y + r.h / 2.0)
+        };
+        let drop = |tree: &mut WidgetTree, copy: bool| {
+            let e = tree.get_mut_quiet::<EditorView>(source).unwrap();
+            oxide_editor::TextDrop {
+                text: "bet".into(),
+                at: into_a,
+                copy,
+                range: 0..3,
+                version: e.buffer.version(),
+            }
+        };
+        let docs = wb.all_docs();
+        let d = drop(&mut tree, true);
+        wb.drop_text_between_editors(&mut tree, source, &docs, d);
+        assert_eq!(text_of(&mut tree, target), format!("bet{a0}"), "copied");
+        assert_eq!(text_of(&mut tree, source), b0);
+        let d = drop(&mut tree, false);
+        wb.drop_text_between_editors(&mut tree, source, &docs, d);
+        assert_eq!(text_of(&mut tree, target), format!("betbet{a0}"), "moved");
+        assert_eq!(text_of(&mut tree, source), b0[3..]);
+        // Not over an editor: nothing.
+        let mut d = drop(&mut tree, false);
+        d.at = (-50.0, -50.0);
+        wb.drop_text_between_editors(&mut tree, source, &docs, d);
+        assert_eq!(text_of(&mut tree, source), b0[3..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn splits_show_one_document_in_two_groups() {
         let (mut tree, mut wb, dir) = bench();
@@ -44333,6 +44517,76 @@ pub(crate) mod tests {
         assert_eq!(rows[0].title, "Enable Breakpoint");
         wb.run_ctx_command(&mut tree, rows[1].tag);
         assert!(wb.debug.breakpoints.at(&file, 0).is_none(), "removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An intention's shortcut (S23): ⌥⏎'s rows offer Assign Shortcut…,
+    /// which makes the intention an action and opens the Keymap page at
+    /// it; the action applies it at the caret, or says it isn't there.
+    #[test]
+    fn an_intention_gets_a_shortcut_of_its_own() {
+        let (mut tree, mut wb, dir) = bench();
+        let file = dir.join("t.txt");
+        std::fs::write(&file, "hello there\n").unwrap();
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        wb.intention_finders = vec![language::IntentionContribution {
+            extensions: vec!["txt"],
+            find: std::sync::Arc::new(|text: &str, _| {
+                if text.starts_with("hello") {
+                    vec![language::Intention {
+                        id: "shout",
+                        title: "Shout".into(),
+                        edits: vec![(0..5, "HELLO".into())],
+                        caret: None,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }),
+            hide_kinds: Vec::new(),
+            surround: Vec::new(),
+            unwrap: None,
+            find_at: None,
+            hide_titles: Vec::new(),
+        }];
+        // ⌥⏎'s list: the row's submenu ends with Assign Shortcut…. (The
+        // server's half is `run_analysis`'s, which needs a waker.)
+        wb.pending_actions = Some(editor);
+        let p = wb.pending_actions.take().unwrap();
+        wb.ask_intentions(&mut tree, p, Ask::Context { asked: false });
+        wb.run_intentions(&mut tree);
+        let rows = wb.intentions.rows_for_tests();
+        let (title, opts) = rows.iter().find(|r| r.0 == "Shout").unwrap();
+        assert_eq!(title, "Shout");
+        let assign = opts.last().unwrap();
+        assert_eq!(assign.title, "Assign Shortcut…");
+        wb.intentions.close(&mut tree);
+        wb.run_ctx_command(&mut tree, assign.tag);
+        assert_eq!(wb.settings.list(settings::INTENTION_ACTIONS), ["Shout"]);
+        let action = intention_keys::action("Shout");
+        assert_eq!(wb.assign_shortcut.as_ref(), Some(&action));
+        let mut registry = ActionRegistry::default();
+        assert!(wb.install_intention_actions(&mut registry));
+        assert_eq!(registry.title(&action), Some("Intention: Shout"));
+        // Its action: applied without the list.
+        assert!(wb.perform_action_without_cx(&mut tree, &action));
+        let p = wb.pending_actions.take().unwrap();
+        wb.ask_intentions(&mut tree, p, Ask::Context { asked: false });
+        wb.run_intentions(&mut tree);
+        assert!(!wb.intentions.is_open());
+        let text = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert_eq!(text, "HELLO there\n");
+        // Not offered now.
+        assert!(wb.perform_action_without_cx(&mut tree, &action));
+        let p = wb.pending_actions.take().unwrap();
+        wb.ask_intentions(&mut tree, p, Ask::Context { asked: false });
+        wb.run_intentions(&mut tree);
+        assert_eq!(wb.notice.as_deref(), Some("“Shout” isn't available here"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

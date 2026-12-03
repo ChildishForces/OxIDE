@@ -20,6 +20,7 @@ name = "ReSharper (macOS)"
 "debug.stepOut" = ["shift+f11"]
 "debug.stepOver" = ["f10"]
 "debug.toggleBreakpoint" = ["f9"]
+"deleteWordForward" = []
 "editor.callHierarchy" = []
 "editor.closeTab" = ["cmd+f4"]
 "editor.collapseAllRegions" = ["ctrl+m, a", "ctrl+m, ctrl+a"]

@@ -345,6 +345,9 @@ pub struct Buffer {
     wrap_dirty: Option<Range<usize>>,
     /// The last splice this view has mapped its selection through.
     seen: u64,
+    /// CamelHumps (S23, IntelliJ's): word moves, Delete to Word Start and
+    /// End stop at the humps of `camelCase` and `snake_case` words.
+    pub camel_humps: bool,
 }
 
 /// How many splices the log keeps.
@@ -365,6 +368,28 @@ fn class(c: char) -> CharClass {
     } else {
         CharClass::Punct
     }
+}
+
+/// Whether a CamelHumps word part starts (`start`) or ends between `prev`
+/// and `cur` (`next` after `cur`, or `'\0'`). Ported from IntelliJ
+/// Community's `EditorActionUtil.isHumpBound` (Apache-2.0, see
+/// `third-party/NOTICE-intellij.txt`; modified: Rust, chars instead of a text and an
+/// offset).
+fn hump_bound(prev: char, cur: char, next: char, start: bool) -> bool {
+    let lower_or_digit = |c: char| c.is_lowercase() || c.is_ascii_digit();
+    (lower_or_digit(prev) && cur.is_uppercase())
+        || (start && prev == '_' && cur != '_')
+        || (!start && prev != '_' && cur == '_')
+        || (start && prev == '$' && cur.is_alphanumeric())
+        || (!start && prev.is_alphanumeric() && cur == '$')
+        || (prev.is_uppercase() && cur.is_uppercase() && next.is_lowercase())
+}
+
+/// Whether a CamelHumps stop is at char `i` of `chars` (`0 < i < len`).
+fn hump_stop(chars: &[char], i: usize) -> bool {
+    let next = chars.get(i + 1).copied().unwrap_or('\0');
+    hump_bound(chars[i - 1], chars[i], next, true)
+        || hump_bound(chars[i - 1], chars[i], next, false)
 }
 
 /// Where marker `m` goes when `edit` (chars, in the old text) is replaced
@@ -443,6 +468,7 @@ impl Buffer {
             wrap_dirty: None,
             break_group: true,
             seen: 0,
+            camel_humps: false,
         }
     }
 
@@ -462,6 +488,7 @@ impl Buffer {
             wrap_dirty: None,
             break_group: true,
             seen: self.doc.borrow().seq,
+            camel_humps: self.camel_humps,
         }
     }
 
@@ -1745,6 +1772,33 @@ impl Buffer {
         a..b
     }
 
+    /// Select the CamelHumps part of the word around `at` (S23: a
+    /// double-click with Honor CamelHumps on); off a word, as
+    /// `select_word`.
+    pub fn select_hump(&mut self, at: usize) {
+        self.catch_up();
+        self.extra.clear();
+        let (start, end) = self.word_bounds(at);
+        let base = self.rope().line_to_char(self.char_to_line_col(start).0);
+        let line = self.char_to_line_col(start).0;
+        let chars: Vec<char> = self.line(line).chars().collect();
+        let (s, e) = (start - base, end - base);
+        let (mut a, mut b) = (s, e);
+        if chars.get(s).is_some_and(|c| class(*c) == CharClass::Word) {
+            let col = (at.min(end.saturating_sub(1)) - base).max(s);
+            a = (s + 1..=col)
+                .rev()
+                .find(|&i| hump_stop(&chars, i))
+                .unwrap_or(s);
+            b = (col + 1..e).find(|&i| hump_stop(&chars, i)).unwrap_or(e);
+        }
+        self.sel = Selection {
+            anchor: base + a,
+            head: base + b,
+        };
+        self.break_group = true;
+    }
+
     fn word_bounds(&self, at: usize) -> (usize, usize) {
         let (line, col) = self.char_to_line_col(at.min(self.len_chars()));
         let chars: Vec<char> = self.line(line).chars().collect();
@@ -1851,6 +1905,8 @@ impl Buffer {
                 None => this.line_col_to_char(line, goal),
             }
         };
+        // A CamelHumps stop going right: there, no spaces skipped.
+        let mut hump_right: Option<usize> = None;
         let new = match motion {
             Motion::Left => head.saturating_sub(1),
             Motion::Right => (head + 1).min(self.len_chars()),
@@ -1895,9 +1951,17 @@ impl Buffer {
                     at -= 1;
                 }
                 if at > 0 {
+                    let end = at;
                     let c = class(rope.char(at - 1));
                     while at > 0 && class(rope.char(at - 1)) == c {
                         at -= 1;
+                    }
+                    // CamelHumps: only back to the hump before (S23).
+                    if self.camel_humps && c == CharClass::Word {
+                        let chars: Vec<char> = rope.slice(at..end).chars().collect();
+                        if let Some(i) = (1..chars.len()).rev().find(|&i| hump_stop(&chars, i)) {
+                            at += i;
+                        }
                     }
                 }
                 at
@@ -1911,11 +1975,26 @@ impl Buffer {
                     while at < n && class(rope.char(at)) == c {
                         at += 1;
                     }
+                    // CamelHumps: only on to the next hump (S23).
+                    if self.camel_humps && c == CharClass::Word {
+                        let chars: Vec<char> = rope.slice(head..at).chars().collect();
+                        if let Some(i) = (1..chars.len()).find(|&i| hump_stop(&chars, i)) {
+                            hump_right = Some(head + i);
+                        }
+                    }
                 }
-                while at < n && class(rope.char(at)) == CharClass::Space && rope.char(at) != '\n' {
-                    at += 1;
+                match hump_right {
+                    Some(h) => h,
+                    None => {
+                        while at < n
+                            && class(rope.char(at)) == CharClass::Space
+                            && rope.char(at) != '\n'
+                        {
+                            at += 1;
+                        }
+                        at
+                    }
                 }
-                at
             }
         };
         // Into a fold sideways: across it, to the end of its first line
@@ -2332,6 +2411,25 @@ impl Buffer {
     /// Delete from the caret back to the previous word boundary.
     pub fn delete_word_left(&mut self) {
         self.each_caret(|b, _| b.delete_word_left_one());
+    }
+
+    /// Delete from the caret on to the next word boundary (Delete to Word
+    /// End).
+    pub fn delete_word_right(&mut self) {
+        self.each_caret(|b, _| b.delete_word_right_one());
+    }
+
+    fn delete_word_right_one(&mut self) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        if self.sel.is_empty() {
+            let start = self.sel.head;
+            self.move_one(Motion::WordRight, true);
+            self.sel.anchor = start;
+        }
+        self.replace(self.sel.range(), "", EditKind::Other);
     }
 
     fn delete_word_left_one(&mut self) {
@@ -3988,6 +4086,53 @@ mod tests {
         b.set_caret(13, false);
         b.move_caret(Motion::WordLeft, false);
         assert_eq!(b.caret(), 12); // before "="
+    }
+
+    /// CamelHumps (S23): moves, deletes and a hump's selection stop at
+    /// the humps of camelCase, acronyms and snake_case.
+    #[test]
+    fn camel_humps_stop_inside_words() {
+        let mut b = buf("let parseHTTPRequest = my_var_name;", 4);
+        b.camel_humps = true;
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            b.move_caret(Motion::WordRight, false);
+            stops.push(b.caret());
+        }
+        // parse|HTTP|Request = |my… (the last hump's end on to the next
+        // word, as without humps).
+        assert_eq!(stops, [9, 13, 21, 23]);
+        b.set_caret(20, false);
+        b.move_caret(Motion::WordLeft, false);
+        assert_eq!(b.caret(), 13, "back to Request");
+        b.move_caret(Motion::WordLeft, false);
+        assert_eq!(b.caret(), 9, "back to HTTP");
+        // snake_case: my|_|var…
+        b.set_caret(23, false);
+        b.move_caret(Motion::WordRight, false);
+        assert_eq!(b.caret(), 25);
+        b.move_caret(Motion::WordRight, false);
+        assert_eq!(b.caret(), 26);
+        // Off: the whole name.
+        b.camel_humps = false;
+        b.set_caret(4, false);
+        b.move_caret(Motion::WordRight, false);
+        assert_eq!(b.caret(), 21);
+        // A hump selected.
+        b.select_hump(15);
+        assert_eq!(b.selected_text(), "Request");
+        b.select_hump(10);
+        assert_eq!(b.selected_text(), "HTTP");
+        b.select_hump(1);
+        assert_eq!(b.selected_text(), "let");
+        // Delete to Word End and Start, by humps.
+        b.camel_humps = true;
+        b.set_caret(4, false);
+        b.delete_word_right();
+        assert_eq!(b.text(), "let HTTPRequest = my_var_name;");
+        b.set_caret(15, false);
+        b.delete_word_left();
+        assert_eq!(b.text(), "let HTTP = my_var_name;");
     }
 
     #[test]

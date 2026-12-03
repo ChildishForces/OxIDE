@@ -36,6 +36,12 @@ Each row has a badge for its kind:
 
 Choose one with the arrow keys and press Enter. Its change is applied as one undo step in each file it touches. If nothing applies at the caret, the status bar says "No context actions here".
 
+### A shortcut for an intention
+
+Press → on a row (or click its chevron) for its submenu, and choose **Assign Shortcut…** to give that intention keys of its own, as in IntelliJ. **Settings ▸ Keymap** opens at it, listed as **Intention: *its title***, waiting for the keys. Afterwards, pressing them applies the intention at the caret straight away, without the list; where it isn't offered, the status bar says so. You can also find the action with {{action:ide.findAction}}.
+
+An intention is known by its title, so one whose title names what's at the caret (an import of a particular name, say) only matches where the title is the same.
+
 ## Surround With and Unwrap/Remove
 
 {{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say). After the language's choices come the [live templates](doc:live-templates#surround-with-live-template) that surround code, then **Configure Live Templates…**.

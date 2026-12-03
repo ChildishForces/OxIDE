@@ -76,6 +76,20 @@ pub mod actions {
     pub const DELETE_BACKWARD: Action = Action::new("deleteBackward");
     pub const DELETE_FORWARD: Action = Action::new("deleteForward");
     pub const DELETE_WORD_BACKWARD: Action = Action::new("deleteWordBackward");
+    pub const DELETE_WORD_FORWARD: Action = Action::new("deleteWordForward");
+    /// The word moves and deletes in the other CamelHumps mode (S23,
+    /// IntelliJ's `…InDifferentHumpsMode`): by humps when the setting is
+    /// off, by whole words when it's on.
+    pub const MOVE_WORD_LEFT_HUMPS: Action = Action::new("moveWordLeftInDifferentHumpsMode");
+    pub const MOVE_WORD_RIGHT_HUMPS: Action = Action::new("moveWordRightInDifferentHumpsMode");
+    pub const MOVE_WORD_LEFT_HUMPS_SEL: Action =
+        Action::new("moveWordLeftInDifferentHumpsModeAndModifySelection");
+    pub const MOVE_WORD_RIGHT_HUMPS_SEL: Action =
+        Action::new("moveWordRightInDifferentHumpsModeAndModifySelection");
+    pub const DELETE_WORD_BACKWARD_HUMPS: Action =
+        Action::new("deleteWordBackwardInDifferentHumpsMode");
+    pub const DELETE_WORD_FORWARD_HUMPS: Action =
+        Action::new("deleteWordForwardInDifferentHumpsMode");
     pub const INSERT_NEWLINE: Action = Action::new("insertNewline");
     pub const INSERT_TAB: Action = Action::new("insertTab");
     pub const INSERT_BACKTAB: Action = Action::new("insertBacktab");
@@ -978,6 +992,7 @@ impl Keymap {
             ("shift+backspace", DELETE_BACKWARD),
             ("delete", DELETE_FORWARD),
             ("alt+backspace", DELETE_WORD_BACKWARD),
+            ("alt+delete", DELETE_WORD_FORWARD),
             // A live template's abbreviation first (D-643).
             ("enter", EXPAND_LIVE_TEMPLATE_ENTER),
             ("enter", INSERT_NEWLINE),
@@ -1196,6 +1211,31 @@ impl ActionRegistry {
                 "Move Caret to Line End with Selection",
             ),
             (DELETE_WORD_BACKWARD, "Delete to Word Start"),
+            (DELETE_WORD_FORWARD, "Delete to Word End"),
+            (
+                MOVE_WORD_LEFT_HUMPS,
+                "Move Caret to Previous Word in Different \"CamelHumps\" Mode",
+            ),
+            (
+                MOVE_WORD_RIGHT_HUMPS,
+                "Move Caret to Next Word in Different \"CamelHumps\" Mode",
+            ),
+            (
+                MOVE_WORD_LEFT_HUMPS_SEL,
+                "Move Caret to Previous Word with Selection in Different \"CamelHumps\" Mode",
+            ),
+            (
+                MOVE_WORD_RIGHT_HUMPS_SEL,
+                "Move Caret to Next Word with Selection in Different \"CamelHumps\" Mode",
+            ),
+            (
+                DELETE_WORD_BACKWARD_HUMPS,
+                "Delete to Word Start in Different \"CamelHumps\" Mode",
+            ),
+            (
+                DELETE_WORD_FORWARD_HUMPS,
+                "Delete to Word End in Different \"CamelHumps\" Mode",
+            ),
             (DELETE_LINE, "Delete Line"),
             (DUPLICATE_LINE, "Duplicate Line or Selection"),
             (COMMENT_LINE, "Comment with Line Comment"),

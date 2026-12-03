@@ -788,9 +788,9 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** the medium and large Low gaps of §3 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
-- [ ] Assign a shortcut to an intention (§3, L570, medium; moved from S19, D-920): most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action of its own
-- [ ] CamelHumps caret movement and double-click selection (§3, L454, medium): Camel humps are used only by the fuzzy matcher (oxide-ui/src/fuzzy.rs); word moves and double-click have no hump mode or setting
-- [ ] Drag and drop text (§3, L455, medium): No drag-to-move/copy of a selection in the editor; dragging always starts a new selection
+- [x] Assign a shortcut to an intention (§3, L570, medium; moved from S19, D-920; D-960): most intentions are a language server's code actions that come and go with the caret, so a shortcut needs a stored "run the code action titled …" action of its own
+- [x] CamelHumps caret movement and double-click selection (§3, L454, medium; D-961): Camel humps are used only by the fuzzy matcher (oxide-ui/src/fuzzy.rs); word moves and double-click have no hump mode or setting
+- [x] Drag and drop text (§3, L455, medium; D-962): No drag-to-move/copy of a selection in the editor; dragging always starts a new selection
 - [ ] Show hidden (special) characters (§3, L457, medium): No rendering of zero-width/invisible Unicode as named chips in the editor (only the terminal and MCP tools mention them)
 - [ ] Folding settings (§3, L462, medium): Fold arrows still show on hover only (editor.md:88), no Code Folding settings page for default folds, and no red error fold
 - [ ] Detach a tab into its own window (§3, L469, large): D-917 floats tool windows only; editor tabs still can't be dragged out or opened in a window of their own

@@ -655,6 +655,18 @@ impl Intentions {
     pub fn is_open(&self) -> bool {
         self.list.is_some()
     }
+
+    /// The rows shown and each one's options (tests).
+    #[cfg(test)]
+    pub fn rows_for_tests(&self) -> Vec<(String, Vec<Command>)> {
+        self.list.as_ref().map_or_else(Vec::new, |l| {
+            l.entries
+                .iter()
+                .zip(&l.options)
+                .map(|(e, o)| (e.title().to_string(), o.clone()))
+                .collect()
+        })
+    }
 }
 
 /// OxIDE's intention's byte-range edits as char ranges of `text`'s rope.

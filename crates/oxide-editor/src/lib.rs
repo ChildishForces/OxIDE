@@ -56,6 +56,19 @@ pub struct ValuePart {
 /// Between a line's values.
 const VALUE_GAP: &str = "   ";
 
+/// Text dragged out of an editor and let go elsewhere (S22, S23).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextDrop {
+    pub text: String,
+    /// Where it was let go (window points).
+    pub at: (f32, f32),
+    /// ⌥ held: copied, else moved (the source's text goes once it lands).
+    pub copy: bool,
+    /// Where it came from (chars) and the text's version then.
+    pub range: Range<usize>,
+    pub version: u64,
+}
+
 /// A selection being dragged (S22).
 #[derive(Clone, Debug, PartialEq)]
 struct TextDrag {
@@ -251,6 +264,33 @@ pub fn remember_copied(text: &str, whole_lines: bool) {
         h.truncate(HISTORY_MAX);
     });
     LINEWISE.with(|l| *l.borrow_mut() = whole_lines.then(|| text.to_string()));
+}
+
+thread_local! {
+    /// CamelHumps (S23): word moves and deletes by humps; a double-click
+    /// selecting a hump too.
+    static CAMEL_HUMPS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, true)) };
+}
+
+/// IntelliJ's Enable Drag'n'Drop functionality in editor (S23): off, a
+/// press in the selection starts a new one, as anywhere else.
+pub fn set_text_drag(on: bool) {
+    TEXT_DRAG.with(|c| c.set(on));
+}
+
+thread_local! {
+    static TEXT_DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// IntelliJ's Use "CamelHumps" words (`words`) and Honor "CamelHumps"
+/// words settings when selecting on double click (`double_click`, which
+/// needs `words`), for every editor.
+pub fn set_camel_humps(words: bool, double_click: bool) {
+    CAMEL_HUMPS.with(|c| c.set((words, double_click)));
+}
+
+fn camel_humps() -> (bool, bool) {
+    CAMEL_HUMPS.with(std::cell::Cell::get)
 }
 
 thread_local! {
@@ -932,7 +972,7 @@ pub struct EditorView {
     /// pressed in it, then moved; dropped in the text it moves (⌥ copies),
     /// dropped elsewhere it's the owner's (a watch).
     text_drag: Option<TextDrag>,
-    text_drops: Vec<(String, (f32, f32))>,
+    text_drops: Vec<TextDrop>,
     debug_values: Vec<(usize, String)>,
     /// Each line's values in parts (S22): what each shows, its
     /// expression, and whether it changed since the last stop; where each
@@ -4184,9 +4224,34 @@ impl EditorView {
     }
 
     /// Text dragged out of the editor and let go elsewhere since the last
-    /// call (S22): the text, and where (window points).
-    pub fn take_text_drops(&mut self) -> Vec<(String, (f32, f32))> {
+    /// call (S22).
+    pub fn take_text_drops(&mut self) -> Vec<TextDrop> {
         std::mem::take(&mut self.text_drops)
+    }
+
+    /// Text dragged from another editor let go at `at` (S23, IntelliJ's
+    /// drag between editors): inserted at the character there and
+    /// selected, as one undo step. False if `at` isn't over the text or
+    /// the file can't be edited.
+    /// The character a drop at `at` would go before, if `at` is over the
+    /// text.
+    pub fn drop_point(&self, at: (f32, f32)) -> Option<usize> {
+        contains(&self.text_rect(), at).then(|| self.hit(at.0, at.1, 1.0))
+    }
+
+    pub fn drop_text(&mut self, at: (f32, f32), text: &str) -> bool {
+        if !contains(&self.text_rect(), at) || self.buffer.read_only() {
+            return false;
+        }
+        let to = self.hit(at.0, at.1, 1.0);
+        let n = text.chars().count();
+        self.buffer
+            .apply_edits(vec![(to..to, text.to_string())], to + n);
+        self.buffer.set_selections(&[Selection {
+            anchor: to,
+            head: to + n,
+        }]);
+        true
     }
 
     /// The caret where a dragged selection would go, to draw and repaint.
@@ -6424,8 +6489,32 @@ impl EditorView {
             (PAGE_UP_SEL, Motion::PageUp(page), true),
             (PAGE_DOWN_SEL, Motion::PageDown(page), true),
         ];
+        // CamelHumps (S23): the setting, or the other mode for the
+        // `…InDifferentHumpsMode` actions.
+        let humps = camel_humps().0;
+        let other = [
+            (MOVE_WORD_LEFT_HUMPS, Motion::WordLeft, false),
+            (MOVE_WORD_RIGHT_HUMPS, Motion::WordRight, false),
+            (MOVE_WORD_LEFT_HUMPS_SEL, Motion::WordLeft, true),
+            (MOVE_WORD_RIGHT_HUMPS_SEL, Motion::WordRight, true),
+        ];
+        self.buffer.camel_humps = humps;
         if let Some((_, motion, extend)) = motions.iter().find(|(m, _, _)| m == a) {
             self.buffer.move_caret(*motion, *extend);
+        } else if let Some((_, motion, extend)) = other.iter().find(|(m, _, _)| m == a) {
+            self.buffer.camel_humps = !humps;
+            self.buffer.move_caret(*motion, *extend);
+            self.buffer.camel_humps = humps;
+        } else if *a == DELETE_WORD_BACKWARD_HUMPS {
+            self.buffer.camel_humps = !humps;
+            self.buffer.delete_word_left();
+            self.buffer.camel_humps = humps;
+        } else if *a == DELETE_WORD_FORWARD_HUMPS {
+            self.buffer.camel_humps = !humps;
+            self.buffer.delete_word_right();
+            self.buffer.camel_humps = humps;
+        } else if *a == DELETE_WORD_FORWARD {
+            self.buffer.delete_word_right();
         } else if *a == DELETE_BACKWARD {
             self.buffer.backspace();
         } else if *a == DELETE_FORWARD {
@@ -8670,6 +8759,7 @@ impl Widget for EditorView {
                 // Pressed in the selection (S22): it may be dragged.
                 let sel = self.buffer.selected_range();
                 if *click_count == 1
+                    && TEXT_DRAG.with(std::cell::Cell::get)
                     && !m.shift_key()
                     && !self.column_mode
                     && self.buffer.selections().len() == 1
@@ -8707,7 +8797,10 @@ impl Widget for EditorView {
                         self.column_anchor = Some(cell);
                         self.buffer.column_select(cell, cell);
                     }
-                    2 => self.buffer.select_word(at),
+                    2 => match camel_humps() {
+                        (true, true) => self.buffer.select_hump(at),
+                        _ => self.buffer.select_word(at),
+                    },
                     3 => {
                         let (line, _) = self.buffer.char_to_line_col(at);
                         self.buffer.select_line(line);
@@ -8771,7 +8864,13 @@ impl Widget for EditorView {
                     }
                 } else if !contains(&self.text_rect(), *pos) {
                     let text = self.buffer.rope().slice(d.range.clone()).to_string();
-                    self.text_drops.push((text, *pos));
+                    self.text_drops.push(TextDrop {
+                        text,
+                        at: *pos,
+                        copy: cx.modifiers().alt_key(),
+                        range: d.range.clone(),
+                        version: self.buffer.version(),
+                    });
                 }
                 cx.set_needs_display();
                 true
@@ -9139,6 +9238,13 @@ impl Widget for EditorView {
             DELETE_BACKWARD,
             DELETE_FORWARD,
             DELETE_WORD_BACKWARD,
+            DELETE_WORD_FORWARD,
+            MOVE_WORD_LEFT_HUMPS,
+            MOVE_WORD_RIGHT_HUMPS,
+            MOVE_WORD_LEFT_HUMPS_SEL,
+            MOVE_WORD_RIGHT_HUMPS_SEL,
+            DELETE_WORD_BACKWARD_HUMPS,
+            DELETE_WORD_FORWARD_HUMPS,
             DELETE_LINE,
             INSERT_NEWLINE,
             INSERT_TAB,
@@ -9683,6 +9789,36 @@ mod tests {
 
     /// Debug values in parts (S22): a click on one reports its
     /// expression; a click past them is a click in the text.
+    /// CamelHumps (S23): the setting moves by humps, the "Different
+    /// Mode" actions do the other, and a double-click selects a hump.
+    #[test]
+    fn camel_humps_moves_and_double_click() {
+        use oxide_ui::kit::WidgetTree;
+        use oxide_ui::kit::actions::*;
+        use winit::event::MouseButton;
+        let (mut tree, id) = in_tree("parseHttpRequest\n");
+        set_camel_humps(false, true);
+        tree.perform_action(&MOVE_WORD_RIGHT_HUMPS);
+        let caret =
+            |tree: &mut WidgetTree| tree.get_mut_quiet::<EditorView>(id).unwrap().buffer.caret();
+        assert_eq!(caret(&mut tree), 5, "the other mode: by humps");
+        tree.perform_action(&MOVE_WORD_RIGHT);
+        assert_eq!(caret(&mut tree), 16, "the setting off: the whole word");
+        set_camel_humps(true, true);
+        tree.perform_action(&MOVE_WORD_LEFT);
+        assert_eq!(caret(&mut tree), 9);
+        tree.perform_action(&MOVE_WORD_LEFT_HUMPS);
+        assert_eq!(caret(&mut tree), 0, "the other mode: the whole word");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let r = e.char_rect(10);
+        let at = (r.x + 1.0, r.y + r.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 2);
+        tree.mouse_up(at, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.selected_text(), "Request");
+        set_camel_humps(false, true);
+    }
+
     #[test]
     fn a_debug_values_part_is_clicked() {
         use winit::event::MouseButton;
@@ -9755,7 +9891,17 @@ mod tests {
         tree.mouse_moved(out);
         tree.mouse_up(out, MouseButton::Left);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
-        assert_eq!(e.take_text_drops(), [("alpha".to_string(), out)]);
+        let version = e.buffer.version();
+        assert_eq!(
+            e.take_text_drops(),
+            [TextDrop {
+                text: "alpha".into(),
+                at: out,
+                copy: false,
+                range: 0..5,
+                version,
+            }]
+        );
         assert_eq!(
             e.buffer.text(),
             "alpha beta gamma\nsecond line\n",
@@ -9769,6 +9915,25 @@ mod tests {
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.buffer.sel.is_empty());
         assert_eq!(e.buffer.caret(), 2);
+        // Dropped here from another editor (S23): inserted and selected.
+        let to = at(e, 6);
+        assert!(e.drop_text(to, "new "));
+        assert_eq!(e.buffer.text(), "alpha new beta gamma\nsecond line\n");
+        assert_eq!(e.buffer.selected_text(), "new ");
+        assert!(!e.drop_text(out, "x"), "not over the text");
+        // Drag and drop off (S23): a press in the selection selects anew.
+        set_text_drag(false);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_selections(&[Selection { anchor: 0, head: 5 }]);
+        let from = at(e, 1);
+        let to = at(e, 3);
+        tree.mouse_down(from, MouseButton::Left, 1);
+        tree.mouse_moved(to);
+        tree.mouse_up(to, MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.selected_text(), "lp");
+        assert_eq!(e.buffer.text(), "alpha new beta gamma\nsecond line\n");
+        set_text_drag(true);
     }
 
     /// A breakpoint's dot dragged (S22): moved where it's let go, ⌥ a
