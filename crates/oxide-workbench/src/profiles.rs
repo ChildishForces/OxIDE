@@ -335,6 +335,11 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.folder_kinds.iter().copied())
             .collect();
+        // Their project files' reload (S22).
+        self.project_reload = parts
+            .iter()
+            .find_map(|p| p.contributions.project_reload.clone());
+        self.reload_shown = None;
         // File nesting's rules of the active profiles (S22).
         self.profile_nesting = parts
             .iter()

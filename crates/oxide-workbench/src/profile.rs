@@ -109,6 +109,10 @@ pub struct Contributions {
     /// Folder names to leave out of the project view and search (build
     /// output, e.g. `target`).
     pub excluded_dirs: Vec<&'static str>,
+    /// Its project files and how the project is loaded from them again
+    /// (S22: IntelliJ's reload after changes in the build scripts, and
+    /// the Load Changes button).
+    pub project_reload: Option<ProjectReload>,
     /// File nesting rules for the tool's files (S22), as the setting's
     /// rows: `Cargo.toml: Cargo.lock`.
     pub nested_files: Vec<&'static str>,
@@ -193,6 +197,23 @@ pub struct Contributions {
 /// A profile's environment from the settings (see
 /// [`Contributions::run_env`]).
 pub type RunEnv = fn(&Settings) -> Vec<(String, String)>;
+
+/// A tool's project files and its reload (S22): the files' names, the
+/// button's tip ("Load Cargo Changes") and the action that reloads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectReload {
+    pub names: Vec<&'static str>,
+    pub title: &'static str,
+    pub action: Action,
+}
+
+impl ProjectReload {
+    pub fn applies(&self, path: &Path) -> bool {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| self.names.contains(&n))
+    }
+}
 
 /// A row in the Project view's menu for files named so (D-753): its title,
 /// and the action performed, its id `prefix` and the file's path (a
@@ -860,6 +881,9 @@ pub fn activate(
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
         all.nested_files.extend(c.nested_files);
+        if all.project_reload.is_none() {
+            all.project_reload = c.project_reload;
+        }
         all.folder_kinds.extend(c.folder_kinds);
         all.file_icons.extend(c.file_icons);
         all.server_settings.extend(c.server_settings);

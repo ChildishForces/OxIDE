@@ -2229,6 +2229,54 @@ mod verify {
                 }),
             ));
         }
+        // A floating button at the top right (S22: Load Changes): shown,
+        // kept in place while a typed line moves the text under it, gone.
+        steps.push((
+            "a floating button",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let rects = e.set_floating_button(Some(oxide_editor::FloatingButton {
+                    icon: oxide_ui::icons::refresh().clone(),
+                    tip: "Load Changes".into(),
+                    action: oxide_ui::kit::Action::new("ide.loadBuildChanges"),
+                }));
+                assert_eq!(rects.len(), 1, "{rects:?}");
+                for r in rects {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "a line typed under the floating button",
+            Box::new(move |t: &mut WidgetTree| {
+                let l = caret_line(t, editor);
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let at = e.buffer.line_col_to_char(l.saturating_sub(4), 0);
+                e.buffer.set_caret(at, false);
+                t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "that line taken out again",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::DELETE_BACKWARD);
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "the floating button goes",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                for r in e.set_floating_button(None) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
         let sx = syntax.clone();
         steps.push((
             "a line typed above the breakpoints (they move)",

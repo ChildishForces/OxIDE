@@ -34,6 +34,22 @@ pub struct HintPart {
     pub icon: Option<oxide_render::Icon>,
 }
 
+/// A button floating at the top right of an editor's text, under the
+/// problems widget (S22: IntelliJ's Load Cargo Changes): its icon, the
+/// tip shown beside it on hover, and the action a click performs.
+#[derive(Clone)]
+pub struct FloatingButton {
+    pub icon: oxide_render::Icon,
+    pub tip: String,
+    pub action: oxide_ui::kit::Action,
+}
+
+impl PartialEq for FloatingButton {
+    fn eq(&self, o: &Self) -> bool {
+        self.tip == o.tip && self.action == o.action
+    }
+}
+
 /// One of an error's related places (S21): where it is (chars), what the
 /// compiler says of it, and whether it's the error's own place.
 #[derive(Clone, Debug, PartialEq)]
@@ -459,6 +475,8 @@ const WIDGET_COUNTS: f32 = 84.0;
 const WIDGET_LEVEL: f32 = 46.0;
 const WIDGET_ARROW: f32 = 18.0;
 const WIDGET_H: f32 = 20.0;
+/// The floating button's size (S22).
+const FLOAT_SIZE: f32 = 26.0;
 
 pub type Highlighter = Box<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
 
@@ -657,6 +675,10 @@ pub struct EditorView {
     /// message was drawn (D-590).
     stripe_hover: Option<usize>,
     stripe_tip: Option<Rect>,
+    /// A button floating at the top right of the text (S22: IntelliJ's
+    /// Load Cargo Changes), and whether the mouse is on it.
+    floating: Option<FloatingButton>,
+    floating_hover: bool,
     highlight: Highlighter,
     /// Styles for rows, pulled from `styles` when drawing (D-077),
     /// overriding `highlight`.
@@ -2706,6 +2728,8 @@ impl EditorView {
             problem_level: ProblemLevel::All,
             stripe_hover: None,
             stripe_tip: None,
+            floating: None,
+            floating_hover: false,
             highlight,
             line_spans: HashMap::new(),
             restyle_all: false,
@@ -3192,6 +3216,7 @@ impl EditorView {
         }
         // What the level shows (D-590); the widget's counts may change.
         let widget = self.problems_widget();
+        let floating = self.floating_rect();
         let counts = |ds: &[EditorDiagnostic]| (ds.len(), ds.iter().filter(|d| d.error).count());
         let counts_before = counts(&self.all_diagnostics);
         self.all_diagnostics = diagnostics;
@@ -3226,6 +3251,9 @@ impl EditorView {
         if counts_changed {
             rects.extend(widget);
             rects.extend(self.problems_widget());
+            // The floating button moves with the widget.
+            rects.extend(floating);
+            rects.extend(self.floating_rect());
         }
         if !changed.is_empty() {
             if let Some(t) = self.stripe_tip.take() {
@@ -3265,6 +3293,100 @@ impl EditorView {
         let w = WIDGET_COUNTS + WIDGET_LEVEL + 2.0 * WIDGET_ARROW + 8.0;
         let r = Rect::new(t.x + t.w - w - 8.0, self.bounds.y + 4.0, w, WIDGET_H);
         (r.x > t.x).then_some(r)
+    }
+
+    /// The floating button's place (S22): under the problems widget, at
+    /// the text's right.
+    fn floating_rect(&self) -> Option<Rect> {
+        self.floating.as_ref()?;
+        if !self.gutter {
+            return None;
+        }
+        let t = self.text_rect();
+        let y = self.bounds.y + 4.0 + self.problems_widget().map_or(0.0, |w| w.h + 4.0);
+        let r = Rect::new(t.x + t.w - FLOAT_SIZE - 8.0, y, FLOAT_SIZE, FLOAT_SIZE);
+        (r.x > t.x).then_some(r)
+    }
+
+    /// Its tip, left of it while the mouse is on it (estimated generously
+    /// from its length, to erase exactly).
+    fn floating_tip_rect(&self) -> Option<Rect> {
+        if !self.floating_hover {
+            return None;
+        }
+        let r = self.floating_rect()?;
+        let tip = &self.floating.as_ref()?.tip;
+        let w = (tip.chars().count() as f32 * 7.5 + 20.0).min(r.x - self.text_rect().x - 4.0);
+        (w > 0.0).then(|| Rect::new(r.x - w - 4.0, r.y + 1.0, w, FLOAT_SIZE - 2.0))
+    }
+
+    /// What's fixed over the text (D-590): the problems widget, a stripe
+    /// mark's message, the floating button and its tip.
+    fn fixed_rects(&self) -> Vec<Rect> {
+        self.problems_widget()
+            .into_iter()
+            .chain(self.stripe_tip)
+            .chain(self.floating_rect())
+            .chain(self.floating_tip_rect())
+            .collect()
+    }
+
+    /// Show a floating button, or none (S22). Returns what to repaint.
+    pub fn set_floating_button(&mut self, button: Option<FloatingButton>) -> Vec<Rect> {
+        if self.floating == button {
+            return Vec::new();
+        }
+        let mut rects: Vec<Rect> = self
+            .floating_rect()
+            .into_iter()
+            .chain(self.floating_tip_rect())
+            .collect();
+        self.floating = button;
+        self.floating_hover = false;
+        rects.extend(self.floating_rect());
+        rects
+    }
+
+    pub fn floating_button(&self) -> Option<&FloatingButton> {
+        self.floating.as_ref()
+    }
+
+    fn draw_floating(&mut self, cx: &mut DrawCx) {
+        let (Some(r), Some(b)) = (self.floating_rect(), self.floating.clone()) else {
+            return;
+        };
+        let s = cx.scale;
+        cx.scene.push_layer();
+        let fill = if self.floating_hover {
+            theme::HOVER.get()
+        } else {
+            theme::POPUP.get()
+        };
+        cx.scene.quad(
+            Quad::fill(r, fill)
+                .rounded(5.0)
+                .border(1.0, theme::BORDER.get()),
+        );
+        let at = (
+            ((r.x + (r.w - 16.0) / 2.0) * s).round() / s,
+            ((r.y + (r.h - 16.0) / 2.0) * s).round() / s,
+        );
+        cx.text.paint_icon(cx.scene, &b.icon, at, 16.0, 1.0);
+        if let Some(t) = self.floating_tip_rect() {
+            let style = oxide_ui::kit::widgets::ui_style(12.0);
+            let line = cx
+                .text
+                .shape_line(&b.tip, &[], theme::TEXT.get(), &style, s);
+            cx.scene.quad(
+                Quad::fill(t, theme::POPUP.get())
+                    .rounded(5.0)
+                    .border(1.0, theme::BORDER.get()),
+            );
+            cx.scene.push_clip(t);
+            let y = ((t.y + (t.h - line.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, &line, (t.x + 8.0, y));
+            cx.scene.pop_clip();
+        }
     }
 
     /// Draw the problems widget (D-590): error and warning counts, the
@@ -5421,7 +5543,7 @@ impl EditorView {
         // (D-590): repainted where they are and where a blit lays them.
         if dsx != 0.0 || dsy != 0.0 {
             let c = self.content_rect();
-            for a in self.problems_widget().into_iter().chain(self.stripe_tip) {
+            for a in self.fixed_rects() {
                 cx.set_needs_display_in(a);
                 for moved in [
                     Rect::new(a.x, a.y - dsy, a.w, a.h),
@@ -5586,7 +5708,7 @@ impl EditorView {
                 cx.scroll_rect(self.above_h_bar(below), 0.0, delta as f32 * self.line_h);
                 // Fixed things the blit moved (D-590): where they are, and
                 // where their pixels went.
-                for a in self.problems_widget().into_iter().chain(self.stripe_tip) {
+                for a in self.fixed_rects() {
                     cx.set_needs_display_in(a);
                     let moved = Rect::new(a.x, a.y + delta as f32 * self.line_h, a.w, a.h)
                         .intersect(&below);
@@ -7804,6 +7926,7 @@ impl Widget for EditorView {
         // The problems widget and a stripe mark's message (D-590), over
         // the text on a layer of their own.
         self.draw_problems_widget(cx);
+        self.draw_floating(cx);
         if let (Some(i), Some(t)) = (self.stripe_hover, self.stripe_tip) {
             cx.scene.push_layer();
             let style = oxide_ui::kit::widgets::ui_style(12.0);
@@ -8029,6 +8152,15 @@ impl Widget for EditorView {
             }
             // The problems widget (D-590): the counts go to the next
             // problem, the level steps on, the arrows go back and on.
+            // The floating button (S22): its action.
+            Event::MouseDown { pos, .. }
+                if self.floating_rect().is_some_and(|r| contains(&r, *pos)) =>
+            {
+                if let Some(b) = &self.floating {
+                    cx.dispatch_action(b.action.clone());
+                }
+                true
+            }
             Event::MouseDown { pos, .. } if self.widget_part(*pos).is_some() => {
                 match self.widget_part(*pos) {
                     // The level: its menu, the owner's (S19).
@@ -8283,6 +8415,21 @@ impl Widget for EditorView {
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
                 self.set_hint_hover(cx, Some(*pos));
+                // Over the floating button: its tip (S22).
+                let on = self.floating_rect().is_some_and(|r| contains(&r, *pos));
+                if on != self.floating_hover {
+                    for r in self
+                        .floating_rect()
+                        .into_iter()
+                        .chain(self.floating_tip_rect())
+                    {
+                        cx.set_needs_display_in(r);
+                    }
+                    self.floating_hover = on;
+                    if let Some(r) = self.floating_tip_rect() {
+                        cx.set_needs_display_in(r);
+                    }
+                }
                 // Over a stripe mark: its message beside it (D-590).
                 let over_mark = self.stripe_problem_at(*pos);
                 if over_mark != self.stripe_hover {

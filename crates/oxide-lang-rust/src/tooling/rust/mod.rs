@@ -125,6 +125,13 @@ impl LanguageProfile for RustProfile {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
             nested_files: vec!["Cargo.toml: Cargo.lock"],
+            // RustRover's reload after Cargo.toml changes, and Load Cargo
+            // Changes (S22): the platform's policy decides.
+            project_reload: Some(oxide_workbench::profile::ProjectReload {
+                names: vec!["Cargo.toml"],
+                title: "Load Cargo Changes",
+                action: SYNC,
+            }),
             folder_kinds: vec![folder_kind],
             // Agents' worktrees build into the project's own target folder
             // (D-267): no build from scratch per worktree. Cargo locks it,
@@ -214,12 +221,6 @@ impl LanguageProfile for RustProfile {
                 .section("Commit Checks")
                 .help("Formats the Rust files being committed with rustfmt before the commit.")
                 .per_project(),
-                SettingDef::bool(
-                    "cargo.sync_on_change",
-                    "Sync when Cargo.toml changes",
-                    PAGE,
-                    true,
-                ),
                 // RustRover's Offline mode (S19).
                 SettingDef::bool(toolchain::OFFLINE, "Offline mode", PAGE, false)
                     .help("Cargo uses only what's downloaded already: syncing, builds, runs and rust-analyzer run with CARGO_NET_OFFLINE=true, as --offline does.")
@@ -882,8 +883,6 @@ fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServe
 }
 
 struct CargoSync {
-    /// Sync again when a manifest changes (settings).
-    sync_on_change: bool,
     /// Offline mode and the linter on the fly, as set (S19: the window's
     /// toggles switch them).
     offline: bool,
@@ -936,7 +935,6 @@ impl CargoSync {
 
     fn new(root: PathBuf, view: Rc<window::View>) -> Self {
         Self {
-            sync_on_change: true,
             offline: false,
             lint_on_fly: true,
             root,
@@ -1533,7 +1531,6 @@ impl BackgroundTask for CargoSync {
     /// A manifest changed: sync again, as RustRover does by default for
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
     fn settings_changed(&mut self, settings: &Settings) {
-        self.sync_on_change = settings.bool("cargo.sync_on_change");
         self.offline = settings.bool(toolchain::OFFLINE);
         self.lint_on_fly = settings.bool(LINT_ON_FLY);
         // The toolchain chosen (D-754), then the project's variables.
@@ -1558,16 +1555,6 @@ impl BackgroundTask for CargoSync {
         crate::run::set_profile(&self.root, &self.profile);
         // The test runner (D-626).
         crate::run::set_test_runner(&self.root, settings.text("cargo.test_runner") == "nextest");
-    }
-
-    fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
-        if self.sync_on_change
-            && paths
-                .iter()
-                .any(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"))
-        {
-            self.spawn(waker.clone());
-        }
     }
 
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {

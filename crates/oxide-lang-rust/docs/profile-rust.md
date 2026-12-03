@@ -212,14 +212,15 @@ As you type, Run Anything completes the line as RustRover does: after `cargo`, C
 Cargo sync reads your workspace's structure with Cargo and fills the Cargo tool window. Like RustRover's **Refresh Cargo Project**, it runs:
 
 - when the project opens;
-- when any `Cargo.toml` changes. Changes to `Cargo.lock` alone don't trigger it, because syncing itself writes that file;
+- when a `Cargo.toml` changes outside OxIDE (a pull, a checkout, another app). Changes to `Cargo.lock` alone don't trigger it, because syncing itself writes that file;
+- when you click **Load Cargo Changes** ({{action:ide.loadBuildChanges}}), the floating button a `Cargo.toml` editor shows once you've edited it;
 - when you choose {{action:cargo.sync}}, either from the Cargo window's header or with [Find Action](doc:search-everywhere).
 
 A sync has two steps: **Getting toolchain version** (`cargo --version`) and **Updating workspace info** (`cargo metadata`). Both run in the background and never hold up typing. Their commands, output and timings appear in the **Sync** tab of the **Build** tool window ({{action:toolwindow.build}}), not in the status bar. When a sync ends, the Build window reports how many packages the workspace has, or why the sync failed. That tab's Rerun button syncs again, and its Stop button stops a sync that is still running. Starting a new sync stops any sync already running.
 
 If Cargo can't be run at all, for example because it isn't on your `PATH`, the sync fails with "can't run cargo" and the Cargo window shows the error.
 
-To stop syncing automatically when manifests change, turn off **Sync when Cargo.toml changes** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo**. Syncs at startup and on demand still run.
+Which changes sync by themselves is **Settings ▸ Build, Execution, Deployment ▸ Build Tools ▸ Reload project after changes in the build scripts**: **External changes** (the default, as RustRover's), **Any changes** (your saves too) or **Never** (always the button). See [When build files change](doc:languages-and-profiles#when-build-files-change). Syncs at startup and on demand still run.
 
 ## Running from the gutter
 
@@ -501,7 +502,6 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust ▸ External Linters | **External tool** (per project) | Clippy |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Additional arguments**, **Channel**, **Environment variables** (per project) | none, Default, none |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Run external linter on the fly** (per project) | on |
-| Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Offline mode** (per project): Cargo uses only what's downloaded already; syncs, builds, runs and rust-analyzer run with `CARGO_NET_OFFLINE=true`, as `--offline` does. The Cargo window's **Toggle Offline Mode** switches it | off |
 | Languages & Frameworks ▸ Rust | **Check for toolchain updates** (see [Toolchain updates](#toolchain-updates)) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Features** (per project) | none: the default features |

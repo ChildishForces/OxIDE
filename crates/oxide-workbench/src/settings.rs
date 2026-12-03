@@ -2534,6 +2534,7 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::voice::settings())
         // Diagrams' layout (S21).
         .chain(crate::diagrams::settings())
+        .chain(crate::reload::settings())
         .collect()
 }
 

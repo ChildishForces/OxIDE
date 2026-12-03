@@ -128,6 +128,7 @@ mod push_dialog;
 mod rebase_dialog;
 pub mod reformat_dialog;
 pub mod related;
+pub mod reload;
 mod remotes_dialog;
 mod rename;
 mod required_plugins;
@@ -2503,6 +2504,13 @@ pub struct Workbench {
     /// showing some.
     related_seen: Option<(WidgetId, u64, usize, usize, *const oxide_lsp::Diagnostic)>,
     related_shown: Option<WidgetId>,
+    /// The active profile's project files and reload (S22), whether
+    /// changes wait for Load Changes, and what the buttons show.
+    project_reload: Option<profile::ProjectReload>,
+    reload_pending: bool,
+    reload_shown: Option<(bool, usize, bool)>,
+    /// How many reloads were started (tests).
+    reloads: u64,
     usages_shown: Option<(WidgetId, u64)>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
@@ -3518,6 +3526,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+shift+c", COPY_PATHS, "Copy Absolute Path"),
         ("cmd+alt+shift+c", COPY_REFERENCE, "Copy Reference"),
         ("cmd+alt+shift+u", diagrams::SHOW_DIAGRAM, "Show Diagram…"),
+        // IntelliJ's Load Changes (S22).
+        ("cmd+shift+i", reload::LOAD_CHANGES, "Load Changes"),
         (
             "ctrl+alt+shift+h",
             CONFIGURE_ANALYSIS,
@@ -4673,6 +4683,10 @@ impl Workbench {
             usages_seen: None,
             related_seen: None,
             related_shown: None,
+            project_reload: None,
+            reload_pending: false,
+            reload_shown: None,
+            reloads: 0,
             usages_shown: None,
             problems,
             structure,
@@ -6246,6 +6260,16 @@ impl Workbench {
                 }
             }
         }
+        // Build files edited: Load Changes (S22).
+        if !changes.is_empty() {
+            let edited: Vec<PathBuf> = docs
+                .iter()
+                .filter(|(id, _)| changes.contains_key(id))
+                .map(|(_, p)| p.clone())
+                .collect();
+            self.reload_edited(&edited);
+        }
+        self.sync_reload_buttons(tree);
         let mut step = Step::new();
         self.syntax.sync(tree, &docs, &changes, &waker);
         step.done("run_analysis: syntax.sync");
@@ -20270,6 +20294,8 @@ impl Workbench {
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
         }
         self.analysis.files_changed(&paths);
+        // Build files: the project reloaded, or Load Changes shown (S22).
+        self.reload_files_changed(tree, &paths);
         // Rerun Automatically (D-625).
         let delay =
             std::time::Duration::from_secs(self.settings.int("test.autotest_delay").max(0) as u64);
@@ -31283,6 +31309,22 @@ impl Workbench {
             }
             return true;
         }
+        if *action == reload::LOAD_CHANGES {
+            if self.project_reload.is_none() {
+                return false;
+            }
+            self.reload_now(tree);
+            return true;
+        }
+        // The profile's reload performed another way (its tool window's
+        // Sync): nothing waits any more.
+        if self
+            .project_reload
+            .as_ref()
+            .is_some_and(|r| r.action == *action)
+        {
+            self.reload_pending = false;
+        }
         if let Some(w) = &self.waker
             && self.tasks.iter_mut().any(|(t, _)| t.perform(action, w))
         {
@@ -34662,7 +34704,7 @@ impl Workbench {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The debugger evaluates the hovered word with the dotted path before
@@ -34764,6 +34806,11 @@ mod tests {
         tree.add_child(host, oxide_ui::kit::widgets::TextField::new("filter"));
         tree.add_child(host, leaf());
         assert!(edge_trees(&mut tree, host).is_empty());
+    }
+
+    /// [`bench`] for other modules' tests.
+    pub(crate) fn bench_for_tests() -> (WidgetTree, Workbench, PathBuf) {
+        bench()
     }
 
     fn bench() -> (WidgetTree, Workbench, PathBuf) {
