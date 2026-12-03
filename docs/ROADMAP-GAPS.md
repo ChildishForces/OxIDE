@@ -564,7 +564,6 @@ Low gaps placed here by S19 (D-918):
 - [x] Use file name only (§2, L364; D-924): No base-file-name breakpoint option
 - [x] Copy Stack (§2, L373; D-924): No Copy Stack action found
 - [x] Quick Evaluate / Alt-click (§2, L375; D-924): Hover values and Evaluate Expression on the selection exist; no Quick Evaluate (⌥⌘F8 / Alt-click) or value tooltip settings
-- [ ] Watch management (§2, L378): Add, Edit Watch, Remove, Remove All Watches now exist (D-872, debugger.md Variables menu); no duplicate, pause/resume, drag from editor or separate Watches tab D-924 adds Duplicate Watch; still missing: a separate Watches tab and dragging an expression from the editor.
 - [x] Force Step Over / Into / Run to Cursor (§2, L383; D-924): Only plain Step Over/Into/Out and Run to Cursor (debugger.md toolbar)
 - [x] Run to Cursor by clicking a line number (§2, L385; D-924): Clicking a number toggles a breakpoint; no click-to-run-to-line option
 - [x] Debugger behaviour settings (§2, L394; D-924): Only the stop sound (debugger.md); no show/focus-on-breakpoint, hide on termination, centre execution point or remove-breakpoint mode settings
@@ -623,7 +622,6 @@ Low gaps placed here by S19 (D-918):
 - [x] Checkout and Update (§4, L692; D-928): Branch menu has Checkout and Update separately (git.md:322-325); no combined action
 - [x] Two-dot range in the Branch filter (§4, L696; D-928): The git query passes branch strings straight to `git log` (oxide-git cli.rs:639-642) so ranges could reach git, but the in-memory filter (log.rs:330) matches only ref names; ranges aren't parsed, documented or tested
 - [x] Copy branch name (§4, L698; D-928): No Copy Branch Name / Ctrl+C on a branch found
-- [ ] New Worktree from a branch's menu or the Home screen (§4, L702): New Worktree… only in the Worktrees tab (git.md:441) and PR Checkout in Worktree; not in a branch's menu or the Home screen D-928 adds it to a branch's menu; the Welcome screen (OxIDE's Home) has no Git and doesn't offer it.
 - [x] Lock/Unlock and Prune (§4, L703; D-928): Locked and missing worktrees are marked (git_worktrees.rs:130, D-428); prune runs only implicitly on Remove (worktree.rs:122); no Lock, Unlock or Prune actions
 - [x] PR title on a worktree row, Open Review, PR in a worktree (§4, L704; D-928): PR integration now exists with Checkout in Worktree (D-888, git.md:554); the worktree row shows no PR title and has no Open Review
 - [x] More whitespace and highlighting modes (§4, L712; D-928): Has Do not ignore/Trim/Ignore whitespaces and Words/Characters/Lines (diff.rs:968-991); missing Ignore whitespaces and empty lines, Split changes, and None highlighting
@@ -634,7 +632,6 @@ Low gaps placed here by S19 (D-918):
 
 - [x] Ignore schema for a file / scope-conflict warnings (§5, L813; D-929): Turning a schema off for one file exists (status bar "No JSON schema", a `none` mapping; D-906, oxide-lang-json/docs/json.md); no warning when two mappings cover the same file
 - [x] JSON5 (§5, L814; D-929): `.json5` isn't a JSON extension (oxide-lang-json/src/lib.rs:78 lists json, jsonc, ipynb; schemas.rs only matches json5 catalog patterns) and there's no "apply JSON5 to *.json" option
-- [ ] HTML descriptions in schemas (§5, L815): Nothing reads `x-intellij-html-description`; hover is the JSON server's (description/markdownDescription only). Still open (D-929): hover comes from the JSON server, which ignores the field; showing it needs OxIDE to resolve schemas itself, which is medium work for S24
 - [x] Open Source Code from URL (§5, L824; D-929): Nothing fetches a page's HTML into an editor
 - [x] Table of contents (§5, L845; D-929): Insert ▸ Table of Contents generates/updates `<!-- TOC -->` and honours `<!-- omit from toc -->` (commands.rs:606-634, markdown.md:88); no Alt+Enter "Omit heading from table of contents" intention
 - [x] Line comment as `[//]: # (…)` (§5, L847; D-929): Commenting still uses `<!-- -->` block comments only (oxide-lang-markdown/src/lib.rs:148, `line: None`)
@@ -693,6 +690,8 @@ Low gaps placed here by S19 (D-918):
 - Feature-usage proficiency levels and a LinkedIn badge (§6, L958): Not an IDE capability; JetBrains' account/marketing feature
 - Telemetry consent and data sharing settings (§7, L1027): OxIDE collects no telemetry, so there is nothing to consent to
 - OpenTelemetry tracing and metrics export (§7, L1028): no telemetry to export; the trace variables serve local debugging
+
+**Done** (D-918 to D-931). Three items that turned out bigger moved on: L378 to S22, L702 to S24, L815 to S25.
 
 ### S20. Updates and distribution
 
@@ -760,6 +759,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Breakpoint management conveniences (§2, L363, medium): No drag to move/copy, groups, descriptions, Alt+Enter intentions, Bookmarks-window listing or middle/Alt-click disable (View Breakpoints and Enabled checkbox only)
 - [ ] Thread states and freezing threads (§2, L372, medium): Thread picker above Frames only (debugger.md); no state icons and no freeze/unfreeze
 - [ ] Evaluate dialog: multiline code fragments, several non-modal dialogs (§2, L376, medium): Still one field evaluated as you type (debugger.md "Evaluate Expression"); no code-fragment mode or multiple dialogs
+- [ ] A Watches tab and dragging expressions from the editor (§2, L378, medium; moved from S19, D-924): Add, Edit, Duplicate, Remove and Remove All Watches exist (D-872, D-924); still no separate Watches tab or drag from the editor
 - [ ] Inline values that change colour; field popup; inline watches (§2, L377, medium): Inline values on first mentioning line only; no changed-value colouring, no popup from the hint, no inline watches
 - [ ] Set Execution Point to Cursor (§2, L380, medium): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
 - [ ] Attach to an Unstarted Process (§2, L389, medium): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
@@ -813,6 +813,7 @@ Low gaps placed here by S19 (D-918):
 
 - [ ] Add to VCS / ask when files are created (§4, L640, medium): Project view ▸ Git ▸ Add exists for unversioned files (D-881, git.md "Ignoring files"); missing: a global Git ▸ Add action with Ctrl+Alt+A, the prompt on new files, the Ask/Add silently/Do not add setting, and force-adding ignored files
 - [ ] Update a recent project from the Home screen (§4, L659, medium): Recent-project rows have no Version Control popup (update, branches, worktree)
+- [ ] New Worktree from the Home screen (§4, L702, medium; moved from S19, D-928): a branch's menu has New Worktree… (D-928); the Welcome screen has no Git to offer it from (goes with L659 below)
 - [ ] Amend an older commit (choose which) (§4, L668, medium): Amend targets the last commit only (git.md:160); Fixup… from the log is a workaround, but there's no choice of target commit in Amend
 - [ ] Warnings: CRLF, detached HEAD, during a rebase (§4, L671, medium): No CRLF line-separator warning (core.autocrlf fix) or detached-HEAD/rebase commit warning found
 - [ ] Commit window options (§4, L673, medium): Window/Float view modes now come with every tool window (D-917) and changes can group by repository (D-891); missing: toggle commit controls, Local Changes as a Git-window tab, double-click Diff/Source option, Group By directory or module
@@ -839,6 +840,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Generate tags from a dropped file (§5, L821, medium): No drop-into-editor handling exists (no file-drop contribution in oxide-workbench/editor; only chat and terminal take drops)
 - [ ] MDN docs with browser compatibility (§5, L822, medium): Server hover with MDN text and link only; no compatibility/deprecation styling, and HTML/CSS contribute no External Documentation (the platform action exists, only Rust uses it: oxide-lang-rust/src/requests.rs)
 - [ ] Images from references (§5, L823, medium): Go to file opens the image viewer tab (D-532); no Ctrl+Shift+I image popup preview, no external image editor setting
+- [ ] HTML descriptions in schemas (§5, L815, medium; moved from S19, D-929): nothing reads `x-intellij-html-description`; hover is the JSON server's, which ignores it, so showing it needs OxIDE to resolve schemas itself
 - [ ] Extract Include File (§5, L825, medium): No such refactoring in oxide-lang-html (src: editing.rs, lib.rs only)
 - [ ] Coding assistance inside code fences (§5, L841, large): Fences are highlighted (queries/injections.scm) and shell fences run (D-678); no completion, diagnostics or intentions in fences and no settings for them
 - [ ] Drag and drop images or files to insert links (§5, L842, medium): Insert ▸ Image… dialog with size and "Convert to HTML" exists (markdown.md "Inserting", commands.rs:128); dropping files into the editor and the image gutter action are missing
