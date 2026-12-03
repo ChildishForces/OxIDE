@@ -303,6 +303,8 @@ tokens! {
     EXECUTION_LINE = "editor.execution_line";
     /// Values shown inline while debugging.
     DEBUG_VALUE = "editor.debug_value";
+    /// An inline value that changed since the last stop (S22).
+    DEBUG_VALUE_CHANGED = "editor.debug_value_changed";
     /// Bytes the Memory View shows changed since the last stop (S14).
     DEBUG_CHANGED = "editor.debug_changed";
     /// Changed lines in the gutter.

@@ -38,6 +38,7 @@ selected_border = "#515151"
 hover = "#45494a"
 
 [editor]
+debug_value_changed = "#e08855"
 gutter = "#313335"
 current_line = "#323232"
 line_number = "#606366"

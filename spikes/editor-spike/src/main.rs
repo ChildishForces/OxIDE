@@ -2156,7 +2156,7 @@ mod verify {
             oxide_editor::BreakpointMark { id, line, kind }
         }
         type DebugStep = fn(&mut EditorView, usize) -> Vec<oxide_render::Rect>;
-        let debug_steps: [(&str, DebugStep); 10] = [
+        let debug_steps: [(&str, DebugStep); 11] = [
             ("a breakpoint", |e, l| {
                 e.set_breakpoints(vec![bp(1, l - 2, oxide_editor::BreakpointKind::Line)])
             }),
@@ -2180,6 +2180,24 @@ mod verify {
                     (l - 2, "x = 10".into()),
                     (l - 1, "y = \"two\"".into()),
                 ])
+            }),
+            // S22: one value marked changed, in its colour.
+            ("a value marked changed", |e, l| {
+                e.set_debug_value_parts(vec![oxide_editor::DebugValue {
+                    line: l - 2,
+                    parts: vec![
+                        oxide_editor::ValuePart {
+                            text: "x: 10".into(),
+                            expr: "x".into(),
+                            changed: true,
+                        },
+                        oxide_editor::ValuePart {
+                            text: "y: 2".into(),
+                            expr: "y".into(),
+                            changed: false,
+                        },
+                    ],
+                }])
             }),
             ("resumed: the line and values go", |e, _| {
                 let mut r = e.set_execution_line(None);
@@ -2246,28 +2264,20 @@ mod verify {
                 }
             }),
         ));
-        let sx = syntax.clone();
-        steps.push((
-            "a line typed under the floating button",
-            Box::new(move |t: &mut WidgetTree| {
-                let l = caret_line(t, editor);
-                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
-                let at = e.buffer.line_col_to_char(l.saturating_sub(4), 0);
-                e.buffer.set_caret(at, false);
-                t.key_event(&Event::Ime(Ime::Commit("\n".into())));
-                let doc = sx.borrow().clone().unwrap();
-                reparse(t, editor, &doc);
-            }),
-        ));
-        let sx = syntax.clone();
-        steps.push((
-            "that line taken out again",
-            Box::new(move |t: &mut WidgetTree| {
-                t.perform_action(&oxide_ui::kit::actions::DELETE_BACKWARD);
-                let doc = sx.borrow().clone().unwrap();
-                reparse(t, editor, &doc);
-            }),
-        ));
+        // Under it, the text scrolled the smallest step and back: blits
+        // must repaint it where it is and where it was carried.
+        for (name, dy) in [
+            ("the text scrolled 1 px under the floating button", 1.0),
+            ("and a row back", -21.0),
+            ("and 20 px down again", 20.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, dy, true);
+                }),
+            ));
+        }
         steps.push((
             "the floating button goes",
             Box::new(move |t: &mut WidgetTree| {

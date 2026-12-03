@@ -30,5 +30,6 @@ selected_border = "#c9c9c9"
 hover = "#e8e8e8"
 
 [editor]
+debug_value_changed = "#c35e0a"
 gutter = "#f0f0f0"
 current_line = "#fcfaed"

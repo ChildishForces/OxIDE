@@ -148,7 +148,8 @@ Right-click the frames list (or press ⌘C in it) for **Copy Stack**: the thread
 
 When the program stops at a breakpoint, the Debug window shows the stack with the first frame that has source selected, and the editor shows that line highlighted as the **execution line**. While the program is stopped:
 
-- **Inline values:** each local variable's value appears at the end of the first line in the function that mentions it, as in IntelliJ.
+- **Inline values:** each local variable's value appears at the end of the first line in the function that mentions it, as in IntelliJ. A value that changed since the program last stopped in the same function is shown bold, in its own colour. Click a value to open it as Quick Evaluate does: a tree of its fields.
+- **Inline watches:** right-click in the editor while stopped and choose **Add Inline Watch** ({{action:debug.addInlineWatch}}) to show the selection, or the expression at the caret, at the end of the caret's line, as `expr = value`, evaluated in the selected frame at every stop, as IntelliJ's. **Remove Inline Watch** ({{action:debug.removeInlineWatch}}) removes those on the caret's line. They're kept with the project.
 - **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation (unless **Show value tooltip on mouse hover** is off on the Debugger settings page).
 - **Quick Evaluate:** {{action:debug.quickEvaluate}}, or ⌥-click an expression, shows the value of the selection or the expression there in the same small tree, which stays until you click elsewhere or press Escape.
 - **Stepping:** {{action:debug.stepOver}} runs the current line, {{action:debug.stepInto}} goes into the call on it, and {{action:debug.stepOut}} finishes the current function.

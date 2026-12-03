@@ -95,6 +95,7 @@ thumb = "rgba(255, 255, 255, 0.55)"
 thumb_active = "rgba(255, 255, 255, 0.8)"
 
 [editor]
+debug_value_changed = "#ff9a40"
 text = "#ffffff"
 caret = "#ffff00"
 current_line = "#1a1a1a"

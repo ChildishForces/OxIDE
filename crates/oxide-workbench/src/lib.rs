@@ -3085,7 +3085,7 @@ pub struct Workbench {
     /// The breakpoint popup and the Breakpoints dialog (D-180).
     bp_ui: debug_breakpoints::BreakpointsUi,
     inline_key: Option<(WidgetId, u64, u64)>,
-    inline_values: Vec<(usize, String)>,
+    inline_values: Vec<oxide_editor::DebugValue>,
     /// Detecting the project's configurations (D-175): the worker's answer,
     /// whether it has run since the project opened, and what it found last
     /// (to tell an edited one).
@@ -3710,6 +3710,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (debug::MUTE_BREAKPOINTS, "Mute Breakpoints"),
         (debug::ADD_TO_WATCHES, "Add to Watches"),
+        (debug::ADD_INLINE_WATCH, "Add Inline Watch"),
+        (debug::REMOVE_INLINE_WATCH, "Remove Inline Watch"),
         (debug::SHOW_DISASSEMBLY, "Show Disassembly"),
         (coverage::RUN_WITH_COVERAGE, "Run with Coverage"),
         (coverage::HIDE, "Hide Coverage"),
@@ -8111,6 +8113,19 @@ impl Workbench {
             entries.push(MenuEntry::Separator);
             entries.push(row(tr, wb, "Evaluate Expression…", "⌥F8", debug::EVALUATE).into());
             entries.push(row(tr, wb, "Add to Watches", "", debug::ADD_TO_WATCHES).into());
+            entries.push(row(tr, wb, "Add Inline Watch", "", debug::ADD_INLINE_WATCH).into());
+            if !self.debug.inline_watches.is_empty() {
+                entries.push(
+                    row(
+                        tr,
+                        wb,
+                        "Remove Inline Watch",
+                        "",
+                        debug::REMOVE_INLINE_WATCH,
+                    )
+                    .into(),
+                );
+            }
             if self.debug.console_ready() {
                 entries.push(
                     row(
@@ -14742,12 +14757,16 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 continue;
             };
-            let values = if line.is_some() {
+            // Where it stopped, or its inline watches (S22) while stopped.
+            let shows = line.is_some()
+                || (self.debug.stopped()
+                    && self.debug.inline_watches.iter().any(|w| w.path == path));
+            let values = if shows {
                 // Recomputed only when the text or the values change.
                 let key = (editor, e.buffer.version(), self.debug.values_version());
                 if self.inline_key != Some(key) {
                     self.inline_key = Some(key);
-                    self.inline_values = self.debug.inline_values(&path, &e.buffer.text());
+                    self.inline_values = self.debug.inline_value_parts(&path, &e.buffer.text());
                 }
                 self.inline_values.clone()
             } else {
@@ -14755,9 +14774,16 @@ impl Workbench {
             };
             let mut rects = e.set_breakpoints(marks);
             rects.extend(e.set_execution_line(line));
-            rects.extend(e.set_debug_values(values));
+            rects.extend(e.set_debug_value_parts(values));
+            // A value clicked (S22): its popup, as Quick Evaluate's.
+            let clicks = e.take_value_clicks();
             for r in rects {
                 tree.invalidate(r);
+            }
+            if let Some((expr, at)) = clicks.into_iter().last() {
+                self.debug_hover = Some((editor, 0..0, at));
+                self.debug_hover_pinned = true;
+                self.debug.hover(&expr);
             }
         }
         if here.is_none() {
@@ -19966,6 +19992,12 @@ impl Workbench {
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
             "exceptions": self.debug.breakpoints.exceptions_json(),
             "watches": self.debug.watches,
+            // Inline watches (S22), by path from the project.
+            "inline_watches": self.debug.inline_watches.iter().map(|w| serde_json::json!({
+                "path": w.path.strip_prefix(&self.root_dir).unwrap_or(&w.path).display().to_string(),
+                "line": w.line,
+                "expr": w.expr,
+            })).collect::<Vec<_>>(),
         });
         // Folds, per file still there (D-214); the most recent 300.
         ws.folds = self
@@ -20150,6 +20182,14 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default();
+        for w in ws.debug["inline_watches"].as_array().into_iter().flatten() {
+            if let (Some(p), Some(l), Some(e)) =
+                (w["path"].as_str(), w["line"].as_u64(), w["expr"].as_str())
+            {
+                self.debug
+                    .add_inline_watch(&self.root_dir.join(p), l as usize, e);
+            }
+        }
         // The minimap used to be remembered per project (D-147): a hidden
         // one carries over as the global setting, once.
         if ws.minimap == Some(false)
@@ -32297,6 +32337,21 @@ impl Workbench {
             self.debug.push_request(r);
         } else if *action == debug::EVALUATE {
             self.show_evaluate(tree);
+        } else if *action == debug::ADD_INLINE_WATCH {
+            // The selection, else the expression at the caret, at its line
+            // (S22).
+            let expr = self.expression_at_caret(tree);
+            if let Some((path, line)) = self.caret_place(tree)
+                && !expr.trim().is_empty()
+            {
+                self.debug.add_inline_watch(&path, line, &expr);
+            }
+        } else if *action == debug::REMOVE_INLINE_WATCH {
+            if let Some((path, line)) = self.caret_place(tree)
+                && !self.debug.remove_inline_watches(&path, line)
+            {
+                self.notice = Some("No inline watch on this line".into());
+            }
         } else if *action == debug::ADD_TO_WATCHES || *action == debug::EVALUATE_IN_CONSOLE {
             // The selection, else the expression at the caret (S14).
             let expr = self.expression_at_caret(tree);
@@ -33321,6 +33376,8 @@ impl WindowDelegate for Workbench {
             || (*action == debug::PAUSE && self.debug.going())
             || (*action == debug::SHOW_EXECUTION_POINT && self.debug.stopped())
             || (*action == debug::ADD_TO_WATCHES && self.debug.stopped())
+            || (*action == debug::ADD_INLINE_WATCH && self.debug.stopped())
+            || (*action == debug::REMOVE_INLINE_WATCH && !self.debug.inline_watches.is_empty())
             || (*action == debug::SHOW_DISASSEMBLY && self.debug.stopped())
             || (*action == debug::EVALUATE_IN_CONSOLE && self.debug.console_ready())
             || (*action == debug::MUTE_BREAKPOINTS && self.debug.session().is_some())

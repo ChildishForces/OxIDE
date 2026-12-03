@@ -34,6 +34,28 @@ pub struct HintPart {
     pub icon: Option<oxide_render::Icon>,
 }
 
+/// A line's debug values (S22: inline values that changed, clicked for
+/// their popup; inline watches): its parts, drawn three spaces apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugValue {
+    pub line: usize,
+    pub parts: Vec<ValuePart>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValuePart {
+    /// What it shows (`count: 3`).
+    pub text: String,
+    /// What it's the value of (a local's name, a watch's expression), for
+    /// its popup.
+    pub expr: String,
+    /// It changed since the program last stopped here.
+    pub changed: bool,
+}
+
+/// Between a line's values.
+const VALUE_GAP: &str = "   ";
+
 /// A selection being dragged (S22).
 #[derive(Clone, Debug, PartialEq)]
 struct TextDrag {
@@ -195,6 +217,7 @@ const BREAKPOINT: theme::Token = theme::BREAKPOINT;
 const LOGPOINT: theme::Token = theme::LOGPOINT;
 const EXECUTION_LINE: theme::Token = theme::EXECUTION_LINE;
 const DEBUG_VALUE: theme::Token = theme::DEBUG_VALUE;
+const DEBUG_VALUE_CHANGED: theme::Token = theme::DEBUG_VALUE_CHANGED;
 
 /// Change marker colours (IntelliJ's New UI dark gutter).
 const CHANGE_ADDED: theme::Token = theme::CHANGE_ADDED;
@@ -906,6 +929,11 @@ pub struct EditorView {
     text_drag: Option<TextDrag>,
     text_drops: Vec<(String, (f32, f32))>,
     debug_values: Vec<(usize, String)>,
+    /// Each line's values in parts (S22): what each shows, its
+    /// expression, and whether it changed since the last stop; where each
+    /// was drawn, and those clicked since the last call.
+    debug_parts: Vec<DebugValue>,
+    value_clicks: Vec<(String, Rect)>,
     /// The related places of the error at the caret (S21), by start.
     related: Vec<RelatedMark>,
     /// Markers over pasted code (D-601), for `take_pasted`.
@@ -2851,6 +2879,8 @@ impl EditorView {
             text_drag: None,
             text_drops: Vec::new(),
             debug_values: Vec::new(),
+            debug_parts: Vec::new(),
+            value_clicks: Vec::new(),
             related: Vec::new(),
             pasted: Vec::new(),
             annotation_w: 0.0,
@@ -4229,7 +4259,82 @@ impl EditorView {
 
     /// Values at the end of lines while stopped (`x = 42`). Returns the
     /// rows to repaint.
+    /// Values in parts (S22): as [`set_debug_values`], each part drawn on
+    /// its own (changed ones in their colour) and clickable.
+    pub fn set_debug_value_parts(&mut self, parts: Vec<DebugValue>) -> Vec<Rect> {
+        let values: Vec<(usize, String)> = parts
+            .iter()
+            .map(|v| {
+                let t: Vec<&str> = v.parts.iter().map(|p| p.text.as_str()).collect();
+                (v.line, t.join(VALUE_GAP))
+            })
+            .collect();
+        // The rows whose parts differ (a changed mark, not only the
+        // text), each once.
+        let mut lines: Vec<usize> = self
+            .debug_parts
+            .iter()
+            .chain(&parts)
+            .filter(|v| {
+                self.debug_parts.iter().find(|o| o.line == v.line)
+                    != parts.iter().find(|n| n.line == v.line)
+            })
+            .map(|v| v.line)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        self.debug_parts = parts;
+        self.debug_values = values;
+        lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The value part at `pos` (S22), and where it is: after its line's
+    /// text, three columns on, the parts a gap apart (the editor's font
+    /// is monospaced).
+    fn value_part_at(&self, pos: (f32, f32)) -> Option<(String, Rect)> {
+        if self.debug_parts.is_empty() {
+            return None;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let line = self.line_of_row(row);
+        let v = self.debug_parts.iter().find(|v| v.line == line)?;
+        let end = self.buffer.line_col_to_char(line, usize::MAX);
+        let r = self.char_rect(end);
+        let mut x = r.x + 3.0 * self.char_w;
+        for (i, p) in v.parts.iter().enumerate() {
+            if i > 0 {
+                x += VALUE_GAP.len() as f32 * self.char_w;
+            }
+            let w = p.text.chars().count() as f32 * self.char_w;
+            if pos.0 >= x && pos.0 < x + w && !p.expr.is_empty() {
+                return Some((p.expr.clone(), Rect::new(x, r.y, w, r.h)));
+            }
+            x += w;
+        }
+        None
+    }
+
+    /// Values' parts clicked since the last call (S22): their
+    /// expressions, and where they were drawn (window px).
+    pub fn take_value_clicks(&mut self) -> Vec<(String, Rect)> {
+        std::mem::take(&mut self.value_clicks)
+    }
+
     pub fn set_debug_values(&mut self, values: Vec<(usize, String)>) -> Vec<Rect> {
+        self.debug_parts = values
+            .iter()
+            .map(|(l, t)| DebugValue {
+                line: *l,
+                parts: vec![ValuePart {
+                    text: t.clone(),
+                    ..Default::default()
+                }],
+            })
+            .collect();
+        self.set_debug_values_text(values)
+    }
+
+    fn set_debug_values_text(&mut self, values: Vec<(usize, String)>) -> Vec<Rect> {
         if values == self.debug_values {
             return Vec::new();
         }
@@ -7696,25 +7801,35 @@ impl Widget for EditorView {
                 );
                 cx.text.paint_line(cx.scene, &chip, (x0 + 2.0, y));
             }
-            // Debug values at the end of the line (D-167).
-            if let Some((_, v)) = self.debug_values.iter().find(|(l, _)| *l == line) {
-                let style = SpanStyle {
-                    color: DEBUG_VALUE.get(),
-                    italic: true,
-                    ..Default::default()
-                };
-                let shaped_v = cx.text.shape_line_styled(
-                    v,
-                    &[(0..v.len(), style)],
-                    DEBUG_VALUE.get(),
-                    &self.style,
-                    s,
-                );
-                cx.text.paint_line(
-                    cx.scene,
-                    &shaped_v,
-                    (text_x + shaped.width / s + 3.0 * self.char_w, y),
-                );
+            // Debug values at the end of the line (D-167), in parts (S22):
+            // changed ones in their colour, each one's place kept.
+            if let Some(v) = self.debug_parts.iter().find(|v| v.line == line) {
+                let mut x = text_x + shaped.width / s + 3.0 * self.char_w;
+                for (i, p) in v.parts.iter().enumerate() {
+                    if i > 0 {
+                        x += VALUE_GAP.len() as f32 * self.char_w;
+                    }
+                    let color = if p.changed {
+                        DEBUG_VALUE_CHANGED.get()
+                    } else {
+                        DEBUG_VALUE.get()
+                    };
+                    let style = SpanStyle {
+                        color,
+                        italic: true,
+                        bold: p.changed,
+                        ..Default::default()
+                    };
+                    let shaped_v = cx.text.shape_line_styled(
+                        &p.text,
+                        &[(0..p.text.len(), style)],
+                        color,
+                        &self.style,
+                        s,
+                    );
+                    cx.text.paint_line(cx.scene, &shaped_v, (x, y));
+                    x += shaped_v.width / s;
+                }
             }
             // The caret line's problem after it (D-598), after any debug
             // value.
@@ -8228,6 +8343,15 @@ impl Widget for EditorView {
             }
             // The problems widget (D-590): the counts go to the next
             // problem, the level steps on, the arrows go back and on.
+            // A debug value clicked (S22): its popup, the owner's.
+            Event::MouseDown {
+                pos, click_count, ..
+            } if *click_count == 1 && self.value_part_at(*pos).is_some() => {
+                if let Some(c) = self.value_part_at(*pos) {
+                    self.value_clicks.push(c);
+                }
+                true
+            }
             // The floating button (S22): its action.
             Event::MouseDown { pos, .. }
                 if self.floating_rect().is_some_and(|r| contains(&r, *pos)) =>
@@ -9479,6 +9603,47 @@ mod tests {
         assert_eq!(e.scroll_y, 0.0, "the first line in sight");
         e.reveal_caret();
         assert_eq!(e.scroll_y, 0.0, "it stays");
+    }
+
+    /// Debug values in parts (S22): a click on one reports its
+    /// expression; a click past them is a click in the text.
+    #[test]
+    fn a_debug_values_part_is_clicked() {
+        use winit::event::MouseButton;
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = 2;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let rects = e.set_debug_value_parts(vec![DebugValue {
+            line: 0,
+            parts: vec![
+                ValuePart {
+                    text: "a: 1".into(),
+                    expr: "a".into(),
+                    changed: false,
+                },
+                ValuePart {
+                    text: "b: 2".into(),
+                    expr: "b".into(),
+                    changed: true,
+                },
+            ],
+        }]);
+        assert!(!rects.is_empty());
+        let end = e.char_rect(e.buffer.line_col_to_char(0, usize::MAX));
+        let cw = e.char_w;
+        // "a: 1" starts 3 columns after the text; "b: 2" 4 + 3 after that.
+        let b_x = end.x + (3.0 + 4.0 + 3.0 + 1.0) * cw;
+        tree.mouse_down((b_x, end.y + end.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_up((b_x, end.y + end.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let clicks = e.take_value_clicks();
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].0, "b");
+        // Past them: the text's.
+        let past = end.x + 40.0 * cw;
+        tree.mouse_down((past, end.y + end.h / 2.0), MouseButton::Left, 1);
+        tree.mouse_up((past, end.y + end.h / 2.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.take_value_clicks().is_empty());
     }
 
     /// A selection dragged (S22): let go in the text, it moves there (one

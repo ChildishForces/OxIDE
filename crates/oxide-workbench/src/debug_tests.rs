@@ -385,6 +385,78 @@ fn show_execution_point_goes_back_to_the_stopped_thread() {
     assert_eq!(d.session().map(|s| s.frame), Some(1));
 }
 
+/// Inline values (S22): one that changed since the last stop in the same
+/// function is marked; an inline watch shows at its line, evaluated at
+/// each stop, and goes when removed.
+#[test]
+fn inline_values_mark_changes_and_show_inline_watches() {
+    static COUNT: AtomicI64 = AtomicI64::new(3);
+    fn changing(command: &str, args: &Value) -> Value {
+        match command {
+            "variables" if args["variablesReference"] != 7 => {
+                let n = COUNT.load(Ordering::SeqCst);
+                json!({ "variables": [
+                    { "name": "count", "value": n.to_string(), "variablesReference": 0 },
+                    { "name": "todo", "value": "{id:1}", "variablesReference": 0 }
+                ] })
+            }
+            _ => rich(command, args),
+        }
+    }
+    let src = rich_source();
+    let text = RICH_TEXT;
+    let a = Fake::start(changing);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 2));
+    let parts = |d: &Debug| d.inline_value_parts(&src, text);
+    let first = parts(&d);
+    assert!(
+        first.iter().flat_map(|v| &v.parts).all(|p| !p.changed),
+        "{first:?}"
+    );
+    // On again, count changed.
+    d.act(Request::Resume);
+    COUNT.store(4, Ordering::SeqCst);
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.is_empty()));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 2));
+    let now = parts(&d);
+    let part = |name: &str| {
+        now.iter()
+            .flat_map(|v| &v.parts)
+            .find(|p| p.expr == name)
+            .cloned()
+            .unwrap()
+    };
+    assert!(part("count").changed && part("count").text == "count: 4");
+    assert!(!part("todo").changed);
+    // An inline watch at line 1.
+    d.add_inline_watch(&src, 1, "count * 2");
+    poll_until(&mut d, |d| {
+        d.session()
+            .is_some_and(|s| !s.inline_watch_values.is_empty())
+    });
+    let with = parts(&d);
+    let w = with.iter().find(|v| v.line == 1).unwrap();
+    assert_eq!(w.parts.last().unwrap().text, "count * 2 = 1");
+    assert!(
+        a.requests("evaluate")
+            .iter()
+            .any(|e| e["expression"] == "count * 2")
+    );
+    assert!(d.remove_inline_watches(&src, 1));
+    assert!(
+        !parts(&d)
+            .iter()
+            .flat_map(|v| &v.parts)
+            .any(|p| p.expr == "count * 2")
+    );
+}
+
 /// Frozen threads (S22): Resume leaves them stopped: by DAP's
 /// `singleThread` for each other thread where the adapter has it, else by
 /// its console (its thread list, then its command for the others), else

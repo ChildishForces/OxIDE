@@ -136,6 +136,14 @@ impl Layout {
     }
 }
 
+/// An inline watch (S22).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineWatch {
+    pub path: PathBuf,
+    pub line: usize,
+    pub expr: String,
+}
+
 /// The Debug window's layout (S22, IntelliJ's Layout Settings and its
 /// toolbar's customisation): views and toolbar buttons left out (by
 /// title), the frames hidden, and the watches in a tab of their own.
@@ -229,6 +237,10 @@ pub const EVALUATE: Action = Action::new("debug.evaluate");
 /// Evaluate a code fragment (S22): ⌘Enter in Evaluate's code fragment
 /// mode, where Enter makes a new line.
 pub const EVALUATE_FRAGMENT: Action = Action::new("debug.evaluateFragment");
+/// Add Inline Watch and Remove Inline Watch (S22, IntelliJ's): an
+/// expression shown at the caret's line while stopped.
+pub const ADD_INLINE_WATCH: Action = Action::new("debug.addInlineWatch");
+pub const REMOVE_INLINE_WATCH: Action = Action::new("debug.removeInlineWatch");
 pub const RUN_TO_CURSOR: Action = Action::new("debug.runToCursor");
 pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
 /// Reload Changed Classes (hot swap, D-480): rebuild, then the program
@@ -936,6 +948,8 @@ enum Pending {
     Jumped,
     /// The debugger's thread list (S22), to resume these threads alone.
     ThreadList(Vec<i64>),
+    /// An inline watch's value (S22): its index, for this refresh.
+    InlineWatch(usize, u64),
     Other,
 }
 
@@ -1108,6 +1122,14 @@ pub struct Session {
     /// state in the picker).
     pub frozen: std::collections::HashSet<i64>,
     pub stop_reason: String,
+    /// The locals' values when the program last stopped, and in which
+    /// function (S22: inline values that changed).
+    previous: HashMap<String, String>,
+    previous_function: String,
+    /// The inline watches' values at this stop (S22), by their index,
+    /// and their expressions (the debugger's list).
+    pub inline_watch_values: HashMap<usize, String>,
+    inline_exprs: Vec<String>,
     can_read_memory: bool,
     can_break_at_addresses: bool,
     can_step_instructions: bool,
@@ -1246,6 +1268,10 @@ impl Session {
             can_single_thread: false,
             frozen: Default::default(),
             stop_reason: String::new(),
+            previous: HashMap::new(),
+            previous_function: String::new(),
+            inline_watch_values: HashMap::new(),
+            inline_exprs: Vec::new(),
             can_read_memory: false,
             can_break_at_addresses: false,
             can_step_instructions: false,
@@ -1412,6 +1438,14 @@ impl Session {
                 Pending::Watch(i, r),
             );
         }
+        // Inline watches (S22): evaluated as watches are.
+        for (i, e) in self.inline_exprs.clone().iter().enumerate() {
+            self.send(
+                "evaluate",
+                protocol::evaluate(e, Some(id), protocol::EvalContext::Watch),
+                Pending::InlineWatch(i, r),
+            );
+        }
         // Inspect windows of an expression: evaluated again here, as a
         // watch is; those of a value that has none keep what they showed.
         let exprs: Vec<(u32, String)> = self
@@ -1430,6 +1464,15 @@ impl Session {
 
     /// Execution moved on: nothing to show until it stops again.
     fn resumed(&mut self) {
+        // What the locals were (S22), to mark those that change.
+        if !self.vars.is_empty() {
+            self.previous_function = self.frame_function();
+            self.previous = self
+                .locals()
+                .map(|v| (v.name.clone(), v.value.clone()))
+                .collect();
+        }
+        self.inline_watch_values.clear();
         self.frames.clear();
         self.vars.clear();
         self.watch_count = 0;
@@ -1595,6 +1638,15 @@ impl Session {
     }
 
     /// A thread to act on.
+    /// The selected frame's function, as inline values look for it.
+    fn frame_function(&self) -> String {
+        self.frames
+            .get(self.frame)
+            .map(|f| frame_label(f).0)
+            .and_then(|l| l.split(':').next().map(str::to_string))
+            .unwrap_or_default()
+    }
+
     fn thread_id(&self) -> i64 {
         self.thread.unwrap_or(0)
     }
@@ -2074,6 +2126,13 @@ fn poll_session(
                         }
                     }
                     Pending::Goto => {}
+                    Pending::InlineWatch(i, r) => {
+                        if r == s.refresh {
+                            let v = protocol::evaluated(&body);
+                            s.inline_watch_values.insert(i, v.value);
+                            s.changed = true;
+                        }
+                    }
                     // Frozen threads (S22): the others continued by the
                     // console's command, from its thread list.
                     Pending::ThreadList(run) => {
@@ -3423,6 +3482,9 @@ pub struct Debug {
     inspects: Vec<InspectWin>,
     next_inspect: u32,
     inspect_wanted: Option<u32>,
+    /// Inline watches (S22, IntelliJ's Add Inline Watch): an expression
+    /// shown at a line of a file while stopped, evaluated in the frame.
+    pub inline_watches: Vec<InlineWatch>,
     /// Inspect windows that are Evaluate windows (S22): an expression
     /// field over the value.
     evaluating: std::collections::HashSet<u32>,
@@ -4242,7 +4304,9 @@ impl Debug {
     /// Rerun's session's; else, unless the configuration may run in
     /// parallel, a session of the same configuration's (stopped first);
     /// else an ended one's of it; else a new tab. It's shown.
-    fn place(&mut self, s: Session, parallel: bool) {
+    fn place(&mut self, mut s: Session, parallel: bool) {
+        // The inline watches (S22), for it to evaluate.
+        s.inline_exprs = self.inline_watches.iter().map(|w| w.expr.clone()).collect();
         let rerun = self.rerun.take_if(|(_, name)| *name == s.name);
         let at = rerun
             .and_then(|(id, _)| self.sessions.iter().position(|x| x.id == id))
@@ -6939,6 +7003,112 @@ impl Debug {
     /// IntelliJ's: each local's value on the first line of the stopped
     /// function (from its name's line down to the execution line) that
     /// mentions it, several on a line side by side.
+    /// Add an inline watch at `line` of `path` (S22): evaluated now if
+    /// stopped, and at each stop.
+    pub fn add_inline_watch(&mut self, path: &Path, line: usize, expr: &str) {
+        let expr = expr.trim();
+        if expr.is_empty() {
+            return;
+        }
+        self.inline_watches.push(InlineWatch {
+            path: path.to_path_buf(),
+            line,
+            expr: expr.to_string(),
+        });
+        self.inline_watches_changed();
+    }
+
+    /// Remove the inline watches at `line` of `path` (S22); whether any
+    /// were.
+    pub fn remove_inline_watches(&mut self, path: &Path, line: usize) -> bool {
+        let before = self.inline_watches.len();
+        self.inline_watches
+            .retain(|w| !(w.path == path && w.line == line));
+        let gone = self.inline_watches.len() != before;
+        if gone {
+            self.inline_watches_changed();
+        }
+        gone
+    }
+
+    /// The sessions take the list; a stopped one evaluates it again.
+    fn inline_watches_changed(&mut self) {
+        let exprs: Vec<String> = self.inline_watches.iter().map(|w| w.expr.clone()).collect();
+        let watches = self.watches.clone();
+        for s in &mut self.sessions {
+            s.inline_exprs = exprs.clone();
+            s.inline_watch_values.clear();
+            if s.phase == Phase::Stopped {
+                s.refresh_frame(&watches);
+            }
+            s.changed = true;
+        }
+    }
+
+    /// The inline values in parts (S22): each local's, marked when it
+    /// changed since the program last stopped in this function, then the
+    /// file's inline watches at their lines.
+    pub fn inline_value_parts(&self, path: &Path, text: &str) -> Vec<oxide_editor::DebugValue> {
+        let Some(s) = self.session() else {
+            return Vec::new();
+        };
+        if s.phase != Phase::Stopped {
+            return Vec::new();
+        }
+        let mut out: Vec<oxide_editor::DebugValue> = Vec::new();
+        if let Some((frame_path, line)) = s.place()
+            && frame_path == path
+        {
+            let function = s.frame_function();
+            let same = function == s.previous_function;
+            for (l, parts) in inline_parts(text, line, &function, s.locals()) {
+                out.push(oxide_editor::DebugValue {
+                    line: l,
+                    parts: parts
+                        .into_iter()
+                        .map(|(name, t)| {
+                            let now = s.locals().find(|v| v.name == name).map(|v| v.value.clone());
+                            let changed = same
+                                && s.previous
+                                    .get(&name)
+                                    .is_some_and(|before| Some(before) != now.as_ref());
+                            oxide_editor::ValuePart {
+                                text: t,
+                                expr: name,
+                                changed,
+                            }
+                        })
+                        .collect(),
+                });
+            }
+        }
+        // Inline watches (S22): wherever the program stopped.
+        for (i, w) in self.inline_watches.iter().enumerate() {
+            if w.path != path {
+                continue;
+            }
+            let value = s
+                .inline_watch_values
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| "…".into());
+            let part = oxide_editor::ValuePart {
+                text: format!("{} = {value}", w.expr),
+                expr: w.expr.clone(),
+                changed: false,
+            };
+            match out.iter_mut().find(|v| v.line == w.line) {
+                Some(v) => v.parts.push(part),
+                None => out.push(oxide_editor::DebugValue {
+                    line: w.line,
+                    parts: vec![part],
+                }),
+            }
+        }
+        out.sort_by_key(|v| v.line);
+        out
+    }
+
     pub fn inline_values(&self, path: &Path, text: &str) -> Vec<(usize, String)> {
         let Some(s) = self.session() else {
             return Vec::new();
@@ -7071,6 +7241,13 @@ impl Debug {
             for v in s.locals() {
                 (&v.name, &v.value).hash(&mut h);
             }
+            // The inline watches (S22), and their values.
+            for w in &self.inline_watches {
+                (&w.path, w.line, &w.expr).hash(&mut h);
+            }
+            let mut ws: Vec<_> = s.inline_watch_values.iter().collect();
+            ws.sort();
+            ws.hash(&mut h);
         }
         h.finish()
     }
@@ -7172,12 +7349,16 @@ pub fn type_name(ty: &str) -> (String, String) {
 /// Inline values for `locals` in `text` stopped at `line` in `function`
 /// (its last name segment): searched from the function's line (the
 /// nearest one above naming it, else 200 lines up) to `line`.
-fn inline_values<'a>(
+/// Each local's value on the first line between the function's start and
+/// `line` that mentions it: (line, its (name, `name: value`) parts).
+type LineParts = Vec<(usize, Vec<(String, String)>)>;
+
+fn inline_parts<'a>(
     text: &str,
     line: usize,
     function: &str,
     locals: impl Iterator<Item = &'a Variable>,
-) -> Vec<(usize, String)> {
+) -> LineParts {
     let lines: Vec<&str> = text.lines().collect();
     if line >= lines.len() {
         return Vec::new();
@@ -7204,7 +7385,7 @@ fn inline_values<'a>(
         })
         .flatten()
         .unwrap_or(line.saturating_sub(200));
-    let mut by_line: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+    let mut by_line: std::collections::BTreeMap<usize, Vec<(String, String)>> = Default::default();
     for v in locals {
         if v.name.is_empty() || !v.name.chars().all(is_word) {
             continue;
@@ -7219,11 +7400,24 @@ fn inline_values<'a>(
         by_line
             .entry(at)
             .or_default()
-            .push(format!("{}: {value}", v.name));
+            .push((v.name.clone(), format!("{}: {value}", v.name)));
     }
-    by_line
+    by_line.into_iter().collect()
+}
+
+/// [`inline_parts`] as one text a line.
+fn inline_values<'a>(
+    text: &str,
+    line: usize,
+    function: &str,
+    locals: impl Iterator<Item = &'a Variable>,
+) -> Vec<(usize, String)> {
+    inline_parts(text, line, function, locals)
         .into_iter()
-        .map(|(l, vs)| (l, vs.join("   ")))
+        .map(|(l, vs)| {
+            let t: Vec<String> = vs.into_iter().map(|(_, t)| t).collect();
+            (l, t.join("   "))
+        })
         .collect()
 }
 
