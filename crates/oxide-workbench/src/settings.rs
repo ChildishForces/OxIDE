@@ -2406,6 +2406,8 @@ pub fn platform() -> Vec<SettingDef> {
         // HTTP Proxy and external diff and merge tools (S21).
         .chain(crate::proxy::settings())
         .chain(crate::external_diff::settings())
+        // Voice input (S21).
+        .chain(crate::voice::settings())
         .collect()
 }
 

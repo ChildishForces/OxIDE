@@ -1143,3 +1143,19 @@ pub fn on_open_paths(f: Box<dyn Fn(Vec<String>) + Send + Sync>) {
         }
     }
 }
+
+/// Start the system's dictation (Edit ▸ Start Dictation…), which types
+/// what's said into the focused text through the input method (S21, voice
+/// input's fallback). Whether it could be asked for.
+pub fn start_system_dictation() -> bool {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::MainThreadMarker;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let none: Option<&AnyObject> = None;
+    unsafe { msg_send![&*app, sendAction: sel!(startDictation:), to: none, from: none] }
+}

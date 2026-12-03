@@ -32,6 +32,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Chris Schofield. Alpha build.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Voice Input turns what you say into text, on this computer.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

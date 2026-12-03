@@ -1186,6 +1186,7 @@ fn icon_for(id: &str, group: &str) -> &'static Icon {
         "debugger" => icons::run_debug(),
         "settings" | "keymap" => icons::general_settings(),
         "appearance" => icons::picture(),
+        "voice-input" => icons::microphone(),
         "languages-and-profiles" => icons::script(),
         _ => match group {
             "Languages" => icons::module(),

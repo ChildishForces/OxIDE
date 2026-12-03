@@ -1,0 +1,17 @@
+[package]
+name = "oxide-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Voice input: the microphone, and Whisper run locally (D-932)"
+
+[dependencies]
+# Whisper in pure Rust (D-932): candle's model, its tensors, CPU.
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+# The microphone: Core Audio (objc2), WASAPI, ALSA on Linux (D-939).
+cpal = "0.18.2"
+serde_json = "1"

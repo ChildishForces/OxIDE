@@ -171,6 +171,7 @@ pub mod trust;
 pub mod ui_language;
 mod usages;
 pub mod viewers;
+pub mod voice;
 mod watch;
 pub mod web_images;
 pub mod web_server;
@@ -2909,6 +2910,8 @@ pub struct Workbench {
     /// the zip being imported (none: exporting); a zip to save, and
     /// Import's file asked for.
     settings_zip: Option<(settings_zip::PartsDialog, Option<Vec<u8>>)>,
+    /// Voice input (S21).
+    voice: voice::Voice,
     save_bytes: Option<(Vec<u8>, String)>,
     import_settings_zip: bool,
     /// View Offline Inspection Results asked for its file (S21).
@@ -3728,6 +3731,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
         (POWER_SAVE_MODE, "Power Save Mode"),
         (settings_zip::EXPORT_SETTINGS, "Export Settings…"),
+        (voice::VOICE_INPUT, "Voice Input"),
         (
             SHARE_PROJECT_SETTINGS,
             "Share Project Settings through Version Control",
@@ -4844,6 +4848,7 @@ impl Workbench {
             import_scheme: false,
             import_keymap: false,
             settings_zip: None,
+            voice: voice::Voice::default(),
             save_bytes: None,
             import_settings_zip: false,
             view_offline: false,
@@ -9393,6 +9398,36 @@ impl Workbench {
 
     /// Open Source Code from URL's answer (S19): the page fetched off
     /// the UI thread through OxIDE's HTTP client.
+    /// What voice input asks for: a notice, or its text typed where the
+    /// caret was when listening began (copied when there's nowhere now).
+    fn voice_out(&mut self, tree: &mut WidgetTree, out: Vec<voice::Out>) {
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64)
+        };
+        for o in out {
+            match o {
+                voice::Out::Notice(n) => self.notifications.post(&n, now(), "voice", Vec::new()),
+                voice::Out::Insert { target, text } => {
+                    if let Some(t) = target.filter(|t| tree.contains(*t)) {
+                        tree.set_focus(Some(t));
+                    }
+                    if target.is_some() && tree.focus_accepts_text() {
+                        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(text)));
+                    } else {
+                        oxide_ui::clipboard::set(&text);
+                        let n = oxide_ui::i18n::tr_args(
+                            "Voice Input copied what you said\n{text}",
+                            &[("text", &text)],
+                        );
+                        self.notifications.post(&n, now(), "voice", Vec::new());
+                    }
+                }
+            }
+        }
+    }
+
     /// Export Settings' and Import Settings from ZIP's parts (S21).
     fn run_settings_zip(&mut self, tree: &mut WidgetTree) {
         let Some((d, bytes)) = self.settings_zip.as_mut() else {
@@ -16302,6 +16337,10 @@ impl Workbench {
                 }
             }
             agents::Effect::AttachMenu { chat, at } => self.show_attach_menu(tree, *chat, *at),
+            agents::Effect::VoiceInput => {
+                let out = self.voice.toggle(tree, &self.settings, self.waker.as_ref());
+                self.voice_out(tree, out);
+            }
             agents::Effect::SessionMenu { id, title, at } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
                 let acts = vec![
@@ -20724,6 +20763,15 @@ impl Workbench {
                 // Power Save Mode (S21), after File Properties.
                 file.items.insert(12, MenuItem::Action(POWER_SAVE_MODE));
             }
+            // Voice Input (S21), after Paste Special.
+            if let Some(edit) = bar.menus.iter_mut().find(|m| m.title == "Edit") {
+                let at = edit
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, MenuItem::Submenu(m) if m.title == "Paste Special"))
+                    .map_or(edit.items.len(), |i| i + 1);
+                edit.items.insert(at, MenuItem::Action(voice::VOICE_INPUT));
+            }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
                 let title = match a.menu {
@@ -21338,6 +21386,11 @@ impl Workbench {
                     self.agent_effect(tree, e);
                 }
             }
+            return Some(true);
+        }
+        if *action == voice::VOICE_INPUT {
+            let out = self.voice.toggle(tree, &self.settings, self.waker.as_ref());
+            self.voice_out(tree, out);
             return Some(true);
         }
         if *action == settings_zip::EXPORT_SETTINGS {
@@ -30361,6 +30414,7 @@ impl Workbench {
             fraction: None,
         }));
         running.extend(self.tasks.iter().filter_map(|(t, _)| t.progress()));
+        running.extend(self.voice.progress());
         // The trigram index while it builds (ADR 0012).
         if let Some((done, total)) = self.index.as_ref().and_then(|i| i.progress()) {
             running.push(profile::TaskProgress {
@@ -33539,6 +33593,9 @@ impl WindowDelegate for Workbench {
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
         self.run_settings_zip(tree);
+        // Voice input's answers, download and transcription (S21).
+        let out = self.voice.poll(tree, &self.settings, self.waker.as_ref());
+        self.voice_out(tree, out);
         self.run_cli_commands(tree);
         self.run_batch(tree);
         self.check_required_plugins();
@@ -42638,6 +42695,40 @@ mod tests {
 
     /// Export Settings and Import Settings from ZIP (S21): the parts
     /// chosen, zipped for saving; a zip's parts written and read again.
+    /// Voice input's text is typed where the caret was when listening
+    /// began, even after focus moved; with nowhere to go, it's copied.
+    #[test]
+    fn voice_input_types_at_the_caret() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let ed = wb.editors.active().unwrap().editor;
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(ed) {
+            e.buffer.set_caret(0, false);
+        }
+        tree.set_focus(None);
+        wb.voice_out(
+            &mut tree,
+            vec![voice::Out::Insert {
+                target: Some(ed),
+                text: "said ".into(),
+            }],
+        );
+        let text = tree
+            .get_mut_quiet::<EditorView>(ed)
+            .map(|e| e.buffer.text())
+            .unwrap();
+        assert_eq!(text, "said alpha\n");
+        assert_eq!(tree.focused(), Some(ed));
+        wb.voice_out(
+            &mut tree,
+            vec![voice::Out::Insert {
+                target: None,
+                text: "elsewhere".into(),
+            }],
+        );
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("elsewhere"));
+    }
+
     #[test]
     fn settings_export_and_import() {
         let (mut tree, mut wb, dir) = bench();

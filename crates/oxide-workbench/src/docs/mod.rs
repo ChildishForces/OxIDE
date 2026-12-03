@@ -169,6 +169,7 @@ platform_pages![
     "live-templates",
     "code-actions",
     "find-replace",
+    "voice-input",
     "local-history",
     "file-previews",
     "search-everywhere",

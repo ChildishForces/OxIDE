@@ -5,6 +5,14 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+/// Start the system's own dictation into the focused text (macOS: Edit ▸
+/// Start Dictation…). Elsewhere there's none to start (Windows' Win+H is
+/// the user's to press): `false`.
+#[cfg(not(target_os = "macos"))]
+pub fn start_system_dictation() -> bool {
+    false
+}
+
 /// The system's country (ISO 3166, `GB`), for its date formats (S21):
 /// macOS's locale, elsewhere `LC_ALL`, `LC_TIME` or `LANG` (`en_GB.UTF-8`).
 pub fn system_country() -> Option<String> {

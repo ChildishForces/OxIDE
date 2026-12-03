@@ -67,7 +67,8 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 rm -rf "$ICON_OUT"
 
 step "Signing with $SIGN_ID"
-codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+codesign --force --options runtime --timestamp \
+    --entitlements packaging/macos/OxIDE.entitlements --sign "$SIGN_ID" "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 
 notarize() {

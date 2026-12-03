@@ -627,6 +627,8 @@ pub enum Effect {
     Undo { path: PathBuf, steps: Vec<Step> },
     /// The Add menu for a chat's prompt (D-261), at a point (window px).
     AttachMenu { chat: usize, at: (f32, f32) },
+    /// Voice input into the prompt, now focused (S21).
+    VoiceInput,
     /// The files a session changed, to review together (D-261).
     ReviewAll(Vec<(PathBuf, Vec<Step>)>),
     /// Settings ▸ Tools ▸ AI Agents (the panel's Settings).
@@ -768,6 +770,8 @@ enum ChatClick {
     Model(usize),
     /// The Add button.
     Attach,
+    /// The microphone: voice input into the prompt (S21).
+    Voice,
     RemoveChip(usize),
     RemoveQueued(usize),
     /// Stop the agent's turn and send this queued prompt next (D-279).
@@ -3421,6 +3425,10 @@ impl Agents {
                         v.jump_to_end();
                     }
                 }
+                ChatClick::Voice => {
+                    tree.set_focus(Some(self.chats[i].composer));
+                    out.push(Effect::VoiceInput);
+                }
                 ChatClick::Attach => {
                     let f = tree.frame(self.chats[i].add);
                     out.push(Effect::AttachMenu {
@@ -5571,11 +5579,17 @@ fn chat_widgets(
     let ac = clicks.clone();
     let add = tree.add_child(
         inner,
-        IconBar::new(vec![(
-            oxide_ui::icons::general_add().clone(),
-            "Add Context".into(),
-        )])
-        .on_click(move |_, _| ac.borrow_mut().push(ChatClick::Attach)),
+        IconBar::new(vec![
+            (oxide_ui::icons::general_add().clone(), "Add Context".into()),
+            (oxide_ui::icons::microphone().clone(), "Voice Input".into()),
+        ])
+        .on_click(move |_, b| {
+            ac.borrow_mut().push(if b == 1 {
+                ChatClick::Voice
+            } else {
+                ChatClick::Attach
+            })
+        }),
     );
     // ■ beside ↑ while the agent works, not instead of it: what's sent
     // then is queued (D-280).

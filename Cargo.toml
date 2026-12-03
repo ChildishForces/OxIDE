@@ -29,6 +29,7 @@ oxide-agent-opencode = { path = "crates/oxide-agent-opencode" }
 oxide-syntax = { path = "crates/oxide-syntax" }
 oxide-workbench = { path = "crates/oxide-workbench" }
 oxide-plugins = { path = "crates/oxide-plugins" }
+oxide-voice = { path = "crates/oxide-voice" }
 oxide-lang-rust = { path = "crates/oxide-lang-rust" }
 oxide-lang-markdown = { path = "crates/oxide-lang-markdown" }
 oxide-lang-css = { path = "crates/oxide-lang-css" }

@@ -39,6 +39,7 @@ icon!(edit, "edit.svg");
 // A page and a pencil: Scratches and Consoles (S12), OxIDE's own.
 icon!(scratches, "scratches.svg");
 icon!(attach, "attach.svg");
+icon!(microphone, "microphone.svg");
 icon!(picture, "picture.svg");
 icon!(queued, "queued.svg");
 icon!(arrow_down, "arrowDown.svg");
