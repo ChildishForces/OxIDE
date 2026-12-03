@@ -62,7 +62,25 @@ pub struct Draft {
     /// renames.
     pub original: Vec<Option<String>>,
     pub selected: Option<usize>,
+    /// Every type's template (S22, IntelliJ's Edit configuration
+    /// templates), and the one shown instead of a configuration.
+    pub templates: Vec<RunConfiguration>,
+    pub template: Option<usize>,
 }
+
+impl Draft {
+    /// The configuration, or the template, a form edits.
+    fn entry(&mut self, index: usize, template: bool) -> &mut RunConfiguration {
+        if template {
+            &mut self.templates[index]
+        } else {
+            &mut self.list[index]
+        }
+    }
+}
+
+/// The tree's group of templates (S22).
+const TEMPLATES: &str = "\u{1}templates";
 
 #[derive(Clone)]
 struct Shared(Rc<RefCell<Draft>>);
@@ -106,6 +124,8 @@ const FORM_W: f32 = LABEL_W + GAP + FIELD_W;
 struct Form {
     draft: Shared,
     index: usize,
+    /// A type's template (S22), not a configuration.
+    template: bool,
     cx: Context,
 }
 
@@ -126,7 +146,12 @@ fn help(text: impl Into<String>) -> AnyView {
 
 impl Component for Form {
     fn body(&self, cx: &mut ViewCx) -> impl view::View {
-        let c = self.draft.0.borrow().list[self.index].clone();
+        let c = self
+            .draft
+            .0
+            .borrow_mut()
+            .entry(self.index, self.template)
+            .clone();
         let kind = self.cx.types.iter().find(|t| t.id == c.kind);
         let fields: Vec<ConfigField> = kind.map(|t| t.fields.clone()).unwrap_or_default();
         let name: State<String> = cx.state(|| c.name.clone());
@@ -179,7 +204,7 @@ impl Component for Form {
         // The controls' values go into the draft as they change.
         let now = {
             let mut d = self.draft.0.borrow_mut();
-            let e = &mut d.list[self.index];
+            let e = d.entry(self.index, self.template);
             e.name = name.get();
             e.shared = shared.get();
             e.temporary = temporary.get();
@@ -233,22 +258,36 @@ impl Component for Form {
                 .boxed(),
             );
         }
-        items.push(
-            oxide_ui::hstack![
-                label("Name").width(LABEL_W),
-                text_field("", name).width(FIELD_W - 180.0),
-                toggle("Store as project file", shared),
-            ]
-            .spacing(GAP)
-            .alignment(view::Alignment::Center)
-            .boxed(),
-        );
-        items.push(row(
-            "Folder",
-            text_field("None: directly under its type", folder)
-                .width(FIELD_W - 180.0)
+        if self.template {
+            // A template (S22): what new configurations of its type
+            // start from.
+            items.push(
+                label(format!(
+                    "Template: new {} configurations start from these values, made with + or from a ▶ in the gutter. Existing ones keep theirs.",
+                    kind.map_or(c.kind.as_str(), |t| t.name)
+                ))
+                .secondary()
+                .size(12.0)
                 .boxed(),
-        ));
+            );
+        } else {
+            items.push(
+                oxide_ui::hstack![
+                    label("Name").width(LABEL_W),
+                    text_field("", name).width(FIELD_W - 180.0),
+                    toggle("Store as project file", shared),
+                ]
+                .spacing(GAP)
+                .alignment(view::Alignment::Center)
+                .boxed(),
+            );
+            items.push(row(
+                "Folder",
+                text_field("None: directly under its type", folder)
+                    .width(FIELD_W - 180.0)
+                    .boxed(),
+            ));
+        }
         items.push(divider().boxed());
         items.push(
             label(kind.map_or(c.kind.as_str(), |t| t.name).to_string())
@@ -397,11 +436,12 @@ impl Form {
     ) -> Vec<AnyView> {
         let names = crate::run_configs::members(&c.values);
         let edit = {
-            let (draft, index, key) = (self.draft.clone(), self.index, f.key);
+            let (draft, index, key, template) =
+                (self.draft.clone(), self.index, f.key, self.template);
             Rc::new(move |f: &dyn Fn(&mut Vec<String>)| {
                 {
                     let mut d = draft.0.borrow_mut();
-                    let e = &mut d.list[index];
+                    let e = d.entry(index, template);
                     let mut v = crate::run_configs::members(&e.values);
                     f(&mut v);
                     e.values.insert(key.to_string(), v.join("\n"));
@@ -500,11 +540,16 @@ impl Form {
         let steps = c.before.clone().unwrap_or_else(|| defaults.clone());
         // Change the draft's steps, then show them again.
         let edit = {
-            let (draft, index, defaults) = (self.draft.clone(), self.index, defaults.clone());
+            let (draft, index, defaults, template) = (
+                self.draft.clone(),
+                self.index,
+                defaults.clone(),
+                self.template,
+            );
             Rc::new(move |f: &dyn Fn(&mut Vec<BeforeLaunch>)| {
                 {
                     let mut d = draft.0.borrow_mut();
-                    let e = &mut d.list[index];
+                    let e = d.entry(index, template);
                     let mut v = e.before.clone().unwrap_or_else(|| defaults.clone());
                     f(&mut v);
                     e.before = Some(v);
@@ -701,6 +746,8 @@ enum Item {
     /// A folder in a type's group (S19): its key, `type/folder`.
     Folder(String),
     Config(usize),
+    /// A type's template (S22): its index in the draft's templates.
+    Template(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -722,6 +769,8 @@ struct TreeRow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum TreeEvent {
     Select(usize),
+    /// A template chosen (S22).
+    Template(usize),
     /// Open or close a group (its index in `rows`).
     Toggle(usize),
 }
@@ -730,6 +779,8 @@ struct ConfigTree {
     rows: Vec<TreeRow>,
     /// The selected configuration (draft index).
     selected: Option<usize>,
+    /// Or the selected template (S22).
+    template: Option<usize>,
     events: Rc<RefCell<Vec<TreeEvent>>>,
     shaped: Vec<Option<(f32, ShapedLine)>>,
 }
@@ -741,6 +792,9 @@ impl ConfigTree {
     }
 
     fn selected_row(&self) -> Option<usize> {
+        if let Some(t) = self.template {
+            return self.rows.iter().position(|r| r.item == Item::Template(t));
+        }
         let s = self.selected?;
         self.rows.iter().position(|r| r.item == Item::Config(s))
     }
@@ -754,7 +808,7 @@ impl ConfigTree {
             .enumerate()
             .filter_map(|(i, r)| match r.item {
                 Item::Config(c) => Some((i, c)),
-                Item::Group(_) | Item::Folder(_) => None,
+                Item::Group(_) | Item::Folder(_) | Item::Template(_) => None,
             })
             .collect();
         match at {
@@ -818,7 +872,7 @@ impl Widget for ConfigTree {
                         .paint_icon(cx.scene, chevron, (x, y + (ROW - 16.0) / 2.0), 16.0, 0.8);
                     x += 18.0;
                 }
-                Item::Config(_) => x += 36.0,
+                Item::Config(_) | Item::Template(_) => x += 36.0,
             }
             if let Some(icon) = &row.icon {
                 let o = if row.muted { 0.6 } else { 1.0 };
@@ -833,6 +887,9 @@ impl Widget for ConfigTree {
                             .border(1.0, theme::PANEL.get()),
                     );
                 }
+                x += 22.0;
+            } else if matches!(row.item, Item::Config(_) | Item::Template(_)) {
+                // Its label where its neighbours' are, without an icon.
                 x += 22.0;
             }
             let line = match &self.shaped[i] {
@@ -870,7 +927,12 @@ impl Widget for ConfigTree {
                         Item::Group(_) | Item::Folder(_) => TreeEvent::Toggle(i as usize),
                         Item::Config(c) => {
                             self.selected = Some(c);
+                            self.template = None;
                             TreeEvent::Select(c)
+                        }
+                        Item::Template(t) => {
+                            self.template = Some(t);
+                            TreeEvent::Template(t)
                         }
                     };
                     self.events.borrow_mut().push(e);
@@ -897,6 +959,7 @@ impl Widget for ConfigTree {
         };
         if let Some(c) = self.step(down) {
             self.selected = Some(c);
+            self.template = None;
             self.events.borrow_mut().push(TreeEvent::Select(c));
             cx.set_needs_display();
         }
@@ -923,6 +986,7 @@ fn tree_rows(
     list: &[RunConfiguration],
     closed: &BTreeSet<String>,
     errors: &[bool],
+    templates: &[RunConfiguration],
 ) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     for t in types {
@@ -1008,6 +1072,34 @@ fn tree_rows(
             });
         }
     }
+    // The templates (S22, IntelliJ's Edit configuration templates), a
+    // group of their own at the end, closed at first.
+    if !templates.is_empty() {
+        let open = !closed.contains(TEMPLATES);
+        rows.push(TreeRow {
+            item: Item::Group(TEMPLATES),
+            label: "Templates".into(),
+            icon: Some(oxide_ui::icons::general_settings().clone()),
+            open,
+            muted: false,
+            error: false,
+            nested: false,
+        });
+        if open {
+            for (i, t) in templates.iter().enumerate() {
+                let kind = types.iter().find(|k| k.id == t.kind);
+                rows.push(TreeRow {
+                    item: Item::Template(i),
+                    label: kind.map_or(t.kind.clone(), |k| k.name.to_string()),
+                    icon: kind.and_then(|k| k.icon.clone()),
+                    open: false,
+                    muted: false,
+                    error: false,
+                    nested: false,
+                });
+            }
+        }
+    }
     rows
 }
 
@@ -1041,6 +1133,8 @@ struct Open {
     draft: Shared,
     /// The list as last applied (Apply is enabled when it differs).
     applied: Vec<RunConfiguration>,
+    /// And the templates (S22).
+    applied_templates: Vec<RunConfiguration>,
     cx: Context,
     add_menu: Choices<&'static str>,
 }
@@ -1204,6 +1298,7 @@ impl RunConfigsDialog {
             ConfigTree {
                 rows: Vec::new(),
                 selected: None,
+                template: None,
                 events: events.clone(),
                 shaped: Vec::new(),
             },
@@ -1272,7 +1367,18 @@ impl RunConfigsDialog {
                 .and_then(|n| list.iter().position(|c| &c.name == n))
                 .or((!list.is_empty()).then_some(0)),
             list: list.clone(),
+            // Every type's template (S22), its fields all present.
+            templates: configs
+                .all_templates()
+                .into_iter()
+                .map(|mut t| {
+                    configs.complete(&mut t);
+                    t
+                })
+                .collect(),
+            template: None,
         };
+        let templates = draft.templates.clone();
         tree.set_focus(Some(tree_id));
         self.open = Some(Open {
             overlay,
@@ -1285,7 +1391,9 @@ impl RunConfigsDialog {
             form: None,
             shown: None,
             rows: Vec::new(),
-            closed: BTreeSet::new(),
+            // The templates' group closed at first (S22).
+            closed: BTreeSet::from([TEMPLATES.to_string()]),
+            applied_templates: templates,
             errors: Default::default(),
             events,
             tools,
@@ -1313,6 +1421,7 @@ impl RunConfigsDialog {
     pub fn applied(&mut self) {
         if let Some(o) = &mut self.open {
             o.applied = o.draft.0.borrow().list.clone();
+            o.applied_templates = o.draft.0.borrow().templates.clone();
         }
     }
 
@@ -1385,31 +1494,18 @@ impl RunConfigsDialog {
         if let Some(id) = o.add_menu.chosen(tree)
             && let Some(t) = o.cx.types.iter().find(|t| t.id == id)
         {
-            let mut d = o.draft.0.borrow_mut();
-            let name = unique(&d.list, "Unnamed");
-            let mut c = RunConfiguration {
-                name,
-                kind: t.id.to_string(),
-                values: t.defaults(),
-                env: String::new(),
-                shared: false,
-                temporary: false,
-                detected: false,
-                before: None,
-                options: Default::default(),
-            };
-            if t.debug.is_some() {
-                c.values.insert(ADAPTER.to_string(), String::new());
-            }
-            d.list.push(c);
-            d.original.push(None);
-            d.selected = Some(d.list.len() - 1);
+            add_config(&mut o.draft.0.borrow_mut(), t);
             o.closed.remove(t.id);
         }
         let events: Vec<TreeEvent> = o.events.borrow_mut().drain(..).collect();
         for e in events {
             match e {
-                TreeEvent::Select(i) => o.draft.0.borrow_mut().selected = Some(i),
+                TreeEvent::Select(i) => {
+                    let mut d = o.draft.0.borrow_mut();
+                    d.selected = Some(i);
+                    d.template = None;
+                }
+                TreeEvent::Template(i) => o.draft.0.borrow_mut().template = Some(i),
                 TreeEvent::Toggle(r) => {
                     let key = match o.rows.get(r).map(|r| r.item.clone()) {
                         Some(Item::Group(id)) => Some(id.to_string()),
@@ -1435,6 +1531,7 @@ impl RunConfigsDialog {
                     selected: None,
                     types: o.cx.types.clone(),
                     root: o.cx.root.clone(),
+                    templates: Vec::new(),
                 };
                 let errors = d
                     .list
@@ -1444,10 +1541,11 @@ impl RunConfigsDialog {
                 o.errors = (d.list.clone(), errors);
             }
             (
-                tree_rows(&o.cx.types, &d.list, &o.closed, &o.errors.1),
+                tree_rows(&o.cx.types, &d.list, &o.closed, &o.errors.1, &d.templates),
                 d.selected,
             )
         };
+        let template = o.draft.0.borrow().template;
         if rows != o.rows {
             o.rows = rows.clone();
             if let Some(l) = tree.get_mut::<ConfigTree>(o.tree) {
@@ -1456,29 +1554,37 @@ impl RunConfigsDialog {
             tree.set_needs_layout();
         }
         if let Some(l) = tree.get_mut_quiet::<ConfigTree>(o.tree)
-            && l.selected != selected
+            && (l.selected != selected || l.template != template)
         {
             l.selected = selected;
+            l.template = template;
             let f = tree.frame(o.tree);
             tree.invalidate(f);
         }
         // The form, rebuilt when another configuration is selected.
-        let want = selected.and_then(|i| {
+        let want = {
             let d = o.draft.0.borrow();
-            d.list.get(i).map(|c| (i, c.kind.clone()))
-        });
+            match template {
+                Some(i) => d
+                    .templates
+                    .get(i)
+                    .map(|c| (i, format!("template:{}", c.kind))),
+                None => selected.and_then(|i| d.list.get(i).map(|c| (i, c.kind.clone()))),
+            }
+        };
         if want != o.shown {
             o.shown = want.clone();
             if let Some(f) = o.form.take() {
                 f.remove(tree);
             }
-            if let Some((i, _)) = want {
+            if let Some((i, k)) = want {
                 o.form = Some(view::host(
                     tree,
                     o.doc,
                     Form {
                         draft: o.draft.clone(),
                         index: i,
+                        template: k.starts_with("template:"),
                         cx: o.cx.clone(),
                     },
                 ));
@@ -1489,10 +1595,13 @@ impl RunConfigsDialog {
         // configuration selected (Debug when it can be).
         let (changed, can_run, can_debug, any) = {
             let d = o.draft.0.borrow();
-            let current = selected.and_then(|i| d.list.get(i));
+            // A template shown (S22): nothing to run, move or remove.
+            let current = selected
+                .filter(|_| template.is_none())
+                .and_then(|i| d.list.get(i));
             let kind = current.and_then(|c| o.cx.types.iter().find(|t| t.id == c.kind));
             (
-                d.list != o.applied,
+                d.list != o.applied || d.templates != o.applied_templates,
                 kind.is_some(),
                 kind.is_some_and(|t| t.debug.is_some()),
                 current.map(|c| c.detected),
@@ -1538,6 +1647,24 @@ impl RunConfigsDialog {
 }
 
 /// `base`, or `base (2)`… if another in `list` has it.
+/// Add: a new configuration of type `t`, from its template (S22) as
+/// edited in the dialog too, selected.
+fn add_config(d: &mut Draft, t: &ConfigType) {
+    let name = unique(&d.list, "Unnamed");
+    let mut c = d
+        .templates
+        .iter()
+        .find(|c| c.kind == t.id)
+        .cloned()
+        .unwrap_or_else(|| crate::run_configs::default_template(t));
+    c.name = name;
+    c.values.remove(crate::run_configs::FOLDER);
+    d.list.push(c);
+    d.original.push(None);
+    d.selected = Some(d.list.len() - 1);
+    d.template = None;
+}
+
 fn unique(list: &[RunConfiguration], base: &str) -> String {
     let taken = |n: &str| list.iter().any(|c| c.name == n);
     if !taken(base) {
@@ -1605,7 +1732,13 @@ mod tests {
         foldered[0]
             .values
             .insert(crate::run_configs::FOLDER.into(), "Servers".into());
-        let rows = tree_rows(&types, &foldered, &BTreeSet::new(), &[true, false, false]);
+        let rows = tree_rows(
+            &types,
+            &foldered,
+            &BTreeSet::new(),
+            &[true, false, false],
+            &[],
+        );
         let shown: Vec<(String, bool, bool)> = rows
             .iter()
             .map(|r| (r.label.clone(), r.nested, r.error))
@@ -1621,12 +1754,12 @@ mod tests {
         );
         let closed = BTreeSet::from(["program/Servers".to_string()]);
         assert!(
-            !tree_rows(&types, &foldered, &closed, &[])
+            !tree_rows(&types, &foldered, &closed, &[], &[])
                 .iter()
                 .any(|r| r.label == "a")
         );
         let labels = |closed: &BTreeSet<String>| -> Vec<(String, bool)> {
-            tree_rows(&types, &list, closed, &[])
+            tree_rows(&types, &list, closed, &[], &[])
                 .into_iter()
                 .map(|r| (r.label, r.muted))
                 .collect()
@@ -1669,6 +1802,7 @@ mod tests {
             selected: Some("Serve".into()),
             types: Rc::new(vec![program_type()]),
             root: PathBuf::from("/p"),
+            templates: Vec::new(),
         };
         let mut d = RunConfigsDialog::default();
         d.show(&mut tree, &configs, Vec::new());
@@ -1705,5 +1839,69 @@ mod tests {
         assert_eq!(d.poll(&mut tree), Some(Outcome::Run));
         d.close(&mut tree);
         assert!(tree.overlays().is_empty());
+    }
+
+    /// Templates (S22): a group at the end, closed at first; one shown
+    /// in the form; edited, Apply is on; Add starts from it.
+    #[test]
+    fn templates_are_edited_and_start_new_configurations() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        let configs = RunConfigs {
+            list: vec![config("Serve", "program", false)],
+            selected: Some("Serve".into()),
+            types: Rc::new(vec![program_type()]),
+            root: PathBuf::from("/p"),
+            templates: Vec::new(),
+        };
+        let mut d = RunConfigsDialog::default();
+        d.show(&mut tree, &configs, Vec::new());
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        view::flush(&mut tree);
+        d.poll(&mut tree);
+        let rows = |d: &RunConfigsDialog| d.open.as_ref().unwrap().rows.clone();
+        let last = rows(&d).last().cloned().unwrap();
+        assert_eq!((last.label.as_str(), last.open), ("Templates", false));
+        // Opened, the template chosen: the form is the template's.
+        let at = rows(&d).len() - 1;
+        d.open
+            .as_ref()
+            .unwrap()
+            .events
+            .borrow_mut()
+            .push(TreeEvent::Toggle(at));
+        d.poll(&mut tree);
+        assert_eq!(rows(&d).last().unwrap().item, Item::Template(0));
+        // Clicked, as on screen.
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let t = d.open.as_ref().unwrap().tree;
+        let f = tree.frame(t);
+        let at = (f.x + 60.0, f.y + (rows(&d).len() as f32 - 0.5) * ROW);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        d.poll(&mut tree);
+        let o = d.open.as_ref().unwrap();
+        assert_eq!(
+            o.shown.as_ref().map(|s| s.1.as_str()),
+            Some("template:program")
+        );
+        let run_on = tree.get_mut_quiet::<Button>(o.run).unwrap().is_enabled();
+        assert!(!run_on, "a template doesn't run");
+        // Edited: Apply on; Add starts from it.
+        o.draft.0.borrow_mut().templates[0].env = "A=1".into();
+        let apply = o.apply;
+        d.poll(&mut tree);
+        assert!(tree.get_mut_quiet::<Button>(apply).unwrap().is_enabled());
+        let mut draft = d.draft().unwrap();
+        add_config(&mut draft, &program_type());
+        let added = draft.list.last().unwrap();
+        assert_eq!(
+            (added.name.as_str(), added.env.as_str()),
+            ("Unnamed", "A=1")
+        );
+        assert_eq!(draft.template, None);
+        d.close(&mut tree);
     }
 }

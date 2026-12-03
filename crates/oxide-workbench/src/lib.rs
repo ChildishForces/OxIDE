@@ -13932,6 +13932,8 @@ impl Workbench {
             .and_then(|i| d.list.get(i))
             .map(|c| c.name.clone());
         self.run_configs.list = d.list;
+        // Templates (S22): only those edited are kept.
+        self.run_configs.set_templates(d.templates);
         // An edited detected configuration is the user's now (D-175).
         self.run_configs.adopt_edited(&self.run_detected);
         self.run_configs.selected =
@@ -38032,7 +38034,9 @@ pub(crate) mod tests {
             vec![tool("project", Anchor::Left, true)],
             Box::new(|_| Box::new(|_| Vec::new())),
         );
-        let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+        // (Git replaces the file while it reverts: missing for a moment,
+        // which the wait below reads as not yet.)
+        let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap_or_default();
         let pump = |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn() -> bool| {
             for _ in 0..400 {
                 wb.run_git(tree);

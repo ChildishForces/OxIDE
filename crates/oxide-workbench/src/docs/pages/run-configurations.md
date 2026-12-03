@@ -79,6 +79,10 @@ To group configurations, type a **Folder** name under a configuration's name: co
 
 A configuration that can't run as it is (a required field empty, a program that isn't there) has a red mark on its icon in the tree; its **Command line** says why.
 
+### Configuration templates
+
+The tree's last group, **Templates**, has a template for each configuration type, as IntelliJ's **Edit configuration templates**. Choose one to edit its fields, environment variables, before launch steps and launch options as you would a configuration's (a template has no name or folder, and doesn't run). A new configuration of that type starts from its template, whether you add it with **Add New Configuration** or it's made from a ▶ in the gutter (the ▶'s own values, such as the command, go over the template's). Configurations you already have keep their values. Templates are kept with the project's workspace state; one you haven't changed is its type's defaults.
+
 At the bottom, **Run** and **Debug** apply your changes, close the dialog and run or debug the selected configuration. **Cancel** (or Escape) throws your changes away, **Apply** keeps them and leaves the dialog open, and **OK** keeps them and closes it. When changes are applied, an empty name becomes "Unnamed" and a repeated name gets a number, such as "(2)".
 
 ## The project's environment variables

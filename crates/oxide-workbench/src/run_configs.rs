@@ -503,6 +503,10 @@ pub struct RunConfigs {
     pub types: Rc<Vec<ConfigType>>,
     /// The project's folder (working directories are relative to it).
     pub root: PathBuf,
+    /// Configuration templates (S22, IntelliJ's Edit configuration
+    /// templates): a type's values, environment, steps and options that
+    /// new configurations of it start from; only those edited are kept.
+    pub templates: Vec<RunConfiguration>,
 }
 
 /// The value key of a configuration's folder in Edit Configurations'
@@ -537,7 +541,57 @@ pub fn shared_file(root: &Path) -> PathBuf {
 
 const PROJECT_DIR: &str = "$PROJECT_DIR$";
 
+/// A type's template as it ships (S22): its defaults, named as the type.
+pub fn default_template(t: &ConfigType) -> RunConfiguration {
+    let mut values = t.defaults();
+    if t.debug.is_some() {
+        values.insert(ADAPTER.to_string(), String::new());
+    }
+    RunConfiguration {
+        name: t.name.to_string(),
+        kind: t.id.to_string(),
+        values,
+        env: String::new(),
+        shared: false,
+        temporary: false,
+        detected: false,
+        before: None,
+        options: LaunchOptions::default(),
+    }
+}
+
 impl RunConfigs {
+    /// A type's template (S22): as edited, else as it ships.
+    pub fn template(&self, kind: &str) -> Option<RunConfiguration> {
+        self.templates
+            .iter()
+            .find(|t| t.kind == kind)
+            .cloned()
+            .or_else(|| self.kind(kind).map(default_template))
+    }
+
+    /// Every type's template, in the types' order (S22).
+    pub fn all_templates(&self) -> Vec<RunConfiguration> {
+        self.types
+            .iter()
+            .filter_map(|t| self.template(t.id))
+            .collect()
+    }
+
+    /// Keep `templates`, only those that differ from how they ship.
+    pub fn set_templates(&mut self, templates: Vec<RunConfiguration>) {
+        let types = self.types.clone();
+        self.templates = templates
+            .into_iter()
+            .filter(|t| {
+                types
+                    .iter()
+                    .find(|k| k.id == t.kind)
+                    .is_some_and(|k| default_template(k) != *t)
+            })
+            .collect();
+    }
+
     pub fn kind(&self, id: &str) -> Option<&ConfigType> {
         self.types.iter().find(|t| t.id == id)
     }
@@ -722,7 +776,18 @@ impl RunConfigs {
     /// temporary one if there's none (the oldest temporary ones beyond
     /// five go). Returns its name.
     pub fn temporary(&mut self, kind: &str, name: &str, values: Values) -> String {
-        let mut values = values;
+        // Over its type's template (S22): what the ▶ doesn't set comes
+        // from it, as its environment, steps and options do.
+        let template = self.templates.iter().find(|t| t.kind == kind).cloned();
+        let mut values = match &template {
+            Some(t) => {
+                let mut v = t.values.clone();
+                v.remove(FOLDER);
+                v.extend(values);
+                v
+            }
+            None => values,
+        };
         if let Some(d) = values.get_mut(CWD)
             && !self.root.as_os_str().is_empty()
         {
@@ -742,12 +807,12 @@ impl RunConfigs {
             name: name.clone(),
             kind: kind.to_string(),
             values,
-            env: String::new(),
+            env: template.as_ref().map(|t| t.env.clone()).unwrap_or_default(),
             shared: false,
             temporary: true,
             detected: false,
-            before: None,
-            options: LaunchOptions::default(),
+            before: template.as_ref().and_then(|t| t.before.clone()),
+            options: template.as_ref().map(|t| t.options).unwrap_or_default(),
         });
         while self.list.iter().filter(|c| c.temporary).count() > temporary_limit() {
             let oldest = self
@@ -934,6 +999,14 @@ impl RunConfigs {
                 "options": c.options.pairs().into_iter().map(|(k, on)| (k.to_string(), json!(on))).collect::<serde_json::Map<_, _>>(),
             })).collect::<Vec<_>>(),
             "selected": self.selected,
+            // Templates (S22).
+            "templates": self.templates.iter().map(|c| json!({
+                "type": c.kind,
+                "values": c.values,
+                "env": c.env,
+                "before": c.before.as_ref().map(|b| b.iter().map(BeforeLaunch::key).collect::<Vec<_>>()),
+                "options": c.options.pairs().into_iter().map(|(k, on)| (k.to_string(), json!(on))).collect::<serde_json::Map<_, _>>(),
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -941,6 +1014,31 @@ impl RunConfigs {
     /// taken by shared ones skipped).
     pub fn load(&mut self, shared: Vec<RunConfiguration>, local: &Value) {
         self.list = shared;
+        // Templates (S22): a type's, named as the type.
+        let types = self.types.clone();
+        self.templates = local["templates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let kind = c["type"].as_str()?;
+                let t = types.iter().find(|t| t.id == kind)?;
+                let mut out = default_template(t);
+                if let Some(m) = c["values"].as_object() {
+                    for (k, v) in m {
+                        if let Some(v) = v.as_str() {
+                            out.values.insert(k.clone(), v.to_string());
+                        }
+                    }
+                }
+                out.env = c["env"].as_str().unwrap_or("").to_string();
+                out.before = c["before"]
+                    .as_array()
+                    .map(|a| parse_before(a.iter().filter_map(|v| v.as_str())));
+                out.options = LaunchOptions::from_keys(|k| c["options"][k].as_bool());
+                Some(out)
+            })
+            .collect();
         for c in local["configurations"].as_array().into_iter().flatten() {
             let (Some(name), Some(kind)) = (c["name"].as_str(), c["type"].as_str()) else {
                 continue;
@@ -1228,5 +1326,37 @@ mod tests {
         back.load(RunConfigs::parse_shared(&text, root).unwrap(), &local);
         assert_eq!(back.list, c.list);
         assert_eq!(back.selected.as_deref(), Some("Temp"));
+    }
+
+    /// Templates (S22): a ▶'s configuration starts from its type's, the
+    /// ▶'s own values over it; only edited ones are kept, and they're
+    /// saved with the workspace.
+    #[test]
+    fn templates_start_new_configurations() {
+        let mut c = configs();
+        let t = c.template("program").unwrap();
+        assert_eq!(t.name, "Program");
+        c.set_templates(vec![t.clone()]);
+        assert!(c.templates.is_empty(), "as it ships: not kept");
+        let mut edited = t;
+        edited.values.insert("args".into(), "--verbose".into());
+        edited.env = "RUST_LOG=debug".into();
+        c.set_templates(vec![edited]);
+        assert_eq!(c.templates.len(), 1);
+        let name = c.temporary("program", "Run it", values("./it"));
+        let made = c.get(&name).unwrap();
+        assert_eq!(made.values.get("program").map(String::as_str), Some("./it"));
+        assert_eq!(
+            made.values.get("args").map(String::as_str),
+            Some("--verbose")
+        );
+        assert_eq!(made.env, "RUST_LOG=debug");
+        // The same ▶ again: the same configuration.
+        assert_eq!(c.temporary("program", "Run it", values("./it")), name);
+        // Saved and read back.
+        let json = c.local_json();
+        let mut again = configs();
+        again.load(Vec::new(), &json);
+        assert_eq!(again.templates, c.templates);
     }
 }

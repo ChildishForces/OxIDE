@@ -12393,6 +12393,13 @@ Supersedes the Rust profile's "Sync when Cargo.toml changes" (D-160), which sync
 - **Rust:** its own `files_changed` sync and the old setting are gone; a value saved for it is ignored.
 - **Checked:** tests of the policy, and of the workbench's decisions (an outside change reloads; an edit saved in OxIDE shows the button, with Cargo's tip, and doesn't reload; Load Changes reloads and hides it; Never waits even for outside changes; reloads counted, as a task can't be performed without a live window's waker); editor-spike's partial-redraw steps (the button shown, a line typed and removed under it, the button gone: 0 differing pixels).
 
+### D-947 · S22: configuration templates (L334)
+
+- **What:** IntelliJ's Edit configuration templates. Edit Configurations' tree ends with a **Templates** group (closed at first) with a template per type; one chosen shows the configuration form without the name, folder and store-as-file rows, with a line saying what it's for. Run, Debug, Remove, Copy and the moves are off while a template shows; Apply follows template edits too.
+- **Where they apply:** a new configuration of the type starts from its template (Add; and a ▶'s temporary configuration, the ▶'s own values over the template's, its environment, steps and options the template's). Existing configurations are untouched, and `complete` (every field present) still fills from the type's defaults, as before.
+- **Kept:** in the project's workspace state (`local_json`'s `templates`, as IntelliJ keeps them in workspace.xml); only templates that differ from their type's defaults are stored (`RunConfigs::set_templates`).
+- **Checked:** tests of RunConfigs (an untouched template isn't kept; a ▶'s configuration takes the template's arguments and environment under the ▶'s program, and the same ▶ finds it again; saved and read back) and of the dialog (the group closed at first; opened, a template clicked with the mouse shows its form; Run off; an edit enables Apply; Add starts from the edited template); a headless snapshot of the dialog with Templates open (every type listed, labels aligned with or without an icon). The snapshot's script couldn't choose a template: its second click is lost after any first one in that dialog (a config row too), so the form was checked by the test's real click.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

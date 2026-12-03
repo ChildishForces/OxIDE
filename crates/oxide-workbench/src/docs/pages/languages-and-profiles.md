@@ -44,7 +44,7 @@ As in IntelliJ, **Settings ▸ Build, Execution, Deployment ▸ Build Tools ▸ 
 - **Any changes**: every change syncs at once, saving in OxIDE included.
 - **Never**: every change waits for you.
 
-While changes wait, the build file's editor shows a floating **Load Changes** button at its top right ({{action:ide.loadBuildChanges}}; the tooltip names the tool, such as "Load Cargo Changes"). It shows as soon as you edit the file, before you save. Clicking it saves the build files you're editing and syncs. Syncing another way, from the tool's window, hides it too.
+While changes wait, the build file's editor shows a floating **Load Changes** button at its top right ({{action:ide.loadBuildChanges}}; its tooltip names the build tool). It shows as soon as you edit the file, before you save. Clicking it saves the build files you're editing and syncs. Syncing another way, from the tool's window, hides it too.
 
 Several profiles can be active at once: a project with two build tools gets both. Each profile has a page of its own in the **Languages** section of this documentation, describing what it detects, its tool windows, its actions and its language server.
 
