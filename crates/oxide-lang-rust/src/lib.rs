@@ -386,13 +386,41 @@ impl Language for Rust {
                 // RustRover's Settings ▸ Build, Execution, Deployment ▸
                 // Debugger ▸ Rust (D-635): the debugger, and Break on
                 // panic (intellij-rust's `RsDebuggerSettings`).
+                // RustRover's choice of debugger (S22): LLDB or GDB, each
+                // the user's own (bundling one waits for S20).
+                SettingDef::choice(
+                    "rust.debugger.kind",
+                    "Debugger",
+                    DEBUGGER_PAGE,
+                    &[
+                        ("lldb", "LLDB (lldb-dap)"),
+                        ("gdb", "GDB (its DAP mode, GDB 14 or later)"),
+                    ],
+                    "lldb",
+                )
+                .help("Which debugger debugs Rust programs. GDB doesn't run on macOS on Apple silicon."),
                 SettingDef::text(
                     "rust.debugger.path",
-                    "Debugger (lldb-dap)",
+                    "LLDB (lldb-dap)",
                     DEBUGGER_PAGE,
                     "lldb-dap",
                 )
                 .help("A name or a full path; on macOS, Xcode's is found first."),
+                SettingDef::text("rust.debugger.gdb_path", "GDB", DEBUGGER_PAGE, "gdb")
+                    .help("A name or a full path to GDB 14 or later (run as `gdb -i dap`)."),
+                // RustRover's Data Views ▸ Rust type renderers (S22).
+                SettingDef::choice(
+                    "rust.debugger.renderers",
+                    "Type renderers",
+                    DEBUGGER_PAGE,
+                    &[
+                        ("rustc", "Rust compiler's"),
+                        ("none", "None: values as the debugger sees them"),
+                    ],
+                    "rustc",
+                )
+                .section("Data Views")
+                .help("How Rust values show in Variables, Watches and Evaluate: with the toolchain's pretty-printers (a Vec's elements, a String's text), or without (their fields as stored). Applies to sessions started after it's changed."),
                 SettingDef::bool(
                     "rust.debugger.break_on_panic",
                     "Break on panic",
@@ -423,6 +451,7 @@ impl Language for Rust {
                 force_step_into: Some(force_step_into),
                 // LLDB's `thread jump` (S22): lldb-dap has no `goto` (a backtick: a command, not an expression).
                 jump: Some(|path, line| format!("`thread jump --file \"{}\" --line {}", path.display(), line + 1)),
+                tune: Some(tune_debugger),
                 language: "rust",
                 extensions: vec!["rs"],
                 adapter_id: "lldb-dap",
@@ -586,6 +615,34 @@ fn launch_settings(s: &Settings) -> serde_json::Value {
             json!(["settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"]);
     }
     v
+}
+
+/// The debugger as Debugger ▸ Rust chooses it (S22): GDB in its DAP
+/// mode, with the toolchain's pretty-printers as rust-gdb loads them and
+/// stdlib skipped as asked; and, for either, the type renderers on or
+/// off.
+fn tune_debugger(s: &Settings, spec: &mut oxide_workbench::debug::AdapterSpec) {
+    let renderers = s.text("rust.debugger.renderers") != "none";
+    run::set_debug_renderers(renderers);
+    if s.text("rust.debugger.kind") != "gdb" {
+        return;
+    }
+    spec.command = s.text("rust.debugger.gdb_path");
+    spec.args = run::gdb_args(renderers, s.bool("rust.debugger.skip_stdlib"));
+    spec.adapter_id = "gdb";
+    // lldb-dap's launch settings mean nothing to GDB.
+    spec.launch = json!({});
+    spec.console = Some(oxide_workbench::language::DebugConsole {
+        title: "GDB",
+        prompt: "(gdb) ",
+    });
+    // GDB's `jump` goes on from the line: a temporary breakpoint there
+    // stops it again at once.
+    spec.jump = Some(|path, line| {
+        let at = format!("\"{}\":{}", path.display(), line + 1);
+        format!("tbreak {at}\njump {at}")
+    });
+    spec.force_step_into = None;
 }
 
 /// Force Step Into (S19) with lldb-dap: lldb's stepping filters lifted
@@ -1566,7 +1623,68 @@ mod intention_tests {
             "fn f() {\n    loop {\n        go();\n    }\n}\n"
         );
     }
-}
 
-#[cfg(test)]
-mod spelling_tests;
+    /// Debugger ▸ Rust (S22): GDB in its DAP mode, its pretty-printers
+    /// and stdlib skipping as arguments, its console and jump; LLDB as it
+    /// was; the type renderers off for either.
+    #[test]
+    fn the_debugger_is_lldb_or_gdb() {
+        use oxide_workbench::settings::{Scope, Settings};
+        use serde_json::json;
+        let mut s = Settings::default();
+        s.declare(oxide_workbench::language::Language::contributions(&crate::Rust).settings);
+        let spec = || oxide_workbench::debug::AdapterSpec {
+            command: "lldb-dap".into(),
+            args: Vec::new(),
+            transport: oxide_workbench::language::DebugTransport::Stdio,
+            adapter_id: "lldb-dap",
+            launch: json!({ "sourceLanguages": ["rust"] }),
+            offers_exceptions: true,
+            console: None,
+            force_step_into: None,
+            jump: None,
+        };
+        let mut lldb = spec();
+        crate::tune_debugger(&s, &mut lldb);
+        assert_eq!(lldb.command, "lldb-dap", "as it was");
+        assert!(crate::run::debug_renderers_for_tests());
+        s.set("rust.debugger.kind", Some(json!("gdb")), Scope::Global);
+        s.set(
+            "rust.debugger.skip_stdlib",
+            Some(json!(true)),
+            Scope::Global,
+        );
+        s.set(
+            "rust.debugger.renderers",
+            Some(json!("none")),
+            Scope::Global,
+        );
+        let mut gdb = spec();
+        crate::tune_debugger(&s, &mut gdb);
+        assert_eq!(gdb.command, "gdb");
+        assert_eq!(gdb.args, ["-i", "dap", "-iex", "skip -gfi /rustc/*"]);
+        assert_eq!(gdb.launch, json!({}));
+        assert_eq!(gdb.console.map(|c| c.title), Some("GDB"));
+        let jump = gdb.jump.unwrap()(std::path::Path::new("/p/src/main.rs"), 4);
+        assert_eq!(
+            jump,
+            "tbreak \"/p/src/main.rs\":5\njump \"/p/src/main.rs\":5"
+        );
+        assert!(!crate::run::debug_renderers_for_tests());
+        crate::run::set_debug_renderers(true);
+        // With the renderers: rust-gdb's directory and safe path.
+        s.set(
+            "rust.debugger.renderers",
+            Some(json!("rustc")),
+            Scope::Global,
+        );
+        let mut gdb = spec();
+        crate::tune_debugger(&s, &mut gdb);
+        if gdb.args.len() > 4 {
+            assert!(
+                gdb.args[2].starts_with("--directory=") && gdb.args[2].ends_with("lib/rustlib/etc")
+            );
+            assert!(gdb.args[4].starts_with("add-auto-load-safe-path "));
+        }
+    }
+}

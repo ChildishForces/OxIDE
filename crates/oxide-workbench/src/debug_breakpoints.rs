@@ -1099,6 +1099,7 @@ mod tests {
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            tune: None,
             language: "jvm",
             extensions: vec!["java"],
             adapter_id: "x",
@@ -1158,6 +1159,7 @@ mod tests {
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            tune: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",
@@ -1193,6 +1195,7 @@ mod tests {
         bps.set_exception_filters(&[crate::language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            tune: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",

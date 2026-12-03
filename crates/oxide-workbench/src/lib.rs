@@ -13546,7 +13546,7 @@ impl Workbench {
                 a.args.iter().map(|s| s.to_string()).collect(),
             )
         });
-        let spec = debug::AdapterSpec {
+        let mut spec = debug::AdapterSpec {
             command,
             args,
             transport: a.transport,
@@ -13557,6 +13557,10 @@ impl Workbench {
             force_step_into: a.force_step_into.map(|f| f(&self.settings)),
             jump: a.jump,
         };
+        // As the settings choose it (S22).
+        if let Some(t) = a.tune {
+            t(&self.settings, &mut spec);
+        }
         let Some(waker) = self.waker.clone() else {
             return;
         };
@@ -13676,7 +13680,7 @@ impl Workbench {
             return;
         };
         let Some(at) = adapter.attach else { return };
-        let spec = debug::AdapterSpec {
+        let mut spec = debug::AdapterSpec {
             command: (adapter.command)(&self.settings),
             args: adapter.args.iter().map(|s| s.to_string()).collect(),
             transport: adapter.transport,
@@ -13687,6 +13691,10 @@ impl Workbench {
             force_step_into: adapter.force_step_into.map(|f| f(&self.settings)),
             jump: adapter.jump,
         };
+        // As the settings choose it (S22).
+        if let Some(t) = adapter.tune {
+            t(&self.settings, &mut spec);
+        }
         let args = (at.args)(&p);
         let plan = profile::DebugPlan {
             name: format!("{} ({})", p.name, p.pid),
@@ -43909,6 +43917,7 @@ pub(crate) mod tests {
         wb.debug_adapters = vec![language::DebugAdapter {
             force_step_into: None,
             jump: None,
+            tune: None,
             language: "test",
             extensions: vec!["txt"],
             adapter_id: "test",
@@ -44015,6 +44024,7 @@ pub(crate) mod tests {
             language::DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                tune: None,
                 language: "test",
                 extensions: Vec::new(),
                 adapter_id: id,

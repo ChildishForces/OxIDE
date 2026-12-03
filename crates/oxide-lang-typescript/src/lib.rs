@@ -357,6 +357,7 @@ impl Language for TypeScript {
             debug_adapters: vec![oxide_workbench::language::DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                tune: None,
                 language: "typescript",
                 extensions: all.clone(),
                 adapter_id: "pwa-node",

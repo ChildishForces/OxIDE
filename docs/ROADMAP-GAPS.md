@@ -777,8 +777,8 @@ Low gaps placed here by S19 (D-918):
 - [ ] Attach to an Unstarted Process (§2, L389, medium): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
 - [ ] Debug window layout and toolbar customisation (§2, L393, medium): Tabs and toolbar are fixed; no show/hide/move tabs, restore layout or toolbar customisation
 - [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks
-- [ ] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)
-- [ ] Type renderers choice (§2, L406, medium): Always loads rustc's pretty-printers (profile-rust.md); no bundled renderers or none/rustc/bundled choice
+- [x] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large; D-951; bundling and downloading left to S20, Chris's choice): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)
+- [x] Type renderers choice (§2, L406, medium; D-951; RustRover's bundled renderers aren't ours to ship): Always loads rustc's pretty-printers (profile-rust.md); no bundled renderers or none/rustc/bundled choice
 - [x] Run tests from the Commit tool window (§2, L413, medium; D-948): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check
 - [x] Test history (last 10 sessions) (§2, L422, medium; D-949): No saved past test runs; a rerun replaces the tree
 

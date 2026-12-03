@@ -162,6 +162,7 @@ impl Language for Java {
             debug_adapters: vec![DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                tune: None,
                 language: "jvm",
                 extensions: vec!["java", "kt", "kts"],
                 adapter_id: "intellij",

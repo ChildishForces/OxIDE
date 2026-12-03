@@ -488,6 +488,10 @@ pub struct DebugAdapter {
     /// `goto`: its console's command moving the stopped thread to a line
     /// (0-based) of a file, as CLion's LLDB `thread jump`.
     pub jump: Option<JumpCommand>,
+    /// The adapter as the settings choose it (S22: Rust's LLDB or GDB):
+    /// its program, arguments, console, launch and commands adjusted once
+    /// they're made from the fields above, when a session starts.
+    pub tune: Option<fn(&crate::settings::Settings, &mut crate::debug::AdapterSpec)>,
 }
 
 /// A console command moving the execution point (S22).

@@ -1471,7 +1471,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                 "args": program_args,
                 "cwd": launch_cwd,
                 "env": [format!("RUST_BACKTRACE={backtrace}")],
-                "initCommands": pretty_printers(&launch_cwd),
+                "initCommands": if debug_renderers() { pretty_printers(&launch_cwd) } else { Vec::new() },
             }))
         }),
     })
@@ -2336,19 +2336,55 @@ fn executable(stdout: &str, test: bool) -> Result<String, String> {
 /// `rust-lldb` does), so values read as Rust (`vec![1, 2]`, not raw
 /// pointers). The toolchain is the one `rustc` resolves to in `dir`
 /// (`rust-toolchain.toml` respected). None if it can't be found.
-fn pretty_printers(dir: &Path) -> Vec<String> {
-    let Ok(out) = std::process::Command::new("rustc")
+/// Rust's type renderers on (S22: Debugger ▸ Rust ▸ Type renderers), as
+/// the session being started was told.
+static RENDERERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_debug_renderers(on: bool) {
+    RENDERERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn debug_renderers() -> bool {
+    RENDERERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub fn debug_renderers_for_tests() -> bool {
+    debug_renderers()
+}
+
+/// GDB's arguments (S22): its DAP mode; the toolchain's pretty-printers
+/// found and allowed to load, as `rust-gdb` does; and std's sources
+/// skipped when stepping, as asked.
+pub fn gdb_args(renderers: bool, skip_stdlib: bool) -> Vec<String> {
+    let mut a = vec!["-i".to_string(), "dap".into()];
+    if renderers && let Some(etc) = rustlib_etc(Path::new(".")) {
+        let etc = etc.display().to_string();
+        a.push(format!("--directory={etc}"));
+        a.extend(["-iex".into(), format!("add-auto-load-safe-path {etc}")]);
+    }
+    if skip_stdlib {
+        a.extend(["-iex".into(), "skip -gfi /rustc/*".into()]);
+    }
+    a
+}
+
+/// The toolchain's `lib/rustlib/etc`, where its debugger scripts are.
+fn rustlib_etc(dir: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("rustc")
         .args(["--print", "sysroot"])
         .current_dir(dir)
         .output()
-    else {
+        .ok()?;
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let etc = PathBuf::from(sysroot).join("lib/rustlib/etc");
+    etc.is_dir().then_some(etc)
+}
+
+fn pretty_printers(dir: &Path) -> Vec<String> {
+    let Some(etc) = rustlib_etc(dir).filter(|e| e.join("lldb_lookup.py").is_file()) else {
         return Vec::new();
     };
-    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let etc = PathBuf::from(&sysroot).join("lib/rustlib/etc");
-    if !etc.join("lldb_lookup.py").is_file() {
-        return Vec::new();
-    }
     let mut v = vec![format!(
         "command script import \"{}\"",
         etc.join("lldb_lookup.py").display()

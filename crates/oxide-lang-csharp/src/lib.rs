@@ -351,6 +351,7 @@ impl Language for CSharp {
             debug_adapters: vec![DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                tune: None,
                 language: "csharp",
                 extensions: EXTENSIONS.to_vec(),
                 adapter_id: "coreclr",

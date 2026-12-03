@@ -12418,6 +12418,15 @@ Supersedes the Rust profile's "Sync when Cargo.toml changes" (D-160), which sync
 - **How:** DAP's `gotoTargets` (the line, 1-based) then `goto` (the first target, on the thread) where the adapter says `supportsGotoTargetsRequest`; it reports the new place as a `stopped` event. Neither lldb-dap here (Xcode's, swiftly's) supports it, so a debug adapter may give a console command instead (`DebugAdapter::jump`): Rust's and Swift's send LLDB's `` `thread jump --file F --line N `` as a `repl` evaluate (the backtick makes it a command), then OxIDE reads the stack again, since no stop is reported. Neither: "This debugger can't set the execution point".
 - **Checked:** tests against the fake adapter (`gotoTargets` with the 1-based line, then `goto` with the target and thread; the console's command and the stack read again; the notice without either) and of the editor's drag with mouse events (the line let go on, and a press without moving staying a click); and LLDB's command through Xcode's lldb-dap on a small Rust program: stopped at line 3, `thread jump --line 5`, the next stack trace at line 5.
 
+### D-951 · S22: GDB as Rust's debugger, and the type renderers choice (L405, L406; user for L405)
+
+Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downloading a debugger to S20.
+
+- **The platform:** a debug adapter may tune the adapter spec made from its fields when a session starts (`DebugAdapter::tune`, from the settings): its program, arguments, launch, console, jump and Force Step Into commands. A console jump of several lines is sent a command a line.
+- **Rust** (Debugger ▸ Rust ▸ **Debugger**): LLDB (lldb-dap, as before) or GDB in its DAP mode (`gdb -i dap`, GDB 14 or later, **GDB** its path). For GDB: `--directory` and `add-auto-load-safe-path` for the toolchain's `lib/rustlib/etc`, as `rust-gdb` does (the binaries' `.debug_gdb_scripts` load the printers from there); Do not step into stdlib as `skip -gfi /rustc/*`; lldb-dap's launch settings dropped (GDB ignores the plan's `initCommands`); the console titled GDB; Set Execution Point as `tbreak` then `jump` (GDB's `jump` goes on, the temporary breakpoint stops it there); no Force Step Into commands. Break on panic stays a function breakpoint on `rust_panic`, which GDB's DAP takes too. Attach sends the same `pid`.
+- **Type renderers** (Data Views): **Rust compiler's** (the toolchain's pretty-printers, as before) or **None** (LLDB without `initCommands`; GDB without the scripts' directory). RustRover's third choice, its bundled renderers, is JetBrains' own scripts: not available.
+- **Not checked live:** GDB isn't installed here and doesn't run on macOS on Apple silicon; the arguments, launch, console and jump are checked by a test, and GDB's DAP launch arguments were read from its documentation.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

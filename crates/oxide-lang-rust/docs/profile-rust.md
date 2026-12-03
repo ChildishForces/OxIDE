@@ -392,7 +392,14 @@ The Debug window's **LLDB** tab is lldb's own console, as RustRover's: type an l
 
 With **Do not step into stdlib (std, core, alloc)** on (**Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**, under Stepping; off by default, as in RustRover), {{action:debug.stepInto}} goes past the standard library's functions (`std::`, `core::`, `alloc::`) instead of into them, as intellij-rust's stepping filter does (lldb's `step-avoid-regexp`). It applies to sessions started after you change it. Code of yours that the standard library calls back (a closure given to `map`, for example) is still stepped into.
 
-To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
+**Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust ▸ Debugger** chooses the debugger, as RustRover's does:
+
+- **LLDB (lldb-dap)**, the default. To use a different lldb-dap, set **LLDB (lldb-dap)**: a program name or a full path. On macOS, Xcode's lldb-dap is found first.
+- **GDB**, in its DAP mode (`gdb -i dap`, GDB 14 or later); set **GDB** to its name or path. OxIDE loads the toolchain's Rust pretty-printers as `rust-gdb` does, and Do not step into stdlib becomes GDB's `skip`. The console tab is **GDB**, and Set Execution Point uses GDB's `tbreak` and `jump`. Force Step Into steps as Step Into does. GDB doesn't run on macOS on Apple silicon.
+
+OxIDE doesn't install or bundle a debugger; install the one you choose.
+
+**Type renderers** (under Data Views) decides how Rust values show in Variables, Watches and Evaluate: **Rust compiler's** loads the toolchain's pretty-printers (a `Vec`'s elements, a `String`'s text, an `Option`'s variant), and **None** shows values as the debugger sees them, their fields as stored. It applies to sessions started after you change it. RustRover's own bundled renderers aren't available; the compiler's cover the standard library's types. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
 
 ## New Rust projects
 

@@ -4397,13 +4397,22 @@ impl Debug {
             // Set Execution Point (S22): the line's jump targets first.
             Request::SetExecutionPoint(path, line) if s.phase == Phase::Stopped => {
                 if let (false, Some(jump)) = (s.can_goto, s.adapter.jump) {
-                    // Its console's jump, then the stack read again (no
-                    // stop is reported for it).
-                    s.send(
-                        "evaluate",
-                        protocol::evaluate(&jump(&path, line), None, protocol::EvalContext::Repl),
-                        Pending::Jumped,
-                    );
+                    // Its console's jump (a command a line), then the
+                    // stack read again (no stop is reported for it).
+                    let text = jump(&path, line);
+                    let lines: Vec<&str> = text.lines().collect();
+                    for (i, c) in lines.iter().enumerate() {
+                        let last = i + 1 == lines.len();
+                        s.send(
+                            "evaluate",
+                            protocol::evaluate(c, None, protocol::EvalContext::Repl),
+                            if last {
+                                Pending::Jumped
+                            } else {
+                                Pending::Other
+                            },
+                        );
+                    }
                 } else if !s.can_goto {
                     out.push(Effect::Notice(
                         "This debugger can't set the execution point".into(),

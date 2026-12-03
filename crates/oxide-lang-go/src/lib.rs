@@ -249,6 +249,7 @@ impl Language for Go {
             debug_adapters: vec![DebugAdapter {
                 force_step_into: None,
                 jump: None,
+                tune: None,
                 language: "go",
                 extensions: vec!["go"],
                 adapter_id: "go",
