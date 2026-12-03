@@ -12243,6 +12243,14 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **What:** Help ▸ Submit a Bug Report… and Submit Feedback… open `github.com/ChildishForces/OxIDE/issues/new` in the browser, labelled `bug` or `enhancement`, the body a template (what happened, steps, expected; or feedback) with OxIDE's version, the OS, the CPUs and the profiles. The project's folder is left out, since it can name the user. The diagnostic zip (D-929) is mentioned for attaching; a URL can't carry a file. Contact Support isn't built: there's no support channel.
 - **Revisit:** if the repository moves, or gets issue templates of its own (the URL's `template=` could name one).
 
+### D-932 · S21's decisions: sync later, localisation now, sharing code, voice input (user)
+
+- **Settings sync** (GAPS.md L152) is left for later; Export and Import Settings as a zip (L151) covers moving to another machine.
+- **Localisation** (L154): the framework is built now, with English the only language until there are translations. UI strings go through catalogs, and a Language and Region page chooses the language.
+- **Share in Playground** (L101) and **Create Gist** (S24's L775) are built, and always show what will be posted, and where, before anything is sent.
+- **Voice input** (L112): Whisper, run locally, with the system's speech recognition as the fallback. Whisper runs through a pure-Rust implementation (candle's) rather than whisper.cpp, which would be a C++ dependency (CLAUDE.md's rule); its model is downloaded on first use through `oxide-net`.
+- **Revisit:** sync when there's a place to keep settings that Chris chooses; Whisper's engine if candle's is too slow on the machines OxIDE supports.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
