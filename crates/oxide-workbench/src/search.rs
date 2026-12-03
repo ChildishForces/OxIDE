@@ -39,6 +39,8 @@ const ACTION: u64 = 3 << 60;
 const TEXT: u64 = 4 << 60;
 const OPTION: u64 = 5 << 60;
 const PREFIX: u64 = 6 << 60;
+const GIT: u64 = 7 << 60;
+const CALC: u64 = 8 << 60;
 
 /// A setting as Search Everywhere offers it (S23, IntelliJ's options in
 /// the Actions tab): its key, title and page, and a switch's state.
@@ -54,14 +56,23 @@ pub struct OptionEntry {
 pub const OPTION_PREFIX: &str = "ide.option:";
 
 /// The `/` prefixes that pick a tab (S23), and their tabs.
-const PREFIXES: [(&str, SearchScope); 6] = [
+const PREFIXES: [(&str, SearchScope); 7] = [
     ("/all", SearchScope::All),
     ("/classes", SearchScope::Classes),
     ("/files", SearchScope::Files),
     ("/symbols", SearchScope::Symbols),
     ("/actions", SearchScope::Actions),
     ("/text", SearchScope::Text),
+    ("/git", SearchScope::Git),
 ];
+
+/// The filter's menu while it's open (S23).
+struct FilterMenu {
+    menu: WidgetId,
+    chosen: std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    tab: usize,
+    kinds: Vec<String>,
+}
 
 /// A query's `/tab ` prefix (S23): the tab it picks and the rest; `None`
 /// without one.
@@ -93,6 +104,18 @@ pub enum Chosen {
     File(PathBuf),
     /// A file and an LSP position (line, UTF-16 column).
     Position(PathBuf, u32, u32),
+    /// The Git tab's (S23): a commit (its id), a branch or tag (its name).
+    Commit(String),
+    Branch(String),
+    /// The calculator's value (S23), to copy.
+    Copy(String),
+}
+
+/// A Git tab result (S23).
+#[derive(Clone, Debug, PartialEq)]
+enum GitHit {
+    Commit(oxide_git::Commit),
+    Ref(String, oxide_git::RefKind),
 }
 
 #[derive(Default)]
@@ -213,6 +236,9 @@ struct Open {
     text_job: Option<TextJob>,
     /// A `/` typed without a tab's name yet (S23): the prefixes listed.
     prefixing: bool,
+    /// The Git tab's results and its search on a worker (S23).
+    git_hits: Vec<GitHit>,
+    git_job: Option<(u64, Receiver<Vec<GitHit>>)>,
 }
 
 /// A Text tab search on a worker (D-904).
@@ -230,6 +256,14 @@ pub struct Search {
     pub abbreviations: Vec<(String, Action)>,
     /// Settings, offered with the actions (S23).
     pub options: Vec<OptionEntry>,
+    /// The filter (S23): per tab, the kinds (Classes, Symbols) or file
+    /// extensions (Files, Text) left out; kept between searches. Its menu
+    /// while open: the menu, its choice, the tab and the rows' kinds.
+    hidden: std::collections::HashMap<usize, std::collections::HashSet<String>>,
+    filter_menu: Option<FilterMenu>,
+    /// Open in Find Tool Window (S23): the results to show there, for the
+    /// owner (`take_find_window`).
+    to_find: Option<(String, Vec<crate::usages::Usage>)>,
     root: PathBuf,
     excluded: Vec<String>,
     index: Arc<RwLock<FileIndex>>,
@@ -278,6 +312,9 @@ impl Search {
     pub fn new(root: PathBuf) -> Self {
         Self {
             options: Vec::new(),
+            hidden: Default::default(),
+            filter_menu: None,
+            to_find: None,
             root,
             excluded: Vec::new(),
             index: Arc::default(),
@@ -390,6 +427,21 @@ impl Search {
             .collect();
         let popup =
             search_popup::open(tree, tabs, tab, outbox.clone(), window_width, restore_focus);
+        // The tabs the filter applies to (S23): kinds and file types.
+        if let Some(p) = tree.get_mut_quiet::<SearchPopup>(popup) {
+            p.filterable = SearchScope::ALL
+                .iter()
+                .map(|s| {
+                    matches!(
+                        s,
+                        SearchScope::Classes
+                            | SearchScope::Files
+                            | SearchScope::Symbols
+                            | SearchScope::Text
+                    )
+                })
+                .collect();
+        }
         self.open = Some(Open {
             popup,
             outbox,
@@ -406,6 +458,8 @@ impl Search {
             text_hits: Vec::new(),
             text_job: None,
             prefixing: false,
+            git_hits: Vec::new(),
+            git_job: None,
         });
     }
 
@@ -423,6 +477,16 @@ impl Search {
         // Closed: by a choice, Escape or a click outside.
         if !tree.overlays().contains(&o.popup) {
             let events: Vec<_> = o.outbox.borrow_mut().drain(..).collect();
+            // Open in Find Tool Window (S23): the results, for the owner.
+            if events
+                .iter()
+                .any(|e| matches!(e, SearchEvent::ToFindWindow { .. }))
+            {
+                self.to_find = Some(self.results_for_find_window());
+            }
+            if let Some(m) = self.filter_menu.take() {
+                tree.close_overlay(m.menu);
+            }
             let chosen = events.into_iter().find_map(|e| match e {
                 SearchEvent::Accept { id, .. } => self.chosen(id),
                 _ => None,
@@ -433,7 +497,32 @@ impl Search {
         }
         let events: Vec<_> = o.outbox.borrow_mut().drain(..).collect();
         let mut changed = false;
+        // The filter's menu (S23): a kind ticked or unticked.
+        if let Some(m) = &self.filter_menu
+            && let Some(i) = m.chosen.take()
+        {
+            if let Some(k) = m.kinds.get(i) {
+                let set = self.hidden.entry(m.tab).or_default();
+                if !set.remove(k) {
+                    set.insert(k.clone());
+                }
+            }
+            if let Some(m) = self.filter_menu.take() {
+                tree.close_overlay(m.menu);
+            }
+            changed = true;
+            // The query field has the keys again.
+            if let Some(o) = &self.open {
+                tree.set_focus(Some(o.popup));
+            }
+        }
+        let o = self.open.as_mut()?;
+        let mut asked_filter = None;
         for e in events {
+            if let SearchEvent::Filter { tab, at } = e {
+                asked_filter = Some((tab, at));
+                continue;
+            }
             if let SearchEvent::Query {
                 generation,
                 tab,
@@ -465,6 +554,25 @@ impl Search {
                 // The Text tab: the project's text, on a worker (D-904).
                 if let Some(j) = o.text_job.take() {
                     j.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The Git tab (S23): commits whose message or hash, and
+                // branches and tags whose names, have the query.
+                o.git_hits.clear();
+                o.git_job = None;
+                if SearchScope::ALL[tab] == SearchScope::Git && !o.query.is_empty() {
+                    let (tx, rx) = channel();
+                    let (root, query, wake) =
+                        (self.root.clone(), o.query.clone(), self.wake.clone());
+                    let _ =
+                        std::thread::Builder::new()
+                            .name("search-git".into())
+                            .spawn(move || {
+                                let _ = tx.send(git_search(&root, &query));
+                                if let Some(w) = wake {
+                                    w();
+                                }
+                            });
+                    o.git_job = Some((generation, rx));
                 }
                 if SearchScope::ALL[tab] == SearchScope::Text && !o.query.is_empty() {
                     let files: Vec<PathBuf> = {
@@ -525,6 +633,16 @@ impl Search {
                 changed = true;
             }
         }
+        // The Git tab's results (S23).
+        if let Some((g, rx)) = &o.git_job
+            && let Ok(hits) = rx.try_recv()
+        {
+            if *g == o.generation {
+                o.git_hits = hits;
+                changed = true;
+            }
+            o.git_job = None;
+        }
         // Files.
         if let Some((_, rx)) = &self.matcher {
             for (generation, hits) in rx.try_iter() {
@@ -583,7 +701,143 @@ impl Search {
         if changed {
             self.push(tree);
         }
+        if let Some((tab, at)) = asked_filter {
+            self.show_filter(tree, tab, at);
+        }
         None
+    }
+
+    /// The filter's menu for tab `tab` under `at` (S23): its kinds
+    /// (symbols') or extensions (files'), each ticked while shown.
+    fn show_filter(&mut self, tree: &mut WidgetTree, tab: usize, at: oxide_render::Rect) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        if let Some(m) = self.filter_menu.take() {
+            tree.close_overlay(m.menu);
+        }
+        let scope = SearchScope::ALL[tab];
+        let mut kinds: Vec<String> = match scope {
+            SearchScope::Classes => ["Class", "Struct", "Enum", "Interface"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            SearchScope::Symbols => [
+                "Class",
+                "Struct",
+                "Enum",
+                "Interface",
+                "Function",
+                "Method",
+                "Field",
+                "Property",
+                "Constant",
+                "Variable",
+                "Module",
+                "Type parameter",
+                "Other",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            // The project's file types, most files first.
+            _ => {
+                let index = self.index.read().unwrap();
+                let mut counts: std::collections::HashMap<String, usize> = Default::default();
+                for p in &index.paths {
+                    *counts.entry(ext_of(p)).or_default() += 1;
+                }
+                let mut v: Vec<(String, usize)> = counts.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                v.into_iter().take(24).map(|(k, _)| k).collect()
+            }
+        };
+        // Ones left out, though no file has them now: still listed.
+        for k in self.hidden.get(&tab).into_iter().flatten() {
+            if !kinds.contains(k) {
+                kinds.push(k.clone());
+            }
+        }
+        let hidden = self.hidden.get(&tab).cloned().unwrap_or_default();
+        let rows: Vec<MenuEntry> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let mut r = MenuRow::new(k.clone(), i);
+                if !hidden.contains(k) {
+                    r.icon = Some(oxide_ui::icons::actions_checked().clone());
+                }
+                r.into()
+            })
+            .collect();
+        let chosen: std::rc::Rc<std::cell::Cell<Option<usize>>> = Default::default();
+        let menu = ContextMenu::show(tree, rows, (at.x, at.y + at.h), chosen.clone());
+        // The search's: a click in it keeps the search open.
+        if let Some(o) = &self.open {
+            tree.set_overlay_owner(menu, o.popup);
+        }
+        self.filter_menu = Some(FilterMenu {
+            menu,
+            chosen,
+            tab,
+            kinds,
+        });
+    }
+
+    /// The results Open in Find Tool Window shows (S23): the tab's files,
+    /// symbols or text matches, as the query found them.
+    fn results_for_find_window(&self) -> (String, Vec<crate::usages::Usage>) {
+        use crate::usages::Usage;
+        let Some(o) = &self.open else {
+            return (String::new(), Vec::new());
+        };
+        let scope = SearchScope::ALL[o.tab];
+        let mut out = Vec::new();
+        if matches!(scope, SearchScope::All | SearchScope::Files) {
+            let index = self.index.read().unwrap();
+            for h in &o.files {
+                if let Some(p) = index.paths.get(h.path) {
+                    out.push(Usage {
+                        path: self.root.join(p),
+                        line: 0,
+                        start: 0,
+                        end: 0,
+                    });
+                }
+            }
+        }
+        if matches!(
+            scope,
+            SearchScope::All | SearchScope::Classes | SearchScope::Symbols
+        ) {
+            for (s, _, _) in &o.symbols {
+                if scope == SearchScope::Classes && !CLASS_KINDS.contains(&s.kind) {
+                    continue;
+                }
+                if let (Some(path), Some(r)) = (uri_to_path(&s.uri), s.range) {
+                    out.push(Usage {
+                        path,
+                        line: r.start.line,
+                        start: r.start.character,
+                        end: r.end.character.max(r.start.character),
+                    });
+                }
+            }
+        }
+        if scope == SearchScope::Text {
+            out.extend(o.text_hits.iter().map(|h| Usage {
+                path: h.path.clone(),
+                line: h.line,
+                start: h.start,
+                end: h.end,
+            }));
+        }
+        let hidden = self.hidden.get(&o.tab).cloned().unwrap_or_default();
+        out.retain(|u| !hidden.contains(&ext_of(&u.path.to_string_lossy())));
+        (format!("{}: {}", scope.title(), o.query), out)
+    }
+
+    /// Open in Find Tool Window's results (S23): its title and usages.
+    pub fn take_find_window(&mut self) -> Option<(String, Vec<crate::usages::Usage>)> {
+        self.to_find.take()
     }
 
     /// What an accepted item id stands for.
@@ -604,6 +858,11 @@ impl Search {
                 let h = o.text_hits.get(i)?;
                 Some(Chosen::Position(h.path.clone(), h.line, h.start))
             }
+            GIT => Some(match o.git_hits.get(i)? {
+                GitHit::Commit(c) => Chosen::Commit(c.id.clone()),
+                GitHit::Ref(name, _) => Chosen::Branch(name.clone()),
+            }),
+            CALC => crate::calc::evaluate(&o.query).map(|v| Chosen::Copy(crate::calc::show(v))),
             SYMBOL => {
                 let (s, _, _) = o.symbols.get(i)?;
                 let path = uri_to_path(&s.uri)?;
@@ -623,6 +882,73 @@ impl Search {
         let scope = SearchScope::ALL[o.tab];
         let limit = |n: usize| if scope == SearchScope::All { n } else { MAX };
         let mut sections = Vec::new();
+        // The calculator (S23): an expression's value, first on All.
+        if scope == SearchScope::All
+            && let Some(v) = crate::calc::evaluate(&o.query)
+        {
+            sections.push(SearchSection {
+                title: "Calculator".into(),
+                items: vec![SearchItem {
+                    id: CALC,
+                    title: format!("= {}", crate::calc::show(v)),
+                    detail: o.query.clone(),
+                    hint: "Enter to copy".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+            });
+        }
+        // The Git tab (S23): branches and tags, then commits.
+        if scope == SearchScope::Git {
+            let mut refs = Vec::new();
+            let mut commits = Vec::new();
+            for (i, h) in o.git_hits.iter().enumerate() {
+                match h {
+                    GitHit::Ref(name, kind) => refs.push(SearchItem {
+                        id: GIT | i as u64,
+                        title: name.clone(),
+                        matches: fuzzy_match(name, &o.query)
+                            .map(|m| m.ranges)
+                            .unwrap_or_default(),
+                        detail: match kind {
+                            oxide_git::RefKind::Local => "branch",
+                            oxide_git::RefKind::Remote => "remote branch",
+                            oxide_git::RefKind::Tag => "tag",
+                        }
+                        .into(),
+                        enabled: true,
+                        ..Default::default()
+                    }),
+                    GitHit::Commit(c) => commits.push(SearchItem {
+                        id: GIT | i as u64,
+                        title: c.summary.clone(),
+                        detail: format!("{} · {}", &c.id[..c.id.len().min(8)], c.author),
+                        hint: oxide_git::when(c.time, oxide_ui::local_utc_offset(), now_secs()),
+                        enabled: true,
+                        ..Default::default()
+                    }),
+                }
+            }
+            if !refs.is_empty() {
+                sections.push(SearchSection {
+                    title: "Branches and Tags".into(),
+                    items: refs,
+                });
+            }
+            if !commits.is_empty() {
+                sections.push(SearchSection {
+                    title: "Commits".into(),
+                    items: commits,
+                });
+            }
+        }
+        // What the filter leaves out on this tab (S23): kinds, extensions.
+        let hidden: std::collections::HashSet<String> =
+            self.hidden.get(&o.tab).cloned().unwrap_or_default();
+        let hidden: std::collections::HashSet<&str> = hidden.iter().map(String::as_str).collect();
+        if let Some(p) = tree.get_mut_quiet::<SearchPopup>(o.popup) {
+            p.filtered = !hidden.is_empty();
+        }
 
         // Classes and symbols.
         if matches!(
@@ -633,6 +959,7 @@ impl Search {
                 .symbols
                 .iter()
                 .enumerate()
+                .filter(|(_, (s, _, _))| !hidden.contains(kind_name(s.kind)))
                 .partition(|(_, (s, _, _))| CLASS_KINDS.contains(&s.kind));
             let item =
                 |(i, (s, ranges, _)): (usize, &(WorkspaceSymbol, Vec<Range<usize>>, i32))| {
@@ -670,7 +997,13 @@ impl Search {
                 Vec::new()
             } else if scope == SearchScope::Symbols {
                 // Symbols lists everything, classes included, best first.
-                o.symbols.iter().enumerate().take(MAX).map(item).collect()
+                o.symbols
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (s, _, _))| !hidden.contains(kind_name(s.kind)))
+                    .take(MAX)
+                    .map(item)
+                    .collect()
             } else {
                 others.into_iter().take(ALL_SYMBOLS).map(item).collect()
             };
@@ -705,6 +1038,12 @@ impl Search {
             } else {
                 o.files
                     .iter()
+                    .filter(|h| {
+                        index
+                            .paths
+                            .get(h.path)
+                            .is_none_or(|p| !hidden.contains(ext_of(p).as_str()))
+                    })
                     .take(limit(ALL_FILES))
                     .filter_map(|h| {
                         let p = index.paths.get(h.path)?;
@@ -875,6 +1214,9 @@ impl Search {
             let mut items: Vec<SearchItem> = Vec::new();
             let mut last: Option<(&Path, u32)> = None;
             for (i, h) in o.text_hits.iter().enumerate() {
+                if hidden.contains(ext_of(&h.path.to_string_lossy()).as_str()) {
+                    continue;
+                }
                 if last == Some((h.path.as_path(), h.line))
                     && let Some(prev) = items.last_mut()
                     && prev.title == h.text
@@ -956,6 +1298,70 @@ fn file_badge(name: &str) -> (char, Color) {
 }
 
 /// A badge for an LSP symbol kind.
+/// The Git tab's search (S23), on a worker: branches and tags whose names
+/// have `query` (any case), then up to 50 commits whose message has it or
+/// whose hash starts with it.
+fn git_search(root: &Path, query: &str) -> Vec<GitHit> {
+    let mut out = Vec::new();
+    let Some(repo) = oxide_git::Repo::discover(root) else {
+        return out;
+    };
+    let q = query.to_lowercase();
+    if let Ok(refs) = repo.refs() {
+        out.extend(
+            refs.into_iter()
+                .filter(|r| r.name.to_lowercase().contains(&q))
+                .take(30)
+                .map(|r| GitHit::Ref(r.name, r.kind)),
+        );
+    }
+    let lq = oxide_git::cli::LogQuery {
+        text: query.to_string(),
+        ..Default::default()
+    };
+    if let Ok(commits) = oxide_git::cli::log_query(repo.root(), &lq, 50) {
+        out.extend(commits.into_iter().map(GitHit::Commit));
+    }
+    out
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A file's extension as the filter names it (S23).
+fn ext_of(path: &str) -> String {
+    Path::new(path).extension().map_or_else(
+        || "(no extension)".to_string(),
+        |e| e.to_string_lossy().to_lowercase(),
+    )
+}
+
+/// An LSP symbol kind's name, as the filter lists it (S23).
+fn kind_name(kind: u32) -> &'static str {
+    match kind {
+        2 => "Module",
+        3 => "Namespace",
+        4 => "Package",
+        5 => "Class",
+        6 => "Method",
+        7 => "Property",
+        8 => "Field",
+        9 => "Constructor",
+        10 => "Enum",
+        11 => "Interface",
+        12 => "Function",
+        13 => "Variable",
+        14 => "Constant",
+        22 => "Enum member",
+        23 => "Struct",
+        26 => "Type parameter",
+        _ => "Other",
+    }
+}
+
 fn symbol_badge(kind: u32) -> (char, Color) {
     match kind {
         5 | 23 => ('C', theme::syntax_fg("type")),
@@ -1084,6 +1490,173 @@ mod tests {
         let o = search.open.as_ref().unwrap();
         assert_eq!(o.query, "line num");
         let _ = search.chosen(OPTION);
+    }
+
+    /// The filter (S23): an extension ticked off leaves its files out
+    /// (its menu lists the project's types); Open in Find Tool Window
+    /// hands the results over.
+    #[test]
+    fn filters_and_opens_in_the_find_window() {
+        use oxide_ui::kit::widgets::Panel;
+        use std::time::{Duration, Instant};
+        use winit::event::Ime;
+        let dir = std::env::temp_dir().join(format!("oxide-search-f-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["todo.rs", "todo.md", "todos.toml"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let mut search = Search::new(dir.clone());
+        search.start(Arc::new(|| {}));
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Default::default()));
+        tree.set_root(root);
+        let mut analysis = Analysis::new(Vec::new());
+        let none = |_: &mut WidgetTree| std::collections::HashMap::new();
+        search.open(
+            &mut tree,
+            SearchScope::Files,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("todo".into())));
+        let popup = search.open.as_ref().unwrap().popup;
+        let titles = |tree: &mut WidgetTree| -> Vec<String> {
+            tree.get_mut_quiet::<SearchPopup>(popup)
+                .unwrap()
+                .item_titles()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while titles(&mut tree).len() < 3 && Instant::now() < deadline {
+            search.poll(&mut tree, &mut analysis, &none);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(titles(&mut tree).len(), 3);
+        // The filter's menu: the project's types; md ticked off.
+        let o = search.open.as_ref().unwrap();
+        o.outbox.borrow_mut().push(SearchEvent::Filter {
+            tab: 2,
+            at: oxide_render::Rect::new(0.0, 0.0, 10.0, 10.0),
+        });
+        search.poll(&mut tree, &mut analysis, &none);
+        let m = search.filter_menu.as_ref().unwrap();
+        let menu = m.menu;
+        let md = m.kinds.iter().position(|k| k == "md").unwrap();
+        m.chosen.set(Some(md));
+        search.poll(&mut tree, &mut analysis, &none);
+        assert!(!tree.overlays().contains(&menu), "the menu closed");
+        assert!(tree.overlays().contains(&popup), "the search stayed");
+        let t = titles(&mut tree);
+        assert!(!t.iter().any(|t| t.ends_with(".md")), "{t:?}");
+        assert_eq!(t.len(), 2);
+        assert!(tree.get_mut_quiet::<SearchPopup>(popup).unwrap().filtered);
+        // Open in Find Tool Window.
+        search
+            .open
+            .as_ref()
+            .unwrap()
+            .outbox
+            .borrow_mut()
+            .push(SearchEvent::ToFindWindow { tab: 2 });
+        tree.close_overlay(popup);
+        search.poll(&mut tree, &mut analysis, &none);
+        let (title, found) = search.take_find_window().unwrap();
+        assert_eq!(title, "Files: todo");
+        assert_eq!(found.len(), 2, "the filtered ones left out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Git tab (S23): branches and commits with the query, a commit
+    /// chosen; the calculator's value on All, chosen to copy.
+    #[test]
+    fn the_git_tab_and_the_calculator() {
+        use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::Panel;
+        use std::time::{Duration, Instant};
+        use winit::event::Ime;
+        let dir = std::env::temp_dir().join(format!("oxide-search-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Fix the parser"]);
+        git(&["branch", "parser-rework"]);
+        let mut search = Search::new(dir.clone());
+        search.start(Arc::new(|| {}));
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Default::default()));
+        tree.set_root(root);
+        let mut analysis = Analysis::new(Vec::new());
+        let none = |_: &mut WidgetTree| std::collections::HashMap::new();
+        search.open(
+            &mut tree,
+            SearchScope::Git,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("parser".into())));
+        let popup = search.open.as_ref().unwrap().popup;
+        let titles = |tree: &mut WidgetTree| -> Vec<String> {
+            tree.get_mut_quiet::<SearchPopup>(popup)
+                .unwrap()
+                .item_titles()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while titles(&mut tree).len() < 2 && Instant::now() < deadline {
+            search.poll(&mut tree, &mut analysis, &none);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(titles(&mut tree), ["parser-rework", "Fix the parser"]);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(
+            search.poll(&mut tree, &mut analysis, &none),
+            Some(Chosen::Commit(head))
+        );
+        // The calculator.
+        search.open(
+            &mut tree,
+            SearchScope::All,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("2 + 3 * 4".into())));
+        let popup = search.open.as_ref().unwrap().popup;
+        search.poll(&mut tree, &mut analysis, &none);
+        let t: Vec<String> = tree
+            .get_mut_quiet::<SearchPopup>(popup)
+            .unwrap()
+            .item_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(t.first().map(String::as_str), Some("= 14"));
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(
+            search.poll(&mut tree, &mut analysis, &none),
+            Some(Chosen::Copy("14".into()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

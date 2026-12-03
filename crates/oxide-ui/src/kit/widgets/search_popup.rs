@@ -48,16 +48,20 @@ pub enum SearchScope {
     Actions,
     /// The project's text (D-904).
     Text,
+    /// Version control's commits, branches and tags (S23, IntelliJ's Git
+    /// tab).
+    Git,
 }
 
 impl SearchScope {
-    pub const ALL: [SearchScope; 6] = [
+    pub const ALL: [SearchScope; 7] = [
         SearchScope::All,
         SearchScope::Classes,
         SearchScope::Files,
         SearchScope::Symbols,
         SearchScope::Actions,
         SearchScope::Text,
+        SearchScope::Git,
     ];
 
     pub fn title(self) -> &'static str {
@@ -68,6 +72,7 @@ impl SearchScope {
             SearchScope::Symbols => "Symbols",
             SearchScope::Actions => "Actions",
             SearchScope::Text => "Text",
+            SearchScope::Git => "Git",
         }
     }
 
@@ -76,6 +81,8 @@ impl SearchScope {
     pub fn widen_title(self) -> &'static str {
         match self {
             SearchScope::Actions => "Include disabled actions",
+            // Nothing to widen.
+            SearchScope::Git => "",
             _ => "Include non-project items",
         }
     }
@@ -127,6 +134,12 @@ pub enum SearchEvent {
     Accept { tab: usize, id: u64 },
     /// Closed without a choice.
     Closed,
+    /// The filter button (S23): the owner shows what can be filtered out,
+    /// under `at` (window px).
+    Filter { tab: usize, at: Rect },
+    /// Open in Find Tool Window (S23): the results there; the popup has
+    /// closed.
+    ToFindWindow { tab: usize },
 }
 
 pub type SearchOutbox = Rc<RefCell<Vec<SearchEvent>>>;
@@ -213,6 +226,11 @@ pub struct SearchPopup {
     /// its title per tab.
     everywhere: bool,
     everywhere_rect: Rect,
+    /// Its buttons at the query field's right (S23): the filter (shown
+    /// active while something's filtered out) and Open in Find Tool
+    /// Window.
+    pub filtered: bool,
+    pub filterable: Vec<bool>,
     widen_titles: Vec<String>,
 }
 
@@ -243,6 +261,8 @@ impl SearchPopup {
             tab_rects: Vec::new(),
             everywhere: false,
             everywhere_rect: Rect::default(),
+            filtered: false,
+            filterable: Vec::new(),
             widen_titles: Vec::new(),
         };
         this.send_query();
@@ -385,6 +405,26 @@ impl SearchPopup {
     fn list_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + 4.0, b.y + TABS_H + FIELD_H, b.w - 8.0, LIST_H)
+    }
+
+    /// The field's buttons (S23): the filter (where this tab can be
+    /// filtered), then Open in Find Tool Window.
+    fn filter_rect(&self) -> Option<Rect> {
+        if !self.filterable.get(self.tab).copied().unwrap_or(false) {
+            return None;
+        }
+        let f = self.field_rect();
+        Some(Rect::new(
+            f.x + f.w - 58.0,
+            f.y + (f.h - 24.0) / 2.0,
+            24.0,
+            24.0,
+        ))
+    }
+
+    fn find_window_rect(&self) -> Rect {
+        let f = self.field_rect();
+        Rect::new(f.x + f.w - 32.0, f.y + (f.h - 24.0) / 2.0, 24.0, 24.0)
     }
 
     fn field_rect(&self) -> Rect {
@@ -625,6 +665,16 @@ impl SearchPopup {
 }
 
 impl Widget for SearchPopup {
+    /// The field's buttons (S23).
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        let inside =
+            |r: Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        if self.filter_rect().is_some_and(inside) {
+            return Some("Filter".into());
+        }
+        inside(self.find_window_rect()).then(|| "Open in Find Tool Window".into())
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {
@@ -724,6 +774,31 @@ impl Widget for SearchPopup {
             theme::BORDER.get(),
         ));
 
+        // The field's buttons (S23).
+        {
+            let icon_at = |r: Rect| (((r.x + 4.0) * s).round() / s, ((r.y + 4.0) * s).round() / s);
+            if let Some(r) = self.filter_rect() {
+                if self.filtered {
+                    cx.scene
+                        .quad(Quad::fill(r, theme::HOVER.get()).rounded(4.0));
+                }
+                cx.text.paint_icon(
+                    cx.scene,
+                    crate::icons::general_filter(),
+                    icon_at(r),
+                    16.0,
+                    1.0,
+                );
+            }
+            let r = self.find_window_rect();
+            cx.text.paint_icon(
+                cx.scene,
+                crate::icons::tool_window_find(),
+                icon_at(r),
+                16.0,
+                1.0,
+            );
+        }
         // Query field.
         let field = self.field_rect();
         let qstyle = ui_style(14.0);
@@ -889,6 +964,25 @@ impl Widget for SearchPopup {
                 self.edited(cx, r)
             }
             Event::MouseDown { pos, .. } => {
+                let inside = |r: Rect| {
+                    pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+                };
+                // The field's buttons (S23).
+                if let Some(r) = self.filter_rect().filter(|r| inside(*r)) {
+                    self.outbox.borrow_mut().push(SearchEvent::Filter {
+                        tab: self.tab,
+                        at: r,
+                    });
+                    cx.set_needs_display_in(r);
+                    return true;
+                }
+                if inside(self.find_window_rect()) {
+                    self.outbox
+                        .borrow_mut()
+                        .push(SearchEvent::ToFindWindow { tab: self.tab });
+                    self.close(cx);
+                    return true;
+                }
                 let e = self.everywhere_rect;
                 if let Some(t) = self.tab_rects.iter().position(|r| {
                     pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h

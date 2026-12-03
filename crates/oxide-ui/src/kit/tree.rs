@@ -822,6 +822,15 @@ impl WidgetTree {
         id
     }
 
+    /// Make overlay `owner` the owner of overlay `id` (S23: a menu a popup
+    /// opened): clicking in `id` doesn't dismiss `owner`, and closing
+    /// `owner` closes it.
+    pub fn set_overlay_owner(&mut self, id: WidgetId, owner: WidgetId) {
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
+            o.owner = Some(owner);
+        }
+    }
+
     /// Move an overlay to a new anchor (e.g. the caret moved).
     /// Record `opener` as the widget that opened overlay `id` (D-274).
     /// An opener inside another overlay (a pop-up button in a popover)

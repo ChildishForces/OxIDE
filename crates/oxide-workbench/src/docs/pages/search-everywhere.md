@@ -39,11 +39,23 @@ The letters matched in each result are highlighted. When nothing matches, the li
 - **Files** shows files in the project.
 - **Symbols** shows every kind of symbol: functions and methods, constants, variables, fields and types.
 - **Actions** shows commands, with each one's shortcut at the right. Commands that can't run where you are now are left out unless **Include disabled actions** is ticked. Under them, **Options** lists settings whose names match what you typed, with each one's page: an on/off setting shows **ON** or **OFF**, and choosing it turns it the other way there and then (the status bar says so); choosing any other opens its page in Settings. The All tab shows them too.
+- **Git** finds branches and tags whose names have what you typed, then commits whose message has it or whose hash starts with it (the 50 newest), each with its short hash, author and date. Choosing one shows it in the Git window's log.
 - **Text** finds text in the project's files, case ignored: each line that holds it, the matches highlighted, with its file and line number at the right. Choosing one opens the file at the match. It's the quick version of [Find in Files](doc:find-replace), which has the options (case, words, regular expressions, scopes).
+
+### Filtering and the Find window
+
+Two buttons sit at the right of the search field, as in IntelliJ:
+
+- **Filter** (on the Classes, Symbols, Files and Text tabs) lists what can be left out: kinds of symbol (functions, fields, structs…) or the project's file types, each ticked while it's shown. Untick one to leave it out; the button stays highlighted while something is. What you leave out on a tab is remembered for the next search.
+- **Open in Find Tool Window** shows the tab's results in a tab of the [Find window](doc:navigation#find-usages-and-the-find-tool-window) of their own, where they stay after the popup closes.
 
 ### Prefixes
 
 Start the search with a tab's name after a slash to search that tab, as in IntelliJ: `/files main`, `/symbols todo`, `/actions line numbers`, `/classes`, `/text`, `/all`. Typing just `/` lists them.
+
+### The calculator
+
+Type an arithmetic expression on the All tab, such as `2 + 3 * 4` or `sqrt(2) / 3`, and a **Calculator** section shows its value first; choose it to copy the value. It knows `+ - * / %`, `^` (or `**`) for powers, brackets, hex numbers (`0x1f`), `pi` and `e`, and `sqrt`, `abs`, `sin`, `cos`, `tan`, `ln`, `log`, `exp`, `floor`, `ceil`, `round`, `min` and `max`.
 
 ## Include non-project items
 

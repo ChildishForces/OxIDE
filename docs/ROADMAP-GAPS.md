@@ -802,8 +802,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Virtual space (§3, L485, medium; D-971): Virtual space still exists only for column selection (D-213); no "allow caret after end of line" setting
 - [x] Code style settings per language (§3, L486, medium; D-972): Global indent kind/size (Editor ▸ Code Style), Markdown's code style page (D-679), rustfmt arguments (D-593) and Prettier options (D-911); no per-language tabs/spaces/wrapping/braces/margin pages for other languages
 - [x] Search for settings and options as results (§3, L493, medium; D-973): Search Everywhere's Actions tab finds commands only (search-everywhere.md "The tabs"); no settings/options results or `/` prefixes
-- [ ] Filter results by type and Open in Find Tool Window (§3, L494, medium): No type filter or Open in Find Window in search.rs
-- [ ] Assign a shortcut from the results, abbreviations, maths expressions, a Git tab (§3, L495, medium): None of these in search.rs; tabs are All, Classes, Files, Symbols, Actions and Text (D-904)
+- [x] Filter results by type and Open in Find Tool Window (§3, L494, medium; D-974): No type filter or Open in Find Window in search.rs
+- [x] Assign a shortcut from the results, abbreviations, maths expressions, a Git tab (§3, L495, medium; D-975): None of these in search.rs; tabs are All, Classes, Files, Symbols, Actions and Text (D-904)
 - [ ] Multiple rectangular selections and Alt-double-click/drag to add selections (§3, L502, medium): ⌥⇧-click adds a caret and ⌥-drag selects one column block (editor.md); no several rectangular blocks or ⌥⇧-drag/double-click to add selections
 - [ ] LightEdit and `-e --wait` (§3, L505, medium): `--wait` now works as `$EDITOR` (D-900), but there's no LightEdit mode: a single file still opens with its project
 - [ ] Sorting and filters in File Structure and Structure (§3, L526, medium): File order with speed search only (navigation.md "File Structure popup"); no alphabetical/visibility sort or narrow-down toggle

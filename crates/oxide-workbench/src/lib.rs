@@ -34,6 +34,7 @@ mod breadcrumbs;
 mod build;
 pub mod builds;
 mod bulb;
+mod calc;
 mod call_hierarchy;
 mod change_signature;
 mod code_vision;
@@ -19236,7 +19237,52 @@ impl Workbench {
             Some(search::Chosen::Position(path, line, col)) => {
                 self.jump(tree, &path, Some((line, col)));
             }
+            // The Git tab's (S23): in the Git window's log.
+            Some(search::Chosen::Commit(id)) => {
+                self.show_tool_window(tree, &Action::new("toolwindow.git"), true);
+                self.git_log.select(tree, &id);
+            }
+            Some(search::Chosen::Branch(name)) => {
+                self.show_tool_window(tree, &Action::new("toolwindow.git"), true);
+                self.git_log.show_branch(tree, &name);
+            }
+            // The calculator's value (S23).
+            Some(search::Chosen::Copy(text)) => {
+                oxide_ui::clipboard::set(&text);
+                self.notice = Some(format!("Copied {text}"));
+            }
             None => {}
+        }
+        // Open in Find Tool Window (S23): the results in a tab of their own.
+        if let Some((title, usages)) = self.search.take_find_window() {
+            if usages.is_empty() {
+                self.notice = Some("Nothing to show in the Find window".into());
+                return;
+            }
+            let texts: std::collections::HashMap<PathBuf, String> = self
+                .all_docs()
+                .into_iter()
+                .filter_map(|(e, p)| {
+                    tree.get_mut_quiet::<EditorView>(e)
+                        .map(|v| (p, v.buffer.text()))
+                })
+                .collect();
+            let text_of = |p: &Path| match texts.get(p) {
+                Some(t) => Some(t.clone()),
+                None => oxide_text::read_text(p).ok().map(|(t, _)| t),
+            };
+            let root = self.root_dir.clone();
+            self.set_usage_looks(tree);
+            self.usages.show_titled(
+                tree,
+                usages::Kind::Occurrences,
+                &title,
+                usages,
+                &root,
+                &text_of,
+                true,
+            );
+            self.show_tool_window(tree, &usages::Usages::action(), true);
         }
     }
 

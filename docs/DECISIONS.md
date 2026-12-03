@@ -12590,6 +12590,19 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Prefixes:** `/all`, `/classes`, `/files`, `/symbols`, `/actions` and `/text` then a space search that tab with the rest (the popup shows that tab, `SearchPopup::show_tab`, without asking again); `/` alone, or part of a name, lists the prefixes. IntelliJ's other commands (`/tw` and the like) aren't there: the tabs here are what they'd pick.
 - **Checked:** search tests (prefixes split, `/` listing them, `/actions line num` on the Actions tab with "Show line numbers" found and the query "line num"); a workbench test (the option's page and state, choosing it turning line numbers off with the notice, a number setting opening Settings).
 
+### D-974 · S23: Search Everywhere's filter and Open in Find Tool Window (L494)
+
+- **Filter:** a button at the query field's right on the Classes, Symbols, Files and Text tabs (`SearchPopup::filterable`, `SearchEvent::Filter`), as IntelliJ's. Its menu lists the tab's kinds (symbol kinds by name) or the project's file types (its index's extensions, the 24 commonest), each ticked while shown; a choice flips one and the menu closes. What's left out is kept per tab between searches (`Search::hidden`) and applied as results are listed (symbols by kind, files and text matches by extension); the button is highlighted while anything is left out. The menu is the popup's (`WidgetTree::set_overlay_owner`, new): clicking in it doesn't dismiss the search, and the field has the keys back after.
+- **Open in Find Tool Window:** the other button closes the popup and shows the tab's results (files at their first line, symbols at their ranges, text matches; what the filter leaves out left out) in a Find window tab of their own titled "Files: query" (`take_find_window`).
+- **Checked:** a search test (three files found; the menu listing `md`, choosing it leaving `.md` out, the menu closed and the search open, the button marked; the Find window's two results and title); snapshots of the buttons and of the filtered list after the menu's first row was clicked. A first snapshot showed the menu staying open after a choice, which the test now checks.
+
+### D-975 · S23: Search Everywhere's calculator and Git tab (L495)
+
+- **Re-checked:** assigning a shortcut from a result (⌥⏎ on an action in Search Everywhere, S19) and abbreviations (S21) were there; the gap's other two weren't.
+- **The calculator** (`calc.rs`): a query on the All tab that's an arithmetic expression (an operator, a bracket or a function; a bare number isn't one) shows **Calculator** first with its value; choosing it copies the value (`Chosen::Copy`). A parser of its own: `+ - * / %`, `^` and `**` (right to left, over a leading minus), brackets, `1_000`, `0x1f`, `1.5e3`, `×` and `÷`, `pi` and `e`, and sixteen functions (`sqrt` … `min`, `max`); values shown whole where they are, else to 12 significant digits; nothing for an infinite one.
+- **The Git tab** (`SearchScope::Git`, and `/git`): on a worker, branches and tags whose names have the query (any case, 30 at most) then the 50 newest commits whose message has it or whose hash starts with it (`log_query`), each with its short hash, author and when. Choosing a commit selects it in the Git window's log; a branch or tag shows it there (`show_branch`). No check box on that tab.
+- **Checked:** calculator tests (precedence, powers right to left, `-2^2`, `%`, hex and separators, exponents, functions, how values show, names and bare numbers not calculations, a division by zero none); a search test on a temporary repository ("parser" finding the branch `parser-rework` and the commit "Fix the parser", the commit chosen by its id; `2 + 3 * 4` on All giving "= 14", chosen to copy "14").
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
