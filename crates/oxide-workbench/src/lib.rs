@@ -58,6 +58,7 @@ mod diff;
 pub mod docs;
 pub mod downloads;
 mod editor_commands;
+mod editor_layout;
 mod editor_toolbar;
 mod editor_windows;
 mod editorconfig;
@@ -2679,6 +2680,12 @@ pub struct Workbench {
     ext_tools: tool_runs::ExternalTools,
     /// Editor tabs in windows of their own (S23).
     editor_windows: Vec<editor_windows::EditorWindow>,
+    /// Where a dragged tab would split a group (S23): the hint and its
+    /// rect.
+    split_hint: Option<(WidgetId, oxide_render::Rect)>,
+    /// The IDE window's groups and whether the Project view has the
+    /// focus, as the last frame saw (S23, for validating).
+    layout_seen: (usize, bool),
     /// The intentions given actions (S23), as last registered.
     intention_actions_installed: Option<Vec<String>>,
     /// An intention's action performed (S23): the title to apply when the
@@ -3688,7 +3695,37 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     // Evaluate's code fragment (S22): ⌘Enter evaluates, Enter makes a
     // new line; elsewhere ⌘Enter does what it did.
     keymap.bind_first("cmd+enter", debug::EVALUATE_FRAGMENT);
+    // The Project view's Open in Right Split (S23), ahead of ⇧⏎'s other
+    // actions; it applies only with the focus there.
+    keymap.bind_first("shift+enter", editor_layout::OPEN_IN_RIGHT_SPLIT);
     for (action, title) in [
+        (editor_layout::OPEN_IN_RIGHT_SPLIT, "Open in Right Split"),
+        (
+            editor_layout::MOVE_TO_OPPOSITE_GROUP,
+            "Move to Opposite Group",
+        ),
+        (
+            editor_layout::OPEN_IN_OPPOSITE_GROUP,
+            "Open in Opposite Group",
+        ),
+        (editor_layout::UNSPLIT_ALL, "Unsplit All"),
+        (
+            editor_layout::STRETCH_EDITOR[0].clone(),
+            "Stretch Editor to Left",
+        ),
+        (
+            editor_layout::STRETCH_EDITOR[1].clone(),
+            "Stretch Editor to Right",
+        ),
+        (
+            editor_layout::STRETCH_EDITOR[2].clone(),
+            "Stretch Editor to Top",
+        ),
+        (
+            editor_layout::STRETCH_EDITOR[3].clone(),
+            "Stretch Editor to Bottom",
+        ),
+        (editor_windows::MOVE_TO_NEW_WINDOW, "Move Tab to New Window"),
         (terminal::CLEAR, "Clear Terminal"),
         (terminal::PREVIOUS_COMMAND, "Previous Terminal Command"),
         (terminal::NEXT_COMMAND, "Next Terminal Command"),
@@ -4798,6 +4835,8 @@ impl Workbench {
             intention_actions_installed: None,
             wanted_intention: None,
             editor_windows: Vec::new(),
+            split_hint: None,
+            layout_seen: (1, false),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
             tab_menu: None,
@@ -19944,6 +19983,20 @@ impl Workbench {
     }
 
     fn new_group(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> EditorArea {
+        self.new_group_at(tree, direction, false, None, true)
+    }
+
+    /// [`Self::new_group`] with the new group `before` the current one
+    /// (left or above, S23: a tab dragged to that edge), at `size` (a
+    /// restored layout, S23) else half, sliding in if `animated`.
+    fn new_group_at(
+        &mut self,
+        tree: &mut WidgetTree,
+        direction: FlexDirection,
+        before: bool,
+        size: Option<f32>,
+        animated: bool,
+    ) -> EditorArea {
         use oxide_ui::kit::widgets::{Axis, Side, SplitOptions, set_pane_visible, split};
         self.settle_splits(tree, Some(self.editors.container));
         let group = self.make_group(tree);
@@ -19961,29 +20014,36 @@ impl Workbench {
         } else {
             (Axis::Vertical, frame.h)
         };
-        let size = if len > 0.0 {
+        let size = size.unwrap_or(if len > 0.0 {
             ((len - gap) / 2.0).round().max(GROUP_MIN)
         } else {
             400.0
-        };
+        });
         tree.detach(old);
+        let (leading, trailing, side) = if before {
+            (group.container, old, Side::Leading)
+        } else {
+            (old, group.container, Side::Trailing)
+        };
         let s = split(
             tree,
             parent,
-            old,
-            group.container,
+            leading,
+            trailing,
             SplitOptions {
                 gap: Some(gap),
                 min: GROUP_MIN,
                 max_fraction: 0.9,
-                ..SplitOptions::new(axis, Side::Trailing, size)
+                ..SplitOptions::new(axis, side, size)
             },
         );
         // In the old group's place.
         tree.detach(s);
         tree.insert_at(parent, at, s);
-        set_pane_visible(tree, s, false, false);
-        set_pane_visible(tree, s, true, true);
+        if animated {
+            set_pane_visible(tree, s, false, false);
+            set_pane_visible(tree, s, true, true);
+        }
         self.group_splits.push(s);
         tree.set_needs_layout();
         group
@@ -20178,7 +20238,18 @@ impl Workbench {
             };
             group.set_drop_slot(tree, slot);
         }
+        // Over a group's edge (S23): a split there, shown as it'd be.
+        let edge = if target.is_none() {
+            self.edge_drop(tree, pos)
+        } else {
+            None
+        };
+        self.show_split_hint(tree, edge.filter(|_| !dropped).map(|e| e.rect));
         if !dropped {
+            return;
+        }
+        if let Some(e) = edge {
+            self.split_by_drop(tree, from, e);
             return;
         }
         match target {
@@ -20318,9 +20389,12 @@ impl Workbench {
             .editors
             .active()
             .and_then(|d| tabs.iter().position(|t| t.path == d.path));
+        let (editor_layout, editor_windows) = self.capture_layout(tree);
         let mut ws = state::Workspace {
             tabs,
             active,
+            editor_layout,
+            editor_windows,
             ..Default::default()
         };
         for (a, area) in self.areas.iter().enumerate() {
@@ -20451,6 +20525,21 @@ impl Workbench {
     /// Reopen remembered tabs (where they still exist) and the tool-window
     /// layout. Call before opening files asked for on the command line,
     /// which then come on top.
+    /// A restored tab's view: read-only outside the project (scratches
+    /// are the user's own, D-800, editable), its caret and scroll where
+    /// they were.
+    fn restore_tab_view(&mut self, tree: &mut WidgetTree, editor: WidgetId, t: &state::Tab) {
+        let outside = !t.path.starts_with(&self.root_dir) && !self.scratches.holds(&t.path);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            if outside {
+                e.buffer.set_read_only(true);
+            }
+            let at = e.buffer.char_at_utf16(t.caret.0, t.caret.1);
+            e.buffer.set_caret(at, false);
+            e.scroll_y = t.scroll_y;
+        }
+    }
+
     pub fn restore_state(&mut self, tree: &mut WidgetTree) {
         if !self.persist {
             return;
@@ -20582,29 +20671,40 @@ impl Workbench {
             );
             self.save_settings();
         }
+        // The groups as they were (S23): their splits and files, then
+        // the editor windows; else (saved before) every tab in one group.
+        if ws.editor_layout.is_object() {
+            self.restore_layout(tree, &ws.editor_layout);
+            self.restore_windows(tree, &ws.editor_windows);
+        }
+        let laid_out = ws.editor_layout.is_object();
         for t in &ws.tabs {
             if !t.path.is_file() {
                 continue;
             }
-            let Ok(i) = self.open(tree, &t.path) else {
-                continue;
-            };
-            let editor = self.editors.docs[i].editor;
-            // Scratches are the user's own (D-800): editable.
-            let outside = !t.path.starts_with(&self.root_dir) && !self.scratches.holds(&t.path);
-            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
-                if outside {
-                    e.buffer.set_read_only(true);
+            // Each view of the file where it was.
+            let views: Vec<WidgetId> = if laid_out {
+                self.all_docs()
+                    .into_iter()
+                    .filter(|(_, p)| *p == t.path)
+                    .map(|(e, _)| e)
+                    .collect()
+            } else {
+                match self.open(tree, &t.path) {
+                    Ok(i) => vec![self.editors.docs[i].editor],
+                    Err(_) => continue,
                 }
-                let at = e.buffer.char_at_utf16(t.caret.0, t.caret.1);
-                e.buffer.set_caret(at, false);
-                e.scroll_y = t.scroll_y;
+            };
+            for editor in views {
+                self.restore_tab_view(tree, editor, t);
             }
         }
-        if let Some(i) = ws.active.and_then(|a| {
-            let path = &ws.tabs.get(a)?.path;
-            self.editors.position(path)
-        }) {
+        if !laid_out
+            && let Some(i) = ws.active.and_then(|a| {
+                let path = &ws.tabs.get(a)?.path;
+                self.editors.position(path)
+            })
+        {
             self.editors.select(tree, i);
         }
         // Tool windows where they were moved (D-241), before what shows.
@@ -21758,6 +21858,32 @@ impl Workbench {
                     &|_| false,
                     vec![MenuItem::Action(VCS_OPERATIONS)],
                 );
+                // Window ▸ Editor Tabs (S23): windows and the groups'
+                // commands, once.
+                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == "Window")
+                    && let Some(MenuItem::Submenu(tabs)) = m
+                        .items
+                        .iter_mut()
+                        .find(|i| matches!(i, MenuItem::Submenu(s) if s.title == "Editor Tabs"))
+                    && !tabs
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(a) if *a == editor_windows::OPEN_IN_NEW_WINDOW))
+                {
+                    tabs.items.push(MenuItem::Separator);
+                    tabs.items.push(MenuItem::Action(editor_windows::OPEN_IN_NEW_WINDOW));
+                    tabs.items.push(MenuItem::Action(editor_windows::MOVE_TO_NEW_WINDOW));
+                    tabs.items.push(MenuItem::Separator);
+                    tabs.items.push(MenuItem::Action(editor_layout::MOVE_TO_OPPOSITE_GROUP));
+                    tabs.items.push(MenuItem::Action(editor_layout::OPEN_IN_OPPOSITE_GROUP));
+                    tabs.items.push(MenuItem::Action(editor_layout::UNSPLIT_ALL));
+                    tabs.items.push(MenuItem::Separator);
+                    tabs.items.extend(
+                        editor_layout::STRETCH_EDITOR
+                            .iter()
+                            .map(|a| MenuItem::Action(a.clone())),
+                    );
+                }
                 if !bar.menus.iter().any(|m| {
                     m.items.iter().any(
                         |i| matches!(i, MenuItem::Submenu(s) if s.title == "Active Tool Window"),
@@ -32412,6 +32538,8 @@ impl Workbench {
                 FlexDirection::Column
             };
             return self.split_editor(tree, dir);
+        } else if let Some(done) = self.editor_layout_action(tree, action) {
+            return done;
         } else if *action == editor_windows::OPEN_IN_NEW_WINDOW
             || *action == editor_windows::MOVE_TO_NEW_WINDOW
         {
@@ -33462,6 +33590,10 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        // S23's group commands.
+        if let Some(ok) = self.editor_layout_validate(action) {
+            return ok;
+        }
         // A terminal session's (S12), with the focus in one.
         if let Some((_, in_tool)) = self.terminal_focus {
             if [
@@ -33857,6 +33989,7 @@ impl WindowDelegate for Workbench {
         if !self.editor_windows.is_empty() {
             self.sync_editor_windows(tree);
         }
+        self.see_layout(tree);
         // The tool window last focused (S19), learned when the focus moves.
         self.track_tool_focus(tree);
         // Local History's automatic labels (S19): test runs'.
@@ -42632,6 +42765,124 @@ pub(crate) mod tests {
         let g = &wb.editors;
         assert_eq!(tree.children(g.container).last(), Some(&g.tab_bar));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S23's group commands: Open/Move to Opposite Group, Stretch Editor,
+    /// a tab dropped on a group's edge splitting it, Unsplit All, and the
+    /// arrangement (splits and windows) saved and rebuilt.
+    #[test]
+    fn group_commands_and_the_arrangement_remembered() {
+        let (mut tree, mut wb, dir) = bench();
+        let relayout = |tree: &mut WidgetTree| {
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+        };
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        let left = wb.editors.container;
+        // Open in Right Split: a new group at the right with c.txt.
+        assert!(wb.open_in_right_split(&mut tree, &dir.join("c.txt")));
+        relayout(&mut tree);
+        let right = wb.editors.container;
+        assert_ne!(right, left);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("c.txt"));
+        wb.see_layout(&mut tree);
+        assert!(wb.validate_action(&editor_layout::MOVE_TO_OPPOSITE_GROUP));
+        // Open in Opposite Group: c.txt in the left one too.
+        perform(&mut wb, &mut tree, &editor_layout::OPEN_IN_OPPOSITE_GROUP);
+        assert_eq!(wb.editors.container, left);
+        assert!(wb.editors.position(&dir.join("c.txt")).is_some());
+        // Move to Opposite Group: b.txt leaves the left one.
+        let i = wb.editors.position(&dir.join("b.txt")).unwrap();
+        wb.editors.select(&mut tree, i);
+        perform(&mut wb, &mut tree, &editor_layout::MOVE_TO_OPPOSITE_GROUP);
+        assert_eq!(wb.editors.container, right);
+        assert!(wb.editors.position(&dir.join("b.txt")).is_some());
+        let left_group = wb
+            .other_groups
+            .iter()
+            .find(|g| g.container == left)
+            .unwrap();
+        assert!(left_group.position(&dir.join("b.txt")).is_none());
+        // Stretch Editor to Left: the right group (the sized pane) grows.
+        relayout(&mut tree);
+        let split = *wb.group_splits.last().unwrap();
+        let before = oxide_ui::kit::widgets::pane_size(&mut tree, split).unwrap();
+        perform(&mut wb, &mut tree, &editor_layout::STRETCH_EDITOR[0]);
+        let after = oxide_ui::kit::widgets::pane_size(&mut tree, split).unwrap();
+        assert_eq!(after - before, 20.0);
+        // To the right: no splitter on that side.
+        perform(&mut wb, &mut tree, &editor_layout::STRETCH_EDITOR[1]);
+        assert_eq!(
+            oxide_ui::kit::widgets::pane_size(&mut tree, split),
+            Some(after)
+        );
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("Nothing to stretch the editor to that side")
+        );
+        // A tab dropped on the bottom edge of the right group: a group
+        // below it with that tab.
+        relayout(&mut tree);
+        let f = tree.frame(right);
+        let edge = wb
+            .edge_drop(&mut tree, (f.x + f.w / 2.0, f.y + f.h - 20.0))
+            .unwrap();
+        assert_eq!(edge.direction, FlexDirection::Column);
+        assert!(!edge.before);
+        let i = wb.editors.position(&dir.join("c.txt")).unwrap();
+        wb.split_by_drop(&mut tree, i, edge);
+        relayout(&mut tree);
+        assert_eq!(wb.editors.docs.len(), 1);
+        assert_eq!(wb.group_order(&tree).len(), 3);
+        // A window, then the arrangement captured.
+        perform(&mut wb, &mut tree, &editor_windows::OPEN_IN_NEW_WINDOW);
+        let (layout, windows) = wb.capture_layout(&mut tree);
+        assert_eq!(layout["axis"], "row");
+        assert_eq!(layout["b"]["axis"], "column");
+        assert_eq!(windows.as_array().unwrap().len(), 1);
+        assert_eq!(windows[0]["layout"]["files"], serde_json::json!(["c.txt"]));
+        // Unsplit All: back to one group in the IDE's window; the window
+        // stays.
+        let k = wb
+            .other_groups
+            .iter()
+            .position(|g| g.container == left)
+            .unwrap();
+        wb.switch_group(k);
+        perform(&mut wb, &mut tree, &editor_layout::UNSPLIT_ALL);
+        assert_eq!(wb.group_order(&tree).len(), 1);
+        assert_eq!(wb.editors.container, left);
+        assert_eq!(wb.editor_windows.len(), 1);
+        // Rebuilt in a fresh workbench: three groups and the window.
+        let (mut tree2, mut wb2, dir2) = bench();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::copy(dir.join(f), dir2.join(f)).unwrap();
+        }
+        wb2.restore_layout(&mut tree2, &layout);
+        wb2.restore_windows(&mut tree2, &windows);
+        assert_eq!(wb2.group_order(&tree2).len(), 3);
+        assert_eq!(wb2.editor_windows.len(), 1);
+        let files = |g: &editors::EditorArea| -> Vec<String> {
+            g.docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().to_string())
+                .collect()
+        };
+        let all: Vec<Vec<String>> = std::iter::once(&wb2.editors)
+            .chain(&wb2.other_groups)
+            .map(files)
+            .collect();
+        assert!(
+            all.contains(&vec!["a.txt".to_string(), "c.txt".to_string()]),
+            "{all:?}"
+        );
+        assert!(all.contains(&vec!["b.txt".to_string()]), "{all:?}");
+        let (relaid, _) = wb2.capture_layout(&mut tree2);
+        assert_eq!(relaid["axis"], layout["axis"]);
+        assert_eq!(relaid["b"]["axis"], layout["b"]["axis"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     /// Editor tabs in windows of their own (S23): Open in New Window is

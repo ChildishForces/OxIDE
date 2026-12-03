@@ -204,8 +204,8 @@ impl Workbench {
             v.scroll_y = e.scroll_y;
             v
         });
-        let mut group = self.make_group(tree);
-        // The window: a frame with a header over the group.
+        // The window: a frame with a header over a new group, near the
+        // middle of the IDE's window (or where a tab was let go).
         let main = tree
             .root()
             .map_or(Rect::new(0.0, 0.0, 1200.0, 800.0), |r| tree.frame(r));
@@ -214,56 +214,21 @@ impl Workbench {
             main.y + ((main.h - NEW_SIZE.1) / 2.0).max(0.0) + 30.0,
         ));
         let rect = Rect::new(x.round(), y.round(), NEW_SIZE.0, NEW_SIZE.1);
-        let cell = Rc::new(Cell::new(rect));
-        let changed: Rc<Cell<bool>> = Rc::default();
-        let title = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().to_string());
-        let overlay = tree.show_overlay(
-            tool_modes::FloatFrame::new(cell.clone(), changed.clone(), title.clone()),
-            Rect::new(rect.x, rect.y, 0.0, 0.0),
-            oxide_ui::kit::OverlayOptions {
-                placement: oxide_ui::kit::Placement::At,
-                gap: 0.0,
-                takes_keys_first: false,
-                dismiss_on_outside_click: false,
-                window: oxide_ui::kit::OverlayWindow::Detached,
-            },
-        );
-        let events: Rc<RefCell<Vec<HeaderEvent>>> = Rc::default();
-        let header = tree.add_child(
-            overlay,
-            WindowHeader {
-                title,
-                events: events.clone(),
-                dragging: false,
-                close_hover: false,
-            },
-        );
-        tree.append(overlay, group.container);
+        self.new_window_group(tree, rect);
+        // The group it came from: the last of the others now.
+        let from = self.other_groups.len() - 1;
         let mut shared = None;
         match view {
-            Some(view) => shared = Some(group.add_view(tree, &path, view)),
+            Some(view) => shared = Some(self.editors.add_view(tree, &path, view)),
             None => {
-                let icon = self.editors.docs[i].icon.clone();
-                if let Some(doc) = self.editors.take(tree, i) {
-                    let j = group.put(tree, doc);
-                    group.docs[j].icon = icon;
-                    group.refresh_tabs(tree);
+                let icon = self.other_groups[from].docs[i].icon.clone();
+                if let Some(doc) = self.other_groups[from].take(tree, i) {
+                    let j = self.editors.put(tree, doc);
+                    self.editors.docs[j].icon = icon;
+                    self.editors.refresh_tabs(tree);
                 }
             }
         }
-        self.editor_windows.push(EditorWindow {
-            overlay,
-            container: group.container,
-            header,
-            rect: cell,
-            changed,
-            events,
-            grab: None,
-        });
-        std::mem::swap(&mut self.editors, &mut group);
-        self.other_groups.push(group);
         if let Some(j) = shared {
             self.set_up_editor(tree, j, &path);
         }
@@ -280,6 +245,48 @@ impl Workbench {
         }
         tree.set_needs_layout();
         true
+    }
+
+    /// A new editor window at `rect` with an empty group, current; the
+    /// group that was current joins the others (last).
+    pub(crate) fn new_window_group(&mut self, tree: &mut WidgetTree, rect: Rect) {
+        let mut group = self.make_group(tree);
+        let cell = Rc::new(Cell::new(rect));
+        let changed: Rc<Cell<bool>> = Rc::default();
+        let overlay = tree.show_overlay(
+            tool_modes::FloatFrame::new(cell.clone(), changed.clone(), "Editor".into()),
+            Rect::new(rect.x, rect.y, 0.0, 0.0),
+            oxide_ui::kit::OverlayOptions {
+                placement: oxide_ui::kit::Placement::At,
+                gap: 0.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: false,
+                window: oxide_ui::kit::OverlayWindow::Detached,
+            },
+        );
+        let events: Rc<RefCell<Vec<HeaderEvent>>> = Rc::default();
+        let header = tree.add_child(
+            overlay,
+            WindowHeader {
+                title: String::new(),
+                events: events.clone(),
+                dragging: false,
+                close_hover: false,
+            },
+        );
+        tree.append(overlay, group.container);
+        self.editor_windows.push(EditorWindow {
+            overlay,
+            container: group.container,
+            header,
+            rect: cell,
+            changed,
+            events,
+            grab: None,
+        });
+        std::mem::swap(&mut self.editors, &mut group);
+        self.other_groups.push(group);
+        tree.set_needs_layout();
     }
 
     /// The group left empty by a tab moved away, if it's one of several

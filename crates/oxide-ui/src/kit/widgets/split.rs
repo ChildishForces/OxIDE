@@ -720,6 +720,22 @@ pub fn in_sized_pane(tree: &mut WidgetTree, split: WidgetId, widget: WidgetId) -
     })
 }
 
+/// A split's axis (a saved layout, S23).
+pub fn split_axis(tree: &mut WidgetTree, split: WidgetId) -> Option<Axis> {
+    Some(tree.get_mut_quiet::<SplitContainer>(split)?.axis)
+}
+
+/// Whether a split's sized pane is its trailing one (S23).
+pub fn sized_trailing(tree: &mut WidgetTree, split: WidgetId) -> Option<bool> {
+    tree.get_mut_quiet::<SplitContainer>(split)?;
+    let panes = tree.children(split).to_vec();
+    Some(
+        panes
+            .get(2)
+            .is_some_and(|p| tree.get_mut_quiet::<SizedPane>(*p).is_some()),
+    )
+}
+
 /// What a split's panes hold (what was put in them): leading, trailing.
 pub fn split_contents(tree: &mut WidgetTree, split: WidgetId) -> Option<(WidgetId, WidgetId)> {
     tree.get_mut_quiet::<SplitContainer>(split)?;

@@ -219,6 +219,10 @@ pub struct Workspace {
     /// The Terminal's sessions (S12): their names, shells and folders,
     /// started again when it next shows.
     pub terminal: Value,
+    /// The editor groups' arrangement (S23): splits and each group's
+    /// files; and editor windows, their frames and arrangements.
+    pub editor_layout: Value,
+    pub editor_windows: Value,
 }
 
 /// Bookmarks as the workspace keeps them: file and line, and the
@@ -302,6 +306,8 @@ impl Workspace {
             "problem_levels": self.problem_levels,
             "project_view": self.project_view,
             "terminal": self.terminal,
+            "editor_layout": self.editor_layout,
+            "editor_windows": self.editor_windows,
         })
     }
 
@@ -358,6 +364,8 @@ impl Workspace {
             folders: v["folders"].clone(),
             project_view: v["project_view"].clone(),
             terminal: v["terminal"].clone(),
+            editor_layout: v["editor_layout"].clone(),
+            editor_windows: v["editor_windows"].clone(),
             problem_levels: v["problem_levels"].clone(),
             stripes: v["stripes"]
                 .as_array()
@@ -553,6 +561,8 @@ mod tests {
             stripes: Vec::new(),
             project_view: Value::Null,
             terminal: json!({ "sessions": [{ "name": "Server", "shell": null, "dir": "/p/app" }], "selected": 0 }),
+            editor_layout: json!({ "axis": "row", "size": 400.0, "sized": "trailing", "a": { "files": ["src/lib.rs"], "active": "src/lib.rs" }, "b": { "files": ["src/main.rs"], "active": null } }),
+            editor_windows: json!([{ "frame": [10.0, 20.0, 700.0, 500.0], "layout": { "files": ["README.md"], "active": "README.md" } }]),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

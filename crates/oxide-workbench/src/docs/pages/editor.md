@@ -206,16 +206,19 @@ Split the editor to see two files side by side, or two parts of the same file:
 
 - **Window ▸ Split Right** ({{action:editor.splitRight}}) and **Window ▸ Split Down** ({{action:editor.splitDown}}) show the current tab again in a new editor group beside or below. The tab menu also has **Split and Move Right** and **Split and Move Down**, which move the tab instead of copying it.
 - **The same file in two groups** is one document: the text and undo history are shared, while each view has its own caret and scroll position.
-- **Moving between groups:** {{action:editor.nextSplitter}}, or click into the group you want. Files open in the group you used last.
-- **Closing a group:** **Window ▸ Unsplit** ({{action:editor.unsplit}}), or close its last tab. With more than one group, each tab bar has a button at its right that closes all of its tabs.
-- **Resizing:** drag the gap between groups. Splits can nest: split a group again to divide it further.
+- **Dragging a tab to an edge:** drag a tab onto the left, right, top or bottom edge of a group's editor (its outer quarter) and a highlight shows the half it would take; let go there to split that group, with the tab in the new half.
+- **From the Project view:** {{action:editor.openInRightSplit}} (**Open in Right Split**) opens the selected file in the group to the right of the current one, splitting it if there's none.
+- **Between two groups:** **Window ▸ Editor Tabs ▸ Move to Opposite Group** moves the current tab into the other group, and **Open in Opposite Group** opens it there too.
+- **Moving between groups:** {{action:editor.nextSplitter}} and {{action:editor.previousSplitter}}, or click into the group you want. Files open in the group you used last.
+- **Closing a group:** **Window ▸ Unsplit** ({{action:editor.unsplit}}), or close its last tab. **Window ▸ Editor Tabs ▸ Unsplit All** closes every group but the current one. With more than one group, each tab bar has a button at its right that closes all of its tabs.
+- **Resizing:** drag the gap between groups, or use **Window ▸ Editor Tabs ▸ Stretch Editor to Left**, **Right**, **Top** and **Bottom** to move the nearest gap on that side a step (give them keys on the [Keymap](doc:keymap) page). Splits can nest: split a group again to divide it further.
 - Diff, merge and agent chat tabs can't show twice, so splitting one moves it to the new group.
 
 ### A tab in a window of its own
 
 **Open in New Window** ({{action:editor.openInNewWindow}}, also in the tab's menu) shows the current file in a window of its own, beside the IDE's: another view of it, as a split is, so the text and undo history stay shared. **Move Tab to New Window** (the tab's menu) moves the tab there instead, and dragging a tab out of the IDE's window and letting go does the same where you let go. The window holds an editor group like any other: open more files in it, drag tabs between it and the IDE's window, split it. Drag its header to move it and its edges to resize it; the × in its header closes its tabs (saving them) and the window. Closing its last tab closes it too.
 
-The tabs in each group are remembered with the project; the arrangement of splits isn't yet.
+The arrangement is remembered with the project: reopening it brings back its splits (their sizes and each group's tabs) and its editor windows, where they were.
 
 ## The mouse in the editor
 
