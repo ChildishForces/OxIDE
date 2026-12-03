@@ -804,8 +804,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Search for settings and options as results (§3, L493, medium; D-973): Search Everywhere's Actions tab finds commands only (search-everywhere.md "The tabs"); no settings/options results or `/` prefixes
 - [x] Filter results by type and Open in Find Tool Window (§3, L494, medium; D-974): No type filter or Open in Find Window in search.rs
 - [x] Assign a shortcut from the results, abbreviations, maths expressions, a Git tab (§3, L495, medium; D-975): None of these in search.rs; tabs are All, Classes, Files, Symbols, Actions and Text (D-904)
-- [ ] Multiple rectangular selections and Alt-double-click/drag to add selections (§3, L502, medium): ⌥⇧-click adds a caret and ⌥-drag selects one column block (editor.md); no several rectangular blocks or ⌥⇧-drag/double-click to add selections
-- [ ] LightEdit and `-e --wait` (§3, L505, medium): `--wait` now works as `$EDITOR` (D-900), but there's no LightEdit mode: a single file still opens with its project
+- [x] Multiple rectangular selections and Alt-double-click/drag to add selections (§3, L502, medium; D-976): ⌥⇧-click adds a caret and ⌥-drag selects one column block (editor.md); no several rectangular blocks or ⌥⇧-drag/double-click to add selections
+- [x] LightEdit and `-e --wait` (§3, L505, medium; D-977): `--wait` now works as `$EDITOR` (D-900), but there's no LightEdit mode: a single file still opens with its project
 - [ ] Sorting and filters in File Structure and Structure (§3, L526, medium): File order with speed search only (navigation.md "File Structure popup"); no alphabetical/visibility sort or narrow-down toggle
 - [ ] Bookmarks tool window and lists (§3, L531, medium): Still one popup (Show All Bookmarks); no Bookmarks tool window or named lists (D-905 notes it as a separate gap)
 - [ ] Documentation tool window (§3, L539, medium): Documentation is a popup only; no docked, caret-following doc tool window

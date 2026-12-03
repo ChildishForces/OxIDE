@@ -777,12 +777,19 @@ impl Workbench {
             .editor_notices
             .iter()
             .fold(0u64, |g, n| g.wrapping_add((n.generation)()));
-        let key = (active, self.safe.on, self.settings.version(), generation);
+        let key = (
+            active,
+            self.safe.on || self.light_edit,
+            self.settings.version(),
+            generation,
+        );
         if self.notices_key.as_ref() == Some(&key) {
             return;
         }
         let notice = if self.safe.on {
             Some(safe_mode_notice())
+        } else if self.light_edit {
+            Some(crate::light_edit::notice())
         } else {
             key.0.as_deref().and_then(|p| {
                 self.editor_notices

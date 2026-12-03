@@ -40,7 +40,10 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | To | Do this |
 |---|---|
 | Add a caret, or remove one | ⌥⇧-click |
+| Add a selection, keeping the others | ⌥⇧-drag |
+| Add a word as a selection | ⌥⇧-double-click |
 | Select a column | ⌥-drag |
+| Add another column (rectangular) selection | ⌥⇧⌘-drag |
 | Select the word at the caret, then each next occurrence | {{action:editor.selectNextOccurrence}} |
 | Unselect the newest occurrence | {{action:editor.unselectPreviousOccurrence}} |
 | Select every occurrence | {{action:editor.selectAllOccurrences}} |
@@ -234,6 +237,12 @@ The arrangement is remembered with the project: reopening it brings back its spl
 ## Fonts and the caret
 
 Set the editor's font size and line height in **Settings ▸ Editor ▸ Font**. They apply to every editor, diffs included. **Settings ▸ Editor ▸ General ▸ Caret blinks** turns blinking off.
+
+## LightEdit
+
+`oxide -e FILE` (or `--edit`) opens files in **LightEdit** mode, as IntelliJ's `-e` does: a window of their own with just the editor, without the project around them. Nothing of a project runs there (no language servers, version control, build tools or agents), the tool windows and run configurations are hidden, and nothing about the window is remembered. Editing, syntax colours, search and replace, and the rest of the editor work as usual. More files opened with `-e` join the same window; add `--wait` to use it as `$EDITOR` (the command returns once you close the files).
+
+A banner over the editor says it's LightEdit; its **Open Project** opens the file's project in a window of its own, as `oxide FILE` would.
 
 ## Files changed on disk
 

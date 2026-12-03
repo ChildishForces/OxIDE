@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! oxide [--wait] [DIR | [--line N] [--column M] FILE[:N[:M]]] [FILE…] [--snapshot out.png]
+//! oxide -e [--wait] FILE…
 //! ```
 //! Opens a folder as the project, or a file inside its project (as a
 //! profile sees it, e.g. its Cargo workspace; else the nearest folder
@@ -9,6 +10,8 @@
 //! tabs; `--line` and `--column` (1-based) put the next file's caret
 //! there. `--wait` returns once the files named are closed (or the
 //! project, when none are): OxIDE as `$EDITOR`.
+//! `-e` (`--edit`) opens files in LightEdit: a window without their
+//! project (S23).
 
 use std::path::PathBuf;
 
@@ -486,12 +489,21 @@ fn main() {
         last_was_welcome: false,
         socket: socket.filter(|_| snapshot.is_none() && !new_instance),
         reopened,
+        light: None,
     };
     // The first window is window 1 (ADR 0022).
     let (view, options) = match start {
         None => {
             app.welcome = Some(1);
             welcome_window(snapshot)
+        }
+        // LightEdit (S23): a window for the file's folder, remembering
+        // nothing.
+        Some(_) if request.command.first().is_some_and(|c| c == "lightedit") => {
+            let folder = light_folder(&request.command);
+            app.light = Some(1);
+            app.projects.insert(1, folder.clone());
+            project_window(&folder, request, snapshot, false)
         }
         Some(start) => {
             app.projects.insert(1, project_root(&start));
@@ -576,6 +588,7 @@ fn run_batch(cmd: &str, rest: &[String]) -> i32 {
         last_was_welcome: false,
         socket: None,
         reopened: Vec::new(),
+        light: None,
     };
     app.projects.insert(1, root.clone());
     let (view, options) = project_window(&root, request, Some(snapshot), false);
@@ -619,6 +632,31 @@ impl Start {
         let mut args = args.peekable();
         // `diff` and `merge` (S21): their files, whole (a merge's output
         // may not exist yet); a merge waits until it's done.
+        // `-e`/`--edit FILE…` (S23): LightEdit, as a command.
+        if args.next_if(|a| a == "-e" || a == "--edit").is_some() {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let mut files: Vec<String> = Vec::new();
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--snapshot" => start.snapshot = args.next().map(PathBuf::from),
+                    "--new-instance" => start.new_instance = true,
+                    oxide_ui::instance::WAIT => start.wait = true,
+                    a if a.starts_with(oxide_ui::instance::WAIT_TOKEN) => {
+                        start.wait_token = a[oxide_ui::instance::WAIT_TOKEN.len()..].parse().ok();
+                    }
+                    a => files.push(
+                        std::fs::canonicalize(a)
+                            .unwrap_or_else(|_| cwd.join(a))
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                }
+            }
+            start.command = std::iter::once("lightedit".to_string())
+                .chain(files)
+                .collect();
+            return start;
+        }
         if let Some(cmd) = args.next_if(|a| a == "diff" || a == "merge") {
             let cwd = std::env::current_dir().unwrap_or_default();
             let mut files: Vec<String> = Vec::new();
@@ -694,7 +732,13 @@ impl Start {
         let mut args = Vec::new();
         // A command first, with its files (S21).
         if !self.command.is_empty() {
-            args.extend(self.command.iter().cloned());
+            // LightEdit's as typed (S23): `-e` and its files.
+            if self.command[0] == "lightedit" {
+                args.push("-e".into());
+                args.extend(self.command[1..].iter().cloned());
+            } else {
+                args.extend(self.command.iter().cloned());
+            }
             if self.wait {
                 args.push(oxide_ui::instance::WAIT.into());
             }
@@ -792,6 +836,15 @@ fn wait_on_new_copy(socket: &std::path::Path, start: &Start) -> i32 {
 
 /// The folder a project opens as: a tool's project file (an
 /// `.xcodeproj`) opens its folder (ADR 0016).
+/// The folder a LightEdit window is for: its first file's (S23).
+fn light_folder(command: &[String]) -> PathBuf {
+    command
+        .get(1)
+        .map(PathBuf::from)
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
 fn project_root(start: &std::path::Path) -> PathBuf {
     profile::opens_as(&profiles(), start).root
 }
@@ -813,6 +866,8 @@ struct OxideApp {
     socket: Option<PathBuf>,
     /// The rest of the projects to open again once the first shows.
     reopened: Vec<PathBuf>,
+    /// The LightEdit window (S23): later `-e` files open there.
+    light: Option<oxide_ui::TopId>,
 }
 
 impl oxide_ui::App for OxideApp {
@@ -850,6 +905,19 @@ impl oxide_ui::App for OxideApp {
             }
         }
         let start = Start::parse(args.iter().cloned());
+        // `oxide -e` (S23): the LightEdit window, made for the first file's
+        // folder if there's none.
+        if start.command.first().is_some_and(|c| c == "lightedit") {
+            let request = start.request();
+            if let Some(w) = self.light {
+                return oxide_ui::Opened::Show(w, request);
+            }
+            let folder = light_folder(&start.command);
+            self.light = Some(id);
+            self.projects.insert(id, folder.clone());
+            let (view, options) = project_window(&folder, request, None, false);
+            return oxide_ui::Opened::New(view, options);
+        }
         // `oxide diff` and `merge` (S21): in the newest project's window,
         // else one for the first file's folder.
         if !start.command.is_empty() {
@@ -897,6 +965,9 @@ impl oxide_ui::App for OxideApp {
 
     fn closed(&mut self, id: oxide_ui::TopId) {
         self.projects.remove(&id);
+        if self.light == Some(id) {
+            self.light = None;
+        }
         self.last_was_welcome = self.welcome == Some(id);
         if self.last_was_welcome {
             self.welcome = None;
@@ -926,13 +997,20 @@ fn project_window(
     snapshot: Option<PathBuf>,
     persist: bool,
 ) -> (Box<dyn oxide_ui::View>, HostOptions) {
+    // LightEdit (S23): the file's folder as it is, no profile's tooling.
+    let light = request.command.first().is_some_and(|c| c == "lightedit");
     // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
-    let opened = profile::opens_as(&profiles(), start);
+    let mut opened = profile::opens_as(&profiles(), start);
+    if light {
+        opened.root = start.to_path_buf();
+        opened.settings.clear();
+    }
     let root = opened.root.clone();
     // Every profile contributes; those the project chooses are active,
     // switched live in the title bar (D-345). Until the project's choice is
     // read: those that fit it.
-    let (parts, profile_windows, project_views) = profile::activate_each(&profiles(), &root);
+    let profile_set = if light { Vec::new() } else { profiles() };
+    let (parts, profile_windows, project_views) = profile::activate_each(&profile_set, &root);
     let auto = profile::chosen(&parts, "auto");
     let excluded: Vec<String> = EXCLUDED
         .iter()
@@ -1269,6 +1347,13 @@ mod tests {
         );
         assert_eq!(Start::parse(m.args()), m);
         assert_eq!(m.request().command, m.command);
+        // `-e` (S23): LightEdit's command, handed over as typed.
+        let e = Start::parse(["-e".into(), s(&a), "--wait".into()]);
+        assert_eq!(e.command, ["lightedit".to_string(), s(&canon(&a))]);
+        assert!(e.wait);
+        assert_eq!(e.args()[0], "-e");
+        assert_eq!(Start::parse(e.args()), e);
+        assert_eq!(light_folder(&e.command), canon(&a).parent().unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

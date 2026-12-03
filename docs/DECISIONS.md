@@ -12603,6 +12603,18 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **The Git tab** (`SearchScope::Git`, and `/git`): on a worker, branches and tags whose names have the query (any case, 30 at most) then the 50 newest commits whose message has it or whose hash starts with it (`log_query`), each with its short hash, author and when. Choosing a commit selects it in the Git window's log; a branch or tag shows it there (`show_branch`). No check box on that tab.
 - **Checked:** calculator tests (precedence, powers right to left, `-2^2`, `%`, hex and separators, exponents, functions, how values show, names and bare numbers not calculations, a division by zero none); a search test on a temporary repository ("parser" finding the branch `parser-rework` and the commit "Fix the parser", the commit chosen by its id; `2 + 3 * 4` on All giving "= 14", chosen to copy "14").
 
+### D-976 · S23: adding selections and rectangular blocks with the mouse (L502)
+
+- **What (IntelliJ's):** ⌥⇧-drag adds a selection from where it's pressed (the click's new caret, dragged), ⌥⇧-double-click adds the word there as a selection (the first click's caret going), and ⌥⇧⌘-drag adds another rectangular block; each keeps every selection and caret already there, so several blocks can be selected at once.
+- **How:** `Buffer::extend_primary`, `add_word_selection` and `column_select_keeping` (a column selection over the kept selections, its virtual column kept), and the editor's `AddDrag` for the drag under way. ⌘-click's Go to Declaration yields to ⌥⇧⌘.
+- **Checked:** an oxide-text test (a caret dragged into "beta" beside "alpha", "gamma" added as a word and primary, a block over "eps" added to all three) and an editor test doing the same with the mouse and modifiers.
+
+### D-977 · S23: LightEdit and `-e` (L505)
+
+- **What:** IntelliJ's LightEdit: `oxide -e FILE…` (or `--edit`, with `--wait` as `$EDITOR`) opens the files in a window of their own without their project. Its folder is the first file's, as it is (no project detection, no profiles' tooling, no profile settings); nothing of a project runs (language servers, version control, agents held as Safe Mode holds them), the stripes, tool windows, run configurations widget and ▶ markers are hidden, and the window remembers nothing. A banner says so (LightEdit's editor notification, after Safe Mode's) with **Open Project**: the active file's project in a window of its own, found as `oxide FILE` finds it.
+- **How:** `-e` makes the command `lightedit FILE…` (forwarded to a running copy as `-e` again). The app keeps one LightEdit window: the first `-e` makes it (`project_window` building it light when its request's command is `lightedit`), later ones open there; the workbench's `lightedit` command enters the mode once (`enter_light_edit`) and opens the files, waiting on them with `--wait`.
+- **Checked:** the app's argument test (`-e a --wait` as the command and waiting, its `args()` starting with `-e` and parsing back the same, the window's folder the file's); a workbench test (the command opening the file, nothing remembered, the stripes hidden, the banner's text, Open Project asking for the file's project); a snapshot of `oxide -e main.rs` (the banner, the editor only, no error marks as no server ran). A first snapshot showed the right stripe, the run widget and a ▶ marker, now hidden.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

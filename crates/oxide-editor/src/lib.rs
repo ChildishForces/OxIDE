@@ -69,6 +69,12 @@ pub struct TextDrop {
     pub version: u64,
 }
 
+/// A drag adding a selection (S23).
+enum AddDrag {
+    Range,
+    Block(Vec<Selection>, (usize, usize)),
+}
+
 /// A selection being dragged (S22).
 #[derive(Clone, Debug, PartialEq)]
 struct TextDrag {
@@ -1010,6 +1016,10 @@ pub struct EditorView {
     /// dropped elsewhere it's the owner's (a watch).
     text_drag: Option<TextDrag>,
     text_drops: Vec<TextDrop>,
+    /// A drag adding a selection to the others (S23): from a new caret
+    /// (⌥⇧), or another rectangular block (⌥⇧⌘: the selections kept and
+    /// its anchor cell).
+    add_drag: Option<AddDrag>,
     debug_values: Vec<(usize, String)>,
     /// Each line's values in parts (S22): what each shows, its
     /// expression, and whether it changed since the last stop; where each
@@ -2983,6 +2993,7 @@ impl EditorView {
             bp_moves: Vec::new(),
             text_drag: None,
             text_drops: Vec::new(),
+            add_drag: None,
             debug_values: Vec::new(),
             debug_parts: Vec::new(),
             value_clicks: Vec::new(),
@@ -8937,8 +8948,10 @@ impl Widget for EditorView {
             } => {
                 self.blink_epoch = Instant::now();
                 let at = self.hit(pos.0, pos.1, cx.scale());
-                // ⌘-click: go to the declaration of what's under it.
-                if cx.modifiers().super_key() && *click_count == 1 {
+                // ⌘-click: go to the declaration of what's under it (not
+                // with ⌥⇧ too: that adds a block, S23).
+                let adding = cx.modifiers().alt_key() && cx.modifiers().shift_key();
+                if cx.modifiers().super_key() && *click_count == 1 && !adding {
                     self.buffer.set_caret(at, false);
                     self.link = None;
                     self.link_candidate = None;
@@ -8970,10 +8983,35 @@ impl Widget for EditorView {
                     self.dragging = false;
                     return true;
                 }
+                self.add_drag = None;
                 match click_count {
-                    // ⌥⇧-click: add a caret, or remove the one there (D-211).
+                    // ⌥⇧⌘-drag (S23): another rectangular block, the
+                    // selections there kept.
+                    1 if m.alt_key() && m.shift_key() && m.super_key() => {
+                        let keep = self.buffer.selections();
+                        let cell = self.cell_at(*pos);
+                        self.buffer.column_select_keeping(&keep, cell, cell);
+                        self.add_drag = Some(AddDrag::Block(keep, cell));
+                        self.dragging = true;
+                        self.drag_moved = false;
+                        self.invalidate_changes(cx, &before, edited_line);
+                        return true;
+                    }
+                    // ⌥⇧-click: add a caret, or remove the one there (D-211);
+                    // dragged on, it selects from there (S23).
                     1 if m.alt_key() && m.shift_key() => {
+                        let n = self.buffer.selections().len();
                         self.buffer.toggle_caret(at);
+                        let added = self.buffer.selections().len() > n;
+                        self.add_drag = added.then_some(AddDrag::Range);
+                        self.dragging = added;
+                        self.drag_moved = false;
+                        self.invalidate_changes(cx, &before, edited_line);
+                        return true;
+                    }
+                    // ⌥⇧-double-click (S23): the word added as a selection.
+                    2 if m.alt_key() && m.shift_key() => {
+                        self.buffer.add_word_selection(at);
                         self.dragging = false;
                         self.drag_moved = false;
                         self.invalidate_changes(cx, &before, edited_line);
@@ -9077,6 +9115,22 @@ impl Widget for EditorView {
             Event::MouseDragged { pos } => {
                 if self.dragging {
                     self.drag_moved = true;
+                    // Adding a selection (S23).
+                    if let Some(add) = &self.add_drag {
+                        match add {
+                            AddDrag::Range => {
+                                let at = self.hit(pos.0, pos.1, cx.scale());
+                                self.buffer.extend_primary(at);
+                            }
+                            AddDrag::Block(keep, anchor) => {
+                                let (keep, anchor) = (keep.clone(), *anchor);
+                                let head = self.cell_at(*pos);
+                                self.buffer.column_select_keeping(&keep, anchor, head);
+                            }
+                        }
+                        self.reveal_caret();
+                        return true;
+                    }
                     if let Some(anchor) = self.column_anchor {
                         let head = self.cell_at(*pos);
                         self.buffer.column_select(anchor, head);
@@ -9101,6 +9155,7 @@ impl Widget for EditorView {
                 }
                 self.dragging = false;
                 self.column_anchor = None;
+                self.add_drag = None;
                 self.thumb_grab = None;
                 if self.bars.release()
                     && let Some(bar) = self.h_bar_row()
@@ -11839,6 +11894,56 @@ text
         tree.perform_action(&EXPAND_REGION);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.row_count(), 9, "fn a open, its inner block still folded");
+    }
+
+    /// Adding selections with the mouse (S23): ⌥⇧-drag, ⌥⇧-double-click,
+    /// ⌥⇧⌘-drag, each keeping what was selected.
+    #[test]
+    fn mouse_adds_selections() {
+        use oxide_ui::kit::WidgetTree;
+        use winit::event::MouseButton;
+        use winit::keyboard::ModifiersState as M;
+        let (mut tree, id) = in_tree("alpha beta\ngamma delta\nepsilon\n");
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut ts = oxide_render::TextSystem::new();
+        tree.paint(&mut scene, &mut ts);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_selections(&[Selection { anchor: 0, head: 5 }]);
+        let at = |tree: &mut WidgetTree, c: usize| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let r = e.char_rect(c);
+            (r.x + 1.0, r.y + r.h / 2.0)
+        };
+        let texts = |tree: &mut WidgetTree| -> Vec<String> {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let mut v = e.buffer.selections();
+            v.sort_by_key(|s| s.range().start);
+            v.iter()
+                .map(|s| e.buffer.rope().slice(s.range()).to_string())
+                .collect()
+        };
+        // ⌥⇧-drag over "beta".
+        tree.set_modifiers(M::ALT | M::SHIFT);
+        let (a, b) = (at(&mut tree, 6), at(&mut tree, 10));
+        tree.mouse_down(a, MouseButton::Left, 1);
+        tree.mouse_moved(b);
+        tree.mouse_up(b, MouseButton::Left);
+        assert_eq!(texts(&mut tree), ["alpha", "beta"]);
+        // ⌥⇧-double-click on "delta".
+        let d = at(&mut tree, 18);
+        tree.mouse_down(d, MouseButton::Left, 1);
+        tree.mouse_up(d, MouseButton::Left);
+        tree.mouse_down(d, MouseButton::Left, 2);
+        tree.mouse_up(d, MouseButton::Left);
+        assert_eq!(texts(&mut tree), ["alpha", "beta", "delta"]);
+        // ⌥⇧⌘-drag: a block over "eps".
+        tree.set_modifiers(M::ALT | M::SHIFT | M::SUPER);
+        let (a, b) = (at(&mut tree, 23), at(&mut tree, 26));
+        tree.mouse_down(a, MouseButton::Left, 1);
+        tree.mouse_moved(b);
+        tree.mouse_up(b, MouseButton::Left);
+        tree.set_modifiers(M::empty());
+        assert_eq!(texts(&mut tree), ["alpha", "beta", "delta", "eps"]);
     }
 
     /// Virtual space (S23): a click past a line's end puts the caret

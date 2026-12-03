@@ -1494,6 +1494,69 @@ impl Buffer {
         self.break_group = true;
     }
 
+    /// The primary selection's head to `head`, the other carets kept (S23:
+    /// ⌥⇧-drag adding a selection).
+    pub fn extend_primary(&mut self, head: usize) {
+        self.catch_up();
+        self.sel.head = head.min(self.len_chars());
+        let carets = self.aged();
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
+    /// Add the word at `at` as a selection, the others kept (S23:
+    /// ⌥⇧-double-click); a caret just put there by the first click goes.
+    pub fn add_word_selection(&mut self, at: usize) {
+        self.catch_up();
+        let (start, end) = self.word_bounds(at);
+        let mut carets = self.aged();
+        carets.retain(|(s, ..)| !(s.is_empty() && start <= s.head && s.head <= end));
+        let age = carets.len();
+        carets.push((
+            Selection {
+                anchor: start,
+                head: end,
+            },
+            None,
+            age,
+        ));
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
+    /// A column selection from `anchor` to `head` (as [`Self::column_select`])
+    /// added to the selections `keep` (S23: ⌥⇧⌘-drag, another
+    /// rectangular block).
+    pub fn column_select_keeping(
+        &mut self,
+        keep: &[Selection],
+        anchor: (usize, usize),
+        head: (usize, usize),
+    ) {
+        self.column_select(anchor, head);
+        let vc = self.virtual_col;
+        let len = self.len_chars();
+        let mut carets: Vec<(Selection, Option<usize>, usize)> = keep
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                (
+                    Selection {
+                        anchor: s.anchor.min(len),
+                        head: s.head.min(len),
+                    },
+                    None,
+                    i,
+                )
+            })
+            .collect();
+        let base = carets.len();
+        carets.extend(self.aged().into_iter().map(|(s, g, a)| (s, g, base + a)));
+        self.set_carets(carets);
+        self.virtual_col = vc;
+        self.break_group = true;
+    }
+
     /// Clone Caret Above / Below: a caret on the line above the first
     /// caret (or below the last), at its goal column.
     pub fn clone_caret(&mut self, below: bool) {
@@ -4174,6 +4237,30 @@ mod tests {
         b.set_caret(13, false);
         b.move_caret(Motion::WordLeft, false);
         assert_eq!(b.caret(), 12); // before "="
+    }
+
+    /// Adding selections (S23): a drag from a new caret, a word, and
+    /// another rectangular block, each keeping the others.
+    #[test]
+    fn selections_are_added_to_the_others() {
+        let mut b = buf("alpha beta\ngamma delta\nepsilon\n", 0);
+        b.set_selections(&[Selection { anchor: 0, head: 5 }]);
+        b.toggle_caret(6);
+        b.extend_primary(10);
+        let texts = |b: &Buffer| -> Vec<String> {
+            let mut v = b.selections();
+            v.sort_by_key(|s| s.range().start);
+            v.iter()
+                .map(|s| b.rope().slice(s.range()).to_string())
+                .collect()
+        };
+        assert_eq!(texts(&b), ["alpha", "beta"]);
+        b.add_word_selection(13);
+        assert_eq!(b.selections().len(), 3);
+        assert_eq!(b.selected_text(), "gamma", "the newest is the primary");
+        let keep = b.selections();
+        b.column_select_keeping(&keep, (2, 0), (2, 3));
+        assert_eq!(texts(&b), ["alpha", "beta", "gamma", "eps"]);
     }
 
     /// Virtual space (S23): → past the end, ↑↓ keeping the column there,

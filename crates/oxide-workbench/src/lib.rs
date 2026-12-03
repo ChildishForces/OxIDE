@@ -98,6 +98,7 @@ mod intentions;
 pub mod intentions_query;
 pub mod keymap_page;
 pub mod language;
+mod light_edit;
 mod list_popup;
 pub mod live_preview;
 pub mod live_templates;
@@ -2337,6 +2338,9 @@ pub struct Workbench {
     banner: WidgetId,
     banner_clicks: Rc<std::cell::Cell<Option<usize>>>,
     notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
+    /// LightEdit (S23, IntelliJ's `-e`): files open without their
+    /// project; nothing of a project runs.
+    light_edit: bool,
     /// The active profiles' notifications over the editors (D-753).
     editor_notices: Vec<profile::EditorNotice>,
     /// Languages' toolbars in editors (D-803, D-832): the contributions,
@@ -4689,6 +4693,7 @@ impl Workbench {
             banner,
             banner_clicks,
             notices_key: None,
+            light_edit: false,
             editor_notices: Vec::new(),
             editor_toolbar_contribs: Vec::new(),
             toolbars: editor_toolbar::Toolbars::new(toolbar_clicks),
@@ -9906,6 +9911,20 @@ impl Workbench {
                         oxide_ui::instance::release(token);
                     }
                 }
+                // LightEdit (S23): the files, nothing of a project.
+                "lightedit" => {
+                    if !self.light_edit {
+                        self.enter_light_edit(tree);
+                    }
+                    for f in &files {
+                        if let Err(e) = self.open(tree, f) {
+                            self.notice = Some(format!("Can't open {}: {e}", f.display()));
+                        }
+                    }
+                    if let Some(token) = wait {
+                        self.wait_on(files.clone(), token);
+                    }
+                }
                 "merge" if files.len() >= 3 => {
                     // local remote base [output]: the output is the local
                     // file when it isn't given.
@@ -11416,10 +11435,12 @@ impl Workbench {
     fn sync_right_stripe(&self, tree: &mut WidgetTree) {
         let right = self.stripes[1];
         let (sep, spacer) = self.stripe_marks[1];
-        let empty = tree
-            .children(right)
-            .iter()
-            .all(|&b| b == sep || b == spacer || tree.is_hidden(b) || self.is_drag_mark(b));
+        // In LightEdit (S23), no tool windows.
+        let empty = self.light_edit
+            || tree
+                .children(right)
+                .iter()
+                .all(|&b| b == sep || b == spacer || tree.is_hidden(b) || self.is_drag_mark(b));
         if tree.is_hidden(right) != empty {
             tree.set_hidden(right, empty);
             tree.set_needs_layout();
@@ -22193,6 +22214,10 @@ impl Workbench {
         // Any action closes Context Info.
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
+        }
+        // LightEdit's Open Project (S23).
+        if *action == light_edit::OPEN_PROJECT {
+            return Some(self.light_edit_open_project());
         }
         // A setting from Search Everywhere (S23).
         if let Some(key) = action.as_str().strip_prefix(search::OPTION_PREFIX) {
@@ -43032,6 +43057,35 @@ pub(crate) mod tests {
         let a = Action(format!("{}editor.indent.size", search::OPTION_PREFIX).into());
         assert!(wb.perform_action_without_cx(&mut tree, &a));
         assert!(wb.settings_dialog.draft().is_some(), "Settings open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// LightEdit (S23): `lightedit` opens its files with the tool
+    /// windows hidden, nothing held running, a banner offering the
+    /// project; Open Project asks for the file's.
+    #[test]
+    fn light_edit_opens_files_without_a_project() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec![
+                "lightedit".into(),
+                dir.join("a.txt").to_string_lossy().into_owned(),
+            ],
+            ..Default::default()
+        });
+        wb.run_cli_commands(&mut tree);
+        assert!(wb.in_light_edit());
+        assert!(!wb.persist, "nothing remembered");
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        assert!(wb.stripes.iter().all(|s| tree.is_hidden(*s)));
+        wb.sync_banner(&mut tree);
+        let shown = tree
+            .get_mut_quiet::<safe_mode::Banner>(wb.banner)
+            .and_then(|b| b.notice().map(|n| n.text.clone()))
+            .unwrap_or_default();
+        assert!(shown.starts_with("LightEdit mode"), "{shown}");
+        assert!(wb.perform_action_without_cx(&mut tree, &light_edit::OPEN_PROJECT));
+        assert_eq!(wb.projects_to_open, [dir.join("a.txt")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
