@@ -401,6 +401,17 @@ OxIDE doesn't install or bundle a debugger; install the one you choose.
 
 **Type renderers** (under Data Views) decides how Rust values show in Variables, Watches and Evaluate: **Rust compiler's** loads the toolchain's pretty-printers (a `Vec`'s elements, a `String`'s text, an `Option`'s variant), and **None** shows values as the debugger sees them, their fields as stored. It applies to sessions started after you change it. RustRover's own bundled renderers aren't available; the compiler's cover the standard library's types. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
 
+### Remote debugging
+
+A **Remote Debug** run configuration (**Add New Configuration ▸ Remote Debug**, as CLion's and RustRover's) debugs a program running on another machine, or in a container, under a debug server: `gdbserver :1234 ./app`, `lldb-server gdbserver :1234 -- ./app`, or macOS's `debugserver :1234 ./app`. It only debugs; Run says so. Its fields:
+
+- **'target remote' args**: where the server listens, `host:port` (`:1234` is this computer).
+- **Symbol file**: the same program built with debug information, on this computer.
+- **Remote platform** and **Sysroot** (LLDB): the remote machine's kind (Linux, Android, macOS) and a copy of its root here, where its shared libraries are found.
+- **Path mappings**: where the program was built and where its sources are here, `remote=local`, separated by semicolons, so breakpoints and stepping find your files.
+
+Debug it as any configuration: the debugger connects to the server, which has the program stopped before it starts, sets your breakpoints and lets it run. Stopping the session detaches; what happens to the program then is the server's to decide (gdbserver ends it unless started with `--multi`). With GDB, the sysroot isn't set (GDB's DAP mode takes no commands before it attaches).
+
 ## New Rust projects
 
 {{action:ide.newProject}} offers RustRover's Rust templates. The first four write their files without running a tool:

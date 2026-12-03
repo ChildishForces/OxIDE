@@ -941,6 +941,166 @@ pub fn wasm_pack_type(icon: Option<oxide_render::Icon>) -> ConfigType {
     }
 }
 
+/// CLion's and RustRover's Remote Debug configuration (S22): a program
+/// running elsewhere under gdbserver, lldb-server or debugserver,
+/// debugged through it. It doesn't run, only debugs.
+pub fn remote_debug_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    let field = |key, title, placeholder, help| ConfigField {
+        key,
+        title,
+        kind: FieldKind::Text,
+        default: "",
+        placeholder,
+        help,
+    };
+    ConfigType {
+        id: "rust-remote",
+        name: "Remote Debug",
+        icon,
+        fields: vec![
+            field(
+                REMOTE,
+                "'target remote' args",
+                "host:port",
+                "Where the debug server listens (gdbserver :1234 prog, lldb-server gdbserver :1234 -- prog, debugserver :1234 prog).",
+            ),
+            field(
+                SYMBOLS,
+                "Symbol file",
+                "target/debug/app",
+                "The program built with debug information, on this computer.",
+            ),
+            ConfigField {
+                key: PLATFORM,
+                title: "Remote platform",
+                kind: FieldKind::Choice(vec![
+                    ("", "As the symbol file says"),
+                    ("remote-linux", "Linux"),
+                    ("remote-android", "Android"),
+                    ("remote-macosx", "macOS"),
+                ]),
+                default: "",
+                placeholder: "",
+                help: "LLDB's platform for the remote machine, needed for a sysroot.",
+            },
+            field(
+                SYSROOT,
+                "Sysroot",
+                "/path/to/the/target's/root",
+                "A copy of the remote machine's root here, where its shared libraries are found (LLDB, with a remote platform).",
+            ),
+            field(
+                MAPPINGS,
+                "Path mappings",
+                "/remote/src=/local/src",
+                "Where the program was built, and where its sources are here: remote=local, separated by semicolons.",
+            ),
+        ],
+        command: Box::new(|_, _| Err("A Remote Debug configuration only debugs: use Debug".into())),
+        debug: Some(Box::new(remote_debug)),
+        runnables: None,
+        upgrade: None,
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        destination: None,
+        build: None,
+        coverage: None,
+    }
+}
+
+const REMOTE: &str = "remote";
+const SYMBOLS: &str = "symbols";
+const PLATFORM: &str = "platform";
+const SYSROOT: &str = "sysroot";
+const MAPPINGS: &str = "mappings";
+
+/// `host:port` read: the host (`localhost` when only `:port`) and port.
+fn remote_address(text: &str) -> Result<(String, u16), String> {
+    let t = text.trim();
+    let (host, port) = t
+        .rsplit_once(':')
+        .ok_or_else(|| format!("Write the debug server's address as host:port, not {t:?}"))?;
+    let port: u16 = port
+        .trim()
+        .parse()
+        .map_err(|_| format!("{port:?} isn't a port number"))?;
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    Ok((
+        if host.is_empty() {
+            "localhost".into()
+        } else {
+            host.into()
+        },
+        port,
+    ))
+}
+
+/// The path mappings: `remote=local` pairs, separated by semicolons.
+fn path_mappings(text: &str) -> Vec<(String, String)> {
+    text.split(';')
+        .filter_map(|m| {
+            let (r, l) = m.split_once('=')?;
+            let (r, l) = (r.trim(), l.trim());
+            (!r.is_empty() && !l.is_empty()).then(|| (r.to_string(), l.to_string()))
+        })
+        .collect()
+}
+
+/// The Remote Debug configuration's session: `attach` to the server, for
+/// lldb-dap (`gdb-remote-hostname`/`port`, `sourceMap`, the platform and
+/// sysroot, the toolchain's pretty-printers) and GDB (`target`, its
+/// `target remote` argument) alike: each takes its own keys.
+pub fn remote_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
+    let get = |k: &str| v.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
+    let (host, port) = remote_address(&get(REMOTE))?;
+    let symbols = get(SYMBOLS);
+    if symbols.is_empty() {
+        return Err("Choose the symbol file: the program built with debug information".into());
+    }
+    let symbols = folder(root, Some(&symbols));
+    if !symbols.is_file() {
+        return Err(format!("{} isn't there", symbols.display()));
+    }
+    let mappings = path_mappings(&get(MAPPINGS));
+    let (platform, sysroot) = (get(PLATFORM), get(SYSROOT));
+    let cwd = root.to_path_buf();
+    Ok(DebugPlan {
+        name: format!("Remote {host}:{port}"),
+        language: "rust",
+        build: None,
+        waits: None,
+        hosted_by: None,
+        reload: None,
+        adapter: None,
+        download: None,
+        launch: Box::new(move |_| {
+            let mut init = if debug_renderers() {
+                pretty_printers(&cwd)
+            } else {
+                Vec::new()
+            };
+            if !platform.is_empty() {
+                init.push(if sysroot.is_empty() {
+                    format!("platform select {platform}")
+                } else {
+                    format!("platform select {platform} --sysroot \"{sysroot}\"")
+                });
+            }
+            Ok(serde_json::json!({
+                "request": "attach",
+                "program": symbols.display().to_string(),
+                "gdb-remote-hostname": host,
+                "gdb-remote-port": port,
+                "target": format!("{host}:{port}"),
+                "sourceMap": mappings.iter().map(|(r, l)| [r, l]).collect::<Vec<_>>(),
+                "initCommands": init,
+            }))
+        }),
+    })
+}
+
 /// A wasm-pack configuration's command.
 fn wasm_pack_run(root: &Path, v: &Values) -> Result<RunConfig, String> {
     let command = v.get("command").map_or("build", |c| c.trim());
@@ -3500,5 +3660,56 @@ pub fn five() {}
             "run --release -p oxide-ui --example kitchen-sink"
         );
         assert_eq!(sink.values[CWD], "../..");
+    }
+
+    /// Remote Debug (S22): the server's address, the path mappings, and
+    /// `attach` for lldb-dap and GDB alike; it doesn't run.
+    #[test]
+    fn remote_debug_attaches_to_the_server() {
+        assert_eq!(remote_address("box:1234").unwrap(), ("box".into(), 1234));
+        assert_eq!(remote_address(":9").unwrap(), ("localhost".into(), 9));
+        assert_eq!(remote_address("[::1]:7").unwrap(), ("::1".into(), 7));
+        assert!(remote_address("box").is_err() && remote_address("box:x").is_err());
+        assert_eq!(
+            path_mappings("/build/src=/home/me/src; bad; /a = /b"),
+            [
+                ("/build/src".to_string(), "/home/me/src".to_string()),
+                ("/a".into(), "/b".into())
+            ]
+        );
+        let dir =
+            std::env::temp_dir().join(format!("oxide-remote-{:?}", std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app"), "").unwrap();
+        let values: Values = [
+            (REMOTE.to_string(), "box:1234".to_string()),
+            (SYMBOLS.to_string(), "app".to_string()),
+            (PLATFORM.to_string(), "remote-linux".to_string()),
+            (SYSROOT.to_string(), "/sr".to_string()),
+            (MAPPINGS.to_string(), "/b=/l".to_string()),
+        ]
+        .into();
+        let plan = remote_debug(&dir, &values).unwrap();
+        assert_eq!(plan.name, "Remote box:1234");
+        assert!(plan.build.is_none());
+        let v = (plan.launch)("").unwrap();
+        assert_eq!(v["request"], "attach");
+        assert_eq!(v["gdb-remote-hostname"], "box");
+        assert_eq!(v["gdb-remote-port"], 1234);
+        assert_eq!(v["target"], "box:1234");
+        assert_eq!(v["program"], dir.join("app").display().to_string());
+        assert_eq!(v["sourceMap"], serde_json::json!([["/b", "/l"]]));
+        // After the pretty-printers, if any.
+        let init = v["initCommands"].as_array().unwrap();
+        assert_eq!(
+            init.last().unwrap(),
+            "platform select remote-linux --sysroot \"/sr\""
+        );
+        let t = remote_debug_type(None);
+        assert!((t.command)(&dir, &values).is_err(), "it only debugs");
+        let mut missing = values.clone();
+        missing.insert(SYMBOLS.into(), "nowhere".into());
+        assert!(remote_debug(&dir, &missing).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12432,6 +12432,12 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **What:** CLion's Attach to an Unstarted Process: **Run ▸ Attach to an Unstarted Process…** asks a name or path; the debugger of the active file's language that can wait (else the first that can) starts a session that waits for the process and attaches as it starts, named "Waiting for name". A language's attach says how (`DebugAttach::wait_for`): Rust's and Swift's lldb-dap attach `{"program": name, "waitFor": true}`, by name or path. The other languages' adapters can't, so the action is off without one that can. Attaching to a running process and to an unstarted one share one path (`attach_with`).
 - **Checked:** lldb-dap (Xcode's) waiting for a small Rust program started 1.5 s later, by its path and by its bare name: both attached (its `process` event) and ran on; a test of the action's availability and its notice without a debugger that waits.
 
+### D-953 · S22: Remote Debug configurations (L346)
+
+- **What:** CLion's and RustRover's Remote Debug, as a Rust configuration type ("Remote Debug", `rust-remote`): 'target remote' args (`host:port`), Symbol file, Remote platform, Sysroot, Path mappings (`remote=local;…`). It only debugs (its command is an error saying so). Its session attaches with keys for both debuggers, each taking its own: lldb-dap's `gdb-remote-hostname`, `gdb-remote-port`, `program`, `sourceMap`, and `initCommands` (the toolchain's pretty-printers unless the renderers are off, then `platform select <platform> --sysroot <dir>` when a platform is chosen); GDB's `target` (its `target remote` argument) and `program`.
+- **Not done:** GDB's sysroot (its DAP mode runs no commands before it attaches), and lldb-server's platform mode (`platform connect`), which copies and launches the program itself: a server already running it is what CLion's configuration expects too.
+- **Checked:** tests (the address forms `host:port`, `:port`, `[::1]:port`; mappings; the attach arguments; Run refused; a missing symbol file); and live, the same arguments through Xcode's lldb-dap to debugserver serving a small Rust program on localhost: attached, a breakpoint set, stopped on its line.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

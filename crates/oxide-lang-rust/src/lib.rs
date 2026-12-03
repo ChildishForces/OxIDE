@@ -496,6 +496,8 @@ impl Language for Rust {
                     oxide_render::Icon::from_svg(include_bytes!("../icons/targetLib.svg"))
                         .expect("our own SVG"),
                 )),
+                // CLion's and RustRover's Remote Debug (S22).
+                run::remote_debug_type(None),
             ],
         }
     }
