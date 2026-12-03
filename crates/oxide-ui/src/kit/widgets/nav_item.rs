@@ -28,7 +28,7 @@ pub struct NavItem {
 impl NavItem {
     pub fn new(title: &str, icon: &Icon, on_click: impl FnMut(&mut EventCx) + 'static) -> Self {
         Self {
-            title: title.into(),
+            title: crate::i18n::tr(title).into_owned(),
             icon: icon.clone(),
             selected: false,
             hover: false,

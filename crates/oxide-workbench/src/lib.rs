@@ -168,6 +168,7 @@ mod todo;
 pub mod tool_modes;
 mod tool_runs;
 pub mod trust;
+pub mod ui_language;
 mod usages;
 pub mod viewers;
 mod watch;
@@ -2410,6 +2411,8 @@ pub struct Workbench {
     /// The project's required plugins checked (S21), and those turned off
     /// to turn on.
     required_checked: bool,
+    /// The UI language a restart notice was last given for (S21).
+    language_said: Option<String>,
     required_off: Vec<String>,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
@@ -4611,6 +4614,7 @@ impl Workbench {
             sign_in_ask: None,
             api_key_dialog: None,
             required_checked: false,
+            language_said: None,
             required_off: Vec::new(),
             chosen: Rc::default(),
             profiles: Vec::new(),
@@ -5920,11 +5924,16 @@ impl Workbench {
         self.run.on_close_running = self.settings.text(settings::ON_CLOSE_RUNNING);
         diff::set_context_lines(self.settings.int(settings::DIFF_CONTEXT).max(0) as usize);
         oxide_git::set_fetch_tags(&self.settings.text("git.fetch_tags"));
-        oxide_git::set_date_format(
-            &self.settings.text(settings::DATE_PATTERN),
-            &self.settings.text(settings::TIME_PATTERN),
-            self.settings.bool(settings::PRETTY_DATES),
-        );
+        // Date Formats', or the region's where they're empty (S21).
+        let (date, time) = ui_language::date_patterns(&self.settings);
+        oxide_git::set_date_format(&date, &time, self.settings.bool(settings::PRETTY_DATES));
+        // The UI's language changes at the next start: said once.
+        if let Some(n) = ui_language::restart_notice(&self.settings, &mut self.language_said) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            self.notifications.post(&n, now, "ui_language", Vec::new());
+        }
         self.params.auto = self.settings.bool(settings::PARAM_INFO_AUTO);
         self.params.delay = std::time::Duration::from_millis(
             self.settings.int(settings::PARAM_INFO_DELAY).max(0) as u64,

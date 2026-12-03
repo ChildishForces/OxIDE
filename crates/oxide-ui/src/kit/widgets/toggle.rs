@@ -29,7 +29,7 @@ pub struct Toggle {
 impl Toggle {
     pub fn new(title: impl Into<String>, on: bool) -> Self {
         Self {
-            title: title.into(),
+            title: crate::i18n::tr_owned(title.into()),
             on,
             on_change: None,
             shaped: None,
@@ -64,7 +64,7 @@ impl Toggle {
 
     /// Through `tree.get_mut`: repainted and re-measured.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        let title = title.into();
+        let title = crate::i18n::tr_owned(title.into());
         if title != self.title {
             self.title = title;
             self.shaped = None;

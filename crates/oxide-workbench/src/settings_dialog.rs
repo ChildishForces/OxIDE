@@ -359,7 +359,7 @@ fn tree_rows(
         if !shown {
             continue;
         }
-        let label = p.rsplit('/').next().unwrap_or("").to_string();
+        let label = oxide_ui::i18n::tr(p.rsplit('/').next().unwrap_or("")).into_owned();
         let children = has_children(paths, p);
         out.push(TreeRow {
             found: searching && page_matches(defs, p, terms),
@@ -563,7 +563,10 @@ impl Component for Row {
                 label(format!("{}:", d.title)).color(TEXT),
                 list_editor(list, *items)
                     .label(d.title)
-                    .empty_text(format!("No {}", d.title.to_lowercase())),
+                    .empty_text(oxide_ui::i18n::tr_args(
+                        "No {what}",
+                        &[("what", &d.title.to_lowercase())],
+                    )),
                 help,
             ]
             .spacing(6.0)
@@ -656,9 +659,13 @@ impl Widget for SectionTitle {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let l = cx
-            .text
-            .shape_line(&self.title, &[], STRONG.get(), &ui_style(13.0), s);
+        let l = cx.text.shape_line(
+            &oxide_ui::i18n::tr(&self.title),
+            &[],
+            STRONG.get(),
+            &ui_style(13.0),
+            s,
+        );
         let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
         cx.text.paint_line(cx.scene, &l, (b.x, y));
         let x = b.x + l.width / s + 8.0;
@@ -1228,7 +1235,9 @@ impl Widget for Breadcrumb {
                 );
                 x += 12.0 + 8.0;
             }
-            let l = cx.text.shape_line(part, &[], STRONG.get(), &style, s);
+            let l = cx
+                .text
+                .shape_line(&oxide_ui::i18n::tr(part), &[], STRONG.get(), &style, s);
             let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, &l, (x, y));
             x += l.width / s;

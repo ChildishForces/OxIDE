@@ -54,6 +54,10 @@ pub struct Manifest {
     /// as a user's themes are (it may extend a built-in).
     #[serde(default)]
     pub themes: Vec<String>,
+    /// Language packs it offers (S21): files in its folder, each a
+    /// catalogue of the UI's text in a language (`oxide_ui::i18n`).
+    #[serde(default)]
+    pub translations: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

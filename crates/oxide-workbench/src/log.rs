@@ -2608,7 +2608,7 @@ impl Log {
             let title = crate::log_filters::title(kind, &filter);
             let now = tree
                 .get_mut_quiet::<PopUpButton>(id)
-                .is_some_and(|p| p.selected_title() == title);
+                .is_some_and(|p| p.selected_title() == oxide_ui::i18n::tr(&title));
             if !now && let Some(p) = tree.get_mut::<PopUpButton>(id) {
                 p.set_options(vec![title]);
                 let f = tree.frame(id);

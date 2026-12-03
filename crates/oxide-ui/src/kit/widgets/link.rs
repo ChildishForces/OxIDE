@@ -26,7 +26,7 @@ pub struct Link {
 impl Link {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: crate::i18n::tr_owned(text.into()),
             icon: None,
             style: ui_style(theme::UI_FONT_SIZE),
             on_click: None,

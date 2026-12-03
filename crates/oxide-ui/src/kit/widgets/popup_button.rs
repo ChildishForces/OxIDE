@@ -72,6 +72,7 @@ pub struct PopUpButton {
 
 impl PopUpButton {
     pub fn new(options: Vec<String>, selected: usize) -> Self {
+        let options: Vec<String> = options.into_iter().map(crate::i18n::tr_owned).collect();
         Self {
             focus: Default::default(),
             options,
@@ -223,7 +224,7 @@ impl PopUpButton {
 
     /// Through `tree.get_mut` (re-measures it).
     pub fn set_options(&mut self, options: Vec<String>) {
-        self.options = options;
+        self.options = options.into_iter().map(crate::i18n::tr_owned).collect();
         self.set_selected(self.selected.get());
     }
 

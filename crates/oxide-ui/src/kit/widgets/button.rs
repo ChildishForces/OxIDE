@@ -96,7 +96,7 @@ pub struct Button {
 impl Button {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
-            title: title.into(),
+            title: crate::i18n::tr_owned(title.into()),
             default: false,
             outlined: false,
             size: ButtonSize::Regular,
@@ -253,7 +253,7 @@ impl Button {
 
     /// Through `tree.get_mut` the button is repainted and re-measured.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        let title = title.into();
+        let title = crate::i18n::tr_owned(title.into());
         if title != self.title {
             self.title = title;
             self.shaped = None;

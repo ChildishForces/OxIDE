@@ -346,7 +346,15 @@ fn nest(values: &BTreeMap<String, Value>) -> Value {
 const KEYMAP: &str = "keymap.";
 
 impl Settings {
-    pub fn new(defs: Vec<SettingDef>) -> Self {
+    pub fn new(mut defs: Vec<SettingDef>) -> Self {
+        // In the UI's language (S21): what the Settings dialog shows.
+        if oxide_ui::i18n::language() != "en" {
+            for d in &mut defs {
+                d.title = oxide_ui::i18n::tr_static(d.title);
+                d.help = oxide_ui::i18n::tr_static(d.help);
+                d.section = oxide_ui::i18n::tr_static(d.section);
+            }
+        }
         Self {
             defs,
             global: BTreeMap::new(),
@@ -1180,6 +1188,25 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Process")
         .help("Closing a Run or Debug tab whose program still runs: stop it, leave it running without its tab, or ask."),
+        // Language and Region (S21, L154).
+        SettingDef::choice_with(
+            crate::ui_language::LANGUAGE,
+            "Language",
+            "Appearance & Behavior/System Settings",
+            crate::ui_language::choices,
+            "",
+        )
+        .section("Language and Region")
+        .help("The UI's language: English, a language pack (a `.toml` file in the `languages` folder beside settings.toml, or a plugin's), or pseudo-localized English for checking a layout. Takes effect when OxIDE next starts."),
+        SettingDef::choice_with(
+            crate::ui_language::REGION,
+            "Region",
+            "Appearance & Behavior/System Settings",
+            crate::ui_language::region_choices,
+            "",
+        )
+        .section("Language and Region")
+        .help("Where you are, for the dates' and times' formats that Date Formats leaves empty."),
         SettingDef::text(
             DATE_PATTERN,
             "Date format",
@@ -1187,7 +1214,7 @@ pub fn platform() -> Vec<SettingDef> {
             "",
         )
         .section("Date Formats")
-        .help("Overrides the dates shown (the log, history, notifications): `dd/MM/yyyy`, `yyyy-MM-dd`, `MMM d, yyyy`. Empty: `dd/MM/yyyy`."),
+        .help("Overrides the dates shown (the log, history, notifications): `dd/MM/yyyy`, `yyyy-MM-dd`, `MMM d, yyyy`. Empty: the region's."),
         SettingDef::text(
             TIME_PATTERN,
             "Time format",
@@ -1195,7 +1222,7 @@ pub fn platform() -> Vec<SettingDef> {
             "",
         )
         .section("Date Formats")
-        .help("`HH:mm`, `HH:mm:ss`, `h:mm a`. Empty: `HH:mm`."),
+        .help("`HH:mm`, `HH:mm:ss`, `h:mm a`. Empty: the region's."),
         SettingDef::bool(
             PRETTY_DATES,
             "Use pretty formatting",

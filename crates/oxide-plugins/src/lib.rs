@@ -211,6 +211,23 @@ pub fn themes(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
     out
 }
 
+/// The enabled plugins' language packs (S21): each file's path and text;
+/// one that can't be read is reported and left out.
+pub fn translations(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    for p in plugins.iter().filter(|p| p.enabled) {
+        let Ok(m) = &p.manifest else { continue };
+        for file in &m.translations {
+            let path = p.dir.join(file);
+            match std::fs::read_to_string(&path) {
+                Ok(t) => out.push((path, t)),
+                Err(e) => eprintln!("plugin {}: language pack {file}: {e}", m.id),
+            }
+        }
+    }
+    out
+}
+
 /// The enabled plugins' languages.
 pub fn languages(plugins: &[Plugin]) -> Vec<PluginLanguage> {
     plugins

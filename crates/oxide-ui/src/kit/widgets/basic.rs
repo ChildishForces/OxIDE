@@ -396,7 +396,7 @@ pub struct Label {
 impl Label {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: crate::i18n::tr_owned(text.into()),
             color: theme::TEXT.into(),
             text_style: ui_style(theme::UI_FONT_SIZE),
             style: Style::default(),

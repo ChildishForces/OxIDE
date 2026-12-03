@@ -5,6 +5,38 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+/// The system's country (ISO 3166, `GB`), for its date formats (S21):
+/// macOS's locale, elsewhere `LC_ALL`, `LC_TIME` or `LANG` (`en_GB.UTF-8`).
+pub fn system_country() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let l = objc2_foundation::NSLocale::currentLocale();
+        if let Some(c) = l.regionCode() {
+            return Some(c.to_string());
+        }
+    }
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
+        .and_then(|v| country_of_locale(&v))
+}
+
+/// `en_GB.UTF-8`'s `GB`.
+fn country_of_locale(locale: &str) -> Option<String> {
+    let base = locale.split(['.', '@']).next()?;
+    let c = base.split(['_', '-']).nth(1)?;
+    (c.len() == 2 && c.chars().all(|c| c.is_ascii_alphabetic())).then(|| c.to_ascii_uppercase())
+}
+
+#[cfg(test)]
+#[test]
+fn countries_of_locales() {
+    assert_eq!(country_of_locale("en_GB.UTF-8").as_deref(), Some("GB"));
+    assert_eq!(country_of_locale("de-AT").as_deref(), Some("AT"));
+    assert_eq!(country_of_locale("C"), None);
+}
+
 /// Open a web page in the user's browser. Only `http`/`https` (links in
 /// documentation popups); anything else is refused.
 pub fn open_url(url: &str) -> bool {

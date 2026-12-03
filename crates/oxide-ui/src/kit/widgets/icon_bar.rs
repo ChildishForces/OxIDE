@@ -47,7 +47,10 @@ pub struct IconBar {
 impl IconBar {
     pub fn new(buttons: Vec<(Icon, String)>) -> Self {
         Self {
-            buttons: buttons.into_iter().map(|(i, n)| (i, n, true)).collect(),
+            buttons: buttons
+                .into_iter()
+                .map(|(i, n)| (i, crate::i18n::tr_owned(n), true))
+                .collect(),
             hover: None,
             on_click: None,
             bounds: Rect::default(),

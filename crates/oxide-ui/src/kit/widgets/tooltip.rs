@@ -22,7 +22,7 @@ pub struct Tooltip {
 impl Tooltip {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: crate::i18n::tr_owned(text.into()),
             shaped: None,
         }
     }
@@ -111,7 +111,7 @@ impl RailTooltip {
     pub fn new(text: &str) -> Self {
         let (title, keys) = text.split_once("  ").unwrap_or((text, ""));
         Self {
-            title: title.trim().to_string(),
+            title: crate::i18n::tr(title.trim()).into_owned(),
             keys: keys.trim().to_string(),
             shaped: None,
         }

@@ -1139,10 +1139,11 @@ pub struct ActionRegistry {
 
 impl ActionRegistry {
     pub fn register(&mut self, action: Action, title: &'static str) {
-        self.entries.push(ActionInfo {
-            action,
-            title: Cow::Borrowed(title),
-        });
+        let title = match crate::i18n::tr(title) {
+            Cow::Borrowed(_) => Cow::Borrowed(title),
+            Cow::Owned(t) => Cow::Owned(t),
+        };
+        self.entries.push(ActionInfo { action, title });
     }
 
     /// Register with a title made at runtime (e.g. a contributed tool
@@ -1150,7 +1151,7 @@ impl ActionRegistry {
     pub fn register_owned(&mut self, action: Action, title: String) {
         self.entries.push(ActionInfo {
             action,
-            title: Cow::Owned(title),
+            title: Cow::Owned(crate::i18n::tr_owned(title)),
         });
     }
 

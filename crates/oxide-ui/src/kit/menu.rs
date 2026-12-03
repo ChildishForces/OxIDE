@@ -495,7 +495,7 @@ mod native {
         items: &mut Vec<(Action, muda::MenuItem, bool)>,
         roles: &mut Vec<(MenuRole, Submenu)>,
     ) -> Submenu {
-        let sub = Submenu::new(&menu.title, true);
+        let sub = Submenu::new(crate::i18n::tr(&menu.title), true);
         for item in &menu.items {
             let appended = match item {
                 MenuItem::Action(a) => {

@@ -37,6 +37,7 @@ pub struct RadioGroup {
 
 impl RadioGroup {
     pub fn new(options: Vec<String>, selected: usize) -> Self {
+        let options: Vec<String> = options.into_iter().map(crate::i18n::tr_owned).collect();
         let selected = selected.min(options.len().saturating_sub(1));
         Self {
             options,

@@ -89,7 +89,34 @@ Turn it on or off with **View ▸ Appearance ▸ Compact Mode** ({{action:ide.to
 
 ## Dates and times
 
-Dates in the Git log, History, Local History and elsewhere show as `Today 14:02`, `Yesterday 09:30`, then `22/11/2026`; recent commits as `5 minutes ago`. **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Date Formats** sets your own **Date format** and **Time format** (Java's letters: `yyyy-MM-dd`, `MMM d, yyyy`, `HH:mm:ss`, `h:mm a`), and **Use pretty formatting** off shows the date and time always.
+Dates in the Git log, History, Local History and elsewhere show as `Today 14:02`, `Yesterday 09:30`, then `22/11/2026`; recent commits as `5 minutes ago`. **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Date Formats** sets your own **Date format** and **Time format** (Java's letters: `yyyy-MM-dd`, `MMM d, yyyy`, `HH:mm:ss`, `h:mm a`), and **Use pretty formatting** off shows the date and time always. Formats you leave empty come from your region (below).
+
+## Language and region
+
+In **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Language and Region**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Language** | English | The language OxIDE's menus, actions, dialogs and settings are shown in. OxIDE itself comes in English; a language pack adds another. **Pseudo-localized (for testing)** shows English accented, a third longer and in brackets, to check that text fits and to spot text that isn't translated. A change takes effect the next time OxIDE starts. |
+| **Region** | The system's | Where you are, for the dates' and times' formats: United States (`MM/dd/yyyy`, `h:mm a`), United Kingdom and Ireland (`dd/MM/yyyy`, `HH:mm`), Europe, Canada, Japan, ISO 8601 (`yyyy-MM-dd`) and others. Date Formats' own patterns win. |
+
+### Language packs
+
+A language pack is a TOML file in the `languages` folder beside `settings.toml` (or a plugin's). It gives the language's code and name, then each English text, whole, with its translation:
+
+```toml
+language = "de"
+name = "Deutsch"
+
+[messages]
+"Find in Files" = "In Dateien suchen"
+"Delete {name}?" = "{name} löschen?"
+"{n} file" = { one = "{n} Datei", other = "{n} Dateien" }
+```
+
+`{name}` in a text is a value filled in when it's shown; keep it in the translation. A text with a count gives each plural form the language has (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is needed). Text a pack doesn't have stays in English, and a pack with the same code as a plugin's replaces it.
+
+To find the text still to translate, start OxIDE from a terminal with `OXIDE_I18N_MISSING=missing.txt`: each text shown that the chosen language has no translation for is written to that file, a line each.
 
 ## The editor font
 

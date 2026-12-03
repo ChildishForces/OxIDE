@@ -206,6 +206,16 @@ themes = ["themes/solarized.toml"]
 
 Each file is a theme as a user writes one in the `themes` folder (see Appearance in OxIDE's documentation): usually `name = "…"`, `extends = "Dark"` (or another built-in) and the keys it changes. A user's theme of the same name takes its place; a file that doesn't load is left out and the reason printed.
 
+### Language packs
+
+A plugin can translate OxIDE's UI (S21). List its packs in the manifest:
+
+```toml
+translations = ["i18n/de.toml"]
+```
+
+Each is a catalogue (`language`, `name`, `[messages]` mapping English text to its translation, plural forms as tables), described under Language and region in OxIDE's documentation. The pack's language shows in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Language and Region**; a user's pack with the same code replaces it.
+
 ## Code: a WebAssembly component
 
 Code implements the world `plugin` in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.0.0`):

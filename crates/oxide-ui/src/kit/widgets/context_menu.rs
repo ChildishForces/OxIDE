@@ -77,7 +77,7 @@ pub struct MenuRow {
 impl MenuRow {
     pub fn new(title: impl Into<String>, id: usize) -> Self {
         Self {
-            title: title.into(),
+            title: crate::i18n::tr_owned(title.into()),
             enabled: true,
             id,
             ..Default::default()

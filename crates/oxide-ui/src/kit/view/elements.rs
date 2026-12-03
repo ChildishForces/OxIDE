@@ -34,7 +34,7 @@ pub struct LabelView {
 /// Static text.
 pub fn label(text: impl Into<String>) -> LabelView {
     LabelView {
-        text: text.into(),
+        text: crate::i18n::tr_owned(text.into()),
         color: theme::TEXT.into(),
         size: theme::UI_FONT_SIZE,
         width: None,
@@ -149,7 +149,7 @@ pub struct ButtonView {
 /// responder chain, ADR 0002).
 pub fn button(title: impl Into<String>) -> ButtonView {
     ButtonView {
-        title: title.into(),
+        title: crate::i18n::tr_owned(title.into()),
         default: false,
         compact: false,
         on_click: None,
@@ -235,7 +235,7 @@ pub struct ToggleView {
 /// A checkbox bound to `value` (SwiftUI's `Toggle(isOn: $value)`).
 pub fn toggle(title: impl Into<String>, value: State<bool>) -> ToggleView {
     ToggleView {
-        title: title.into(),
+        title: crate::i18n::tr_owned(title.into()),
         value,
     }
 }

@@ -70,7 +70,7 @@ impl Dialog {
                 cancel,
                 default,
                 default_enabled: true,
-                title: title.to_string(),
+                title: crate::i18n::tr(title).into_owned(),
             },
             oxide_render::Rect::default(),
             OverlayOptions {

@@ -16,6 +16,7 @@ pub mod clipboard;
 pub mod color;
 pub mod fuzzy;
 pub mod host;
+pub mod i18n;
 pub mod icons;
 pub mod instance;
 pub mod kit;

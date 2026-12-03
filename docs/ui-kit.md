@@ -216,6 +216,10 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 - **Offsets are snapped** to whole device pixels, or blits wouldn't match a fresh render.
 - **Bubbling.** If there's nothing to scroll, the scroll event bubbles to an ancestor.
 
+### Localisation (S21)
+
+Write UI text in English. `oxide_ui::i18n` translates it through the chosen language pack, matching whole texts: `Label`, `Button`, `Toggle`, `Link`, `Tooltip`, `PopUpButton`, `RadioGroup`, `SegmentedControl`, `NavItem`, context menu rows, `Dialog`, the view builders (`label`, `button`, `toggle`), action titles (`ActionRegistry`) and native menus' titles do it for you. Text you draw yourself goes through `i18n::tr`; text with values in it is one message with placeholders (`tr_args("Delete {name}?", ..)`), never pieces joined with `format!`, and a count uses `tr_plural`. Don't compare a widget's text with an English literal: it may be translated (menus are found by `Menu::title`, which stays English and is translated only when shown). The pseudo-language (`qps`) shows what is still drawn untranslated.
+
 ## 7. Declarative views (ADR 0003)
 
 For simple views (settings pages, dialogs, forms), `kit::view` adds SwiftUI's model on top of the widgets: **the view is a function of state**.

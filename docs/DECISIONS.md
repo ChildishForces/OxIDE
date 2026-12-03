@@ -12304,6 +12304,18 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Fallback font and column width:** the fallback font goes between the font and the built-in list; column width spreads a shaped row's cells by whole device pixels (`ShapedLine::widen_cells`), so the grid, selection and hit testing stay on the same cell width.
 - **Checked:** tests for the key claim, the Run-with-IDE match, the agent sign-in flow, the Playground's request and answer, and a real bash session's marks (`[None, Some(0), Some(3)]` for `true` then `(exit 3)`); zsh's marks checked by hand from a scratch ZDOTDIR (empty, 0, 4). fish isn't installed here, so its script is checked by reading only.
 
+### D-938 · S21: the localisation framework, English only (L154)
+
+Chris chose to build the framework now, with English the only language (D-932).
+
+- **Messages are the English text itself**, as gettext's ids, not invented keys: no string in the code had to change, and a pack maps whole texts to translations. A pack is TOML (`language`, `name`, `[messages]`; a plural is a table of CLDR categories, chosen by integer rules per language family). Fluent was considered and passed over: its syntax would be a second language for pack writers, and nothing in OxIDE needs its selectors beyond plurals yet.
+- **Translated where text enters the shared widgets** (`oxide_ui::i18n`): labels, buttons, toggles, links, tooltips, pop-up and radio and segmented options, nav items, context menu rows, dialogs, the view builders and action titles; settings' titles, help and sections when a `Settings` is built (kept once each, `tr_static`). Menus keep their English `title` (code finds menus by it) and are translated when the native menu is built. Text drawn by hand calls `tr`; each composed text should be one message with `{placeholders}`. With English, each call is one atomic load.
+- **The language is chosen at start** (before any window, from the global settings), and a change says it takes effect at the next start, as IntelliJ's does; there's no Restart button (OxIDE has no relaunch yet).
+- **Packs** come from `<data>/languages/*.toml` and plugins (`translations` in the manifest); the user's replaces a plugin's of the same code.
+- **Finding untranslated text:** the pseudo-language `qps` (accented, a third longer, bracketed; idempotent, so a translated title with a colon added isn't wrapped twice), and `OXIDE_I18N_MISSING=file`, which writes each text shown without a translation. A pseudo snapshot of Settings shows the pages, rows, help and buttons translated; text still drawn untranslated by hand-written widgets (the dialog's own title, the toolbar's Run Configurations, the Project tree's Scratches and Consoles, some links) is what packs will need next, found the same way.
+- **Region:** the system's (macOS `NSLocale`'s region, elsewhere `LC_ALL`/`LC_TIME`/`LANG`) or one of twelve; it supplies the date and time patterns Date Formats leaves empty (before, `dd/MM/yyyy` and `HH:mm` always).
+- **Revisit** when a real pack is written: whether to translate the remaining hand-drawn text, docs pages and language profiles' strings, and right-to-left layout.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
