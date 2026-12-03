@@ -44227,7 +44227,13 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             titles,
-            ["Threads & Variables", "Console", "Test", "Memory View"]
+            [
+                "Threads & Variables",
+                "Console",
+                "Test",
+                "Memory View",
+                "Parallel Stacks"
+            ]
         );
         // Choose the tab as a click would, then type a line.
         wb.debug.select_view_for_tests(2);

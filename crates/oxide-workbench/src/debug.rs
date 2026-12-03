@@ -992,6 +992,8 @@ enum Pending {
     ThreadList(Vec<i64>),
     /// An inline watch's value (S22): its index, for this refresh.
     InlineWatch(usize, u64),
+    /// A thread's stack for Parallel Stacks (S22).
+    ThreadStack(i64),
     Other,
 }
 
@@ -1168,6 +1170,12 @@ pub struct Session {
     /// function (S22: inline values that changed).
     previous: HashMap<String, String>,
     previous_function: String,
+    /// Every thread's stack at this stop (S22: Parallel Stacks), by id.
+    pub all_stacks: HashMap<i64, Vec<StackFrame>>,
+    /// The threads asked for again this stop: lldb-dap's first answer
+    /// after a stop can be stale (a placeholder `Thread 1`, without the
+    /// thread that stopped).
+    threads_again: bool,
     /// The inline watches' values at this stop (S22), by their index,
     /// and their expressions (the debugger's list).
     pub inline_watch_values: HashMap<usize, String>,
@@ -1313,6 +1321,8 @@ impl Session {
             previous: HashMap::new(),
             previous_function: String::new(),
             inline_watch_values: HashMap::new(),
+            all_stacks: HashMap::new(),
+            threads_again: false,
             inline_exprs: Vec::new(),
             can_read_memory: false,
             can_break_at_addresses: false,
@@ -1515,6 +1525,7 @@ impl Session {
                 .collect();
         }
         self.inline_watch_values.clear();
+        self.all_stacks.clear();
         self.frames.clear();
         self.vars.clear();
         self.watch_count = 0;
@@ -2045,8 +2056,31 @@ fn poll_session(
                         s.finish_log();
                     }
                     Pending::Threads => {
-                        s.threads = protocol::threads(&body);
+                        let threads = protocol::threads(&body);
+                        // A stale list (the stopped thread missing): asked
+                        // again, once a stop.
+                        if s.phase == Phase::Stopped
+                            && !s.threads_again
+                            && s.stopped_thread
+                                .is_some_and(|t| threads.iter().all(|x| x.id != t))
+                        {
+                            s.threads_again = true;
+                            s.send("threads", json!({}), Pending::Threads);
+                            continue;
+                        }
+                        s.threads = threads;
                         s.changed = true;
+                        // Every thread's stack (S22: Parallel Stacks).
+                        if s.phase == Phase::Stopped {
+                            let ids: Vec<i64> = s.threads.iter().map(|t| t.id).collect();
+                            for t in ids {
+                                s.send(
+                                    "stackTrace",
+                                    protocol::stack_trace(t),
+                                    Pending::ThreadStack(t),
+                                );
+                            }
+                        }
                         if s.thread.is_none() {
                             s.thread = s.threads.first().map(|t| t.id);
                             if let Some(t) = s.thread {
@@ -2168,6 +2202,12 @@ fn poll_session(
                         }
                     }
                     Pending::Goto => {}
+                    Pending::ThreadStack(t) => {
+                        if s.phase == Phase::Stopped {
+                            s.all_stacks.insert(t, protocol::stack_frames(&body));
+                            s.changed = true;
+                        }
+                    }
                     Pending::InlineWatch(i, r) => {
                         if r == s.refresh {
                             let v = protocol::evaluated(&body);
@@ -2402,6 +2442,7 @@ fn poll_session(
                     s.thread = st.thread.or(s.thread);
                     s.stopped_thread = s.thread;
                     s.stop_reason = st.reason.clone();
+                    s.threads_again = false;
                     // The Memory View, as it is now (S14).
                     s.read_memory();
                     s.resumed();
@@ -2593,6 +2634,9 @@ pub enum Request {
     MoveView(usize, usize),
     /// Freeze or Unfreeze the shown thread (S22).
     FreezeThread,
+    /// A frame of a thread chosen in Parallel Stacks (S22): the thread
+    /// and the frame's index in its stack.
+    StackFrameOf(i64, usize),
     MoreChosen(usize),
     /// Show Execution Point (⌥F10, S14): the stopped thread's top frame.
     ShowExecutionPoint,
@@ -2625,6 +2669,361 @@ pub enum Request {
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
+
+/// A box of Parallel Stacks (S22): frames some threads share, from the
+/// outermost; the threads; the boxes that branch from it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackBox {
+    /// Each frame's label, and how deep it is from the threads' first
+    /// frame (their stacks' last).
+    pub frames: Vec<(String, usize)>,
+    pub threads: Vec<i64>,
+    pub children: Vec<usize>,
+}
+
+/// All threads' stacks merged as CLion's Parallel Stacks (S22): stacks
+/// sharing their outer frames share boxes, branching where they part; a
+/// box runs on while its threads stay together. In depth-first order.
+pub fn parallel_stacks(threads: &[i64], stacks: &HashMap<i64, Vec<StackFrame>>) -> Vec<StackBox> {
+    // A trie of frames from the outermost: (label, threads, children).
+    struct Node {
+        label: String,
+        threads: Vec<i64>,
+        children: Vec<usize>,
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for &t in threads {
+        let Some(frames) = stacks.get(&t) else {
+            continue;
+        };
+        let mut at: Option<usize> = None;
+        for f in frames.iter().rev() {
+            let label = frame_label(f).0;
+            let siblings = match at {
+                None => &roots,
+                Some(p) => &nodes[p].children,
+            };
+            let found = siblings.iter().copied().find(|&c| nodes[c].label == label);
+            let n = match found {
+                Some(n) => n,
+                None => {
+                    nodes.push(Node {
+                        label,
+                        threads: Vec::new(),
+                        children: Vec::new(),
+                    });
+                    let n = nodes.len() - 1;
+                    match at {
+                        None => roots.push(n),
+                        Some(p) => nodes[p].children.push(n),
+                    }
+                    n
+                }
+            };
+            nodes[n].threads.push(t);
+            at = Some(n);
+        }
+    }
+    // Chains with the same threads into one box each.
+    let mut out: Vec<StackBox> = Vec::new();
+    let mut stack: Vec<(usize, Option<usize>, usize)> =
+        roots.iter().rev().map(|&r| (r, None, 0)).collect();
+    while let Some((n, parent, depth)) = stack.pop() {
+        let mut b = StackBox {
+            frames: vec![(nodes[n].label.clone(), depth)],
+            threads: nodes[n].threads.clone(),
+            children: Vec::new(),
+        };
+        let (mut cur, mut d) = (n, depth);
+        while nodes[cur].children.len() == 1 {
+            let c = nodes[cur].children[0];
+            if nodes[c].threads != nodes[cur].threads {
+                break;
+            }
+            d += 1;
+            b.frames.push((nodes[c].label.clone(), d));
+            cur = c;
+        }
+        out.push(b);
+        let me = out.len() - 1;
+        if let Some(p) = parent {
+            out[p].children.push(me);
+        }
+        for &c in nodes[cur].children.iter().rev() {
+            stack.push((c, Some(me), d + 1));
+        }
+    }
+    out
+}
+
+/// Parallel Stacks' view (S22), as CLion's: the boxes as a tree growing
+/// up, the outermost frames' boxes at the bottom and where threads part
+/// above them; each a header (its thread, or how many) over its frames,
+/// the innermost first; the shown thread's boxes outlined in the accent;
+/// a frame clicked chosen in its thread.
+struct ParallelStacks {
+    boxes: Vec<StackBox>,
+    names: HashMap<i64, String>,
+    /// Each thread's stack's length (a frame's index from its depth).
+    lens: HashMap<i64, usize>,
+    current: Option<i64>,
+    requests: Requests,
+    /// Each box's rect, from the last layout (window px).
+    rects: Vec<Rect>,
+}
+
+const PS_BOX_W: f32 = 250.0;
+const PS_ROW: f32 = 18.0;
+const PS_GAP: f32 = 28.0;
+/// Frames a box shows at most (then "… and n more").
+const PS_MAX_FRAMES: usize = 12;
+
+impl ParallelStacks {
+    fn box_h(b: &StackBox) -> f32 {
+        let rows = b.frames.len().min(PS_MAX_FRAMES) + usize::from(b.frames.len() > PS_MAX_FRAMES);
+        (rows + 1) as f32 * PS_ROW + 8.0
+    }
+
+    /// Each box's place (from the widget's top left): roots side by side
+    /// along the bottom, children above their box, a subtree as wide as
+    /// its leaves.
+    fn layout(&self) -> Vec<Rect> {
+        let n = self.boxes.len();
+        let mut is_child = vec![false; n];
+        for b in &self.boxes {
+            for &c in &b.children {
+                is_child[c] = true;
+            }
+        }
+        fn leaves(boxes: &[StackBox], i: usize) -> usize {
+            if boxes[i].children.is_empty() {
+                1
+            } else {
+                boxes[i].children.iter().map(|&c| leaves(boxes, c)).sum()
+            }
+        }
+        // Each level's height: its tallest box.
+        let mut depth = vec![0usize; n];
+        let mut order: Vec<usize> = (0..n).filter(|&i| !is_child[i]).collect();
+        let mut k = 0;
+        while k < order.len() {
+            let i = order[k];
+            for &c in &self.boxes[i].children {
+                depth[c] = depth[i] + 1;
+                order.push(c);
+            }
+            k += 1;
+        }
+        let levels = depth.iter().copied().max().map_or(0, |d| d + 1);
+        let mut level_h = vec![0.0f32; levels];
+        for i in 0..n {
+            level_h[depth[i]] = level_h[depth[i]].max(Self::box_h(&self.boxes[i]));
+        }
+        let level_y: Vec<f32> = level_h
+            .iter()
+            .scan(PS_GAP / 2.0, |y, h| {
+                let at = *y;
+                *y += h + PS_GAP;
+                Some(at)
+            })
+            .collect();
+        // Upside down: level 0 along the bottom, boxes sitting on their
+        // level's line.
+        let total = level_y
+            .last()
+            .zip(level_h.last())
+            .map_or(0.0, |(y, h)| y + h)
+            + PS_GAP / 2.0;
+        let level_y: Vec<f32> = level_y
+            .iter()
+            .zip(&level_h)
+            .map(|(y, h)| total - y - h)
+            .collect();
+        let slot = PS_BOX_W + PS_GAP;
+        let mut rects = vec![Rect::default(); n];
+        fn place(
+            me: &ParallelStacks,
+            i: usize,
+            x0: f32,
+            depth: &[usize],
+            level_y: &[f32],
+            slot: f32,
+            rects: &mut [Rect],
+        ) {
+            let span = leaves(&me.boxes, i) as f32 * slot;
+            let x = x0 + (span - PS_BOX_W) / 2.0;
+            let h = ParallelStacks::box_h(&me.boxes[i]);
+            // On its level's bottom line (a level is its tallest box).
+            let level_bottom = level_y[depth[i]]
+                + me.boxes
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| depth[*k] == depth[i])
+                    .map(|(_, b)| ParallelStacks::box_h(b))
+                    .fold(0.0, f32::max);
+            rects[i] = Rect::new(x, level_bottom - h, PS_BOX_W, h);
+            let mut cx = x0;
+            for &c in &me.boxes[i].children {
+                place(me, c, cx, depth, level_y, slot, rects);
+                cx += leaves(&me.boxes, c) as f32 * slot;
+            }
+        }
+        let mut x = PS_GAP / 2.0;
+        for i in (0..n).filter(|&i| !is_child[i]) {
+            place(self, i, x, &depth, &level_y, slot, &mut rects);
+            x += leaves(&self.boxes, i) as f32 * slot;
+        }
+        rects
+    }
+}
+
+impl Widget for ParallelStacks {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut oxide_ui::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let r = self.layout();
+        let w = r.iter().map(|r| r.x + r.w).fold(0.0, f32::max) + PS_GAP / 2.0;
+        let h = r.iter().map(|r| r.y + r.h).fold(0.0, f32::max) + PS_GAP / 2.0;
+        (w.max(200.0), h.max(60.0))
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = oxide_ui::kit::widgets::ui_style(12.0);
+        if self.boxes.is_empty() {
+            let l = cx.text.shape_line(
+                "Every thread's stack shows here when the program stops",
+                &[],
+                theme::TEXT_MUTED.get(),
+                &style,
+                s,
+            );
+            cx.text.paint_line(cx.scene, &l, (b.x + 10.0, b.y + 8.0));
+            self.rects.clear();
+            return;
+        }
+        let local = self.layout();
+        self.rects = local
+            .iter()
+            .map(|r| Rect::new(b.x + r.x, b.y + r.y, r.w, r.h))
+            .collect();
+        // The edges: up from a box, across, up into each child.
+        for (i, bx) in self.boxes.iter().enumerate() {
+            let p = self.rects[i];
+            for &c in &bx.children {
+                let q = self.rects[c];
+                let (px, py) = ((p.x + p.w / 2.0).round(), p.y);
+                let (qx, qy) = ((q.x + q.w / 2.0).round(), q.y + q.h);
+                let mid = ((py + qy) / 2.0).round();
+                let line = theme::BORDER.get();
+                cx.scene
+                    .quad(Quad::fill(Rect::new(px, mid, 1.0, py - mid), line));
+                cx.scene.quad(Quad::fill(
+                    Rect::new(px.min(qx), mid, (qx - px).abs() + 1.0, 1.0),
+                    line,
+                ));
+                cx.scene
+                    .quad(Quad::fill(Rect::new(qx, qy, 1.0, mid - qy), line));
+            }
+        }
+        for (i, bx) in self.boxes.iter().enumerate() {
+            let r = self.rects[i];
+            let mine = self.current.is_some_and(|t| bx.threads.contains(&t));
+            let border = if mine { theme::ACCENT } else { theme::BORDER };
+            cx.scene.quad(
+                Quad::fill(r, theme::PANEL.get())
+                    .rounded(6.0)
+                    .border(if mine { 2.0 } else { 1.0 }, border.get()),
+            );
+            cx.scene
+                .push_clip(Rect::new(r.x + 4.0, r.y, r.w - 8.0, r.h));
+            let header = if bx.threads.len() == 1 {
+                self.names
+                    .get(&bx.threads[0])
+                    .cloned()
+                    .unwrap_or_else(|| format!("Thread {}", bx.threads[0]))
+            } else {
+                format!("{} threads", bx.threads.len())
+            };
+            let bold = oxide_render::TextStyle {
+                weight: 600.0,
+                ..oxide_ui::kit::widgets::ui_style(12.0)
+            };
+            let h = cx
+                .text
+                .shape_line(&header, &[], theme::TEXT_MUTED.get(), &bold, s);
+            cx.text.paint_line(cx.scene, &h, (r.x + 8.0, r.y + 4.0));
+            // The innermost first, as a stack reads.
+            for (k, (label, _)) in bx.frames.iter().rev().take(PS_MAX_FRAMES).enumerate() {
+                let l = cx
+                    .text
+                    .shape_line(label, &[], theme::UI_TEXT.get(), &style, s);
+                let y = r.y + 4.0 + (k + 1) as f32 * PS_ROW;
+                cx.text.paint_line(cx.scene, &l, (r.x + 8.0, y));
+            }
+            if bx.frames.len() > PS_MAX_FRAMES {
+                let more = format!("… and {} more", bx.frames.len() - PS_MAX_FRAMES);
+                let l = cx
+                    .text
+                    .shape_line(&more, &[], theme::TEXT_MUTED.get(), &style, s);
+                let y = r.y + 4.0 + (PS_MAX_FRAMES + 1) as f32 * PS_ROW;
+                cx.text.paint_line(cx.scene, &l, (r.x + 8.0, y));
+            }
+            cx.scene.pop_clip();
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let Event::MouseDown { pos, .. } = event else {
+            return false;
+        };
+        let Some(i) = self.rects.iter().position(|r| contains_point(r, *pos)) else {
+            return false;
+        };
+        let r = self.rects[i];
+        let row = ((pos.1 - r.y - 4.0) / PS_ROW).floor() as isize - 1;
+        let bx = &self.boxes[i];
+        // Rows run from the innermost frame.
+        let Some((_, depth)) = (row >= 0 && (row as usize) < PS_MAX_FRAMES)
+            .then(|| bx.frames.iter().rev().nth(row as usize))
+            .flatten()
+        else {
+            return true;
+        };
+        // The shown thread if it's one of the box's, else its first.
+        let t = self
+            .current
+            .filter(|t| bx.threads.contains(t))
+            .unwrap_or(bx.threads[0]);
+        if let Some(len) = self.lens.get(&t)
+            && *depth < *len
+        {
+            self.requests
+                .borrow_mut()
+                .push(Request::StackFrameOf(t, len - 1 - depth));
+            cx.set_needs_display();
+        }
+        true
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+        cx.node.set_label("Parallel Stacks".to_string());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+fn contains_point(r: &Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.x && p.0 < r.x + r.w && p.1 >= r.y && p.1 < r.y + r.h
+}
 
 /// The stack: a frame per row, its function and place.
 struct Frames {
@@ -3439,6 +3838,9 @@ struct Ids {
     watches_box: WidgetId,
     watch2: WidgetId,
     watch_vars: WidgetId,
+    /// Parallel Stacks (S22): its box and view.
+    stacks_box: WidgetId,
+    stacks: WidgetId,
 }
 
 /// Evaluate Expression's popup: its overlay, field and result tree.
@@ -4098,6 +4500,22 @@ impl Debug {
                     },
                 );
                 tree.set_hidden(watches_box, true);
+                // Parallel Stacks (S22): every thread's stack as one graph,
+                // scrolling both ways.
+                let stacks_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
+                let (_, sdoc) = scroll_view(tree, stacks_box, Style::default());
+                let stacks = tree.add_child(
+                    sdoc,
+                    ParallelStacks {
+                        boxes: Vec::new(),
+                        names: HashMap::new(),
+                        lens: HashMap::new(),
+                        current: None,
+                        requests: r.clone(),
+                        rects: Vec::new(),
+                    },
+                );
+                tree.set_hidden(stacks_box, true);
                 let console_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
                 let mut console = EditorView::new("", None, Box::new(|_| Vec::new()))
                     .plain("")
@@ -4245,6 +4663,8 @@ impl Debug {
                     watches_box,
                     watch2,
                     watch_vars,
+                    stacks_box,
+                    stacks,
                 });
                 // Nothing to debug yet: how to start (D-239).
                 let content = empty_state(tree, &DEBUG_HINTS, &empty_links);
@@ -4791,6 +5211,22 @@ impl Debug {
                 s.phase = Phase::Running;
                 s.resumed();
                 out.push(Effect::Resumed);
+            }
+            // Parallel Stacks (S22): that thread, its stack as it was
+            // read, that frame.
+            Request::StackFrameOf(t, i) => {
+                if let Some(frames) = s.all_stacks.get(&t).cloned()
+                    && i < frames.len()
+                {
+                    s.thread = Some(t);
+                    s.frames = frames;
+                    s.frame = i;
+                    s.refresh_frame(&self.watches);
+                    s.changed = true;
+                    if let Some((p, l)) = s.place() {
+                        out.push(Effect::Show(p, l));
+                    }
+                }
             }
             // Freeze or Unfreeze the shown thread (S22).
             Request::FreezeThread => {
@@ -5695,6 +6131,8 @@ impl Debug {
         if memory_view {
             all.push(("Memory View".into(), Some(ids.memory_box)));
         }
+        // CLion's Parallel Stacks (S22).
+        all.push(("Parallel Stacks".into(), Some(ids.stacks_box)));
         // Those the layout leaves out (S22), one always kept.
         self.all_views = all.iter().map(|(t, _)| t.clone()).collect();
         let kept: Vec<(String, Option<WidgetId>)> = all
@@ -5744,6 +6182,7 @@ impl Debug {
         for b in [
             Some(ids.debugger),
             Some(ids.watches_box),
+            Some(ids.stacks_box),
             tree.parent(ids.console),
             tree.parent(ids.repl),
             Some(ids.memory_box),
@@ -6155,6 +6594,29 @@ impl Debug {
             Phase::Stopped => "No variables",
             Phase::Ended => "The session has ended",
         };
+        // Parallel Stacks (S22): every thread's stack merged, the shown
+        // thread's outlined.
+        let thread_ids: Vec<i64> = s.threads.iter().map(|t| t.id).collect();
+        let boxes = parallel_stacks(&thread_ids, &s.all_stacks);
+        if let Some(v) = tree.get_mut::<ParallelStacks>(ids.stacks) {
+            v.boxes = boxes;
+            v.names = s
+                .threads
+                .iter()
+                .map(|t| {
+                    let n = if t.name.is_empty() {
+                        format!("Thread {}", t.id)
+                    } else {
+                        t.name.clone()
+                    };
+                    (t.id, n)
+                })
+                .collect();
+            v.lens = s.all_stacks.iter().map(|(t, f)| (*t, f.len())).collect();
+            v.current = s.thread;
+        }
+        let f = tree.frame(ids.stacks);
+        tree.invalidate(f);
         // Separate Watches (S22): the watches and what's under them in
         // their tab, the rest here.
         let split = if self.layout.separate_watches {
@@ -7470,6 +7932,97 @@ pub(crate) mod session_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parallel Stacks (S22): stacks sharing outer frames share a box,
+    /// branching where they part; another thread's stack apart.
+    #[test]
+    fn stacks_merge_where_they_share_frames() {
+        let f = |name: &str| StackFrame {
+            name: name.into(),
+            ..Default::default()
+        };
+        let stacks: HashMap<i64, Vec<StackFrame>> = [
+            (1, vec![f("app::work_a"), f("app::run"), f("app::main")]),
+            (2, vec![f("app::work_b"), f("app::run"), f("app::main")]),
+            (
+                3,
+                vec![f("app::tick"), f("app::loop_"), f("std::thread::start")],
+            ),
+        ]
+        .into();
+        let boxes = parallel_stacks(&[1, 2, 3], &stacks);
+        let labels = |b: &StackBox| b.frames.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>();
+        assert_eq!(boxes.len(), 4, "{boxes:?}");
+        assert_eq!(labels(&boxes[0]), ["main", "run"]);
+        assert_eq!(boxes[0].threads, [1, 2]);
+        let kids: Vec<Vec<String>> = boxes[0]
+            .children
+            .iter()
+            .map(|&c| labels(&boxes[c]))
+            .collect();
+        assert_eq!(
+            kids,
+            [vec!["work_a".to_string()], vec!["work_b".to_string()]]
+        );
+        let child = &boxes[boxes[0].children[1]];
+        assert_eq!(
+            (child.threads.clone(), child.frames[0].1),
+            (vec![2], 2),
+            "depth 2"
+        );
+        let other = boxes.iter().find(|b| b.threads == [3]).unwrap();
+        assert_eq!(labels(other), ["start", "loop_", "tick"]);
+    }
+
+    /// Parallel Stacks' view (S22): boxes laid out without overlapping,
+    /// children under their box; a frame row clicked chooses that frame of
+    /// the shown thread (else the box's first).
+    #[test]
+    fn parallel_stacks_lay_out_and_choose() {
+        use oxide_ui::kit::widgets::Panel;
+        let f = |name: &str| StackFrame {
+            name: name.into(),
+            ..Default::default()
+        };
+        let stacks: HashMap<i64, Vec<StackFrame>> = [
+            (1, vec![f("app::work_a"), f("app::run"), f("app::main")]),
+            (2, vec![f("app::work_b"), f("app::run"), f("app::main")]),
+        ]
+        .into();
+        let requests: Requests = Rc::default();
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let id = tree.add_child(
+            root,
+            ParallelStacks {
+                boxes: parallel_stacks(&[1, 2], &stacks),
+                names: HashMap::new(),
+                lens: stacks.iter().map(|(t, f)| (*t, f.len())).collect(),
+                current: Some(2),
+                requests: requests.clone(),
+                rects: Vec::new(),
+            },
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let rects = tree
+            .get_mut_quiet::<ParallelStacks>(id)
+            .unwrap()
+            .rects
+            .clone();
+        assert_eq!(rects.len(), 3);
+        let (top, a, b) = (rects[0], rects[1], rects[2]);
+        assert!(a.y + a.h < top.y && b.y + b.h < top.y, "children above it");
+        assert!(a.x + a.w <= b.x, "side by side");
+        // `run` in the shared box (its first row, the innermost first):
+        // thread 2's frame 1.
+        let at = (top.x + 20.0, top.y + 4.0 + PS_ROW + 4.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        assert_eq!(*requests.borrow(), [Request::StackFrameOf(2, 1)]);
+    }
 
     /// Breakpoints dragged (S22): moved, or copied with their settings;
     /// never onto another; their description and group kept.

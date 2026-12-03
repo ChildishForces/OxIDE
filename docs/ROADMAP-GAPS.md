@@ -776,7 +776,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Set Execution Point to Cursor (§2, L380, medium; D-950): DAP `gotoTargets`/`goto` not used anywhere; no draggable execution arrow
 - [x] Attach to an Unstarted Process (§2, L389, medium; D-952): Attach to Process exists for running ones only (D-877); no wait-for-pattern attach
 - [x] Debug window layout and toolbar customisation (§2, L393, medium; D-954; tabs reorder along their row, not into other areas): Tabs and toolbar are fixed; no show/hide/move tabs, restore layout or toolbar customisation
-- [ ] Parallel Stacks view (§2, L402, large): No graph of all threads' stacks
+- [x] Parallel Stacks view (§2, L402, large; D-959): No graph of all threads' stacks
 - [x] Choice of debugger (LLDB/GDB, bundled, auto-download) (§2, L405, large; D-951; bundling and downloading left to S20, Chris's choice): lldb-dap only, user-installed, path settable; no GDB choice or bundled/auto-updated debugger (bundling overlaps S20 distribution)
 - [x] Type renderers choice (§2, L406, medium; D-951; RustRover's bundled renderers aren't ours to ship): Always loads rustc's pretty-printers (profile-rust.md); no bundled renderers or none/rustc/bundled choice
 - [x] Run tests from the Commit tool window (§2, L413, medium; D-948): Commit checks have Reformat, Optimize imports, rustfmt, Analyze code, Check TODO (D-652), no Run Tests check

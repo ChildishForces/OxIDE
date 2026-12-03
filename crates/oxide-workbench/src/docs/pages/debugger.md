@@ -124,6 +124,12 @@ The debugger's console tab (**LLDB**, for a debugger that's LLDB) is where you t
 
 For a debugger that can read your program's memory, the **Memory View** tab shows it as CLion's does: rows of 16 bytes, each with its address, the bytes in hex, and the same bytes as text (`.` for what isn't printable, `??` for what can't be read). Type an address (`0x16fdfd4c8`) or an expression that has one (`&todo`, a pointer) in its field and press Enter; the arrows beside it move a page earlier or later. At each stop it's read again, and the bytes that changed since the last read are shown in their own colour, so you can watch a value being written as you step. **Show in Memory View** in the Variables menu opens it at a variable's memory.
 
+### Parallel Stacks
+
+The **Parallel Stacks** tab shows every thread's call stack at once, as CLion's does: a graph of boxes that grows upward. Threads that were started the same way share a box for the frames they have in common, at the bottom; where their stacks part, a box for each branch sits above it, joined by a line. A box's header names its thread, or says how many threads share it, and its frames read as a stack does, the innermost at the top (a long one ends with "… and n more"). The boxes of the thread you're looking at are outlined in the accent colour.
+
+Click a frame to go to it: its thread becomes the one shown, with its stack under **Threads & Variables**, and the editor opens at the frame's line. In a box several threads share, the frame is taken from the shown thread if it's one of them, else from the first. The graph is read again at each stop, and it's empty while the program runs.
+
 ### The Variables menu
 
 Right-click a row of the Variables tree (or ⌃-click it) for what you can do with its value, as in IntelliJ:

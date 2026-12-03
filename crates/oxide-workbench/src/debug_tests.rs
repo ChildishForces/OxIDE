@@ -385,6 +385,61 @@ fn show_execution_point_goes_back_to_the_stopped_thread() {
     assert_eq!(d.session().map(|s| s.frame), Some(1));
 }
 
+/// Parallel Stacks (S22): at a stop every thread's stack is read; a frame
+/// of another thread chosen shows that thread, its stack and the frame's
+/// place.
+#[test]
+fn parallel_stacks_read_every_thread_and_choose_frames() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.all_stacks.len() == 2)
+    });
+    let s = d.session().unwrap();
+    assert_eq!(s.all_stacks[&2][0].name, "app::work");
+    let fx = d.act(Request::StackFrameOf(2, 0));
+    let s = d.session().unwrap();
+    assert_eq!(s.thread, Some(2));
+    assert_eq!(s.frame, 0);
+    assert!(
+        fx.contains(&Effect::Show(PathBuf::from("/tmp/app/work.rs"), 6)),
+        "{fx:?}"
+    );
+    // Running: none kept.
+    d.act(Request::Resume);
+    assert!(d.session().unwrap().all_stacks.is_empty());
+}
+
+/// lldb-dap's first `threads` answer after a stop can be stale (a
+/// placeholder `Thread 1`, without the thread that stopped): asked again.
+#[test]
+fn a_stale_thread_list_is_asked_for_again() {
+    static ASKED: AtomicI64 = AtomicI64::new(0);
+    fn stale_first(command: &str, args: &Value) -> Value {
+        if command == "threads" && ASKED.fetch_add(1, Ordering::SeqCst) == 0 {
+            return json!({ "threads": [{ "id": 1, "name": "Thread 1" }] });
+        }
+        program(command, args)
+    }
+    let a = Fake::start(stale_first);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 2 }));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.all_stacks.len() == 2)
+    });
+    let s = d.session().unwrap();
+    let names: Vec<&str> = s.threads.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["main", "worker"]);
+    assert_eq!(a.requests("threads").len(), 2, "asked once more");
+}
+
 /// Inline values (S22): one that changed since the last stop in the same
 /// function is marked; an inline watch shows at its line, evaluated at
 /// each stop, and goes when removed.

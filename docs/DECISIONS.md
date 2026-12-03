@@ -12476,6 +12476,14 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Already there:** middle-click removing and ⌥-click disabling (S19).
 - **Checked:** tests of moving and copying (settings kept, never onto another, the original left by a copy), the description and group through the JSON, the editor's drag (moved; a press a click), and the ⌥⏎ rows (titles, Disable then Enable, Remove).
 
+### D-959 · S22: Parallel Stacks (L402)
+
+- **The view:** CLion's Parallel Stacks, a tab of the Debug window (with the others it can be hidden or moved, D-954). At each stop every thread's stack is read (`Pending::ThreadStack`, kept in `Session::all_stacks`, dropped on resuming) and merged into a trie from the outermost frame (`parallel_stacks`): threads share a box while their frames match, a box branching where they part. Frames are matched by their label (function and line).
+- **Drawn as CLion's:** a graph growing up, the roots along the bottom and each subtree as wide as its leaves; a box's header is its thread's name or "n threads", its frames the innermost first, twelve at most then "… and n more"; the shown thread's boxes outlined in the accent. A first version drew it top-down, outermost first; the live snapshot showed that reads backwards next to CLion's and the Frames list, so it was turned over.
+- **Choosing:** a frame clicked selects that thread and frame (`Request::StackFrameOf`), as a frame chosen in Frames does: its variables, and the editor at its line.
+- **A stale thread list, fixed:** lldb-dap's first `threads` answer after a stop can be stale: a placeholder `Thread 1` without the thread that stopped, so the thread picker named the wrong thread and only one stack was read (seen live: stopped in a worker thread, the picker said "Thread 1"). Measured with a DAP probe: a second request at once gets both threads with their names. When the stopped thread is missing, the list is asked for again, once a stop.
+- **Checked:** tests of the merge (shared frames in one box, branches under it), of every thread's stack read at a stop and a frame of another thread chosen, of the layout (children above, side by side) and a click on a shared box's row, and of the stale list asked for again (fake adapter). Live, with lldb-dap on a two-thread program stopped in its worker: two boxes, `main` (in `sleep`) and `worker` (in `work`, outlined).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
