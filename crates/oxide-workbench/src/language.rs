@@ -280,6 +280,9 @@ pub struct TableContribution {
 pub struct DiagramContribution {
     pub names: Vec<&'static str>,
     pub render: fn(source: &str, colors: &DiagramColors) -> Result<String, String>,
+    /// Its text for a graph a profile draws (S21: Show Diagram), if it
+    /// can write one; fenced with the first name.
+    pub graph: Option<fn(&crate::diagrams::Graph, &crate::diagrams::Layout) -> String>,
 }
 
 /// The theme's diagram colours (`#rrggbb`), as pele's colour variables:

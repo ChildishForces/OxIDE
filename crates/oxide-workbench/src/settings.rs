@@ -2408,6 +2408,8 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::external_diff::settings())
         // Voice input (S21).
         .chain(crate::voice::settings())
+        // Diagrams' layout (S21).
+        .chain(crate::diagrams::settings())
         .collect()
 }
 

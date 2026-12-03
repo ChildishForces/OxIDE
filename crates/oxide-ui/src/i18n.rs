@@ -307,6 +307,10 @@ pub fn tr_static(text: &'static str) -> &'static str {
 }
 
 static RECORDING: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static RECORDING_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 type Recorder = (std::path::PathBuf, std::collections::HashSet<String>);
 static RECORDER: std::sync::Mutex<Option<Recorder>> = std::sync::Mutex::new(None);
 
@@ -315,6 +319,8 @@ static RECORDER: std::sync::Mutex<Option<Recorder>> = std::sync::Mutex::new(None
 /// shown and still needs translating.
 pub fn record_missing(file: Option<std::path::PathBuf>) {
     let on = file.is_some();
+    #[cfg(test)]
+    RECORDING_THREAD.with(|t| t.set(on));
     if let Ok(mut r) = RECORDER.lock() {
         *r = file.map(|f| (f, Default::default()));
     }
@@ -323,6 +329,11 @@ pub fn record_missing(file: Option<std::path::PathBuf>) {
 
 fn missed(text: &str) {
     if !RECORDING.load(Ordering::Acquire) || text.trim().is_empty() {
+        return;
+    }
+    // Tests run in parallel: only the thread recording records.
+    #[cfg(test)]
+    if !RECORDING_THREAD.with(|t| t.get()) {
         return;
     }
     let Ok(mut r) = RECORDER.lock() else { return };

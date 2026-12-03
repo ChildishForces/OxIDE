@@ -686,6 +686,17 @@ pub trait BackgroundTask {
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
         let _ = (paths, waker);
     }
+    /// The diagrams it can draw now (S21: Show Diagram), for the file in
+    /// the active editor, if any.
+    fn diagrams(&self, file: Option<&Path>) -> Vec<crate::diagrams::DiagramKind> {
+        let _ = file;
+        Vec::new()
+    }
+    /// One of [`Self::diagrams`], drawn.
+    fn diagram(&mut self, id: &str, file: Option<&Path>) -> Result<crate::diagrams::Graph, String> {
+        let _ = (id, file);
+        Err("no such diagram".into())
+    }
 }
 
 /// One profile's contributions to a project, kept whether or not it's

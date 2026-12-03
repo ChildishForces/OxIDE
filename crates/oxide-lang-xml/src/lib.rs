@@ -78,6 +78,7 @@ impl Language for Xml {
             diagrams: vec![oxide_workbench::language::DiagramContribution {
                 names: vec!["svg"],
                 render: |source, _| svg_preview(source),
+                graph: None,
             }],
             previews: vec![oxide_workbench::language::PreviewContribution {
                 extensions: vec!["svg"],

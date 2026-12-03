@@ -53,6 +53,7 @@ pub mod coverage;
 pub mod debug;
 mod debug_breakpoints;
 mod diagnostics;
+pub mod diagrams;
 mod diff;
 pub mod docs;
 pub mod downloads;
@@ -2918,6 +2919,10 @@ pub struct Workbench {
     settings_zip: Option<(settings_zip::PartsDialog, Option<Vec<u8>>)>,
     /// Voice input (S21).
     voice: voice::Voice,
+    /// Show Diagram (S21): the language that writes graphs, and the
+    /// diagrams offered while it asks which (each task's index and kind).
+    graph_writer: Option<diagrams::GraphWriter>,
+    diagram_choice: Option<(list_popup::ListPopup, Vec<(usize, diagrams::DiagramKind)>)>,
     save_bytes: Option<(Vec<u8>, String)>,
     import_settings_zip: bool,
     /// View Offline Inspection Results asked for its file (S21).
@@ -3506,6 +3511,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("alt+f1", SELECT_IN, "Select In…"),
         ("cmd+shift+c", COPY_PATHS, "Copy Absolute Path"),
         ("cmd+alt+shift+c", COPY_REFERENCE, "Copy Reference"),
+        ("cmd+alt+shift+u", diagrams::SHOW_DIAGRAM, "Show Diagram…"),
         (
             "ctrl+alt+shift+h",
             CONFIGURE_ANALYSIS,
@@ -3738,6 +3744,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (POWER_SAVE_MODE, "Power Save Mode"),
         (settings_zip::EXPORT_SETTINGS, "Export Settings…"),
         (voice::VOICE_INPUT, "Voice Input"),
+        (diagrams::SHOW_DIAGRAM, "Show Diagram…"),
         (
             SHARE_PROJECT_SETTINGS,
             "Share Project Settings through Version Control",
@@ -4857,6 +4864,8 @@ impl Workbench {
             import_keymap: false,
             settings_zip: None,
             voice: voice::Voice::default(),
+            graph_writer: None,
+            diagram_choice: None,
             save_bytes: None,
             import_settings_zip: false,
             view_offline: false,
@@ -9406,6 +9415,108 @@ impl Workbench {
 
     /// Open Source Code from URL's answer (S19): the page fetched off
     /// the UI thread through OxIDE's HTTP client.
+    /// Show Diagram (⌥⇧⌘U, S21): the diagrams the profiles can draw for
+    /// the project and the active file; one is opened, several asked
+    /// which.
+    fn show_diagram(&mut self, tree: &mut WidgetTree) {
+        let file = self.editors.active().map(|d| d.path.clone());
+        let mut kinds = Vec::new();
+        for (i, (t, _)) in self.tasks.iter().enumerate() {
+            kinds.extend(t.diagrams(file.as_deref()).into_iter().map(|k| (i, k)));
+        }
+        match kinds.len() {
+            0 => {
+                self.notice = Some(
+                    oxide_ui::i18n::tr("There are no diagrams for this project yet").into_owned(),
+                );
+            }
+            1 => {
+                let (i, k) = kinds.remove(0);
+                self.open_diagram(tree, i, &k);
+            }
+            _ => {
+                if let Some((p, _)) = self.diagram_choice.take() {
+                    p.close(tree);
+                }
+                let rows = kinds
+                    .iter()
+                    .map(|(_, k)| list_popup::Row {
+                        name: k.title.clone(),
+                        detail: String::new(),
+                        icon: None,
+                    })
+                    .collect();
+                let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+                let popup = list_popup::ListPopup::show(
+                    tree,
+                    &oxide_ui::i18n::tr("Show Diagram"),
+                    rows,
+                    0,
+                    width,
+                );
+                self.diagram_choice = Some((popup, kinds));
+            }
+        }
+    }
+
+    fn run_diagram_choice(&mut self, tree: &mut WidgetTree) {
+        let Some((popup, kinds)) = &mut self.diagram_choice else {
+            return;
+        };
+        match popup.take(tree) {
+            Ok(None) => {}
+            Err(()) => self.diagram_choice = None,
+            Ok(Some(i)) => {
+                let chosen = kinds.get(i).cloned();
+                self.diagram_choice = None;
+                if let Some((t, k)) = chosen {
+                    self.open_diagram(tree, t, &k);
+                }
+            }
+        }
+    }
+
+    /// `kind` drawn by task `task`, written to its page and opened as a
+    /// preview (drawn again each time it's asked for).
+    fn open_diagram(&mut self, tree: &mut WidgetTree, task: usize, kind: &diagrams::DiagramKind) {
+        let Some(writer) = self.graph_writer else {
+            self.notice = Some(
+                oxide_ui::i18n::tr("No diagram language that can draw it is installed")
+                    .into_owned(),
+            );
+            return;
+        };
+        let file = self.editors.active().map(|d| d.path.clone());
+        let Some((t, _)) = self.tasks.get_mut(task) else {
+            return;
+        };
+        let graph = match t.diagram(&kind.id, file.as_deref()) {
+            Ok(g) => g,
+            Err(e) => {
+                self.notice = Some(format!("{}: {e}", kind.title));
+                return;
+            }
+        };
+        let text = diagrams::page(&graph, &diagrams::layout(&self.settings), &writer);
+        let Some(path) = diagrams::page_path(&self.root_dir, kind) else {
+            return;
+        };
+        // Open already (its text from before): closed first (closing
+        // saves), then opened with the new picture.
+        self.close_docs_under(tree, &path);
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text));
+        if let Err(e) = written {
+            self.notice = Some(format!("{}: {e}", kind.title));
+            return;
+        }
+        if self.open(tree, &path).is_ok() {
+            self.editors.show_preview_only(&path);
+        }
+    }
+
     /// What voice input asks for: a notice, or its text typed where the
     /// caret was when listening began (copied when there's nowhere now).
     fn voice_out(&mut self, tree: &mut WidgetTree, out: Vec<voice::Out>) {
@@ -10715,6 +10826,7 @@ impl Workbench {
 
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
         self.run_ref_list(tree);
+        self.run_diagram_choice(tree);
         let Some((popup, targets)) = &mut self.list_popup else {
             return;
         };
@@ -20887,6 +20999,7 @@ impl Workbench {
                         "Tools",
                         vec![
                             MenuItem::Action(actions::SAVE_AS_LIVE_TEMPLATE),
+                            MenuItem::Action(diagrams::SHOW_DIAGRAM),
                             MenuItem::Separator,
                             MenuItem::Action(OPEN_REPL),
                             MenuItem::Action(CREATE_LAUNCHER),
@@ -21448,6 +21561,10 @@ impl Workbench {
                     self.agent_effect(tree, e);
                 }
             }
+            return Some(true);
+        }
+        if *action == diagrams::SHOW_DIAGRAM {
+            self.show_diagram(tree);
             return Some(true);
         }
         if *action == voice::VOICE_INPUT {
@@ -30514,6 +30631,14 @@ impl Workbench {
 
     /// Diagram languages (D-384): their code blocks drawn in previews.
     pub fn set_diagrams(&mut self, diagrams: Vec<language::DiagramContribution>) {
+        // Show Diagram's writer (S21): the first language that can write
+        // a graph.
+        self.graph_writer = diagrams.iter().find_map(|d| {
+            Some(diagrams::GraphWriter {
+                name: d.names.first()?,
+                write: d.graph?,
+            })
+        });
         self.diagrams = (!diagrams.is_empty()).then(|| language::diagram_renderer(&diagrams));
     }
 

@@ -10,6 +10,8 @@
 // serde_json's `json!` recurses per key: the theme's are many.
 #![recursion_limit = "256"]
 
+mod graph;
+
 use std::cell::RefCell;
 
 use merman::{
@@ -39,6 +41,7 @@ impl Language for Mermaid {
             diagrams: vec![DiagramContribution {
                 names: vec!["mermaid", "mmd"],
                 render,
+                graph: Some(graph::flowchart),
             }],
             previews: vec![PreviewContribution {
                 extensions: vec!["mmd", "mermaid"],

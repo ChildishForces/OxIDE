@@ -754,7 +754,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Autosave options and safe write (§1, L233, medium; D-933): Saves on tab close, app switch and quit (getting-started.md:144-152); no idle or terminal-switch save settings, and editor saves use plain std::fs::write (oxide-editor/src/lib.rs:5435), so no safe write or backup. Save on switching to the Terminal and safe write (runs already saved first)
 - [x] HTTP/SOCKS proxy settings (§1, L237, medium; D-933): oxide-net uses the environment's https_proxy/http_proxy/all_proxy/no_proxy (D-767, oxide-net/src/lib.rs:27); no proxy settings page, PAC, SOCKS or proxy authentication UI. HTTP Proxy page: environment, none or manual HTTP/SOCKS with exceptions and a keychain password, Check Connection; PAC files aren't read
 - [x] Terminal extras (§1, L244, medium; D-937): Command completion popups (D-791) and per-session command history (D-861) are done; still no command separators/blocks, fallback-font setting, column width, Override IDE shortcuts, or Run Commands using IDE
-- [ ] Diagrams settings (§1, L248, large): No diagrams subsystem (D-734 notes it); the DB and explain-plan diagram parts would belong to P5a
+- [x] Diagrams settings (§1, L248, large) (D-941; Rust's package and module diagrams; database diagrams stay P5a's): No diagrams subsystem (D-734 notes it); the DB and explain-plan diagram parts would belong to P5a
 - [x] External diff and merge tools (§1, L250, medium; D-933): No external diff/merge tool configuration. External diff and merge tools with %N parameters
 
 ### S22. Build, run, debug and tests

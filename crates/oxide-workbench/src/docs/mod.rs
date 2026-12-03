@@ -174,6 +174,7 @@ platform_pages![
     "file-previews",
     "search-everywhere",
     "navigation",
+    "diagrams",
     "tool-windows",
     "project-view",
     "scopes",

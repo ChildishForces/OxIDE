@@ -13,6 +13,7 @@ mod cargo_options;
 pub(crate) mod cargo_toml;
 mod clippy;
 mod crates_io;
+mod diagrams;
 mod features;
 mod fmt;
 pub mod linter;
@@ -1433,6 +1434,25 @@ impl BackgroundTask for CargoSync {
     }
 
     /// Targets double-clicked in the Cargo window (D-290).
+    fn diagrams(&self, file: Option<&Path>) -> Vec<oxide_workbench::diagrams::DiagramKind> {
+        match &*self.view.packages.borrow() {
+            Some(Ok(p)) => diagrams::kinds(p, file),
+            _ => Vec::new(),
+        }
+    }
+
+    fn diagram(
+        &mut self,
+        id: &str,
+        file: Option<&Path>,
+    ) -> Result<oxide_workbench::diagrams::Graph, String> {
+        match &*self.view.packages.borrow() {
+            Some(Ok(p)) => diagrams::graph(id, p, file),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("the Cargo project hasn't been synced yet".into()),
+        }
+    }
+
     fn take_opens(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut *self.view.opens.borrow_mut())
     }

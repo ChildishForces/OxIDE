@@ -1052,6 +1052,14 @@ impl EditorArea {
             {
                 apply_mode(tree, p.split, p.mode, mode);
                 p.mode = mode;
+                // The menu says so too (when asked for elsewhere: S21's
+                // diagrams).
+                if let Some(&b) = tree.children(p.menu).first()
+                    && let Some(i) = PreviewMode::ALL.iter().position(|m| *m == mode)
+                    && let Some(pb) = tree.get_mut::<oxide_ui::kit::widgets::PopUpButton>(b)
+                {
+                    pb.set_selected(i);
+                }
                 if mode == PreviewMode::Editor {
                     tree.set_focus(Some(d.editor));
                 }
@@ -1203,6 +1211,18 @@ impl EditorArea {
             tree.set_needs_layout();
         }
         errors
+    }
+
+    /// Show `path`'s preview alone, if it has one (S21: a diagram's page).
+    pub fn show_preview_only(&mut self, path: &Path) {
+        if let Some(p) = self
+            .docs
+            .iter()
+            .find(|d| d.path == path)
+            .and_then(|d| d.preview.as_ref())
+        {
+            p.asked.set(Some(PreviewMode::Preview));
+        }
     }
 
     /// The links clicked in previews since the last call (D-672): a

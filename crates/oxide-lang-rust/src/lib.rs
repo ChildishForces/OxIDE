@@ -22,6 +22,7 @@ pub mod hierarchy;
 pub mod highlight;
 pub mod inspections;
 pub mod live_templates;
+pub mod modules;
 pub mod new_items;
 pub mod playground;
 pub mod refactor;

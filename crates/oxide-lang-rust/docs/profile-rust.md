@@ -274,6 +274,13 @@ Then:
 - a nested route's path has an **inlay hint** with its whole path (`"/{id}"` ▸ `/todos/{id}`);
 - in an [HTTP request file](doc:http-client#endpoints), a request's URL **completes** from the endpoints and their query parameters, and **Go to Declaration** on it goes to the handler.
 
+## Diagrams
+
+{{action:ide.showDiagram}} offers two diagrams of a Cargo project (see [Diagrams](doc:diagrams)), from its last sync:
+
+- **Package Dependencies:** the workspace's packages and what each depends on: another member, or a crate from elsewhere with the version `Cargo.lock` gives it. Dev and build dependencies are dotted and labelled (`dev`, `build`, `optional`), shown when the setting says. The package of the active file has a thick border, and each package links to its `Cargo.toml`.
+- **Modules of a package:** the modules of the package you're in (its library, else its binary), read from its files: each `mod name;` (in `name.rs`, `name/mod.rs` or its `#[path]`) and each `mod name { … }`, joined to its parent, with an arrow to each module of the crate it uses (`use crate::…`, `super::…`, or such a path in code). `#[cfg(test)]` modules show only with dependencies for tests. The module of the active file has a thick border, and each links to its file. Modules a macro makes aren't seen.
+
 ## The Rust REPL
 
 **Tools ▸ Open REPL** ({{action:ide.openRepl}}) starts the Rust REPL, [evcxr](https://github.com/evcxr/evcxr), in a Terminal tab named **Rust REPL**, in the project's folder. Type Rust there and press Enter to run it; `:help` lists evcxr's own commands. When the project's crate has a library (`src/lib.rs`), it's added first (`:dep your-crate = { path = "…" }`), so `use your_crate::…` works.
