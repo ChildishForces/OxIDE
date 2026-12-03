@@ -3662,6 +3662,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     keymap.bind_first("cmd+up", terminal::PREVIOUS_COMMAND);
     keymap.bind_first("cmd+down", terminal::NEXT_COMMAND);
     keymap.bind_first("cmd+enter", terminal::RUN_WITH_IDE);
+    // Evaluate's code fragment (S22): ⌘Enter evaluates, Enter makes a
+    // new line; elsewhere ⌘Enter does what it did.
+    keymap.bind_first("cmd+enter", debug::EVALUATE_FRAGMENT);
     for (action, title) in [
         (terminal::CLEAR, "Clear Terminal"),
         (terminal::PREVIOUS_COMMAND, "Previous Terminal Command"),
@@ -3757,6 +3760,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (IMPORT_SETTINGS, "Import Settings…"),
         (OPEN_REPL, "Open REPL"),
         (debug::ATTACH_UNSTARTED, "Attach to an Unstarted Process…"),
+        (debug::EVALUATE_FRAGMENT, "Evaluate Code Fragment"),
         (debug::SET_EXECUTION_POINT, "Set Execution Point to Cursor"),
         (RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…"),
         (INVALIDATE_CACHES, "Invalidate Caches…"),

@@ -12446,6 +12446,12 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Moving views:** a view's tab dragged along the row puts it there (`Layout::view_order`, kept). **Not done:** moving views to other areas of the window and splitting them (IntelliJ's drag of a tab to a side): the window has one row of tabs.
 - **Checked:** tests of the editor's drag (moved, undone, dropped outside, a press only), IconBar's hidden buttons (closing up, a hidden group's separator), and the window with the fake adapter (Separate Watches: the watch in its tab and the locals in Variables; the Console hidden; Step Out off the toolbar and kept as a setting; Watches dragged first and kept; Restore Default Layout).
 
+### D-955 · S22: Evaluate's code fragment mode, and Evaluate windows (L376)
+
+- **Code Fragment Mode:** Evaluate's popup switches (a button each way) between its one-line field and a small editor (520 × 110, plain, no minimap) for several lines; Enter makes a new line there, and ⌘Enter (`debug.evaluateFragment`, bound first on ⌘Enter, taken only by a fragment's box) or **Evaluate** sends the whole text as one `evaluate`. Switching keeps the text and the popup's place.
+- **Several Evaluate dialogs:** **Open in Window** opens the expression in an Inspect window (D-872: a window of its own, several at once, non-modal) with an expression field over its tree; Enter in it evaluates the new expression; each is evaluated again at every stop, as Inspect windows of an expression are. The popup itself stays one, as before.
+- **Checked:** tests with the fake adapter (two windows, each `evaluate`d; an empty expression opens none) and of the popup's modes with a widget tree (the editor with the text kept, Enter a new line and no evaluation, ⌘Enter evaluating, back to the field with both lines).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

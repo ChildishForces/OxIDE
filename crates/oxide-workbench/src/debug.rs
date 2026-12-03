@@ -226,6 +226,9 @@ pub const TOGGLE_BREAKPOINT: Action = Action::new("debug.toggleBreakpoint");
 /// Run ▸ Evaluate Expression… (⌥F8), Run to Cursor (⌥F9), View
 /// Breakpoints… (⇧⌘F8) (D-179, D-180).
 pub const EVALUATE: Action = Action::new("debug.evaluate");
+/// Evaluate a code fragment (S22): ⌘Enter in Evaluate's code fragment
+/// mode, where Enter makes a new line.
+pub const EVALUATE_FRAGMENT: Action = Action::new("debug.evaluateFragment");
 pub const RUN_TO_CURSOR: Action = Action::new("debug.runToCursor");
 pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
 /// Reload Changed Classes (hot swap, D-480): rebuild, then the program
@@ -2431,6 +2434,10 @@ pub enum Request {
     RemoveWatch(usize),
     /// Evaluate Expression: evaluate this in the selected frame.
     Evaluate(String),
+    /// Evaluate's other mode (S22): an expression or a code fragment.
+    EvalMode,
+    /// Evaluate in a window of its own (S22), several at once.
+    EvaluateInWindow(String),
     /// The toolbar's Run to Cursor, Evaluate and View Breakpoints: the
     /// workbench does them (it knows the caret).
     RunToCursor,
@@ -3118,6 +3125,8 @@ fn row_key(action: &Action) -> Option<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKey {
     WatchEnter,
+    /// An Evaluate window's field (S22), by its number.
+    InspectEnter(u32),
     /// The Watches tab's field (S22).
     WatchEnter2,
     EvalEnter,
@@ -3135,6 +3144,8 @@ enum BoxKey {
 /// Turns Enter and Escape in the field inside it into `BoxKey`s.
 struct Keys {
     enter: BoxKey,
+    /// ⌘Enter (S22: a code fragment's Evaluate, Enter making a new line).
+    submit: Option<BoxKey>,
     escape: Option<BoxKey>,
     /// ↑ and ↓ (the console's history), and Tab (its completions).
     updown: Option<(BoxKey, BoxKey)>,
@@ -3151,7 +3162,9 @@ impl Widget for Keys {
     fn draw(&mut self, _cx: &mut DrawCx) {}
 
     fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
-        let k = if *action == actions::INSERT_NEWLINE {
+        let k = if *action == EVALUATE_FRAGMENT {
+            self.submit
+        } else if *action == actions::INSERT_NEWLINE {
             Some(self.enter)
         } else if *action == actions::CANCEL {
             self.escape
@@ -3175,6 +3188,7 @@ impl Widget for Keys {
 
     fn validate(&self, action: &Action) -> bool {
         *action == actions::INSERT_NEWLINE
+            || (*action == EVALUATE_FRAGMENT && self.submit.is_some())
             || (*action == actions::CANCEL && self.escape.is_some())
             || ((*action == actions::MOVE_UP || *action == actions::MOVE_DOWN)
                 && self.updown.is_some())
@@ -3295,6 +3309,11 @@ struct EvalPopup {
     overlay: WidgetId,
     field: WidgetId,
     vars: WidgetId,
+    /// Code fragment mode (S22): the field a small editor, its lines a
+    /// fragment; and where the popup is (to open it again in the other
+    /// mode).
+    fragment: bool,
+    anchor: Rect,
 }
 
 /// A hovered expression's value: its overlay and tree, and the editor and
@@ -3368,6 +3387,13 @@ pub struct Debug {
     inspects: Vec<InspectWin>,
     next_inspect: u32,
     inspect_wanted: Option<u32>,
+    /// Inspect windows that are Evaluate windows (S22): an expression
+    /// field over the value.
+    evaluating: std::collections::HashSet<u32>,
+    /// Evaluate's other mode asked for (S22).
+    eval_mode_wanted: bool,
+    /// Evaluate windows whose Enter was pressed (S22).
+    inspect_enters: Vec<u32>,
     /// The menu's New Watch (the watch field takes the focus), Set Value
     /// and Edit Watch (a row's editor, placed once the tree's drawn).
     focus_watch: bool,
@@ -3487,6 +3513,8 @@ struct InspectWin {
     n: u32,
     win: oxide_ui::kit::WinId,
     vars: WidgetId,
+    /// An Evaluate window's expression field (S22).
+    field: Option<WidgetId>,
     /// The session whose value it shows.
     session: u64,
 }
@@ -3850,6 +3878,7 @@ impl Debug {
                     right,
                     Keys {
                         enter: BoxKey::WatchEnter,
+                        submit: None,
                         escape: None,
                         updown: None,
                         tab: None,
@@ -3892,6 +3921,7 @@ impl Debug {
                     watches_box,
                     Keys {
                         enter: BoxKey::WatchEnter2,
+                        submit: None,
                         escape: None,
                         updown: None,
                         tab: None,
@@ -3948,6 +3978,7 @@ impl Debug {
                     repl_box,
                     Keys {
                         enter: BoxKey::ReplEnter,
+                        submit: None,
                         escape: None,
                         updown: Some((BoxKey::ReplUp, BoxKey::ReplDown)),
                         tab: Some(BoxKey::ReplComplete),
@@ -4006,6 +4037,7 @@ impl Debug {
                     memory_box,
                     Keys {
                         enter: BoxKey::MemoryEnter,
+                        submit: None,
                         escape: None,
                         updown: None,
                         tab: None,
@@ -4424,6 +4456,44 @@ impl Debug {
             }
             Request::More => {
                 self.more_wanted = true;
+                return out;
+            }
+            // Evaluate's other mode (S22): opened again in it.
+            Request::EvalMode => {
+                self.eval_mode_wanted = true;
+                return out;
+            }
+            // Evaluate in a window of its own (S22): an Inspect window of
+            // the expression, with a field to change it.
+            Request::EvaluateInWindow(expr) => {
+                let expr = expr.trim().to_string();
+                if expr.is_empty() {
+                    return out;
+                }
+                self.next_inspect += 1;
+                let n = self.next_inspect;
+                let Some(s) = self.sessions.get_mut(self.current) else {
+                    return out;
+                };
+                s.inspect.insert(
+                    n,
+                    vec![VarRow::top(Variable {
+                        name: expr.clone(),
+                        value: "…".into(),
+                        evaluate_name: Some(expr.clone()),
+                        ..Default::default()
+                    })],
+                );
+                if s.phase == Phase::Stopped {
+                    let (id, r) = (s.frame_id(), s.refresh);
+                    s.send(
+                        "evaluate",
+                        protocol::evaluate(&expr, id, protocol::EvalContext::Watch),
+                        Pending::InspectEval(n, r),
+                    );
+                }
+                self.evaluating.insert(n);
+                self.inspect_wanted = Some(n);
                 return out;
             }
             // The shown views' new order, kept (S22).
@@ -5406,6 +5476,21 @@ impl Debug {
     }
 
     pub fn sync_ui(&mut self, tree: &mut WidgetTree) {
+        // Evaluate's other mode (S22): opened again, its text kept.
+        if std::mem::take(&mut self.eval_mode_wanted)
+            && let Some(e) = &self.eval
+        {
+            let (anchor, fragment, field) = (e.anchor, e.fragment, e.field);
+            let text = tree
+                .get_mut_quiet::<TextField>(field)
+                .map(|f| f.text().to_string())
+                .or_else(|| {
+                    tree.get_mut_quiet::<EditorView>(field)
+                        .map(|v| v.buffer.text())
+                })
+                .unwrap_or_default();
+            self.show_evaluate_in(tree, anchor, &text, !fragment);
+        }
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
@@ -5579,10 +5664,17 @@ impl Debug {
                         let text = tree
                             .get_mut_quiet::<TextField>(e.field)
                             .map(|f| f.text().to_string())
+                            .or_else(|| {
+                                tree.get_mut_quiet::<EditorView>(e.field)
+                                    .map(|v| v.buffer.text())
+                            })
                             .unwrap_or_default();
                         self.requests.borrow_mut().push(Request::Evaluate(text));
                     }
                 }
+                // An Evaluate window's Enter (S22): its expression
+                // evaluated again (handled where its window's tree is).
+                BoxKey::InspectEnter(n) => self.inspect_enters.push(n),
                 BoxKey::EvalEscape => self.close_evaluate(tree),
                 // The console's line, and its history (newest last).
                 BoxKey::ReplEnter => {
@@ -5996,6 +6088,44 @@ impl Debug {
         if let Some(n) = self.inspect_wanted.take() {
             self.open_inspect(main, n);
         }
+        // An Evaluate window's expression changed (S22): evaluated again.
+        for n in std::mem::take(&mut self.inspect_enters) {
+            let Some(w) = self.inspects.iter().find(|w| w.n == n) else {
+                continue;
+            };
+            let text = w
+                .field
+                .and_then(|f| {
+                    main.window_tree(w.win)?
+                        .get_mut_quiet::<TextField>(f)
+                        .map(|t| t.text().trim().to_string())
+                })
+                .unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let session = w.session;
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session) {
+                s.inspect.insert(
+                    n,
+                    vec![VarRow::top(Variable {
+                        name: text.clone(),
+                        value: "…".into(),
+                        evaluate_name: Some(text.clone()),
+                        ..Default::default()
+                    })],
+                );
+                if s.phase == Phase::Stopped {
+                    let (id, r) = (s.frame_id(), s.refresh);
+                    s.send(
+                        "evaluate",
+                        protocol::evaluate(&text, id, protocol::EvalContext::Watch),
+                        Pending::InspectEval(n, r),
+                    );
+                }
+                s.changed = true;
+            }
+        }
         for w in &self.inspects {
             let s = self.sessions.iter().find(|s| s.id == w.session);
             let rows = s
@@ -6066,7 +6196,7 @@ impl Debug {
             },
             InspectRoot {
                 n,
-                title: name,
+                title: name.clone(),
                 closes: self.inspect_closes.clone(),
             },
         );
@@ -6086,6 +6216,35 @@ impl Debug {
                 ..Default::default()
             }),
         );
+        // An Evaluate window (S22): its expression, Enter evaluating it
+        // again.
+        let field = self.evaluating.contains(&n).then(|| {
+            let row = t.add_child(
+                body,
+                Keys {
+                    enter: BoxKey::InspectEnter(n),
+                    submit: None,
+                    escape: None,
+                    updown: None,
+                    tab: None,
+                    keys: self.keys.clone(),
+                    style: Style {
+                        flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Column,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                            right: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                            top: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(4.0),
+                        },
+                        ..Default::default()
+                    },
+                },
+            );
+            let mut f = TextField::new("An expression, then Enter");
+            f.set_text(name.clone());
+            t.add_child(row, f)
+        });
         let (_, doc) = scroll_view(t, body, Style::default());
         let vars = t.add_child(
             doc,
@@ -6105,6 +6264,7 @@ impl Debug {
             n,
             win,
             vars,
+            field,
             session,
         });
     }
@@ -6435,6 +6595,18 @@ impl Debug {
     /// Evaluate Expression (⌥F8): a field (with `expr`, evaluated at once
     /// if any) and its result as a tree, below `anchor`.
     pub fn show_evaluate(&mut self, tree: &mut WidgetTree, anchor: Rect, expr: &str) {
+        self.show_evaluate_in(tree, anchor, expr, false);
+    }
+
+    /// Evaluate in its mode (S22): an expression in a field, or a code
+    /// fragment in a small editor (Enter a new line, ⌘Enter evaluates).
+    fn show_evaluate_in(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        expr: &str,
+        fragment: bool,
+    ) {
         self.close_evaluate(tree);
         let overlay = tree.show_overlay(
             Popup::default(),
@@ -6451,6 +6623,7 @@ impl Debug {
             overlay,
             Keys {
                 enter: BoxKey::EvalEnter,
+                submit: fragment.then_some(BoxKey::EvalEnter),
                 escape: Some(BoxKey::EvalEscape),
                 updown: None,
                 tab: None,
@@ -6473,13 +6646,38 @@ impl Debug {
         );
         tree.add_child(
             column,
-            Label::new("Evaluate Expression  (Enter: evaluate, Esc: close)")
-                .color(theme::TEXT_MUTED)
-                .size(12.0),
+            Label::new(if fragment {
+                "Evaluate Code Fragment  (⌘Enter: evaluate, Esc: close)"
+            } else {
+                "Evaluate Expression  (Enter: evaluate, Esc: close)"
+            })
+            .color(theme::TEXT_MUTED)
+            .size(12.0),
         );
-        let mut field = TextField::new("An expression").width(520.0);
-        field.set_text(expr.to_string());
-        let field = tree.add_child(column, field);
+        let field = if fragment {
+            // A small editor: several lines.
+            let boxed = tree.add_child(
+                column,
+                Panel::new(Style {
+                    flex_shrink: 0.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::length(520.0),
+                        height: Dimension::length(110.0),
+                    },
+                    ..Default::default()
+                })
+                .focus_frame(),
+            );
+            let mut e = EditorView::new(expr, None, Box::new(|_| Vec::new()))
+                .plain("")
+                .no_scroll_past_end();
+            e.set_minimap(false);
+            tree.add_child(boxed, e)
+        } else {
+            let mut field = TextField::new("An expression").width(520.0);
+            field.set_text(expr.to_string());
+            tree.add_child(column, field)
+        };
         let vars = self.popup_tree(tree, column, VarTree::Eval, 520.0);
         let footer = tree.add_child(
             column,
@@ -6489,19 +6687,51 @@ impl Debug {
                 ..Default::default()
             }),
         );
+        // The field's text, an expression's or a fragment's.
+        fn text_of(cx: &mut oxide_ui::kit::EventCx, f: WidgetId) -> String {
+            if let Some(x) = cx.widget_mut_quiet::<TextField>(f) {
+                return x.text().to_string();
+            }
+            cx.widget_mut_quiet::<EditorView>(f)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default()
+        }
         let (r, f) = (self.requests.clone(), field);
-        let text = Rc::new(RefCell::new(String::new()));
-        let t = text.clone();
+        tree.add_child(
+            footer,
+            Button::new(if fragment {
+                "Expression Mode"
+            } else {
+                "Code Fragment Mode"
+            })
+            .on_click(move |_| r.borrow_mut().push(Request::EvalMode)),
+        );
+        let (r, f2) = (self.requests.clone(), f);
+        tree.add_child(
+            footer,
+            Button::new("Open in Window").on_click(move |cx| {
+                let s = text_of(cx, f2);
+                r.borrow_mut().push(Request::EvaluateInWindow(s));
+            }),
+        );
+        let (r, f3) = (self.requests.clone(), f);
         tree.add_child(
             footer,
             Button::new("Add to Watches").on_click(move |cx| {
-                let s = cx
-                    .widget_mut_quiet::<TextField>(f)
-                    .map(|x| x.text().to_string())
-                    .unwrap_or_else(|| t.borrow().clone());
+                let s = text_of(cx, f3);
                 r.borrow_mut().push(Request::AddWatch(s));
             }),
         );
+        if fragment {
+            let (r, f4) = (self.requests.clone(), f);
+            tree.add_child(
+                footer,
+                Button::new("Evaluate").on_click(move |cx| {
+                    let s = text_of(cx, f4);
+                    r.borrow_mut().push(Request::Evaluate(s));
+                }),
+            );
+        }
         tree.set_focus(Some(field));
         if let Some(s) = self.sessions.get_mut(self.current) {
             s.eval.clear();
@@ -6515,6 +6745,8 @@ impl Debug {
             overlay,
             field,
             vars,
+            fragment,
+            anchor,
         });
     }
 

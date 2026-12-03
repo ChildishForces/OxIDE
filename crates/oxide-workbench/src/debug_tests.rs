@@ -384,6 +384,92 @@ fn show_execution_point_goes_back_to_the_stopped_thread() {
     assert_eq!(d.session().map(|s| s.frame), Some(1));
 }
 
+/// Evaluate's code fragment mode (S22): the field becomes a small
+/// editor, its text kept; Enter makes a new line and ⌘Enter evaluates all
+/// of it; switched back, the one-line field again.
+#[test]
+fn evaluate_takes_a_code_fragment() {
+    use oxide_ui::kit::widgets::{Panel, TextField};
+    let mut tree = WidgetTree::new();
+    let root = tree.add(Panel::new(Style::default()));
+    tree.set_root(root);
+    let mut d = Debug::default();
+    d.show_evaluate(&mut tree, Rect::new(10.0, 10.0, 100.0, 20.0), "x + 1");
+    let field = d.eval.as_ref().unwrap().field;
+    assert!(tree.get_mut_quiet::<TextField>(field).is_some());
+    d.act(Request::EvalMode);
+    d.sync_ui(&mut tree);
+    let e = d.eval.as_ref().unwrap();
+    assert!(e.fragment);
+    let editor = e.field;
+    let v = tree.get_mut::<EditorView>(editor).expect("an editor");
+    assert_eq!(v.buffer.text(), "x + 1", "its text kept");
+    let len = v.buffer.len_chars();
+    v.buffer.set_caret(len, false);
+    tree.set_focus(Some(editor));
+    d.keys.borrow_mut().clear();
+    tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+    tree.get_mut::<EditorView>(editor)
+        .unwrap()
+        .buffer
+        .insert("y");
+    assert!(
+        d.keys.borrow().is_empty(),
+        "Enter: a new line, not evaluated"
+    );
+    tree.perform_action(&EVALUATE_FRAGMENT);
+    let keys: Vec<BoxKey> = d.keys.borrow().clone();
+    assert_eq!(keys, [BoxKey::EvalEnter]);
+    d.sync_ui(&mut tree);
+    // Its keys are read where the window's ids are; here, as they'd be:
+    let text = tree
+        .get_mut_quiet::<EditorView>(editor)
+        .unwrap()
+        .buffer
+        .text();
+    assert_eq!(text, "x + 1\ny");
+    // Back to an expression.
+    d.act(Request::EvalMode);
+    d.sync_ui(&mut tree);
+    assert!(!d.eval.as_ref().unwrap().fragment);
+    let f = d.eval.as_ref().unwrap().field;
+    assert_eq!(
+        tree.get_mut_quiet::<TextField>(f).unwrap().text(),
+        "x + 1\ny"
+    );
+}
+
+/// Evaluate in a window (S22): an Inspect window of the expression,
+/// evaluated now and at each stop; several at once.
+#[test]
+fn expressions_evaluate_in_windows_of_their_own() {
+    let a = Fake::start(rich);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 2));
+    d.act(Request::EvaluateInWindow("count".into()));
+    d.act(Request::EvaluateInWindow("todo".into()));
+    poll_until(&mut d, |_| a.requests("evaluate").len() >= 2);
+    let asked: Vec<String> = a
+        .requests("evaluate")
+        .iter()
+        .map(|e| e["expression"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        asked.contains(&"count".into()) && asked.contains(&"todo".into()),
+        "{asked:?}"
+    );
+    let s = d.session().unwrap();
+    assert_eq!(s.inspect.len(), 2, "two windows");
+    assert!(d.evaluating.len() == 2);
+    // An empty one isn't opened.
+    d.act(Request::EvaluateInWindow("  ".into()));
+    assert_eq!(d.session().unwrap().inspect.len(), 2);
+}
+
 /// Set Execution Point (S22): DAP's `gotoTargets` then `goto` where the
 /// adapter has them; else its console's jump, then the stack again.
 #[test]

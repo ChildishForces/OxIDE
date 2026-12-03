@@ -191,7 +191,10 @@ While the program is stopped, **Run ▸ Set Execution Point to Cursor** ({{actio
 
 ## Evaluate Expression
 
-{{action:debug.evaluate}} opens a field filled with the selection or the expression at the caret. The result is evaluated in the selected frame as you type and shown as a tree you can open. **Add to Watches** keeps the expression as a watch.
+{{action:debug.evaluate}} opens a field filled with the selection or the expression at the caret. Press Enter to evaluate it in the selected frame; the result shows as a tree you can open. **Add to Watches** keeps the expression as a watch.
+
+- **Code Fragment Mode** turns the field into a small editor for several lines (statements, a block), as IntelliJ's: Enter makes a new line, and {{keys:debug.evaluateFragment}} or **Evaluate** evaluates all of it. **Expression Mode** goes back, keeping the text.
+- **Open in Window** evaluates it in a window of its own, with its own field: change the expression and press Enter to evaluate it again. Open as many as you like, each evaluated again at every stop, as IntelliJ's Evaluate dialogs; they stay open while you go on debugging.
 
 ## Set a value
 
