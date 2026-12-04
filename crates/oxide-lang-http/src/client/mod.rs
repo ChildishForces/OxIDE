@@ -3,6 +3,7 @@
 //! keeping responses, and cURL both ways. Plain Rust, so it's testable on
 //! its own; the workbench glue is in the crate's `lib.rs` and `run.rs`.
 
+pub mod cookies;
 pub mod curl;
 pub mod digest;
 pub mod env;
@@ -11,4 +12,5 @@ pub mod format;
 pub mod history;
 pub mod oauth;
 pub mod parse;
+pub mod ssl;
 pub mod vars;

@@ -65,6 +65,8 @@ pub struct Directives {
     pub timeout: Option<std::time::Duration>,
     /// `@connection-timeout N [ms|s|m]`.
     pub connection_timeout: Option<std::time::Duration>,
+    /// `@delay N` (milliseconds, or with a unit): waited before sending.
+    pub delay: Option<std::time::Duration>,
 }
 
 /// One request.
@@ -189,6 +191,14 @@ fn split_request_line(line: &str) -> (String, String, Option<String>) {
         _ if is_method(t) => (t.to_string(), ""),
         _ => ("GET".to_string(), t),
     };
+    // `HTTP/2 (Prior Knowledge)` has spaces of its own.
+    for v in ["HTTP/2 (Prior Knowledge)", "HTTP/2.0 (Prior Knowledge)"] {
+        if let Some(u) = rest.strip_suffix(v)
+            && u.ends_with(char::is_whitespace)
+        {
+            return (method, u.trim().to_string(), Some(v.to_string()));
+        }
+    }
     let (url, version) = match rest.rsplit_once(char::is_whitespace) {
         Some((u, v)) if v.starts_with("HTTP/") => (u.trim().to_string(), Some(v.to_string())),
         _ => (rest.to_string(), None),
@@ -291,6 +301,13 @@ fn section(
                     "no-auto-encoding" => directives.no_auto_encoding = true,
                     "timeout" => directives.timeout = parse_duration(value),
                     "connection-timeout" => directives.connection_timeout = parse_duration(value),
+                    // IntelliJ's is in milliseconds.
+                    "delay" => {
+                        directives.delay = match value.parse::<u64>() {
+                            Ok(ms) => Some(std::time::Duration::from_millis(ms)),
+                            Err(_) => parse_duration(value),
+                        }
+                    }
                     _ => {}
                 }
             }

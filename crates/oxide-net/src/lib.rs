@@ -32,6 +32,13 @@
 //! - **Downloads** stream to a file ([`Request::download`]), reporting
 //!   progress; a failed one leaves no file behind.
 //!
+//! - **HTTP/2** ([`Request::http_version`], S26: the HTTP Client's
+//!   request lines) through `h2` on a small tokio runtime of the call's
+//!   own (`h2.rs`); **WebSocket** connections (`ws.rs`, `tungstenite`);
+//!   a **client certificate** and, for a request file that says so, no
+//!   check of the server's ([`Request::client_cert`],
+//!   [`Request::insecure`]). The app's own requests use none of these.
+//!
 //! Errors say what was asked and what went wrong
 //! (`https://x/y answered 404 Not Found`).
 
@@ -110,6 +117,30 @@ pub enum Proxy {
     Url(String),
 }
 
+mod h2;
+pub mod ws;
+
+/// Which HTTP a request speaks (S26, the HTTP Client's request lines).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HttpVersion {
+    /// HTTP/1.1.
+    #[default]
+    Http1,
+    /// HTTP/2 when an `https` server agrees (ALPN), else HTTP/1.1.
+    Http2,
+    /// HTTP/2 at once (`h2c` for `http`, no HTTP/1.1 fallback).
+    Http2PriorKnowledge,
+}
+
+/// A request's TLS options beyond the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tls {
+    /// A client certificate (its chain) and its key, as PEM.
+    pub client_cert: Option<(Vec<u8>, Vec<u8>)>,
+    /// The server's certificate isn't checked.
+    pub insecure: bool,
+}
+
 /// A request: GET unless made with [`Request::new`].
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -126,6 +157,8 @@ pub struct Request {
     stall_timeout: Option<Duration>,
     max_bytes: u64,
     proxy: Proxy,
+    version: HttpVersion,
+    tls: Tls,
 }
 
 /// An answer: its status, the URL it finally came from (after
@@ -319,7 +352,29 @@ impl Request {
             stall_timeout: None,
             max_bytes: 64 << 20,
             proxy: Proxy::Env,
+            version: HttpVersion::Http1,
+            tls: Tls::default(),
         }
+    }
+
+    /// Speak HTTP/2 (S26). Through a proxy, HTTP/1.1 is spoken.
+    pub fn http_version(mut self, v: HttpVersion) -> Self {
+        self.version = v;
+        self
+    }
+
+    /// Offer this client certificate (PEM: its chain, then its private
+    /// key) when the server asks for one.
+    pub fn client_cert(mut self, cert_pem: Vec<u8>, key_pem: Vec<u8>) -> Self {
+        self.tls.client_cert = Some((cert_pem, key_pem));
+        self
+    }
+
+    /// Don't check the server's certificate (a request file's
+    /// `verifyHostCertificate: false`; never the app's own requests).
+    pub fn insecure(mut self, on: bool) -> Self {
+        self.tls.insecure = on;
+        self
     }
 
     /// The URL asked for.
@@ -578,6 +633,62 @@ impl Request {
                 None => None,
             };
             let ua = agent_header.as_deref().unwrap_or(user_agent()).to_string();
+            if self.version != HttpVersion::Http1 && proxy.is_none() {
+                let call = h2::Call {
+                    method: &method,
+                    url: &url,
+                    headers: &headers,
+                    body: body.as_deref(),
+                    user_agent: &ua,
+                    prior_knowledge: self.version == HttpVersion::Http2PriorKnowledge,
+                    tls: &self.tls,
+                    connect_timeout: self.connect_timeout,
+                    deadline,
+                    stall: self.stall_timeout,
+                    max_bytes: self.max_bytes,
+                };
+                if let h2::Outcome::Done(a) = h2::send(&call)? {
+                    let loc = a
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                        .map(|(_, v)| v.clone());
+                    if self.follow_redirects
+                        && matches!(a.status, 301 | 302 | 303 | 307 | 308)
+                        && let Some(loc) = loc
+                    {
+                        self.redirect(
+                            a.status,
+                            &loc,
+                            &mut url,
+                            &mut method,
+                            &mut body,
+                            &mut headers,
+                            &mut hops,
+                        )?;
+                        continue;
+                    }
+                    let ok = (200..300).contains(&a.status);
+                    if !ok && let Some(f) = failed.as_deref_mut() {
+                        *f = Some(a.status);
+                    }
+                    let content_type = a
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                        .map(|(_, v)| v.clone());
+                    if ok || failed.is_none() {
+                        read(&mut a.body.as_slice(), Some(a.body.len() as u64), &url)?;
+                    }
+                    return Ok(Head {
+                        status: a.status,
+                        url,
+                        content_type,
+                        version: "HTTP/2.0".into(),
+                        headers: a.headers,
+                    });
+                }
+            }
             let bad = |e: ureq::http::Error| Error::BadUrl {
                 url: url.clone(),
                 why: e.to_string(),
@@ -598,38 +709,16 @@ impl Request {
                 && matches!(status, 301 | 302 | 303 | 307 | 308)
                 && let Some(loc) = res.headers().get("location").and_then(|v| v.to_str().ok())
             {
-                hops += 1;
-                if hops > self.max_redirects {
-                    return Err(Error::TooManyRedirects {
-                        url: self.url.clone(),
-                        limit: self.max_redirects,
-                    });
-                }
-                let next = join(&url, loc.trim());
-                // As curl (7.58 on): credentials go only to the origin
-                // they were given for, never to another scheme, host or
-                // port a redirect names.
-                if origin(&next) != origin(&url) {
-                    headers.retain(|(k, _)| !is_credential(k));
-                }
-                url = next;
-                // As curl -L and browsers: a 303 becomes a GET (a HEAD
-                // stays one), and so does a POST's 301 or 302; a 307 or
-                // 308 repeats the request as it was.
-                let to_get = match status {
-                    303 => method != "HEAD",
-                    301 | 302 => method == "POST",
-                    _ => false,
-                };
-                if to_get {
-                    method = "GET".into();
-                    body = None;
-                    // The body's headers go with it.
-                    headers.retain(|(k, _)| {
-                        !k.eq_ignore_ascii_case("content-type")
-                            && !k.eq_ignore_ascii_case("content-length")
-                    });
-                }
+                let loc = loc.to_string();
+                self.redirect(
+                    status,
+                    &loc,
+                    &mut url,
+                    &mut method,
+                    &mut body,
+                    &mut headers,
+                    &mut hops,
+                )?;
                 continue;
             }
             let version = format!("{:?}", res.version());
@@ -676,6 +765,52 @@ impl Request {
         }
     }
 
+    /// Follow a redirect: the next URL, method, body and headers.
+    #[allow(clippy::too_many_arguments)]
+    fn redirect(
+        &self,
+        status: u16,
+        loc: &str,
+        url: &mut String,
+        method: &mut String,
+        body: &mut Option<Vec<u8>>,
+        headers: &mut Vec<(String, String)>,
+        hops: &mut u32,
+    ) -> Result<(), Error> {
+        *hops += 1;
+        if *hops > self.max_redirects {
+            return Err(Error::TooManyRedirects {
+                url: self.url.clone(),
+                limit: self.max_redirects,
+            });
+        }
+        let next = join(url, loc.trim());
+        // As curl (7.58 on): credentials go only to the origin they were
+        // given for, never to another scheme, host or port a redirect
+        // names.
+        if origin(&next) != origin(url) {
+            headers.retain(|(k, _)| !is_credential(k));
+        }
+        *url = next;
+        // As curl -L and browsers: a 303 becomes a GET (a HEAD stays one),
+        // and so does a POST's 301 or 302; a 307 or 308 repeats the
+        // request as it was.
+        let to_get = match status {
+            303 => method != "HEAD",
+            301 | 302 => method == "POST",
+            _ => false,
+        };
+        if to_get {
+            *method = "GET".into();
+            *body = None;
+            // The body's headers go with it.
+            headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case("content-length")
+            });
+        }
+        Ok(())
+    }
+
     /// Send one request (no redirects followed) with this request's
     /// settings.
     fn call<S: ureq::AsSendBody>(
@@ -696,9 +831,34 @@ impl Request {
             .http_status_as_error(false)
             .timeout_connect(Some(self.connect_timeout))
             .timeout_global(remaining)
-            .timeout_per_read(self.stall_timeout)
-            .build();
+            .timeout_per_read(self.stall_timeout);
+        let req = if self.tls == Tls::default() {
+            req.build()
+        } else {
+            req.tls_config(self.tls_config()?).build()
+        };
         a.run(req)
+    }
+
+    /// The TLS settings with this request's client certificate and
+    /// checking.
+    fn tls_config(&self) -> Result<ureq::tls::TlsConfig, ureq::Error> {
+        let mut b = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .disable_verification(self.tls.insecure);
+        if let Some((c, k)) = &self.tls.client_cert {
+            let chain: Vec<ureq::tls::Certificate<'static>> = ureq::tls::parse_pem(c)
+                .filter_map(|i| match i {
+                    Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let key = ureq::tls::PrivateKey::from_pem(k)?;
+            b = b.client_cert(Some(ureq::tls::ClientCert::new_with_certs(&chain, key)));
+        }
+        Ok(b.build())
     }
 
     fn read_file(&self, url: &str, read: &mut BodyReader<'_>) -> Result<Head, Error> {

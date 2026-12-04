@@ -170,6 +170,17 @@ fn key_pos(text: &str, key: &str) -> usize {
     text.find(&format!("\"{key}\"")).unwrap_or(usize::MAX)
 }
 
+/// A request file's project, run from the command line: the nearest
+/// folder above it with version control or an environment file, else its
+/// own folder.
+pub fn project_root_of(file: &Path) -> PathBuf {
+    let dir = file.parent().unwrap_or(Path::new("/"));
+    dir.ancestors()
+        .find(|d| d.join(".git").exists() || d.join(".oxide").is_dir())
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
 /// The environments a request file can use.
 #[derive(Clone, Debug, Default)]
 pub struct Environments {

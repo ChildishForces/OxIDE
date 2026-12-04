@@ -21,6 +21,7 @@ use oxide_workbench::language::{
     RunnablesContribution,
 };
 
+pub mod cli;
 pub mod client;
 pub mod editor;
 pub mod endpoints;
@@ -32,6 +33,7 @@ pub mod reformat;
 pub mod run;
 pub mod scripts;
 pub mod server;
+pub mod streams;
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 const INJECTIONS: &str = include_str!("../queries/injections.scm");
@@ -170,6 +172,33 @@ mod tests {
     fn grammar_and_queries_load() {
         for g in Http.contributions().grammars {
             (g.make)().expect("grammar and queries load");
+        }
+    }
+
+    /// WebSocket and GraphQL requests' methods are keywords too.
+    #[test]
+    fn stream_methods_highlight() {
+        for src in [
+            "WEBSOCKET ws://localhost:8080/ws\n",
+            "GRAPHQL http://x/graphql\n\nquery { me }\n",
+        ] {
+            let rope = Rope::from_str(src);
+            let doc = SyntaxDoc::new(Arc::new(grammar().unwrap()), &Languages::none(), &rope);
+            let spans = doc.highlight_lines(&rope, 0..1);
+            let names: Vec<(String, String)> = spans[0]
+                .iter()
+                .map(|s| {
+                    (
+                        src[s.bytes.clone()].to_string(),
+                        doc.grammar().capture_names()[s.capture as usize].to_string(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                names.first().map(|(_, c)| c.as_str()),
+                Some("keyword"),
+                "{src}: {names:?}"
+            );
         }
     }
 

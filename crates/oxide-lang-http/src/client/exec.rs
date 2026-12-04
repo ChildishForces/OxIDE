@@ -46,9 +46,22 @@ pub struct Prepared {
     /// answer a server's Digest challenge with (the header itself is
     /// never sent).
     pub digest: Option<(String, String)>,
+    /// The environment's client certificate and key (PEM), and whether
+    /// the server's certificate goes unchecked (`SSLConfiguration`).
+    pub client_cert: Option<(Vec<u8>, Vec<u8>)>,
+    pub insecure: bool,
 }
 
 impl Prepared {
+    /// The request line's HTTP version, for the client.
+    pub fn version(&self) -> oxide_net::HttpVersion {
+        match self.http_version.as_deref() {
+            Some(v) if v.contains("Prior Knowledge") => oxide_net::HttpVersion::Http2PriorKnowledge,
+            Some(v) if v.starts_with("HTTP/2") => oxide_net::HttpVersion::Http2,
+            _ => oxide_net::HttpVersion::Http1,
+        }
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -214,6 +227,8 @@ fn prepare_with(
         redirect,
         digest,
         form,
+        client_cert: None,
+        insecure: false,
     })
 }
 
@@ -445,7 +460,12 @@ fn send_with(p: &Prepared, authorization: Option<String>) -> Result<Exchange, St
         .connect_timeout(p.connection_timeout)
         .timeout(Some(TOTAL_TIMEOUT))
         .stall_timeout(Some(p.timeout))
-        .max_bytes(256 << 20);
+        .max_bytes(256 << 20)
+        .http_version(p.version())
+        .insecure(p.insecure);
+    if let Some((c, k)) = &p.client_cert {
+        r = r.client_cert(c.clone(), k.clone());
+    }
     for (k, v) in &p.headers {
         r = r.header(k.clone(), v.clone());
     }

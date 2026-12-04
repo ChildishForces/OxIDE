@@ -370,6 +370,11 @@ fn main() {
     if let Some(cmd) = all.get(1).filter(|a| *a == "format" || *a == "inspect") {
         std::process::exit(run_batch(cmd, &all[2..]));
     }
+    // `oxide http` (S26): request files run without a window, as
+    // IntelliJ's HTTP Client CLI runs them.
+    if all.get(1).is_some_and(|a| a == "http") {
+        std::process::exit(oxide_lang_http::cli::main(&all[2..]));
+    }
     // The documentation as an MCP server for agents outside the IDE
     // (D-431): `oxide mcp`, over stdin and stdout; no window.
     if all.get(1).is_some_and(|a| a == "mcp") {

@@ -31,7 +31,8 @@ Content-Type: application/json
 - A body can come from a file: `< ./body.json`, or `<@ ./body.json` to put variables into it first. Multipart bodies take `< file` parts too.
 - `>> ./out.json` writes the response to a file as well (`>>!` replaces it).
 - `Authorization: Basic user password` is sent encoded, as IntelliJ does; `Authorization: Digest user password` isn't sent as written: OxIDE answers the server's Digest challenge (MD5 or SHA-256) with them.
-- Comment tags before the request change how it's sent: `# @no-redirect` (show the 3xx itself), `# @no-log` (keep it out of the history), `# @timeout 5 s`, `# @connection-timeout 2 s`, `# @no-auto-encoding` (send the URL as written).
+- Comment tags before the request change how it's sent: `# @no-redirect` (show the 3xx itself), `# @no-log` (keep it out of the history), `# @no-cookie-jar` (no cookies sent from the jar or kept from the answer), `# @timeout 5 s`, `# @connection-timeout 2 s`, `# @delay 500` (wait that many milliseconds first, or `2 s`), `# @no-auto-encoding` (send the URL as written).
+- **HTTP/2:** end the request line with `HTTP/2` to ask an `https` server for HTTP/2 (HTTP/1.1 if it doesn't speak it), or `HTTP/2 (Prior Knowledge)` to speak HTTP/2 at once (to a plain `http` server too). Without it, HTTP/1.1. Through a proxy, HTTP/1.1 is used.
 - {{action:http.addRequest}} (the toolbar's **Add Request**) adds one of IntelliJ's templates: GET, POST with JSON, text or form bodies, multipart, with authorization.
 
 Completion offers methods at the start of a request, header names, common `Content-Type` and `Accept` values, and variables inside double braces. Hovering a header's name shows what it's for, with a link to MDN's page (completion shows the same beside each name); hovering a variable shows its value in each environment; Go to Declaration goes to its `@name =` line or its entry in the environment file.
@@ -48,6 +49,58 @@ Completion offers methods at the start of a request, header names, common `Conte
 - Stop ends a run at once, even mid-request; nothing of a stopped request is written. A request takes at most 10 minutes altogether, besides its `@timeout` between packets.
 
 The answer shows in the Run window as IntelliJ shows it: the request, the status line and headers, the body (JSON, XML and HTML formatted and highlighted; binary bodies by their size), where the response file went (a link that opens it), and the summary line: `Response code: 200 (OK); Time: 45ms (45 ms); Content length: 289 bytes (289 B)`. A body over 1 MB shows its first megabyte and says so: all of it is in the response file. A request that can't be sent (a variable nothing defines, a host that can't be reached) says why in red.
+
+## Cookies
+
+Cookies servers set are kept for the project and sent back with later requests to the same site, as a browser would (by domain, path, `Secure` and expiry), after any `Cookie` header the request writes itself. Those that last beyond the session are kept in the project's history folder, in `http-client.cookies`; session cookies last until OxIDE quits. `# @no-cookie-jar` leaves a request out, and {{action:http.clearCookies}} forgets them all.
+
+## WebSocket requests
+
+```http
+WEBSOCKET ws://localhost:8080/chat
+Authorization: Bearer {{=token}}
+
+===
+{"type": "hello"}
+=== wait-for-server
+{"type": "next"}
+```
+
+`WEBSOCKET` opens a connection (`ws://`, or `wss://` over TLS) with the request's headers, then sends the body's messages, each after a `===` line; after `=== wait-for-server`, the next message waits for one from the server. The Run window shows what's sent (→) and what comes back (←, JSON formatted) until the server closes the connection or you press Stop.
+
+## GraphQL requests
+
+```http
+GRAPHQL https://api.example.org/graphql
+
+query ($id: ID!) {
+  user(id: $id) { name }
+}
+
+{
+  "id": "42"
+}
+```
+
+`GRAPHQL` sends the body's query, and the JSON object after a blank line as its variables, as a POST of GraphQL's JSON (`{"query": …, "variables": …}`); the answer shows as any request's. To a `ws://` or `wss://` address it's a subscription, over `graphql-transport-ws` (or the older `graphql-ws`, if that's what the server speaks): each result shows as it comes, until the server completes it or you press Stop.
+
+## Certificates and proxies
+
+An environment's `SSLConfiguration` gives a client certificate to offer, and whether to check the server's:
+
+```json
+{
+  "dev": {
+    "SSLConfiguration": {
+      "clientCertificate": "certs/client.pem",
+      "clientCertificateKey": "certs/client.key",
+      "verifyHostCertificate": false
+    }
+  }
+}
+```
+
+The certificate and key are PEM files, found from the request file's folder, then the project's; with no key file, the key is read from the certificate's. Keys with a passphrase, and PKCS #12 files, aren't read: the run says how to convert them. `verifyHostCertificate: false` accepts any server certificate (a test server's own); leave it out otherwise. Requests go through the proxy set in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ HTTP Proxy** (by default the system's environment's).
 
 ## Scripts
 
@@ -88,7 +141,7 @@ What scripts can use (IntelliJ's API):
 
 **What shows:** a script's logs and errors (with their line) show in the Run window under the response; tests show in a tree beside it, a node per request, failed ones with their message. Double-click a test to go to its `client.test` line.
 
-**Limits:** a script runs apart from OxIDE and from your computer: no files (but the modules it imports), network, processes or timers; at most 10 seconds and 256 MB. A script past them is stopped and the run says so. IntelliJ's shell commands (`exec`, `spawn`) aren't there, and sending back on a stream (`onEachMessage`'s `output`) needs a WebSocket request, which OxIDE doesn't send. In [Safe Mode](doc:project-security#safe-mode) nothing runs, scripts included.
+**Limits:** a script runs apart from OxIDE and from your computer: no files (but the modules it imports), network, processes or timers; at most 10 seconds and 256 MB. A script past them is stopped and the run says so. IntelliJ's shell commands (`exec`, `spawn`) aren't there, and a WebSocket request's messages aren't handed to scripts (`onEachMessage`). In [Safe Mode](doc:project-security#safe-mode) nothing runs, scripts included.
 
 ## The response history
 
@@ -165,6 +218,23 @@ When a language finds the project's web endpoints (Rust's Axum routes, for examp
 - **Completion** of a request's URL offers the endpoints' paths, this request's method's first. With nothing before the path yet, the address the app listens on is added (`http://localhost:3000/todos`); after a host or `{{=host}}` only the path. After `?`, the handler's query parameters that aren't in the URL yet.
 - **Go to Declaration** ({{action:editor.gotoDeclaration}}) on a request's URL goes to its endpoint's handler: `/todos/42` matches `/todos/{id}`.
 - In the Endpoints window's menu, **Generate Request in HTTP Client** adds a request for the endpoint to the `generated-requests.http` scratch file, and **Find Usages in Requests** lists the requests to it in the project's request files.
+
+## Running requests from the command line
+
+`oxide http` runs request files without a window, as the editor runs them: environments, variables, scripts and their tests, OAuth 2.0, cookies and all. Use it in scripts and continuous integration, as IntelliJ's HTTP Client CLI is used.
+
+```sh
+oxide http --env dev --report api/requests.http api/admin.http
+```
+
+- `-e`/`--env NAME`: the environment, from the environment files beside the request file (or above it, up to its project). `--env-file FILE` and `--private-env-file FILE` read these instead.
+- `-V`/`--env-variables NAME=VALUE` and `-P`/`--private-env-variables NAME=VALUE`: variables over the environment's (repeat them).
+- `-L`/`--log-level BASIC`: a line per request (its request line and response code) and the tests' results; `VERBOSE`, the default, shows everything the Run window would.
+- `-r`/`--report [DIR]`: a JUnit XML report (`DIR/report.xml`, `reports` by default) with each test, for CI to show.
+- `-D`/`--docker-mode`: `localhost` and `127.0.0.1` become `host.docker.internal` (OxIDE run in a container, the API on the machine).
+- `--insecure`: no check of servers' certificates. `--connect-timeout` and `--socket-timeout` (seconds) unless a request sets its own.
+
+Responses aren't kept in the history, and nothing about the run is remembered. The exit status is 0 when every request was sent and every test passed, 1 otherwise, and 2 when the command line is wrong.
 
 ## HTTP scratch files
 

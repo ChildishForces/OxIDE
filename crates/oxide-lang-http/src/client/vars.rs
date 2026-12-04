@@ -438,7 +438,7 @@ pub fn completions_with(
         ));
     }
     for (k, v) in env_vars {
-        if k == "Security" {
+        if k == "Security" || k == super::ssl::KEY {
             continue;
         }
         if !out.iter().any(|(n, _)| n == k) {

@@ -38,6 +38,7 @@ pub const FROM_CURL: Action = Action::new("http.convertFromCurl");
 pub const ADD_REQUEST: Action = Action::new("http.addRequest");
 pub const FORGET_TOKENS: Action = Action::new("http.forgetOAuthTokens");
 pub const MOVE_REQUESTS: Action = Action::new("http.moveRequests");
+pub const CLEAR_COOKIES: Action = Action::new("http.clearCookies");
 
 /// "No Environment", the choice of none.
 pub const NO_ENV: &str = "No Environment";
@@ -471,6 +472,23 @@ pub fn commands() -> CommandsContribution {
                         .is_empty()
                 }),
                 menu: oxide_workbench::language::CommandMenu::Refactor,
+            },
+            EditorCommand {
+                action: CLEAR_COOKIES,
+                title: "Clear HTTP Client Cookies",
+                keys: None,
+                icon: None,
+                toolbar: None,
+                insert: false,
+                run: CommandRun::Notice(|cx| match crate::run::history_dir(cx.root) {
+                    Some(d) => {
+                        crate::client::cookies::clear(&d.join(crate::client::cookies::FILE));
+                        "Cleared the project's cookies".into()
+                    }
+                    None => "There's no cookie jar for this project".into(),
+                }),
+                applies: None,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
             EditorCommand {
                 action: FORGET_TOKENS,

@@ -281,6 +281,8 @@ mod tests {
                 connection_timeout: Duration::from_secs(1),
                 redirect: None,
                 digest: None,
+                client_cert: None,
+                insecure: false,
                 form: None,
             },
             status,

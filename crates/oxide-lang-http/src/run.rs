@@ -32,6 +32,7 @@ use crate::client::history::{self, Stamp};
 use crate::client::oauth;
 use crate::client::parse::{BodyPart, HttpFile, RequestBlock, Script, parse};
 use crate::client::vars::Resolver;
+use crate::client::{cookies, ssl};
 use crate::scripts;
 
 /// The configuration type's id.
@@ -184,6 +185,7 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
                     scratch,
                     tests,
                     env_chosen,
+                    cli: None,
                 },
             )
         })
@@ -214,6 +216,23 @@ pub struct Job<'a> {
     /// `env` is the editor's choice (Run with:), not the configuration's:
     /// one that's gone from the files means none, as the toolbar shows.
     pub env_chosen: bool,
+    /// The command line's options (`oxide http`, S26).
+    pub cli: Option<&'a CliOptions>,
+}
+
+/// What `oxide http`'s options change (S26).
+#[derive(Clone, Debug, Default)]
+pub struct CliOptions {
+    /// Variables over the environment's (`-V`, `-P`, `--env-file`'s).
+    pub vars: Vec<(String, String)>,
+    /// Environment files were named: the ones beside the request file
+    /// aren't read.
+    pub env_files_only: bool,
+    pub insecure: bool,
+    /// `localhost` and `127.0.0.1` as `host.docker.internal`.
+    pub docker: bool,
+    pub connect_timeout: Option<std::time::Duration>,
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// Run a job's requests in turn, writing to `out`; the exit code is 1 if
@@ -258,7 +277,9 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
         env = None;
     }
     let job = &Job { env, ..*job };
+    let files_only = job.cli.is_some_and(|c| c.env_files_only);
     if let Some(e) = job.env
+        && !files_only
         && !envs.names().iter().any(|n| n == e)
     {
         out.err(&format!(
@@ -266,7 +287,17 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
         ));
         return Some(1);
     }
-    let env_vars = envs.vars(job.env);
+    let mut env_vars = if files_only {
+        Vec::new()
+    } else {
+        envs.vars(job.env)
+    };
+    if let Some(c) = job.cli {
+        for (k, v) in &c.vars {
+            env_vars.retain(|(o, _)| o != k);
+            env_vars.push((k.clone(), v.clone()));
+        }
+    }
     let env_collections = envs.collections(job.env);
     let base = job.file.parent().unwrap_or(job.root);
     // Modules scripts import: from the request file's folder or the
@@ -326,6 +357,15 @@ impl Cx<'_> {
                 .collect(),
         );
         r
+    }
+
+    /// The project's cookie jar, unless the request says
+    /// `@no-cookie-jar` (or there's no history folder to keep it in).
+    fn jar(&self, block: &RequestBlock) -> Option<PathBuf> {
+        if block.directives.no_cookie_jar {
+            return None;
+        }
+        self.job.history.map(|h| h.join(cookies::FILE))
     }
 
     /// What OAuth 2.0 tokens are kept for: the project and environment.
@@ -518,6 +558,87 @@ fn run_block(out: &TaskOut, cx: &Cx, block: &RequestBlock, first: &mut bool) -> 
                 p.headers.push((k, v));
             }
         }
+        // The environment's client certificate and checking.
+        match ssl::from_env(resolver.env_vars(), &[cx.base, cx.job.root]) {
+            Ok(s) => {
+                p.client_cert = s.client_cert;
+                p.insecure = s.insecure;
+            }
+            Err(e) => {
+                out.err(&format!("{}: {e}\n", block.title()));
+                return Some(false);
+            }
+        }
+        // The command line's options.
+        if let Some(c) = cx.job.cli {
+            p.insecure |= c.insecure;
+            if c.docker {
+                p.url = docker_url(&p.url);
+            }
+            if let Some(t) = c.connect_timeout
+                && block.directives.connection_timeout.is_none()
+            {
+                p.connection_timeout = t;
+            }
+            if let Some(t) = c.timeout
+                && block.directives.timeout.is_none()
+            {
+                p.timeout = t;
+            }
+        }
+        // Cookies kept for the site, after the request's own.
+        let jar = cx.jar(block);
+        if let Some(j) = &jar
+            && let Some(c) =
+                cookies::with_jar(j, |jar| (jar.header_for(&p.url, cookies::now()), false))
+        {
+            match p
+                .headers
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+            {
+                Some(h) => h.1 = format!("{}; {c}", h.1),
+                None => p.headers.push(("Cookie".into(), c)),
+            }
+        }
+        // `@delay`: waited, Stop ending it.
+        if let Some(d) = block.directives.delay {
+            let until = std::time::Instant::now() + d;
+            while std::time::Instant::now() < until {
+                if out.cancelled() {
+                    return None;
+                }
+                std::thread::sleep(
+                    std::time::Duration::from_millis(20).min(until - std::time::Instant::now()),
+                );
+            }
+        }
+        // WebSocket requests and GraphQL subscriptions talk until the
+        // server closes or Stop; GraphQL over HTTP is a POST of its JSON.
+        let stream = match p.method.as_str() {
+            "WEBSOCKET" => Some(false),
+            "GRAPHQL" if crate::streams::graphql_over_ws(&p) => Some(true),
+            "GRAPHQL" => {
+                crate::streams::graphql_post(&mut p);
+                None
+            }
+            _ => None,
+        };
+        if let Some(graphql) = stream {
+            out.styled(&format!("{} {}", block.method, p.url), "http");
+            out.out("\n\n");
+            let r = if graphql {
+                crate::streams::graphql_ws(out, &p)?
+            } else {
+                crate::streams::websocket(out, &p)?
+            };
+            ok &= r;
+            iteration += 1;
+            if iteration >= total {
+                return Some(ok);
+            }
+            continue;
+        }
         out.styled(&format!("{} {}", p.method, p.url), "http");
         out.out("\n\n");
         // Stop returns at once, mid-request too; nothing is written for
@@ -532,6 +653,17 @@ fn run_block(out: &TaskOut, cx: &Cx, block: &RequestBlock, first: &mut bool) -> 
         };
         if out.cancelled() {
             return None;
+        }
+        if let Some(j) = &jar {
+            let set: Vec<&str> = ex
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, v)| v.as_str())
+                .collect();
+            if !set.is_empty() {
+                cookies::with_jar(j, |jar| ((), jar.store(&ex.url, &set, cookies::now())));
+            }
         }
         show(out, cx.job, block, &ex);
         if !block.handlers.is_empty() {
@@ -561,6 +693,22 @@ fn run_block(out: &TaskOut, cx: &Cx, block: &RequestBlock, first: &mut bool) -> 
             return Some(ok);
         }
     }
+}
+
+/// A URL with `localhost` (or a loopback address) as Docker's name for
+/// the machine it runs on (`oxide http --docker-mode`).
+pub fn docker_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    for h in ["localhost", "127.0.0.1", "[::1]"] {
+        if let Some(after) = rest.strip_prefix(h)
+            && (after.is_empty() || after.starts_with([':', '/', '?', '#']))
+        {
+            return format!("{scheme}://host.docker.internal{after}");
+        }
+    }
+    url.to_string()
 }
 
 /// How a request's scripts ended.
@@ -1072,6 +1220,7 @@ mod tests {
                 scratch: true,
                 tests: false,
                 env_chosen: false,
+                cli: None,
             },
         );
         assert_eq!(code, Some(0));
@@ -1152,6 +1301,7 @@ mod tests {
             scratch: false,
             tests: false,
             env_chosen: false,
+            cli: None,
         };
         assert_eq!(run(&out, &job), Some(1));
         assert!(rx.try_iter().any(|c| matches!(c, Chunk::Err(_))));
@@ -1240,6 +1390,7 @@ mod tests {
                 scratch: true,
                 tests: false,
                 env_chosen: false,
+                cli: None,
             },
         );
         assert_eq!(code, None);
@@ -1278,6 +1429,7 @@ mod tests {
             scratch: false,
             tests: false,
             env_chosen: false,
+            cli: None,
         };
         assert_eq!(run(&out, &job), Some(0));
         let chunks: Vec<Chunk> = rx.try_iter().collect();
@@ -1383,6 +1535,7 @@ mod tests {
                 scratch: false,
                 tests: true,
                 env_chosen: false,
+                cli: None,
             },
         );
         assert_eq!(code, Some(1), "a test failed and a script broke");
@@ -1506,6 +1659,7 @@ mod tests {
             scratch: false,
             tests: false,
             env_chosen: false,
+            cli: None,
         };
         let text = |rx: std::sync::mpsc::Receiver<Chunk>| -> String {
             rx.try_iter()
@@ -1537,6 +1691,174 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A server answering each request with what it was sent: the
+    /// method, the `Cookie` header and the body; it sets a cookie.
+    fn mirror() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut len, mut cookie, mut first) = (0usize, String::new(), String::new());
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if first.is_empty() {
+                        first = line.trim().to_string();
+                    }
+                    let low = line.to_ascii_lowercase();
+                    if let Some(v) = low.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    if low.starts_with("cookie:") {
+                        cookie = line[7..].trim().to_string();
+                    }
+                }
+                let mut b = vec![0u8; len];
+                let _ = r.read_exact(&mut b);
+                let body = format!("{first}|{cookie}|{}", String::from_utf8_lossy(&b));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: s=42; Path=/; Max-Age=600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes());
+            }
+        });
+        base
+    }
+
+    fn all_text(rx: std::sync::mpsc::Receiver<Chunk>) -> String {
+        rx.try_iter()
+            .map(|c| match c {
+                Chunk::System(s) => s,
+                Chunk::Styled(s, _) => s,
+                Chunk::Out(b) | Chunk::Err(b) => String::from_utf8_lossy(&b).into_owned(),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    /// Cookies a server set are sent back on the next run (not with
+    /// `@no-cookie-jar`); `@delay` waits; GraphQL goes as a POST of JSON.
+    #[test]
+    fn cookies_delay_and_graphql() {
+        let base = mirror();
+        let dir = tmp("cookies");
+        let history = dir.join("history");
+        let file = dir.join("a.http");
+        std::fs::write(
+            &file,
+            format!("### one\nGET {base}/a\n\n### two\n# @delay 150\nGET {base}/b\n\n### three\n# @no-cookie-jar\nGET {base}/c\n\n### gql\nGRAPHQL {base}/graphql\n\nquery {{ me {{ name }} }}\n\n{{\"x\": 1}}\n"),
+        )
+        .unwrap();
+        let job = Job {
+            file: &file,
+            request: "",
+            env: None,
+            root: &dir,
+            history: Some(&history),
+            scratch: false,
+            tests: false,
+            env_chosen: false,
+            cli: None,
+        };
+        let (out, rx) = TaskOut::channel();
+        let start = std::time::Instant::now();
+        assert_eq!(run(&out, &job), Some(0));
+        assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+        let text = all_text(rx);
+        assert!(text.contains("GET /a HTTP/1.1||"), "{text}");
+        assert!(text.contains("GET /b HTTP/1.1|s=42|"), "{text}");
+        assert!(text.contains("GET /c HTTP/1.1||"), "{text}");
+        assert!(text.contains("POST /graphql HTTP/1.1|s=42|"), "{text}");
+        assert!(
+            text.contains("\"query\": \"query { me { name } }\""),
+            "{text}"
+        );
+        assert!(text.contains("\"x\": 1"), "{text}");
+        // Kept in the history folder.
+        let jar = std::fs::read_to_string(history.join(crate::client::cookies::FILE)).unwrap();
+        assert!(jar.contains("\ts\t42\t"), "{jar}");
+        crate::client::cookies::clear(&history.join(crate::client::cookies::FILE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A WEBSOCKET request: its messages sent (the second after the
+    /// server's), what comes back shown, until the server closes.
+    #[test]
+    fn websocket_requests_talk() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(s).unwrap();
+            let mut n = 0;
+            while let Ok(m) = ws.read() {
+                if let tungstenite::Message::Text(t) = m {
+                    n += 1;
+                    ws.send(tungstenite::Message::text(format!("got {t}")))
+                        .unwrap();
+                    if n == 2 {
+                        let _ = ws.close(None);
+                        let _ = ws.flush();
+                        break;
+                    }
+                }
+            }
+        });
+        let dir = tmp("ws");
+        let file = dir.join("a.http");
+        std::fs::write(
+            &file,
+            format!("WEBSOCKET {url}\n\n===\n{{\"a\": 1}}\n=== wait-for-server\nsecond\n"),
+        )
+        .unwrap();
+        let job = Job {
+            file: &file,
+            request: "",
+            env: None,
+            root: &dir,
+            history: None,
+            scratch: false,
+            tests: false,
+            env_chosen: false,
+            cli: None,
+        };
+        let (out, rx) = TaskOut::channel();
+        assert_eq!(run(&out, &job), Some(0));
+        let text = all_text(rx);
+        let sent = text.find("→ {\"a\": 1}").expect(&text);
+        let got = text.find("got {\"a\": 1}").expect(&text);
+        let second = text.find("→ second").expect(&text);
+        assert!(sent < got && got < second, "{text}");
+        assert!(text.contains("got second"), "{text}");
+        assert!(text.contains("The server closed the connection"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn docker_urls() {
+        assert_eq!(
+            docker_url("http://localhost:8080/a"),
+            "http://host.docker.internal:8080/a"
+        );
+        assert_eq!(
+            docker_url("https://127.0.0.1/x"),
+            "https://host.docker.internal/x"
+        );
+        assert_eq!(
+            docker_url("http://localhost.example.org/"),
+            "http://localhost.example.org/"
+        );
+        assert_eq!(
+            docker_url("http://api.org/localhost"),
+            "http://api.org/localhost"
+        );
+    }
+
     #[test]
     fn a_vanished_choice_runs_with_no_environment() {
         let base = serve("{}");
@@ -1552,6 +1874,7 @@ mod tests {
             scratch: false,
             tests: false,
             env_chosen: true,
+            cli: None,
         };
         let (out, rx) = TaskOut::channel();
         assert_eq!(run(&out, &job), Some(0));
@@ -1572,6 +1895,7 @@ mod tests {
                 &out,
                 &Job {
                     env_chosen: false,
+                    cli: None,
                     ..job
                 }
             ),

@@ -28,7 +28,17 @@ pub const COMMAND: &str = "oxide-http";
 
 /// Methods offered at a request's start.
 const METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+    "TRACE",
+    "CONNECT",
+    "WEBSOCKET",
+    "GRAPHQL",
 ];
 
 /// Values offered for `Content-Type` and `Accept`.
