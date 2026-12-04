@@ -12902,6 +12902,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (the browser launch's type, URL, mappings and profile, and a missing URL); a debugger test with the fake adapter: a group and its indented message with its link, an error kept as one, an object's fields under it; the existing console tests.
 - **Not verified:** a real Chrome (tests never open a browser); js-debug's ANSI output.
 
+### D-1021 · S25: Run with Coverage for JavaScript and TypeScript (L871)
+
+- **What:** the JavaScript Tests configuration's coverage (`run::with_coverage`): Jest's `--coverage --coverageReporters=lcovonly --coverageDirectory` (before its `--reporters`, which take what follows), Vitest's `--coverage.enabled --coverage.reporter=lcovonly --coverage.reportsDirectory` (with `@vitest/coverage-v8` or `-istanbul` installed, else it says so), node:test's `--experimental-test-coverage --test-reporter=lcov --test-reporter-destination`, Bun's `--coverage --coverage-reporter=lcov --coverage-dir`; a file's and a package script's run under the project's c8 (`--reporter=lcovonly --report-dir`), which covers the processes started too. The platform's coverage now reads a report folder's `lcov.info` (the runners that write a folder).
+- **Why:** the roadmap's item; the platform's coverage (D-878) was there, JavaScript configurations didn't feed it.
+- **Not done:** Deno's tests (its coverage needs a second `deno coverage --lcov` step); CSS coverage (IntelliJ's comes from Chrome's DevTools protocol, which OxIDE doesn't speak outside js-debug).
+- **Verified:** unit tests (each runner's arguments, Jest's placed before its reporters; Vitest without its package and Deno refused; c8 missing refused); node:test measured for real with Node 24: a two-branch function half covered, its untaken line reported with no hits.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

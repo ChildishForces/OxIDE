@@ -290,6 +290,14 @@ Groups are calls to `describe`, `suite` or `context`, and tests are calls to `it
 
 Deno's own `Deno.test` calls don't get a ▶, though a JavaScript Tests configuration on Deno runs them with the rest of the file.
 
+## Coverage
+
+**Run with Coverage** works on JavaScript Tests configurations and, with c8 in the project, on files and package scripts run with Node. The lines run, run in part and not run show in the editor's gutter and the Coverage tool window, as for any language (see [Coverage](doc:coverage)).
+
+- **Jest** measures with its own coverage (`--coverage`), **node:test** with Node's (`--experimental-test-coverage`), **bun:test** with Bun's.
+- **Vitest** needs its coverage package in the project: `npm i -D @vitest/coverage-v8`.
+- **A file or a package script** is run under **c8** (`npm i -D c8`), which measures Node and the processes it starts.
+
 ## Debugging JavaScript and TypeScript
 
 Every JavaScript and TypeScript run configuration on Node can be debugged: a file, a package script, or tests (Jest, Vitest or `node:test`). Press {{action:debug.debugContext}} with the caret on a ▶'s line, or choose Debug for a configuration. The debugger stops at breakpoints in JavaScript and TypeScript files (Node runs TypeScript by stripping its types, so lines match), steps, and shows the call stack and variables, with values inline in the editor. View Breakpoints offers stopping on uncaught and on caught exceptions.
@@ -329,6 +337,6 @@ The package name comes from the folder's name. The templates only write files: n
 ## Not supported yet
 
 - Debugging on Bun or Deno (see above).
-- Code coverage and watch mode for tests.
+- Watch mode for tests, and Deno's tests with coverage.
 - Yarn Plug'n'Play projects.
 - A tool window for `package.json` scripts: use the detected Package Script configurations instead.

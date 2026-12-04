@@ -256,7 +256,9 @@ pub fn file_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: None,
         build: None,
         destination: None,
-        coverage: None,
+        coverage: Some(Box::new(|root, v, report| {
+            c8((file_type(None).command)(root, v)?, root, report)
+        })),
     }
 }
 
@@ -348,7 +350,9 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: None,
         build: None,
         destination: None,
-        coverage: None,
+        coverage: Some(Box::new(|root, v, report| {
+            c8((script_type(None).command)(root, v)?, root, report)
+        })),
     }
 }
 
@@ -636,6 +640,99 @@ pub fn test_command(
     })
 }
 
+/// A program run under c8 (S25: a file or a package script with
+/// coverage): Node's own coverage of it and the processes it starts,
+/// written as LCOV into the `report` folder. c8 from the project.
+fn c8(c: RunConfig, root: &Path, report: &Path) -> Result<RunConfig, String> {
+    let engine = Path::new(&c.program)
+        .file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    if engine.starts_with("bun") || engine.starts_with("deno") {
+        return Err("Run with Coverage measures Node: run it on Node, or run its tests".into());
+    }
+    let bin = installed(&c.cwd, "c8/bin/c8.js")
+        .or_else(|| installed(root, "c8/bin/c8.js"))
+        .ok_or("Run with Coverage of a program needs c8 in the project (npm i -D c8)")?;
+    let mut args = vec![
+        bin.display().to_string(),
+        "--reporter=lcovonly".into(),
+        format!("--report-dir={}", report.display()),
+        c.program.clone(),
+    ];
+    args.extend(c.args);
+    Ok(RunConfig {
+        program: program("node", &c.cwd),
+        args,
+        ..c
+    })
+}
+
+/// A tests run made to write an LCOV report at `report` (a file, or for
+/// runners that write a folder, that folder), by the runner's own means.
+pub fn with_coverage(
+    mut c: RunConfig,
+    runner: Runner,
+    runtime: Runtime,
+    dir: &Path,
+    report: &Path,
+) -> Result<RunConfig, String> {
+    let r = report.display().to_string();
+    match (runner, runtime) {
+        (Runner::Jest, _) => {
+            // Before `--reporters`, which takes all after it.
+            let at = c
+                .args
+                .iter()
+                .position(|a| a.starts_with("--reporters"))
+                .unwrap_or(c.args.len());
+            let add = [
+                "--coverage".to_string(),
+                "--coverageReporters=lcovonly".into(),
+                format!("--coverageDirectory={r}"),
+            ];
+            c.args.splice(at..at, add);
+        }
+        (Runner::Vitest, _) => {
+            if installed(dir, "@vitest/coverage-v8/package.json").is_none()
+                && installed(dir, "@vitest/coverage-istanbul/package.json").is_none()
+            {
+                return Err("Vitest's coverage needs @vitest/coverage-v8 in the project (npm i -D @vitest/coverage-v8)".into());
+            }
+            c.args.extend([
+                "--coverage.enabled=true".to_string(),
+                "--coverage.reporter=lcovonly".into(),
+                format!("--coverage.reportsDirectory={r}"),
+            ]);
+        }
+        (Runner::NodeTest, Runtime::Node) => {
+            let at = c
+                .args
+                .iter()
+                .position(|a| a == "--test")
+                .map_or(0, |i| i + 1);
+            let add = [
+                "--experimental-test-coverage".to_string(),
+                "--test-reporter=lcov".into(),
+                format!("--test-reporter-destination={r}"),
+            ];
+            c.args.splice(at..at, add);
+        }
+        (Runner::BunTest, _) | (Runner::NodeTest, Runtime::Bun) => {
+            let at = c.args.iter().position(|a| a == "test").map_or(0, |i| i + 1);
+            let add = [
+                "--coverage".to_string(),
+                "--coverage-reporter=lcov".into(),
+                format!("--coverage-dir={r}"),
+            ];
+            c.args.splice(at..at, add);
+        }
+        (Runner::NodeTest, Runtime::Deno) => {
+            return Err("Run with Coverage doesn't measure Deno's tests yet".into());
+        }
+    }
+    Ok(c)
+}
+
 const RUNNER_FIELD: &str = "runner";
 /// node:test's TypeScript loader (S19, IntelliJ's Node.js Test Runner).
 const LOADER_FIELD: &str = "loader";
@@ -745,6 +842,19 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         debug: Some(Box::new(|root, v| {
             debug_plan((tests_type(None).command)(root, v)?)
         })),
+        // Run with Coverage (S25): the runner's own LCOV report.
+        coverage: Some(Box::new(|root, v, report| {
+            let c = (tests_type(None).command)(root, v)?;
+            let cwd = folder(root, v.get(CWD));
+            let runtime = runtime_for(&cwd, v.get(RUNTIME_FIELD));
+            let target = get(v, "target");
+            let text = (!target.is_empty())
+                .then(|| std::fs::read_to_string(cwd.join(target)).ok())
+                .flatten();
+            let runner = Runner::from_id(get(v, RUNNER_FIELD))
+                .unwrap_or_else(|| detect_runner(&cwd, text.as_deref(), runtime));
+            with_coverage(c, runner, runtime, &cwd, report)
+        })),
         runnables: Some((
             "typescript",
             Box::new(|file, r| {
@@ -816,7 +926,6 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         }),
         build: None,
         destination: None,
-        coverage: None,
     }
 }
 
@@ -1830,5 +1939,153 @@ mod browser_tests {
             (Some("pwa-chrome"), Some("/p"))
         );
         assert!(browser_launch(root, &Values::new()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    fn cfg(args: &[&str]) -> RunConfig {
+        RunConfig {
+            name: String::new(),
+            program: "node".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: PathBuf::from("/p"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn runners_write_lcov() {
+        let report = Path::new("/r/x.lcov");
+        let jest = with_coverage(
+            cfg(&[
+                "jest.js",
+                "a.test.ts",
+                "--reporters=default",
+                "--reporters=/o.cjs",
+            ]),
+            Runner::Jest,
+            Runtime::Node,
+            Path::new("/p"),
+            report,
+        )
+        .unwrap();
+        assert_eq!(
+            jest.args,
+            [
+                "jest.js",
+                "a.test.ts",
+                "--coverage",
+                "--coverageReporters=lcovonly",
+                "--coverageDirectory=/r/x.lcov",
+                "--reporters=default",
+                "--reporters=/o.cjs"
+            ]
+        );
+        let node = with_coverage(
+            cfg(&["--test", "x.test.js"]),
+            Runner::NodeTest,
+            Runtime::Node,
+            Path::new("/p"),
+            report,
+        )
+        .unwrap();
+        assert_eq!(
+            node.args,
+            [
+                "--test",
+                "--experimental-test-coverage",
+                "--test-reporter=lcov",
+                "--test-reporter-destination=/r/x.lcov",
+                "x.test.js"
+            ]
+        );
+        let bun = with_coverage(
+            cfg(&["test", "a"]),
+            Runner::BunTest,
+            Runtime::Bun,
+            Path::new("/p"),
+            report,
+        )
+        .unwrap();
+        assert_eq!(
+            bun.args[1..4],
+            [
+                "--coverage",
+                "--coverage-reporter=lcov",
+                "--coverage-dir=/r/x.lcov"
+            ]
+        );
+        assert!(
+            with_coverage(
+                cfg(&[]),
+                Runner::Vitest,
+                Runtime::Node,
+                Path::new("/nowhere"),
+                report
+            )
+            .is_err()
+        );
+        assert!(
+            with_coverage(
+                cfg(&[]),
+                Runner::NodeTest,
+                Runtime::Deno,
+                Path::new("/p"),
+                report
+            )
+            .is_err()
+        );
+        assert!(c8(cfg(&["a.js"]), Path::new("/nowhere"), report).is_err());
+    }
+
+    /// node:test's own coverage, for real, where Node is installed.
+    #[test]
+    fn node_test_coverage_for_real() {
+        let Some(node) = std::env::var_os("PATH").and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join("node"))
+                .find(|n| n.is_file())
+        }) else {
+            return;
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("oxide-jscov-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lib.mjs"),
+            "export function f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("lib.test.mjs"),
+            "import { test } from 'node:test';\nimport { f } from './lib.mjs';\ntest('f', () => { f(true); });\n",
+        )
+        .unwrap();
+        let report = dir.join("out.lcov");
+        let mut c = cfg(&["--test", "lib.test.mjs"]);
+        c.program = node.display().to_string();
+        c.cwd = dir.clone();
+        let c = with_coverage(c, Runner::NodeTest, Runtime::Node, &dir, &report).unwrap();
+        let out = std::process::Command::new(&c.program)
+            .args(&c.args)
+            .current_dir(&c.cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lcov = std::fs::read_to_string(&report).unwrap();
+        assert!(lcov.contains("SF:") && lcov.contains("lib.mjs"), "{lcov}");
+        // The line not run (`return 2`) has no hits.
+        assert!(lcov.contains("DA:5,0"), "{lcov}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

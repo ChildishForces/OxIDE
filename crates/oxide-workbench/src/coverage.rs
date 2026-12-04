@@ -464,7 +464,14 @@ impl Coverage {
                 let _ = std::thread::Builder::new()
                     .name("coverage-read".into())
                     .spawn(move || {
-                        let text = std::fs::read_to_string(&report).unwrap_or_default();
+                        // A tool that writes into a folder (S25: Jest's,
+                        // Vitest's, Bun's): its `lcov.info`.
+                        let file = if report.is_dir() {
+                            report.join("lcov.info")
+                        } else {
+                            report.clone()
+                        };
+                        let text = std::fs::read_to_string(&file).unwrap_or_default();
                         let _ = tx.send(parse_lcov(&text, &root));
                         if let Some(w) = w {
                             w.wake();
