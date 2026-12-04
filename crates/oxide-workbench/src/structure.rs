@@ -171,15 +171,9 @@ pub fn narrowed(full: &FileTree, query: &str) -> FileTree {
         let own = oxide_ui::fuzzy::fuzzy_match(&t.nodes[i].name, query).is_some();
         keep[i] = own || t.nodes[i].children.iter().any(|&c| keep[c as usize]);
     }
-    for i in 0..n {
-        let kids: Vec<u32> = t.nodes[i]
-            .children
-            .iter()
-            .copied()
-            .filter(|&c| keep[c as usize])
-            .collect();
-        t.nodes[i].children = kids;
-        t.nodes[i].is_dir = i == 0 || !t.nodes[i].children.is_empty();
+    for (i, node) in t.nodes.iter_mut().enumerate() {
+        node.children.retain(|&c| keep[c as usize]);
+        node.is_dir = i == 0 || !node.children.is_empty();
     }
     t
 }

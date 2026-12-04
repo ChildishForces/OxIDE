@@ -8,4 +8,3 @@ license.workspace = true
 
 # D-461: measures the IntelliJ wrapper (server/) over LSP. See README.md.
 [dependencies]
-serde_json = "1"

@@ -2540,8 +2540,8 @@ impl Terminal {
                 return Some(DropAt::Bar(g, tb.slot_at(pos.0)));
             }
         }
-        for g in 0..self.groups.len() {
-            let r = tree.frame(self.groups[g].deck);
+        for (g, group) in self.groups.iter().enumerate() {
+            let r = tree.frame(group.deck);
             if r.w <= 0.0 || !inside(r) {
                 continue;
             }

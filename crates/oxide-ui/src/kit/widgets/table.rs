@@ -794,7 +794,7 @@ impl TableView {
         let st = style();
         let mut bold = st.clone();
         bold.weight = 600.0;
-        for c in 0..m.columns() {
+        for (c, width) in self.widths.iter_mut().enumerate().take(m.columns()) {
             let mut w = text
                 .shape_line(&m.header(c), &[], theme::TEXT.get(), &bold, scale)
                 .width
@@ -811,7 +811,7 @@ impl TableView {
                     / scale;
                 w = w.max(lw);
             }
-            self.widths[c] = (w + 2.0 * PAD_X).clamp(MIN_COL, MAX_AUTO_COL);
+            *width = (w + 2.0 * PAD_X).clamp(MIN_COL, MAX_AUTO_COL);
         }
         self.measure = false;
     }

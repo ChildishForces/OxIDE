@@ -284,9 +284,12 @@ fn message_spans(
 }
 
 const ROW: f32 = 22.0;
-/// The height of the log's filter row and of "Branch or tag" beside it
-/// (their fields centred alike, so they line up).
-const FILTER_ROW: f32 = 34.0;
+/// The Log page's toolbar line: "Branch or tag", the log's filters and the
+/// details' buttons, each row this tall with its content centred, so the
+/// fields (a small `SearchField`, 26 px) have `TOOLBAR_PAD` on every side
+/// and the buttons line up with them.
+const TOOLBAR_PAD: f32 = 6.0;
+const FILTER_ROW: f32 = oxide_ui::kit::widgets::search_field::SMALL_HEIGHT + 2.0 * TOOLBAR_PAD;
 const LANE: f32 = 12.0;
 /// The first lane's centre from the log's left: clear of the selection's
 /// rounded edge (inset 4 px), as RustRover's (D-436).
@@ -2055,8 +2058,28 @@ fn details_pane(
     let changes_col = tree.add(Panel::new(fill(1.0)));
     let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
     let (tc, st, rq) = (tree_cell.clone(), changes.clone(), requests.clone());
-    tree.add_child(
+    // On the Log page's toolbar line, as the fields beside it.
+    let details_bar = tree.add_child(
         changes_col,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_shrink: 0.0,
+            align_items: AlignItems::CENTER,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(FILTER_ROW),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(TOOLBAR_PAD),
+                right: LengthPercentage::length(TOOLBAR_PAD),
+                top: LengthPercentage::length(0.0),
+                bottom: LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(
+        details_bar,
         IconBar::new(vec![
             (oxide_ui::icons::vcs_diff().clone(), "Show Diff".into()),
             (
@@ -2457,8 +2480,23 @@ impl Log {
                 // the log, and the selected commit's changes and details.
                 let log_page = tree.add_child(deck, Panel::new(row_style.clone()));
                 let (pe, pn) = (pane_events.clone(), pane.clone());
-                let toolbar = tree.add_child(
+                // Its first button on the toolbar line, as the fields.
+                let toolbar_box = tree.add_child(
                     log_page,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentage::length(0.0),
+                            right: LengthPercentage::length(0.0),
+                            top: LengthPercentage::length(TOOLBAR_PAD),
+                            bottom: LengthPercentage::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let toolbar = tree.add_child(
+                    toolbar_box,
                     IconBar::new(crate::git_branches::toolbar_buttons())
                         .vertical()
                         .small_hover()
@@ -2494,10 +2532,10 @@ impl Log {
                             height: Dimension::length(FILTER_ROW),
                         },
                         padding: oxide_ui::kit::taffy::Rect {
-                            left: LengthPercentage::length(6.0),
-                            right: LengthPercentage::length(6.0),
+                            left: LengthPercentage::length(TOOLBAR_PAD),
+                            right: LengthPercentage::length(TOOLBAR_PAD),
                             top: LengthPercentage::length(0.0),
-                            bottom: LengthPercentage::length(2.0),
+                            bottom: LengthPercentage::length(0.0),
                         },
                         ..Default::default()
                     }),
@@ -2536,10 +2574,10 @@ impl Log {
                             height: Dimension::length(FILTER_ROW),
                         },
                         padding: oxide_ui::kit::taffy::Rect {
-                            left: LengthPercentage::length(6.0),
-                            right: LengthPercentage::length(4.0),
+                            left: LengthPercentage::length(TOOLBAR_PAD),
+                            right: LengthPercentage::length(TOOLBAR_PAD),
                             top: LengthPercentage::length(0.0),
-                            bottom: LengthPercentage::length(2.0),
+                            bottom: LengthPercentage::length(0.0),
                         },
                         ..Default::default()
                     }),
