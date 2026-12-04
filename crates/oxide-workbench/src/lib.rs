@@ -25797,6 +25797,16 @@ impl Workbench {
                         self.git_log.set_history_details(tree, id, &commit, files);
                     }
                 }
+                git::Done::Combined {
+                    history,
+                    ids,
+                    result,
+                } => match result {
+                    Ok(files) => self.git_log.set_combined(tree, history, &ids, files),
+                    Err(e) => {
+                        self.notice = Some(format!("Can't combine changes: {}", first_line(&e)))
+                    }
+                },
                 git::Done::CommitCheck(i, result) => {
                     self.check_results.insert(i, result);
                 }
@@ -25980,6 +25990,41 @@ impl Workbench {
                     };
                     self.show_file_menu(tree, commit, parent, path, files, at);
                 }
+                log::Request::SelectMany(commits) => {
+                    // In the commits' own root (S16).
+                    let at = commits
+                        .first()
+                        .and_then(|(c, _)| self.git.commit_root(c))
+                        .unwrap_or_else(|| self.root_dir.clone());
+                    self.load_combined(&at, None, commits);
+                }
+                log::Request::HistorySelectMany { history, commits } => {
+                    let at = self
+                        .git_log
+                        .history_path(history)
+                        .unwrap_or_else(|| self.root_dir.clone());
+                    self.load_combined(&at, Some(history), commits);
+                }
+                log::Request::CombinedDiff { files, path } => {
+                    let source = |(commit, parent, path): &(String, Option<String>, PathBuf)| {
+                        diff::DiffSource::Commit {
+                            commit: commit.clone(),
+                            parent: parent.clone(),
+                            path: path.clone(),
+                        }
+                    };
+                    let Some(src) = files.iter().find(|f| f.2 == path).map(source) else {
+                        continue;
+                    };
+                    let chain = files.iter().map(source).collect();
+                    self.open_in_chain(tree, chain, src);
+                }
+                log::Request::SwapCompare(id) => {
+                    if self.git_log.swap_compare(tree, id).is_some() {
+                        self.load_compare(id);
+                    }
+                }
+                log::Request::CompareAll(id) => self.git_log.compare_select_all(tree, id),
                 log::Request::HistorySelect { history, commit } => {
                     // In the history's own root (S16).
                     let at = self
@@ -28551,40 +28596,45 @@ impl Workbench {
 
     /// Compare with the current branch (D-320): the commits each has that
     /// the other hasn't, read off the UI thread.
-    fn compare_branch(&mut self, _tree: &mut WidgetTree, name: &str) {
+    fn compare_branch(&mut self, tree: &mut WidgetTree, name: &str) {
         let current = self
             .git
             .branches
             .current
             .clone()
             .unwrap_or_else(|| "HEAD".into());
-        let name = name.to_string();
-        self.git.spawn(move |root| {
-            let get = |range: String| oxide_git::cli::log_range(root, &range, 2000);
-            let result = get(format!("HEAD..{name}")).and_then(|ins| {
-                let outs = get(format!("{name}..HEAD"))?;
-                use branches::commits::Item;
-                let mut items = vec![Item::Section {
-                    incoming: Some(true),
-                    title: format!("In {name}, not in {current}"),
-                    count: ins.len(),
-                }];
-                items.extend(ins.into_iter().map(Item::Commit));
-                items.push(Item::Section {
-                    incoming: Some(false),
-                    title: format!("In {current}, not in {name}"),
-                    count: outs.len(),
-                });
-                items.extend(outs.into_iter().map(Item::Commit));
-                Ok(items)
-            });
-            git::Done::List {
-                kind: git::ListKind::Compare {
-                    name,
-                    current: current.clone(),
-                },
-                result,
-            }
+        let git_window = Action(String::from("toolwindow.git").into());
+        self.show_tool_window(tree, &git_window, false);
+        if let Some(id) = self.git_log.open_compare(tree, name.to_string(), current) {
+            self.load_compare(id);
+        }
+    }
+
+    /// A Compare tab's commits (S24), read off the UI thread.
+    fn load_compare(&mut self, id: u32) {
+        let Some(range) = self.git_log.compare_range(id) else {
+            return;
+        };
+        self.git.spawn(move |r| git::Done::History {
+            id,
+            result: oxide_git::cli::log_range(r, &range, 2000)
+                .map(|cs| cs.into_iter().map(|c| (c, r.to_path_buf())).collect()),
+        });
+    }
+
+    /// Several commits' changes combined (S24), read off the UI thread in
+    /// `at`'s repository.
+    fn load_combined(
+        &mut self,
+        at: &std::path::Path,
+        history: Option<u32>,
+        commits: Vec<(String, Option<String>)>,
+    ) {
+        let ids: Vec<String> = commits.iter().map(|(c, _)| c.clone()).collect();
+        self.git.spawn_at(at, move |root| git::Done::Combined {
+            history,
+            ids,
+            result: oxide_git::cli::combined_files(root, &commits),
         });
     }
 
@@ -28694,12 +28744,6 @@ impl Workbench {
                 };
                 (title.to_string(), empty, 560.0, Some("Open in Git Log"))
             }
-            git::ListKind::Compare { name, current } => (
-                format!("Compare {current} with {name}"),
-                "No commits".to_string(),
-                640.0,
-                Some("Open in Git Log"),
-            ),
             git::ListKind::WorkingTree { rev, scope, .. } => (
                 match scope {
                     Some(s) => format!("Difference between {rev} and the working tree in {s}"),
@@ -38896,6 +38940,100 @@ pub(crate) mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Compare with Current (S24): a Git window tab of the branch's
+    /// commits the current one hasn't, their changes combined when several
+    /// are selected, and Swap Branches.
+    #[test]
+    fn compare_with_current_tab() {
+        let dir = std::env::temp_dir().join(format!("oxide-compare-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        let commit = |msg: &str| {
+            g(&["add", "-A"]);
+            g(&["commit", "-qm", msg]);
+            g(&["rev-parse", "HEAD"])
+        };
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let c0 = commit("base");
+        g(&["switch", "-q", "-c", "feat"]);
+        std::fs::write(dir.join("a.txt"), "a2\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        commit("f one");
+        std::fs::write(dir.join("b.txt"), "b2\n").unwrap();
+        let c2 = commit("f two");
+        g(&["switch", "-q", "main"]);
+        std::fs::write(dir.join("m.txt"), "m\n").unwrap();
+        commit("main only");
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    done: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        wait(&mut wb, &mut tree, &|wb, _| {
+            wb.git.branches.current.is_some()
+        });
+        wb.compare_branch(&mut tree, "feat");
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        assert_eq!(wb.git_log.history_title_for_tests(h), "feat vs main");
+        wait(&mut wb, &mut tree, &|wb, tree| {
+            !wb.git_log.history_commits_for_tests(tree, h).is_empty()
+        });
+        assert_eq!(
+            wb.git_log.history_commits_for_tests(&mut tree, h),
+            ["f two", "f one"]
+        );
+        // Both selected: each file once, from before the first to the last.
+        wb.git_log.select_rows_for_tests(&mut tree, h, &[0, 1]);
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        wait(&mut wb, &mut tree, &|wb, _| {
+            wb.git_log.history_files_for_tests(h).len() == 2
+        });
+        assert_eq!(
+            wb.git_log.history_files_for_tests(h),
+            [a.clone(), b.clone()]
+        );
+        match wb.git_log.history_open_for_tests(h, &b) {
+            Some(log::Request::CombinedDiff { files, path }) => {
+                assert_eq!(path, b);
+                assert_eq!(files.len(), 2);
+                assert_eq!(files[1], (c2.clone(), Some(c0.clone()), b.clone()));
+            }
+            r => panic!("{r:?}"),
+        }
+        // Swap Branches: main's commit feat hasn't.
+        assert!(wb.git_log.swap_compare(&mut tree, h).is_some());
+        wb.load_compare(h);
+        assert_eq!(wb.git_log.history_title_for_tests(h), "main vs feat");
+        wait(&mut wb, &mut tree, &|wb, tree| {
+            !wb.git_log.history_commits_for_tests(tree, h).is_empty()
+        });
+        assert_eq!(
+            wb.git_log.history_commits_for_tests(&mut tree, h),
+            ["main only"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The status bar's widgets (S21): one turned off from its menu

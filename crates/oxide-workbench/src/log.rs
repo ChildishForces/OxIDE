@@ -57,6 +57,24 @@ pub enum Request {
     Commit(CommitOp),
     /// A commit selected in History tab `history` (D-659): load its files.
     HistorySelect { history: u32, commit: String },
+    /// Several commits selected (S24, IntelliJ's): their changes combined.
+    /// Each is (id, first parent), newest first.
+    SelectMany(Vec<(String, Option<String>)>),
+    /// The same in History or Compare tab `history`.
+    HistorySelectMany {
+        history: u32,
+        commits: Vec<(String, Option<String>)>,
+    },
+    /// A file of combined changes opened (S24): every file's versions
+    /// (commit, the version before), to move through, and the one opened.
+    CombinedDiff {
+        files: Vec<(String, Option<String>, PathBuf)>,
+        path: PathBuf,
+    },
+    /// A Compare tab's Swap Branches (S24).
+    SwapCompare(u32),
+    /// A Compare tab's Show Diff (S24): all its commits' changes.
+    CompareAll(u32),
     /// A right-click on a commit's file (D-660): its menu at `at`.
     FileMenu {
         commit: String,
@@ -586,6 +604,37 @@ impl LogView {
                 .is_some_and(|c| self.marked.contains(&c.id))
     }
 
+    /// What the selection asks for (S24): one commit's files, or several
+    /// commits' changes combined.
+    fn announce(&self) {
+        let rows = self.selection();
+        let r = if rows.len() > 1 {
+            Request::SelectMany(
+                rows.iter()
+                    .map(|i| {
+                        let c = &self.commits[*i];
+                        (c.id.clone(), c.parents.first().cloned())
+                    })
+                    .collect(),
+            )
+        } else if let Some(c) = self.selected.and_then(|i| self.commits.get(i)) {
+            Request::Select(c.id.clone())
+        } else {
+            return;
+        };
+        self.requests.borrow_mut().push(r);
+    }
+
+    /// Every commit selected (a Compare tab's Show Diff, S24).
+    fn select_all(&mut self) {
+        if self.commits.is_empty() {
+            return;
+        }
+        self.selected = Some(0);
+        self.marked = self.commits[1..].iter().map(|c| c.id.clone()).collect();
+        self.announce();
+    }
+
     /// The selected commits' rows, top (newest) first.
     fn selection(&self) -> Vec<usize> {
         (0..self.commits.len())
@@ -621,6 +670,7 @@ impl LogView {
                     }
                 } else {
                     self.marked.retain(|m| *m != id);
+                    self.announce();
                 }
                 cx.set_needs_display();
                 return;
@@ -844,9 +894,7 @@ impl LogView {
             return;
         }
         self.selected = Some(i);
-        self.requests
-            .borrow_mut()
-            .push(Request::Select(self.commits[i].id.clone()));
+        self.announce();
         cx.set_needs_display();
         // Keep it in view (inside the scroll view).
         let b = cx.bounds();
@@ -1113,6 +1161,8 @@ pub enum Part {
 pub struct Details {
     part: Part,
     commit: Option<Commit>,
+    /// Several commits selected (S24): each listed.
+    many: Vec<Commit>,
     /// The message wrapped (mono) and the author's line, for a width and
     /// scale (D-433).
     message: Option<(f32, f32, ShapedLine, ShapedLine)>,
@@ -1126,12 +1176,21 @@ impl Details {
         Self {
             part,
             commit: None,
+            many: Vec::new(),
             message: None,
         }
     }
 
     fn set(&mut self, commit: Option<Commit>) {
         self.commit = commit;
+        self.many.clear();
+        self.message = None;
+    }
+
+    /// Several commits (S24): each one's hash and subject, newest first.
+    fn set_many(&mut self, commits: Vec<Commit>) {
+        self.commit = commits.first().cloned();
+        self.many = commits;
         self.message = None;
     }
 
@@ -1150,8 +1209,19 @@ impl Details {
             .as_ref()
             .is_none_or(|m| m.0 != width || m.1 != scale)
         {
-            let body = c.message.trim_end();
-            let subject = body.find('\n').unwrap_or(body.len());
+            let listed: String;
+            let (body, subject) = if self.many.len() > 1 {
+                listed = self
+                    .many
+                    .iter()
+                    .map(|c| format!("{}  {}", &c.id[..c.id.len().min(8)], c.summary))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (listed.as_str(), 0)
+            } else {
+                let body = c.message.trim_end();
+                (body, body.find('\n').unwrap_or(body.len()))
+            };
             let mono = oxide_render::TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: 12.0,
@@ -1179,12 +1249,16 @@ impl Details {
                 scale,
                 width,
             );
-            let meta = format!(
-                "{} <{}>  ·  {}",
-                c.author,
-                c.email,
-                &c.id[..c.id.len().min(10)]
-            );
+            let meta = if self.many.len() > 1 {
+                format!("{} commits selected", self.many.len())
+            } else {
+                format!(
+                    "{} <{}>  ·  {}",
+                    c.author,
+                    c.email,
+                    &c.id[..c.id.len().min(10)]
+                )
+            };
             let secondary = theme::UI_TEXT_SECONDARY.get();
             let meta = text.shape_block(
                 &meta,
@@ -1467,6 +1541,14 @@ struct HistoryTab {
     details: DetailIds,
     changes: Rc<RefCell<Changes>>,
     requests: Requests,
+    /// A Compare tab's (S24): the branch whose commits show, the one
+    /// they're not in, and the banner's label saying so.
+    compare: Option<(String, String, WidgetId)>,
+}
+
+/// A Compare tab's banner text.
+fn compare_text(branch: &str, current: &str) -> String {
+    format!("Commits in {branch} that aren't in {current}")
 }
 
 /// A click on the header's tabs.
@@ -1548,6 +1630,9 @@ type IconFor = Rc<dyn Fn(&str) -> Icon>;
 struct Changes {
     commit: Option<Commit>,
     files: HashMap<PathBuf, PathBuf>,
+    /// Several commits' changes combined (S24): each file's versions
+    /// (commit, the version before), by its path.
+    combined: HashMap<PathBuf, (String, Option<String>)>,
     root: PathBuf,
     icon_for: Option<IconFor>,
 }
@@ -1562,9 +1647,13 @@ impl Changes {
     ) -> Option<Request> {
         let c = self.commit.as_ref()?;
         let path = self.files.get(shown)?;
+        let (commit, parent) = match self.combined.get(path) {
+            Some((commit, parent)) => (commit.clone(), parent.clone()),
+            None => (c.id.clone(), c.parents.first().cloned()),
+        };
         Some(Request::FileMenu {
-            commit: c.id.clone(),
-            parent: c.parents.first().cloned(),
+            commit,
+            parent,
             path: path.clone(),
             at,
             tree,
@@ -1576,6 +1665,18 @@ impl Changes {
     fn diff(&self, shown: &std::path::Path) -> Option<Request> {
         let c = self.commit.as_ref()?;
         let path = self.files.get(shown)?;
+        if !self.combined.is_empty() {
+            let mut files: Vec<(String, Option<String>, PathBuf)> = self
+                .combined
+                .iter()
+                .map(|(p, (c, parent))| (c.clone(), parent.clone(), p.clone()))
+                .collect();
+            files.sort_by(|a, b| a.2.cmp(&b.2));
+            return Some(Request::CombinedDiff {
+                files,
+                path: path.clone(),
+            });
+        }
         let mut files: Vec<PathBuf> = self.files.values().cloned().collect();
         files.sort();
         Some(Request::Diff {
@@ -1721,6 +1822,7 @@ fn show_details(
         });
         c.commit = commit;
         c.files = built.files.clone();
+        c.combined.clear();
         built
     };
     if let Some(v) = tree.get_mut::<oxide_ui::tree::TreeView>(d.changes_tree) {
@@ -2429,6 +2531,153 @@ impl Log {
         file: bool,
         title: String,
     ) -> Option<u32> {
+        self.open_tab(tree, path, file, title, None)
+    }
+
+    /// Open a Compare tab (S24, IntelliJ's Compare with Current): the
+    /// commits in `branch` that aren't in `current`, with Swap Branches
+    /// and Show Diff above them; its id, for `set_history`.
+    pub fn open_compare(
+        &self,
+        tree: &mut WidgetTree,
+        branch: String,
+        current: String,
+    ) -> Option<u32> {
+        let root = self.root.borrow().clone();
+        let title = format!("{branch} vs {current}");
+        self.open_tab(tree, root, false, title, Some((branch, current)))
+    }
+
+    /// A Compare tab's range: its branch's commits not in the other.
+    pub fn compare_range(&self, id: u32) -> Option<String> {
+        let h = self.histories.borrow();
+        let (branch, current, _) = h.iter().find(|h| h.id == id)?.compare.as_ref()?;
+        Some(format!("{current}..{branch}"))
+    }
+
+    /// Swap Branches: the other branch's commits instead (cleared until
+    /// they're loaded); the new range.
+    pub fn swap_compare(&self, tree: &mut WidgetTree, id: u32) -> Option<String> {
+        {
+            let mut h = self.histories.borrow_mut();
+            let h = h.iter_mut().find(|h| h.id == id)?;
+            let (branch, current, label) = h.compare.as_mut()?;
+            std::mem::swap(branch, current);
+            h.title = format!("{branch} vs {current}");
+            let text = compare_text(branch, current);
+            let label = *label;
+            if let Some(l) = tree.get_mut::<oxide_ui::kit::widgets::Label>(label) {
+                l.set_text(text);
+            }
+            if let Some(v) = tree.get_mut::<LogView>(h.view) {
+                v.set(Vec::new(), Vec::new(), None);
+                v.selected = None;
+                v.marked.clear();
+            }
+            show_details(tree, &h.details, &h.changes, None, &[]);
+            tree.set_hidden(h.details.changes, false);
+            tree.set_hidden(h.details.changes_tree, true);
+        }
+        self.tabs_dirty.set(true);
+        tree.set_needs_layout();
+        self.compare_range(id)
+    }
+
+    /// Show Diff: every commit of a Compare tab selected, their changes
+    /// combined.
+    pub fn compare_select_all(&self, tree: &mut WidgetTree, id: u32) {
+        let h = self.histories.borrow();
+        let Some(h) = h.iter().find(|h| h.id == id) else {
+            return;
+        };
+        if let Some(v) = tree.get_mut::<LogView>(h.view) {
+            v.select_all();
+        }
+        let f = tree.frame(h.view);
+        tree.invalidate(f);
+    }
+
+    /// Several commits' changes combined (S24), in the log (`history`
+    /// `None`) or a History or Compare tab, if `ids` are still the ones
+    /// selected there.
+    pub fn set_combined(
+        &self,
+        tree: &mut WidgetTree,
+        history: Option<u32>,
+        ids: &[String],
+        files: Vec<oxide_git::cli::CombinedFile>,
+    ) {
+        let Some(top) = *self.ids.borrow() else {
+            return;
+        };
+        let hs = self.histories.borrow();
+        let tab = match history {
+            Some(id) => match hs.iter().find(|h| h.id == id) {
+                Some(h) => Some(h),
+                None => return,
+            },
+            None => None,
+        };
+        let (view, details, changes) = match tab {
+            Some(h) => (h.view, h.details, h.changes.clone()),
+            None => (
+                top.view,
+                DetailIds {
+                    right: top.changes,
+                    changes: top.changes,
+                    changes_tree: top.changes_tree,
+                    changes_line: top.changes_line,
+                    message: top.message,
+                },
+                self.changes.clone(),
+            ),
+        };
+        let Some(commits) = tree.get_mut_quiet::<LogView>(view).map(|v| {
+            v.selection()
+                .into_iter()
+                .map(|i| v.commits[i].clone())
+                .collect::<Vec<Commit>>()
+        }) else {
+            return;
+        };
+        if commits
+            .iter()
+            .map(|c| c.id.as_str())
+            .ne(ids.iter().map(String::as_str))
+        {
+            return; // the selection has changed since
+        }
+        // A History tab's: only its file (by any of its names) or what's
+        // under its folder.
+        let files: Vec<oxide_git::cli::CombinedFile> = files
+            .into_iter()
+            .filter(|f| match tab {
+                Some(h) if h.file => f.path == h.path || h.paths.values().any(|p| *p == f.path),
+                Some(h) => f.path.starts_with(&h.path),
+                None => true,
+            })
+            .collect();
+        let list: Vec<(char, PathBuf)> = files.iter().map(|f| (f.status, f.path.clone())).collect();
+        show_details(tree, &details, &changes, commits.first().cloned(), &list);
+        changes.borrow_mut().combined = files
+            .into_iter()
+            .map(|f| (f.path, (f.commit, f.parent)))
+            .collect();
+        if let Some(w) = tree.get_mut::<Details>(details.message) {
+            w.set_many(commits);
+        }
+        tree.set_needs_layout();
+    }
+
+    /// Open a History or Compare tab and show it.
+    fn open_tab(
+        &self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        file: bool,
+        title: String,
+        compare: Option<(String, String)>,
+    ) -> Option<u32> {
         let ids = (*self.ids.borrow())?;
         let id = self.next_history.get();
         self.next_history.set(id + 1);
@@ -2452,6 +2701,45 @@ impl Log {
         let requests: Requests = Rc::default();
         let github = self.github.clone();
         let center = tree.add(Panel::new(fill(1.0)));
+        // A Compare tab's banner: what shows, Swap Branches, Show Diff.
+        let compare = compare.map(|(branch, current)| {
+            let row = tree.add_child(
+                center,
+                Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::CENTER,
+                    gap: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentage::length(12.0),
+                        height: LengthPercentage::length(0.0),
+                    },
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: LengthPercentage::length(10.0),
+                        right: LengthPercentage::length(10.0),
+                        top: LengthPercentage::length(6.0),
+                        bottom: LengthPercentage::length(6.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let label = tree.add_child(
+                row,
+                oxide_ui::kit::widgets::Label::new(compare_text(&branch, &current)),
+            );
+            let rq = requests.clone();
+            tree.add_child(
+                row,
+                oxide_ui::kit::widgets::Link::new("Swap Branches")
+                    .on_click(move |_| rq.borrow_mut().push(Request::SwapCompare(id))),
+            );
+            let rq = requests.clone();
+            tree.add_child(
+                row,
+                oxide_ui::kit::widgets::Link::new("Show Diff")
+                    .on_click(move |_| rq.borrow_mut().push(Request::CompareAll(id))),
+            );
+            (branch, current, label)
+        });
         let (scroll, doc) = scroll_view(tree, center, Style::default());
         if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
             s.set_top_hairline(true);
@@ -2466,6 +2754,7 @@ impl Log {
         let changes = Rc::new(RefCell::new(Changes {
             commit: None,
             files: HashMap::new(),
+            combined: HashMap::new(),
             root: root.clone(),
             icon_for: None,
         }));
@@ -2495,6 +2784,7 @@ impl Log {
             details,
             changes,
             requests,
+            compare,
         });
         {
             let mut t = self.tabs.borrow_mut();
@@ -2580,6 +2870,39 @@ impl Log {
     /// Open on GitHub.
     pub fn set_github(&self, on: bool) {
         self.github.set(on);
+    }
+
+    /// Select rows of a History or Compare tab (tests), as clicks would.
+    #[cfg(test)]
+    pub fn select_rows_for_tests(&self, tree: &mut WidgetTree, id: u32, rows: &[usize]) {
+        let h = self.histories.borrow();
+        let Some(h) = h.iter().find(|h| h.id == id) else {
+            return;
+        };
+        if let Some(v) = tree.get_mut::<LogView>(h.view) {
+            v.selected = rows.first().copied();
+            v.marked = rows[1..].iter().map(|i| v.commits[*i].id.clone()).collect();
+            v.announce();
+        }
+    }
+
+    /// A tab's title (tests).
+    #[cfg(test)]
+    pub fn history_title_for_tests(&self, id: u32) -> String {
+        let h = self.histories.borrow();
+        h.iter()
+            .find(|h| h.id == id)
+            .map(|h| h.title.clone())
+            .unwrap_or_default()
+    }
+
+    /// What opening `path` in a tab's changes asks (tests).
+    #[cfg(test)]
+    pub fn history_open_for_tests(&self, id: u32, path: &std::path::Path) -> Option<Request> {
+        let h = self.histories.borrow();
+        let c = h.iter().find(|h| h.id == id)?.changes.borrow();
+        let shown = c.files.iter().find(|(_, p)| *p == path)?.0.clone();
+        c.diff(&shown)
     }
 
     /// The History tabs' ids (tests).
@@ -3160,6 +3483,10 @@ impl Log {
                     Request::Select(commit) => Request::HistorySelect {
                         history: h.id,
                         commit,
+                    },
+                    Request::SelectMany(commits) => Request::HistorySelectMany {
+                        history: h.id,
+                        commits,
                     },
                     r => r,
                 });

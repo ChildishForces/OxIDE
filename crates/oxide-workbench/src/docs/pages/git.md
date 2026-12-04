@@ -358,7 +358,7 @@ Choose a branch (or press Right on it) to open its menu. Depending on the branch
 - **New Branch from '…'…**: makes a branch starting there.
 - **Checkout and Rebase onto '…'**, **Rebase '…' onto '…'**, **Merge '…' into '…'**, and for remote branches **Pull into '…' Using Rebase** or **Using Merge**. Local changes are stashed around these and put back after.
 - **Update**: fetches and fast-forwards a branch you're not on.
-- **Compare with '…'**: the commits on one branch and not the other.
+- **Compare with Current** (or **Compare with '…'**): opens a tab in the Git window, named after both branches, listing the branch's commits that the current branch doesn't have. **Swap Branches** above them shows the other way round; **Show Diff** selects them all, so their changes show combined: what the branch changed since the two went apart.
 - **Show Diff with Working Tree**: the files that differ between the branch and your working copy; choose one to see its diff.
 - **Show History**: the Git log, filtered to that branch.
 - **Push…**, **Rename…**, **Delete**, and **Add to Favorites** or **Remove from Favorites**.
@@ -387,7 +387,7 @@ The commits are every branch's history, newest first, with the commit graph on t
 
 Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
 
-⌘-click commits to select several, or ⇧-click to select a run of them. Right-click a commit for its menu:
+⌘-click commits to select several, or ⇧-click to select a run of them. With several selected, their changes show combined: each file once, from before the first of them that changed it to the last, which is the diff Enter opens (move to the other files from there); the message pane lists the commits. Right-click a commit for its menu:
 
 - **Copy Revision Number**: the selected commits' hashes, oldest first.
 - **Checkout Revision**: check out that commit, leaving no branch checked out.

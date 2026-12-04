@@ -533,6 +533,60 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, Strin
         .collect())
 }
 
+/// A file in several commits' changes combined (S24, IntelliJ's for a
+/// multi-selection in the log): its status overall, and the two versions
+/// compared: `commit`'s (the newest selected commit that changed it)
+/// against `parent` (the version before the oldest that did).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombinedFile {
+    pub status: char,
+    pub path: PathBuf,
+    pub commit: String,
+    pub parent: Option<String>,
+}
+
+/// Several commits' changes combined: each file once, from before the
+/// oldest of `commits` that changed it to the newest that did. `commits`
+/// are (id, first parent), newest first, as the log lists them; a file
+/// added and then deleted among them is left out.
+pub fn combined_files(
+    root: &Path,
+    commits: &[(String, Option<String>)],
+) -> Result<Vec<CombinedFile>, String> {
+    // Per file: its first and last status, and its versions.
+    let mut by_path: std::collections::BTreeMap<PathBuf, (char, CombinedFile)> =
+        std::collections::BTreeMap::new();
+    for (id, parent) in commits.iter().rev() {
+        for (status, path) in commit_files(root, id)? {
+            let e = by_path.entry(path.clone()).or_insert_with(|| {
+                (
+                    status,
+                    CombinedFile {
+                        status,
+                        path,
+                        commit: id.clone(),
+                        parent: parent.clone(),
+                    },
+                )
+            });
+            e.1.status = status;
+            e.1.commit = id.clone();
+        }
+    }
+    Ok(by_path
+        .into_values()
+        .filter_map(|(first, mut f)| {
+            f.status = match (first, f.status) {
+                ('A', 'D') => return None,
+                ('A', _) => 'A',
+                (_, 'D') => 'D',
+                _ => 'M',
+            };
+            Some(f)
+        })
+        .collect())
+}
+
 /// What the log is searched for (D-312), through `git log`: the whole
 /// history, not just what's loaded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -784,6 +838,66 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(o.older_target(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Several commits' changes combined (S24): each file once, from
+    /// before the oldest that changed it to the newest; added and then
+    /// deleted left out.
+    #[test]
+    fn combines_several_commits_changes() {
+        let dir = std::env::temp_dir().join(format!("oxide-combined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "t"]);
+        g(&["config", "user.email", "t@e"]);
+        let commit = |msg: &str| {
+            g(&["add", "-A"]);
+            g(&["commit", "-q", "-m", msg]);
+            g(&["rev-parse", "HEAD"])
+        };
+        std::fs::write(dir.join("a"), "1\n").unwrap();
+        std::fs::write(dir.join("gone"), "1\n").unwrap();
+        let c0 = commit("zero");
+        std::fs::write(dir.join("a"), "2\n").unwrap();
+        std::fs::write(dir.join("tmp"), "1\n").unwrap();
+        let c1 = commit("one");
+        std::fs::write(dir.join("a"), "3\n").unwrap();
+        std::fs::remove_file(dir.join("tmp")).unwrap();
+        std::fs::remove_file(dir.join("gone")).unwrap();
+        std::fs::write(dir.join("new"), "1\n").unwrap();
+        let c2 = commit("two");
+        let files = combined_files(
+            &dir,
+            &[
+                (c2.clone(), Some(c1.clone())),
+                (c1.clone(), Some(c0.clone())),
+            ],
+        )
+        .unwrap();
+        let got: Vec<(char, String, &str, Option<&str>)> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.status,
+                    f.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    if f.commit == c2 { "c2" } else { "c1" },
+                    f.parent
+                        .as_deref()
+                        .map(|p| if p == c0 { "c0" } else { "c1" }),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ('M', "a".into(), "c2", Some("c0")),
+                ('D', "gone".into(), "c2", Some("c1")),
+                ('A', "new".into(), "c2", Some("c1")),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

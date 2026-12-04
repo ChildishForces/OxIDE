@@ -246,6 +246,13 @@ pub enum Done {
         id: u32,
         result: Result<Vec<(oxide_git::Commit, PathBuf)>, String>,
     },
+    /// Several commits' changes combined (S24), for the log (`history`
+    /// `None`) or a History or Compare tab; `ids` newest first.
+    Combined {
+        history: Option<u32>,
+        ids: Vec<String>,
+        result: Result<Vec<oxide_git::cli::CombinedFile>, String>,
+    },
     /// A History tab's commit's files (D-659).
     HistoryFiles {
         id: u32,
@@ -326,8 +333,6 @@ pub enum Done {
 pub enum ListKind {
     /// The current branch against its upstream.
     Sync { upstream: String },
-    /// A ref against the current branch.
-    Compare { name: String, current: String },
     /// The files that differ between a ref (its commit) and the working
     /// tree.
     WorkingTree {

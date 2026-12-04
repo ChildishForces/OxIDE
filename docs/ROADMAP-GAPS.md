@@ -833,7 +833,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Amend an older commit (choose which) (§4, L668, medium; D-993): Amend targets the last commit only (git.md:160); Fixup… from the log is a workaround, but there's no choice of target commit in Amend
 - [x] Warnings: CRLF, detached HEAD, during a rebase (§4, L671, medium; D-994): No CRLF line-separator warning (core.autocrlf fix) or detached-HEAD/rebase commit warning found
 - [x] Commit window options (§4, L673, medium; D-995): Window/Float view modes now come with every tool window (D-917) and changes can group by repository (D-891); missing: toggle commit controls, Local Changes as a Git-window tab, double-click Diff/Source option, Group By directory or module
-- [ ] Compare with Current, whole-tree diff (§4, L695, medium): Compare with Current opens the commits popup (D-320; git.md:326, 419); no Git-window tab, combined changed-file list, or Swap Branches
+- [x] Compare with Current, whole-tree diff (§4, L695, medium; D-996): Compare with Current opens the commits popup (D-320; git.md:326, 419); no Git-window tab, combined changed-file list, or Swap Branches
 - [ ] Configure GPG Key and signature status (§4, L707, medium): git's own commit.gpgsign applies since OxIDE runs the user's git; no key picker and no signature status in details or as a log column (no gpg/%G? code found)
 - [ ] Diff viewer extras (§4, L713, large): Tabs only, always aligned and synced; no commit-hash tooltip, annotate in diff gutter, pane switch key, Ctrl+Shift+D popup, separate window, align/sync toggles or editor settings
 - [ ] External diff and merge tools (§4, L714, medium): Diff & Merge settings page has only auto-apply (settings.rs:1220); no external tool configuration

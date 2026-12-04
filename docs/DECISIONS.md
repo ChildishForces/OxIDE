@@ -12733,6 +12733,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why:** the roadmap's remaining Commit window options; grouping by repository (D-891) became one of the Group By choices rather than a fixed behaviour.
 - **Revisit:** when changelists (S9) arrive, Group By gains them; the view is re-synced by settings version and status generation, never per frame otherwise.
 
+### D-996 · S24: Compare with Current as a Git window tab; several commits' changes combined (L695)
+
+- **What (IntelliJ's):** **Compare with Current** (the Branches popup's branch menu and the Git window's branches toolbar) now opens a tab in the Git window ("feat vs main", a History tab with a banner, `Log::open_compare`) listing `current..branch`, with **Swap Branches** (the other range, reloaded) and **Show Diff** (selects every commit). Replaces D-320's commits popup for Compare (`ListKind::Compare` removed); Incoming/Outgoing and Show Diff with Working Tree keep the popup. Selecting several commits in the log or any tab combines their changes (`oxide_git::cli::combined_files`): each file once, its version before the oldest selected commit that changed it against the newest that did, added-then-deleted files left out; Enter opens a diff chain over every file (`Request::CombinedDiff`), the file menu uses each file's own versions, and the message pane lists the commits ("N commits selected").
+- **Why:** the roadmap's whole-tree diff gap; IntelliJ shows multi-selection changes combined in the log, not just the lead commit's.
+- **Verified:** a unit test of the combining (modified across two commits, deleted, added, added-then-deleted); a workbench test (tab title, commits, combined files and the diff chain's versions, Swap Branches); snapshots on a scratch repo: the tab, its banner, Show Diff selecting both commits with a.txt and b.txt (added) and the commit list.
+- **Not as IntelliJ's:** a non-contiguous selection combines each file per its own commits, as IntelliJ does, but commits between them that weren't selected aren't excluded from a file whose selected changes straddle them (git compares the two versions).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
