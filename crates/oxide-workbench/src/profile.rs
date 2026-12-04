@@ -400,6 +400,12 @@ pub struct SourceItem {
     pub preselect: bool,
     /// Put into other files when it's accepted (S23).
     pub also: Vec<FileInsert>,
+    /// `insert` is a snippet (`$1`, `$0`; S25).
+    pub snippet: bool,
+    /// Other edits in the file made with it (bytes of the text it was
+    /// given, before `replace`; S25: a postfix template's expression
+    /// taken away).
+    pub additional: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// A profile's Go to Declaration (see [`Contributions::definitions`]):

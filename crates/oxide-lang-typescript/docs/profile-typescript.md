@@ -183,6 +183,10 @@ The server's hints show in the code: by default, parameter names before literal 
 
 **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns them all off, as it does for every language.
 
+## Postfix templates
+
+After an expression and a dot (see [Postfix completion](doc:completion#postfix-completion)): `.if`, `.else` (`if (!expr)`), `.not`, `.null`, `.notnull`, `.undefined`, `.return`, `.log`, `.throw`, `.const`, `.let`, `.var`, `.for` and `.forof` (`for (const item of expr)`), `.forin`, `.fori` (`for (let i = 0; i < expr; i++)`), `.while`, `.await`, `.par`, `.arg`, `.typeof`, `.instanceof`, `.spread`, and in TypeScript `.as` and `.cast`.
+
 ## External Documentation
 
 {{action:editor.externalDocumentation}} opens the web page about the name at the caret, found from where it's declared: MDN's page for JavaScript's built-ins (`Array.prototype.map`) and the browser's APIs (`Element.addEventListener`), and for a name from a package, the package's homepage (from its `package.json`), else its page on npm (`@types/` packages lead to the package they describe).

@@ -38,6 +38,10 @@ Each row shows a badge for its kind (function, field, type and so on), the name 
 
 Items the language server marks as deprecated are shown muted and struck through in the list, as are deprecated names in the code.
 
+## Postfix completion
+
+In languages that have postfix templates, type an expression, a dot and a template's name, and completion offers code made around the expression: `items.for` becomes a loop over `items`, `ready.if` an `if` on `ready`, `value.log` a line that logs it. The expression can be a name, a chain of members, calls and indexes (`order.lines[0].total`), a string or a number. Choosing a template takes the expression away and writes the code in its place, indented as the line is, with the caret where you go on typing (and its other names to fill in first, with Tab between them). The templates are listed with the server's suggestions, after them. Turn postfix completion off in **Settings ▸ Editor ▸ General ▸ Postfix Completion**, or list templates you don't want there under **Templates turned off** (`log`, `var`). Each language's page lists its templates.
+
 ## Documentation beside the completion list
 
 The selected suggestion's documentation shows beside the list: its type or signature, coloured as code, then its documentation. It follows the selection as you move through the list and never takes your keys. It sits to the right of the list, or to the left when there's no room, and never covers the line you're typing.

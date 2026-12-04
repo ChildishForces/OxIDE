@@ -352,8 +352,20 @@ impl Analysis {
                         start: pos(i.replace.start),
                         end: pos(i.replace.end),
                     }),
-                    snippet: false,
-                    additional: Vec::new(),
+                    snippet: i.snippet,
+                    additional: i
+                        .additional
+                        .iter()
+                        .map(|(r, t)| {
+                            (
+                                oxide_lsp::Range {
+                                    start: pos(r.start),
+                                    end: pos(r.end),
+                                },
+                                t.clone(),
+                            )
+                        })
+                        .collect(),
                     documentation: i.documentation.clone(),
                     label_detail: None,
                     preselect: i.preselect,

@@ -28,6 +28,7 @@ mod intentions;
 mod jsdoc;
 mod linters;
 pub mod packages;
+mod postfix;
 mod rewrites;
 pub mod run;
 mod runnables;
@@ -309,6 +310,11 @@ impl Language for TypeScript {
             .chain(linters::servers(all.clone()))
             .collect(),
             commands: vec![linters::commands(all.clone())],
+            // Postfix completion (S25).
+            postfix: postfix::contributions(
+                &[JS_EXTENSIONS, &["jsx"]].concat(),
+                &[TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
+            ),
             // External Documentation: MDN's or the package's page (S25).
             server_requests: vec![external_docs::request(all.clone())],
             // A class's file renamed with it (D-912).

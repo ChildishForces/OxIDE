@@ -168,6 +168,8 @@ pub struct LanguageContributions {
     /// Code of other languages in its files (S25: Markdown's code
     /// blocks), for Edit Code Fragment.
     pub fragments: Vec<FragmentContribution>,
+    /// Postfix completion's templates (S25: `.if`, `.for`, `.log`).
+    pub postfix: Vec<crate::postfix::PostfixContribution>,
     /// Status bar choices for its files (D-906: the JSON schema in use).
     pub file_status: Vec<FileStatus>,
     /// Its web frameworks' endpoints (D-914: Axum's routes), for the
@@ -2753,6 +2755,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.pastes.extend(c.pastes);
         all.drops.extend(c.drops);
         all.fragments.extend(c.fragments);
+        all.postfix.extend(c.postfix);
         all.file_status.extend(c.file_status);
         all.rename_files.extend(c.rename_files);
         all.endpoints.extend(c.endpoints);

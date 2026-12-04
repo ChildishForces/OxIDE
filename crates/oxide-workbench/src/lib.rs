@@ -144,6 +144,7 @@ mod params;
 mod partial;
 mod paste_checks;
 pub mod plugins_page;
+pub mod postfix;
 mod pr_review;
 mod preview_look;
 mod preview_panel;
@@ -2446,6 +2447,8 @@ pub struct Workbench {
     /// Languages' code fragments, and those open (S25).
     fragment_finders: Vec<language::FragmentContribution>,
     fragment_links: Vec<fragments::Link>,
+    /// Postfix completion as completion sources (S25), after profiles'.
+    postfix_sources: Vec<profile::CompletionSource>,
     /// Tools languages download (S25), and the diagrams' generation seen.
     tools: tool_downloads::ToolDownloads,
     diagrams_seen: u64,
@@ -4920,6 +4923,7 @@ impl Workbench {
             drops: Vec::new(),
             fragment_finders: Vec::new(),
             fragment_links: Vec::new(),
+            postfix_sources: Vec::new(),
             tools: Default::default(),
             diagrams_seen: 0,
             file_actions: Vec::new(),
@@ -6306,6 +6310,8 @@ impl Workbench {
         oxide_editor::set_safe_write(self.settings.bool(settings::SAFE_WRITE));
         // Previews' layout and look (S25).
         self.apply_preview_look(tree);
+        postfix::set_enabled(self.settings.bool(postfix::ENABLED));
+        postfix::set_disabled(self.settings.list(postfix::DISABLED));
         // The Editor Tabs settings (S23), in every group.
         let tabs = self.tab_options();
         self.editors.set_tab_options(tree, tabs);
@@ -18042,6 +18048,28 @@ impl Workbench {
     /// Languages' drops (S25).
     pub fn set_drops(&mut self, drops: Vec<language::DropContribution>) {
         self.drops = drops;
+    }
+
+    /// Languages' postfix templates (S25), offered as completion beside
+    /// the server's.
+    pub fn set_postfix(&mut self, postfix: Vec<postfix::PostfixContribution>) {
+        self.postfix_sources = postfix
+            .into_iter()
+            .map(|p| {
+                let templates = p.templates;
+                profile::CompletionSource {
+                    names: Vec::new(),
+                    extensions: p.extensions,
+                    complete: std::sync::Arc::new(move |_, text, at| {
+                        postfix::complete(&templates, text, at)
+                    }),
+                    adds: true,
+                }
+            })
+            .collect();
+        self.analysis
+            .completion_sources
+            .extend(self.postfix_sources.iter().cloned());
     }
 
     /// Languages' code fragments (S25).

@@ -12909,6 +12909,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** Deno's tests (its coverage needs a second `deno coverage --lcov` step); CSS coverage (IntelliJ's comes from Chrome's DevTools protocol, which OxIDE doesn't speak outside js-debug).
 - **Verified:** unit tests (each runner's arguments, Jest's placed before its reporters; Vitest without its package and Deno refused; c8 missing refused); node:test measured for real with Node 24: a two-branch function half covered, its untaken line reported with no hits.
 
+### D-1022 · S25: postfix completion, the platform's, with JavaScript's and TypeScript's templates (L873)
+
+- **What:** `postfix.rs` (platform): a language contributes `PostfixTemplate`s (`LanguageContributions::postfix`: a key, a description, a template with `$expr`, snippet stops and `\n`); after `expr.` and part of a key, completion offers them beside the server's items (a completion source that adds, kept after the profiles'), each replacing what's typed after the dot and taking the expression away with an additional edit (`SourceItem` now carries `snippet` and `additional`), its lines indented as the expression's line is. The expression is found generically: names, member chains (`.`, `?.`, `!.`), calls and indexes with their brackets, strings, numbers, `new`/`await`; a number's decimal point isn't taken. Settings ▸ Editor ▸ General ▸ Postfix Completion turns it off. TypeScript's language contributes IntelliJ's JavaScript templates (if, else, not, null, notnull, undefined, return, log, throw, const, let, var, for, forof, forin, fori, while, await, par, arg, typeof, instanceof, spread) and, in TypeScript, `as` and `cast`.
+- **Why:** the roadmap's item; Rust's come from rust-analyzer, so the platform had none.
+- **Settings:** the switch, and Templates turned off (keys). Not done: templates of your own (IntelliJ's editor of them).
+- **Verified:** unit tests (expressions found: names, calls and indexes, chains with `?.`, `await`, strings, nothing after an operator; templates completed with their insert, replace range and the expression's removal; indentation; a number not taken; turned off; TypeScript's templates listed and expanded).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

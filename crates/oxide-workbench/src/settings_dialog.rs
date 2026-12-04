@@ -2843,7 +2843,8 @@ mod tests {
         );
         let t = terms("minimap");
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
-        assert_eq!(shape(&rows), ["v Editor", "  General"]);
+        // General has pages under it (S25: Postfix Completion).
+        assert_eq!(shape(&rows), ["v Editor", "  v General"]);
         // Every word must be found; the label's matches lit.
         let t = terms("edit font");
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
@@ -2858,7 +2859,7 @@ mod tests {
                 "  Appearance",
                 "v Editor",
                 "  Font",
-                "  General",
+                "  v General",
                 "  Previews",
                 "v Tools",
                 "  Terminal"

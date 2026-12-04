@@ -1122,6 +1122,7 @@ fn project_window(
     wb.set_pastes(std::mem::take(&mut languages.pastes));
     wb.set_drops(std::mem::take(&mut languages.drops));
     wb.set_fragments(std::mem::take(&mut languages.fragments));
+    wb.set_postfix(std::mem::take(&mut languages.postfix));
     wb.set_file_status(std::mem::take(&mut languages.file_status));
     wb.set_rename_files(std::mem::take(&mut languages.rename_files));
     wb.set_inlays(std::mem::take(&mut languages.inlays));

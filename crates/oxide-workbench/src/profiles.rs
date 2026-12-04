@@ -317,6 +317,7 @@ impl Workbench {
         self.analysis.completion_sources = parts
             .iter()
             .flat_map(|p| p.contributions.completions.iter().cloned())
+            .chain(self.postfix_sources.iter().cloned())
             .collect();
         self.problem_tabs = parts
             .iter()
