@@ -2837,6 +2837,8 @@ mod tests {
                 "v Languages & Frameworks",
                 "  v Lang",
                 "    Tool",
+                // The platform's own (S25).
+                "  Language Servers",
                 "> Tools",
                 "Advanced Settings"
             ]

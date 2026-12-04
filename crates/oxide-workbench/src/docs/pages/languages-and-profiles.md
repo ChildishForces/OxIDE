@@ -124,6 +124,8 @@ The `{}` button at the right of the status bar shows how the language servers ar
 
 **Window ▸ Restart Language Servers** ({{action:ide.restartLanguageServers}}) restarts all of them. A restarted server is sent your open files again, and errors, colours and hints come back once it's ready.
 
+A server that stops by itself while it's working (it ran out of memory, or crashed) is started again, and a notification says so; if it stops three times in three minutes, it's left stopped until you restart it. A server that hasn't finished starting after two minutes is stopped and marked failed; **Settings ▸ Languages & Frameworks ▸ Language Servers ▸ Wait for a language server to start** sets how long (0 waits as long as it takes).
+
 While a server is starting or indexing, its progress also shows in the background tasks indicator at the right of the status bar (**Window ▸ Show Background Tasks**, {{action:ide.showBackgroundTasks}}).
 
 ### Server settings

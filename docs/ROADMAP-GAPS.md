@@ -882,10 +882,10 @@ Low gaps placed here by S19 (D-918):
 - [ ] JavaScript libraries (§5, L875, large): Unchanged: server resolves node_modules; no library configuration, @types download, scopes, or External Libraries node (none in the Project view for any language)
 - [ ] Auto-import options (§5, L876, medium): Server's add-import quick fixes and completion imports; TS doesn't opt into the platform's on-the-fly/paste auto-import (no ImportsContribution in oxide-lang-typescript; D-601) and has no ES6/CommonJS or `type` modifier settings
 - [x] More new-project templates (§5, L878, medium; D-1023): Still only TypeScript ▸ Application and JavaScript ▸ Application (profile-typescript.md "New JavaScript and TypeScript projects")
-- [ ] TypeScript service settings (§5, L885, medium): Version chosen automatically (project, global, TS 7 vs 6; profile-typescript.md "The TypeScript language server"); no manual package path, no-tsconfig options, project-errors/suggestions toggles or locale
-- [ ] Project-wide TypeScript errors (§5, L886, medium): Project Errors lists what servers report (problems.md:23), and the TypeScript server reports open files only; no project-wide check (e.g. tsc --noEmit) feeding it
-- [ ] Compiling TypeScript (§5, L887, medium): No TypeScript tool window, Compile actions, recompile on change or New ▸ tsconfig.json
-- [ ] Memory handling for the TypeScript service (§5, L893, medium): Language Services has a manual Restart only (oxide-workbench/src/services.rs:6); no OOM restart, memory limit or startup timeout
+- [x] TypeScript service settings (§5, L885, medium; D-1024): Version chosen automatically (project, global, TS 7 vs 6; profile-typescript.md "The TypeScript language server"); no manual package path, no-tsconfig options, project-errors/suggestions toggles or locale
+- [x] Project-wide TypeScript errors (§5, L886, medium; D-1024): Project Errors lists what servers report (problems.md:23), and the TypeScript server reports open files only; no project-wide check (e.g. tsc --noEmit) feeding it
+- [x] Compiling TypeScript (§5, L887, medium; D-1024): No TypeScript tool window, Compile actions, recompile on change or New ▸ tsconfig.json
+- [x] Memory handling for the TypeScript service (§5, L893, medium; D-1024): Language Services has a manual Restart only (oxide-workbench/src/services.rs:6); no OOM restart, memory limit or startup timeout
 - [ ] Sass (indented syntax) and Stylus (§5, L897, medium): CSS, SCSS and LESS only; `.sass` still listed as not done (D-328 / DECISIONS.md:3807), no Stylus
 - [ ] Style sheet refactorings (§5, L898, medium): No create/move ruleset or introduce variable beyond the CSS server's actions (oxide-lang-css has only lib.rs)
 

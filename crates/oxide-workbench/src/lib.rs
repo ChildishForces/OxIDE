@@ -6312,6 +6312,7 @@ impl Workbench {
         self.apply_preview_look(tree);
         postfix::set_enabled(self.settings.bool(postfix::ENABLED));
         postfix::set_disabled(self.settings.list(postfix::DISABLED));
+        analysis::set_start_timeout(self.settings.int(analysis::START_TIMEOUT_KEY).max(0) as u64);
         // The Editor Tabs settings (S23), in every group.
         let tabs = self.tab_options();
         self.editors.set_tab_options(tree, tabs);

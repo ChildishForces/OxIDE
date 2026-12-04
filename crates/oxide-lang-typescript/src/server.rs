@@ -192,6 +192,15 @@ pub(crate) fn native_server_in(
 
 /// [`native_server_in`] with where programs are looked for.
 pub(crate) fn native_server(root: &Path) -> Option<(String, Vec<String>)> {
+    // A package chosen in the settings (S25): it, whatever the project's.
+    if let Some(pkg) = crate::tooling::typescript::service::chosen_package() {
+        let bin = if pkg.ends_with("native-preview") {
+            "tsgo"
+        } else {
+            "tsc"
+        };
+        return install_at(&pkg, bin).filter(Install::is_native)?.server();
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut dirs = oxide_workbench::agents::program_dirs();
     if let Some(h) = &home {

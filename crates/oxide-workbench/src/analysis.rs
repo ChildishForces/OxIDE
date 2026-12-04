@@ -35,6 +35,50 @@ use crate::language::LanguageServer;
 use crate::profile::TaskProgress;
 use crate::syntax_theme::{Highlight, capture_style};
 
+/// A server that stops by itself is started again at most this many
+/// times in this long (S25).
+const MAX_CRASHES: usize = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(180);
+
+/// How long a server may take to answer `initialize` (S25; 0: no limit),
+/// from the settings.
+static START_TIMEOUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(120);
+
+/// The setting.
+pub const START_TIMEOUT_KEY: &str = "language_servers.start_timeout";
+
+pub fn settings() -> Vec<crate::settings::SettingDef> {
+    vec![crate::settings::SettingDef::int(
+        START_TIMEOUT_KEY,
+        "Wait for a language server to start (seconds)",
+        "Languages & Frameworks/Language Servers",
+        120,
+        0,
+        3600,
+    )
+    .help("A server that hasn't answered by then is stopped and marked failed (0: wait as long as it takes). A server that stops by itself while working is started again, up to three times in three minutes.")]
+}
+
+pub fn set_start_timeout(secs: u64) {
+    START_TIMEOUT.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a server that stopped by itself at `now` is started again: not
+/// if it already has been `MAX_CRASHES` times in `CRASH_WINDOW`. Noted.
+fn restart_after_crash(crashes: &mut Vec<Instant>, now: Instant) -> bool {
+    crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+    if crashes.len() >= MAX_CRASHES {
+        return false;
+    }
+    crashes.push(now);
+    true
+}
+
+fn start_timeout() -> Option<Duration> {
+    let s = START_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
+    (s > 0).then(|| Duration::from_secs(s))
+}
+
 struct Server {
     root: PathBuf,
     spec: usize,
@@ -50,6 +94,9 @@ struct Server {
     long_work: bool,
     quiescent: bool,
     started: Instant,
+    /// When it stopped by itself lately (S25): restarted up to
+    /// `MAX_CRASHES` times in `CRASH_WINDOW`.
+    crashes: Vec<Instant>,
     ready_after: Option<f32>,
     legend: Option<SemanticLegend>,
     /// Styles by (token type, modifier bits), as the profile maps them.
@@ -1500,11 +1547,26 @@ impl Analysis {
             long_work: false,
             quiescent: false,
             started: Instant::now(),
+            crashes: Vec::new(),
             ready_after: None,
             legend: None,
             captures: HashMap::new(),
         });
+        self.watch_start();
         Some(self.servers.len() - 1)
+    }
+
+    /// A wake when a server just started would time out (S25), so its
+    /// time is checked even if nothing else happens.
+    fn watch_start(&self) {
+        if let (Some(limit), Some(w)) = (start_timeout(), self.waker.clone()) {
+            let _ = std::thread::Builder::new()
+                .name("lsp-start-timeout".into())
+                .spawn(move || {
+                    std::thread::sleep(limit + Duration::from_millis(200));
+                    w.wake();
+                });
+        }
     }
 
     /// Each frame: match documents to servers, send edits, and request
@@ -1797,6 +1859,31 @@ impl Analysis {
 
     /// Drain every server's events (on wake and each frame).
     pub fn poll(&mut self, tree: &mut WidgetTree) {
+        // A server that hasn't answered `initialize` in time (S25): given
+        // up on, saying so.
+        if let Some(limit) = start_timeout() {
+            for s in &mut self.servers {
+                if s.client.is_some()
+                    && s.progress.as_deref() == Some("starting")
+                    && s.started.elapsed() > limit
+                {
+                    s.progress = Some(format!(
+                        "failed: it didn't start within {} s",
+                        limit.as_secs()
+                    ));
+                    if let Some(old) = s.client.take() {
+                        let _ = std::thread::Builder::new()
+                            .name("lsp-shutdown".into())
+                            .spawn(move || drop(old));
+                    }
+                    self.notices.push(format!(
+                        "{} didn't start within {} s",
+                        s.name,
+                        limit.as_secs()
+                    ));
+                }
+            }
+        }
         for s in 0..self.servers.len() {
             let events = match &self.servers[s].client {
                 Some(c) => c.events(),
@@ -4192,12 +4279,32 @@ impl Analysis {
             }
             LspEvent::Exited => {
                 // Exited after refusing to start: keep why.
-                if !self.servers[s]
+                let refused = self.servers[s]
                     .progress
                     .as_deref()
-                    .is_some_and(|p| p.starts_with("failed: "))
+                    .is_some_and(|p| p.starts_with("failed: "));
+                // Stopped by itself while working (out of memory, a crash,
+                // S25): started again, a few times.
+                let server = &mut self.servers[s];
+                if !refused
+                    && let Some(w) = self.waker.clone()
+                    && restart_after_crash(&mut server.crashes, Instant::now())
                 {
-                    self.servers[s].progress = Some("exited".into());
+                    let name = server.name.clone();
+                    self.notices
+                        .push(format!("{name} stopped unexpectedly: it was started again"));
+                    self.restart(s, &w);
+                    // The new one's crash history goes on.
+                    return;
+                }
+                if !refused {
+                    let name = server.name.clone();
+                    if server.crashes.len() >= MAX_CRASHES {
+                        self.notices.push(format!(
+                            "{name} keeps stopping: restart it from the status bar's language services when it can run"
+                        ));
+                    }
+                    server.progress = Some("exited".into());
                 }
                 self.servers[s].work.clear();
             }
@@ -4351,6 +4458,7 @@ impl Analysis {
         server.ready_after = None;
         server.legend = None;
         server.captures.clear();
+        self.watch_start();
         self.docs.retain(|_, d| d.server != i);
         // Documents it had as a companion: opened on it again by `sync`.
         for d in self.docs.values_mut() {
@@ -4882,6 +4990,22 @@ mod tests {
         assert_eq!(at(1, 3), 5);
         assert_eq!(at(1, 99), 6, "clamped to the line's end");
         assert_eq!(at(9, 0), 7, "past the last line: its start");
+    }
+
+    /// A server that stops by itself is started again, three times in a
+    /// while (S25), then not.
+    #[test]
+    fn crashed_servers_restart_a_few_times() {
+        let mut crashes = Vec::new();
+        let now = Instant::now();
+        for _ in 0..MAX_CRASHES {
+            assert!(restart_after_crash(&mut crashes, now));
+        }
+        assert!(!restart_after_crash(&mut crashes, now), "too many lately");
+        // Long ago ones don't count.
+        let mut old = vec![now - CRASH_WINDOW - Duration::from_secs(1); MAX_CRASHES];
+        assert!(restart_after_crash(&mut old, now));
+        assert_eq!(old.len(), 1);
     }
 
     #[test]

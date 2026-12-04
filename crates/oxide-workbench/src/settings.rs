@@ -2797,6 +2797,7 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::file_drops::settings())
         .chain(crate::preview_look::settings())
         .chain(crate::postfix::settings())
+        .chain(crate::analysis::settings())
         // Grammar (S23).
         .chain(crate::spell::grammar::settings())
         .collect()

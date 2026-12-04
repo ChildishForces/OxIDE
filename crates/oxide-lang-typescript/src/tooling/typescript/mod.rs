@@ -10,8 +10,10 @@
 //!   language's JavaScript Tests configurations and the gutter's ▶.
 //! - `node_modules` is left out of the project view and search.
 
+pub mod compile;
 pub mod install;
 pub mod prettier;
+pub mod service;
 
 use std::path::{Path, PathBuf};
 
@@ -70,8 +72,28 @@ impl LanguageProfile for TypeScriptProfile {
             // File nesting (S22): the lock files under their manifest.
             nested_files: vec!["package.json: package-lock.json; npm-shrinkwrap.json; yarn.lock; pnpm-lock.yaml; bun.lockb; bun.lock"],
             // Installing packages (S19): the notices and their task.
-            actions: vec![(install::INSTALL, "Install Dependencies".into(), None)],
-            tasks: vec![Box::new(install::InstallTask::new(root.to_path_buf()))],
+            actions: vec![
+                (install::INSTALL, "Install Dependencies".into(), None),
+                (compile::COMPILE, "Compile TypeScript".into(), None),
+            ],
+            tasks: vec![
+                Box::new(install::InstallTask::new(root.to_path_buf())),
+                Box::new(compile::CompileTask::new(root.to_path_buf())),
+            ],
+            // Compiling (S25): Build Project with tsc, the whole
+            // project's errors in Problems, New ▸ tsconfig.json.
+            build: {
+                let root = root.to_path_buf();
+                Some(std::rc::Rc::new(move |_: &Settings| compile::build(&root)))
+            },
+            problem_tabs: vec![compile::problems_tab()],
+            new_items: vec![oxide_workbench::language::NewItem {
+                title: "tsconfig.json",
+                icon_for: "tsconfig.json",
+                hint: "",
+                kinds: Vec::new(),
+                create: compile::new_tsconfig,
+            }],
             editor_notices: vec![oxide_workbench::profile::EditorNotice {
                 notice: std::rc::Rc::new(move |file, _| install::notice(&notice_root, file)),
                 generation: std::rc::Rc::new(install::generation),
@@ -97,11 +119,22 @@ impl LanguageProfile for TypeScriptProfile {
                 .help("The JavaScript engine scripts, package scripts and tests run on. Automatic: Deno for a deno.json or deno.lock, Bun for a bun.lock or bunfig.toml, else Node. A run configuration can choose its own.")
                 .per_project()
                 .section("Engine"),
+            ]
+            .into_iter()
+            .chain(service::settings())
+            .chain(compile::settings(service::PAGE))
+            .collect(),
+            server_config: vec![
+                ServerConfig {
+                    language: "typescript",
+                    apply: configure,
+                },
+                // The language service's settings (S25).
+                ServerConfig {
+                    language: "typescript",
+                    apply: service::configure,
+                },
             ],
-            server_config: vec![ServerConfig {
-                language: "typescript",
-                apply: configure,
-            }],
             ..Default::default()
         }
     }

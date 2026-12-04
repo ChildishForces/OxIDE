@@ -109,6 +109,21 @@ If no server can be found, editing still works (highlighting, structure and fold
 
 Yarn Plug'n'Play projects (with no `node_modules`) aren't supported: OxIDE finds TypeScript through `node_modules`.
 
+### The language service's settings
+
+**Settings ▸ Languages & Frameworks ▸ TypeScript**:
+
+- **TypeScript package**: a TypeScript package folder to use for every project instead of the automatic choice (`…/node_modules/typescript`, or TypeScript 7's `@typescript/native-preview`).
+- **Messages' language**: the language TypeScript's errors are written in.
+- **Memory for the service (MB)**: the most TypeScript 6 and earlier may use before it restarts (TypeScript 7 manages its own). A service that stops is started again by itself (see [Language servers](doc:languages-and-profiles)).
+- **Files outside a project** (no tsconfig.json or jsconfig.json covers them): **Check JavaScript files**, **Strict null checks** and the **Target** JavaScript version.
+
+### Compiling and project-wide errors
+
+In a project with a `tsconfig.json`, **Build ▸ Build Project** ({{action:build.buildProject}}) and **Compile TypeScript** ({{action:ide.findAction}}) run the project's `tsc` (or TypeScript 7's `tsgo`) on it, and the Build window lists its errors by file. With **Recompile on changes** on (Settings ▸ Languages & Frameworks ▸ TypeScript ▸ Compiler), it compiles each time you save a TypeScript file.
+
+The language server reports errors in the files you have open. The Problems window's **TypeScript** tab checks the whole project (`tsc --noEmit`) and lists every file's errors; it runs when the tab is shown and again after you save. New ▸ **tsconfig.json** in the Project view makes a starting one.
+
 ### Implementation markers
 
 JavaScript, JSX, TypeScript and TSX files get the gutter's [implementation markers](doc:navigation#implementation-markers-in-the-gutter):
