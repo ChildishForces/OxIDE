@@ -81,6 +81,7 @@ pub use split::{
 };
 pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
 pub use table::{CellRef, MemoryTable, SharedModel, TableModel, TableSpot, TableView};
+pub(crate) use tabs::draw_spinner;
 pub use tabs::{
     COLUMN_W, CloseAllCallback, CloseButton, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag,
     TabDragCallback, TabItem, TabMenuCallback, TabOverflow, TabPlacement, TabReorderCallback,

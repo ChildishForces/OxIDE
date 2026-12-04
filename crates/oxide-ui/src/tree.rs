@@ -46,6 +46,12 @@ pub const INDENT: f32 = 18.0;
 const LEFT: f32 = 8.0;
 const ICON: f32 = 16.0;
 const ICON_X: f32 = 18.0;
+/// A working row's spinner, in its icon's place (D-1039): the tabs' size
+/// and a little more, in a 16 px slot.
+const SPINNER: f32 = 14.0;
+/// A row's state dot on its icon's corner, and the ring round it.
+const DOT: f32 = 7.0;
+const DOT_RING: f32 = 1.5;
 const LABEL_X: f32 = ICON_X + ICON + 6.0;
 /// What a checkable tree's box adds before the icon (D-436).
 const CHECK_W: f32 = 22.0;
@@ -303,6 +309,19 @@ fn entry_order(
     };
     dirs.then(by)
         .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+}
+
+/// A row's state, shown by its icon (D-1039; `TreeView::set_node_states`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeState {
+    /// A spinner in the icon's place (it's working).
+    pub spinning: bool,
+    /// A dot in this colour on the icon's top right corner (it waits
+    /// for you, as a tab's attention dot).
+    pub dot: Option<theme::Paint>,
+    /// What the state is, in words: the icon's tooltip and the row's
+    /// accessible description ("" for none).
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -1080,6 +1099,11 @@ pub struct TreeView {
     scan_rules: ScanRules,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
+    /// A state per node, shown by its icon (D-1039): a spinner in its
+    /// place while it works, the state's words as its tooltip and
+    /// accessible description. Spinners turn from `spin_epoch`.
+    node_states: Vec<Option<NodeState>>,
+    spin_epoch: std::time::Instant,
     /// The icon of mounted folders' top rows (S12: Scratches and
     /// Consoles).
     mount_icon: Option<oxide_render::Icon>,
@@ -1301,6 +1325,8 @@ impl TreeView {
             anchor: None,
             clear_on_up: false,
             node_icons: Vec::new(),
+            node_states: Vec::new(),
+            spin_epoch: std::time::Instant::now(),
             mount_icon: None,
             icon_for: None,
             scan_rules: ScanRules::default(),
@@ -1741,6 +1767,22 @@ impl TreeView {
     pub fn set_node_icons(&mut self, icons: Vec<Option<oxide_render::Icon>>) {
         self.node_icons = icons;
         self.labels.clear();
+    }
+
+    /// A state for each node (by id), shown by its icon (D-1039): a
+    /// spinner in the icon's place while `spinning`, and `text` as the
+    /// icon's tooltip and the row's accessible description. Says whether
+    /// they changed (repaint if so).
+    pub fn set_node_states(&mut self, states: Vec<Option<NodeState>>) -> bool {
+        if states == self.node_states {
+            return false;
+        }
+        self.node_states = states;
+        true
+    }
+
+    fn node_state(&self, id: u32) -> Option<&NodeState> {
+        self.node_states.get(id as usize).and_then(Option::as_ref)
     }
 
     /// What follows the root's name (its path by default).
@@ -2787,6 +2829,8 @@ impl Widget for TreeView {
         let first = self.first_row();
         let count = (rows_rect.h / row_height()) as usize + 2;
         let query = self.search.as_ref().map(|s| s.text.clone());
+        // Rows' state dots (D-1039): where, the ring's colour and theirs.
+        let mut dots: Vec<((f32, f32), oxide_render::Color, oxide_render::Color)> = Vec::new();
         for row in first..(first + count).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
@@ -2820,9 +2864,39 @@ impl Widget for TreeView {
             let icon_x = self.icon_x();
             let checked = self.is_checked(id);
             if label_x != icon_x {
-                let icon = self.icon(id, node);
-                cx.text
-                    .paint_icon(cx.scene, &icon, (x + icon_x, iy), ICON, 1.0);
+                if self.node_state(id).is_some_and(|s| s.spinning) {
+                    // Working (D-1039): the spinner in the icon's place,
+                    // repainting only its own rect.
+                    let pad = (ICON - SPINNER) / 2.0;
+                    crate::kit::widgets::draw_spinner(
+                        cx,
+                        Rect::new(x + icon_x + pad, iy + pad, SPINNER, SPINNER),
+                        self.spin_epoch,
+                    );
+                } else {
+                    let icon = self.icon(id, node);
+                    cx.text
+                        .paint_icon(cx.scene, &icon, (x + icon_x, iy), ICON, 1.0);
+                    if let Some(dot) = self.node_state(id).and_then(|s| s.dot.as_ref()) {
+                        // Ringed in the row's background, to stand off the
+                        // icon under it; over the icon, so drawn after the
+                        // rows on a layer of their own.
+                        let under = if row == self.selected || self.extra.contains(&id) {
+                            if focused {
+                                SELECTION_FOCUSED
+                            } else {
+                                SELECTION_UNFOCUSED
+                            }
+                        } else {
+                            theme::PANEL
+                        };
+                        dots.push((
+                            (x + icon_x + ICON - DOT + 1.0, iy - 1.0),
+                            under.get(),
+                            dot.get(),
+                        ));
+                    }
+                }
                 // Its mark, just after it (a symbol's visibility, D-233).
                 if let Some(mark) = self.mark(id) {
                     cx.text
@@ -3032,6 +3106,21 @@ impl Widget for TreeView {
                     }
                     col_x += w + DETAIL_GAP;
                 }
+            }
+        }
+        if !dots.is_empty() {
+            cx.scene.push_layer();
+            for ((dx, dy), ring, color) in dots {
+                let r = DOT / 2.0 + DOT_RING;
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(dx - DOT_RING, dy - DOT_RING, 2.0 * r, 2.0 * r),
+                        ring,
+                    )
+                    .rounded(r),
+                );
+                cx.scene
+                    .quad(Quad::fill(Rect::new(dx, dy, DOT, DOT), color).rounded(DOT / 2.0));
             }
         }
         cx.scene.pop_clip();
@@ -3543,6 +3632,18 @@ impl Widget for TreeView {
         })
     }
 
+    /// A row's state in words (D-1039), over its icon.
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        if self.node_states.is_empty() {
+            return None;
+        }
+        let id = *self.rows.get(self.row_at(pos.0, pos.1)?)?;
+        let text = &self.node_state(id)?.text;
+        let node = &self.tree.nodes[id as usize];
+        let x = self.bounds.x + LEFT + self.level(node) * INDENT - self.scroll_x + self.icon_x();
+        (!text.is_empty() && pos.0 >= x && pos.0 < x + ICON).then(|| text.clone())
+    }
+
     fn accessibility(&mut self, cx: &mut AccessCx) {
         self.bounds = cx.bounds;
         cx.node.set_role(Role::Tree);
@@ -3568,6 +3669,9 @@ impl Widget for TreeView {
             let node = &self.tree.nodes[id as usize];
             let mut item = accesskit::Node::new(Role::TreeItem);
             item.set_label(&*node.name);
+            if let Some(st) = self.node_state(id).filter(|s| !s.text.is_empty()) {
+                item.set_description(st.text.as_str());
+            }
             item.set_level(self.level(node) as usize + 1);
             item.set_selected(row == self.selected);
             let top = self.rows_rect().y + self.lead();
@@ -4658,6 +4762,47 @@ mod tests {
         assert_eq!(match_ranges("abc", ""), None);
     }
 
+    /// A row's state (D-1039): told apart from the same again, its words
+    /// over its icon (not its name) and as its accessible description.
+    #[test]
+    fn node_states_show_on_the_icon_with_their_words() {
+        use crate::kit::WidgetTree;
+        let mut v = sample();
+        v.bounds = Rect::new(0.0, 0.0, 200.0, 400.0);
+        v.set_expanded(1, true); // rows: root, a, x.rs, y.rs, b, f.rs
+        let working = NodeState {
+            spinning: true,
+            dot: None,
+            text: "Working".into(),
+        };
+        let mut states = vec![None; v.tree.nodes.len()];
+        states[1] = Some(working.clone());
+        assert!(v.set_node_states(states.clone()), "changed");
+        assert!(!v.set_node_states(states), "the same again");
+        // The words over the icon, not over the name.
+        let node = &v.tree.nodes[1];
+        let x = LEFT + v.level(node) * INDENT + v.icon_x() + ICON / 2.0;
+        let y = v.lead() + row_height() * 1.5;
+        assert_eq!(Widget::tooltip(&v, (x, y)).as_deref(), Some("Working"));
+        assert_eq!(Widget::tooltip(&v, (x + 60.0, y)), None, "the name");
+        assert_eq!(Widget::tooltip(&v, (x, y + row_height())), None, "no state");
+        // Screen readers: the row's description.
+        let mut tree = WidgetTree::new();
+        let id = tree.add(v);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((200.0, 400.0), 2.0, &mut text);
+        let update = tree.accessibility("Test");
+        let a = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TreeItem && n.label() == Some("a"))
+            .unwrap();
+        assert_eq!(a.1.description(), Some("Working"));
+    }
+
+    /// The tree's rows are exposed as virtual tree items, with focus and
+    /// actions.
     #[test]
     fn accessibility_tree_exposes_rows_focus_and_actions() {
         use crate::kit::WidgetTree;

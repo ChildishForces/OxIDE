@@ -36,7 +36,7 @@ use oxide_ui::kit::{
     AccessCx, Action, DrawCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree,
 };
 use oxide_ui::theme;
-use oxide_ui::tree::{FileTree, Node, TreeView};
+use oxide_ui::tree::{FileTree, Node, NodeState, TreeView};
 use serde_json::{Value, json};
 
 use crate::{Anchor, ToolWindow};
@@ -900,7 +900,7 @@ pub enum ChatState {
 }
 
 impl ChatState {
-    /// As Agent Sessions shows it ("" when idle).
+    /// In words ("" when idle).
     fn label(self) -> &'static str {
         match self {
             ChatState::Idle => "",
@@ -908,6 +908,17 @@ impl ChatState {
             ChatState::Working => "Working",
             ChatState::NeedsInput => "Needs input",
         }
+    }
+
+    /// As Agent Sessions' icon shows it (D-1039): a spinner while it
+    /// starts or works, the attention dot (a tab's) when it waits for
+    /// you, the agent's icon alone when idle; its words as the tooltip.
+    fn node_state(self) -> Option<NodeState> {
+        (self != ChatState::Idle).then(|| NodeState {
+            spinning: matches!(self, ChatState::Starting | ChatState::Working),
+            dot: (self == ChatState::NeedsInput).then(|| oxide_ui::theme::ATTENTION.into()),
+            text: self.label().into(),
+        })
     }
 }
 
@@ -4994,9 +5005,10 @@ impl Agents {
             nested: false,
         }];
         let mut rows = vec![PanelRow::Project];
+        // One column, how long ago; the state is the icon's (D-1039).
         let mut details = vec![None];
-        let mut colors = vec![None];
         let mut icons = vec![None];
+        let mut states = vec![None];
         let sparkle = oxide_ui::icons::tool_window_agents().clone();
         for r in &records {
             let n = nodes.len() as u32;
@@ -5020,11 +5032,8 @@ impl Agents {
                 .iter()
                 .find(|(id, _)| !id.is_empty() && *id == r.id)
                 .map_or(ChatState::Idle, |(_, s)| *s);
-            details.push(Some(vec![state.label().to_string(), ago(r.updated)]));
-            colors.push(
-                (state == ChatState::NeedsInput)
-                    .then(|| vec![Some(oxide_ui::theme::ATTENTION.into()), None]),
-            );
+            details.push(Some(vec![ago(r.updated)]));
+            states.push(state.node_state());
             icons.push(
                 self.agents
                     .iter()
@@ -5067,19 +5076,24 @@ impl Agents {
                     chat: *chat,
                     launch: sub.launch.clone(),
                 });
-                let label = if sub.failed {
-                    "Failed"
+                // Working: a spinner; failed: the error icon; done: a
+                // check (D-1039).
+                let (icon, state) = if sub.failed {
+                    (oxide_ui::icons::status_error(), "Failed")
                 } else if sub.running && busy {
-                    "Working"
+                    (&sparkle, "Working")
+                } else if sub.running {
+                    (&sparkle, "")
                 } else {
-                    ""
+                    (oxide_ui::icons::actions_checked(), "Done")
                 };
-                details.push(Some(vec![label.to_string(), String::new()]));
-                colors.push(
-                    sub.failed
-                        .then(|| vec![Some(oxide_ui::theme::ERROR_TEXT.into()), None]),
-                );
-                icons.push(Some(sparkle.clone()));
+                details.push(None);
+                icons.push(Some(icon.clone()));
+                states.push((!state.is_empty()).then(|| NodeState {
+                    spinning: state == "Working",
+                    dot: None,
+                    text: state.into(),
+                }));
             }
         }
         self.panel_rows = rows;
@@ -5094,8 +5108,9 @@ impl Agents {
             });
             v.set_root_detail("Opened as project".into());
             v.set_node_icons(icons);
+            v.set_node_states(states);
             v.set_node_details(details);
-            v.set_node_detail_colors(colors);
+            v.set_node_detail_colors(Vec::new());
             v.expand_all();
         }
         tree.set_needs_layout();
@@ -6572,6 +6587,24 @@ impl Widget for DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's state is its icon's in Agent Sessions (D-1039): a
+    /// spinner while it starts or works, the attention dot when it waits
+    /// for you, the agent's icon alone when idle; its words for the
+    /// tooltip and screen readers.
+    #[test]
+    fn session_states_show_on_the_icon() {
+        assert_eq!(ChatState::Idle.node_state(), None);
+        for s in [ChatState::Starting, ChatState::Working] {
+            let n = s.node_state().unwrap();
+            assert!(n.spinning && n.dot.is_none());
+            assert_eq!(n.text, s.label());
+        }
+        let n = ChatState::NeedsInput.node_state().unwrap();
+        assert!(!n.spinning);
+        assert_eq!(n.dot, Some(oxide_ui::theme::ATTENTION.into()));
+        assert_eq!(n.text, "Needs input");
+    }
 
     /// A session in the agent's own interface (S26): listed and kept as
     /// any, its Terminal tab asked for with a Local History label; opened

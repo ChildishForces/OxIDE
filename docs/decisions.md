@@ -13049,6 +13049,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Hierarchy's stripe button did nothing:** the window is unavailable until it has a function (D-596), but only Agents' availability was synced when the workbench was built, so its button showed and its click was refused. Every tool window's availability is now synced then.
 - **Verified:** unit tests (Coverage's empty state shown and hidden with a suite; Agent Sessions' list not a project tree and without mounts; Hierarchy's button hidden at the start); snapshots of the Agent Sessions window and its menu, the title bar, the Git log and the Coverage window.
 
+### D-1039 · Agent Sessions: a session's state on its icon, not in a column (user)
+
+- **What (Chris):** "instead of another column that cuts off the description, can't we have the status reflected in the icon - spinner for working, and icons for the other states?" The list has one column now, how long ago; the state is the icon's.
+- **Platform:** `TreeView::set_node_states` (a `NodeState` per node: `spinning`, a `dot` colour, `text`): a spinner in the icon's place (the tabs' Material spinner, `draw_spinner`, 14 px, repainting only its rect while shown), or a dot on the icon's top right corner, ringed in the row's background and drawn on a layer after the rows (a layer paints its quads under its icons, so in the rows' layer it would be under the icon); its words are the icon's tooltip and the row's accessible description (the column's words were the only place the state was said). The kitchen sink's Tree story has a States option.
+- **Sessions:** Starting and Working spin; Needs input keeps the agent's icon with the attention dot (`ui.attention`, the colour the session's tab uses for the same); idle is the agent's icon alone. **Subagents:** running spins, failed is the error icon (`statusError`), done is a check (`actionsChecked`; it said nothing before).
+- **Why a dot for Needs input rather than another icon:** the set's status icons carry fixed colours, while the attention colour is a theme token (ADR 0017); and the tab already says "needs you" with that dot, so the two agree.
+- **Verified:** unit tests (states told apart from the same again; the tooltip over the icon only; the accessible description; each session state's icon); a kitchen sink snapshot of a spinning row and a dotted row. **Not verified:** a live session's states in the window (no agent runs in tests or snapshots).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

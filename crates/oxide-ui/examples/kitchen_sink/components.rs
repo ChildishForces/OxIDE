@@ -16,7 +16,7 @@ use oxide_ui::kit::widgets::{
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
-use oxide_ui::tree::{FileTree, FolderKind, Node, ScanRules, TreeView};
+use oxide_ui::tree::{FileTree, FolderKind, Node, NodeState, ScanRules, TreeView};
 
 use crate::chrome::{column, pad, row, sized, wide};
 use crate::{Ctx, Knob, Knobs, Request, Requests, Story, log};
@@ -529,14 +529,15 @@ pub fn stories() -> Vec<Story> {
             group: "Collections",
             name: "Tree",
             icon: icons::folder,
-            lead: "Hierarchies: files, structure, results by file. Icons, right-aligned details (lines added and removed), folders marked by kind.",
+            lead: "Hierarchies: files, structure, results by file. Icons, right-aligned details (lines added and removed), folders marked by kind, a row's state on its icon (a spinner while it works, a dot when it waits for you).",
             api: "oxide_ui::tree::TreeView",
-            refs: &["D-229", "D-382"],
+            refs: &["D-229", "D-382", "D-1039"],
             knobs: &[
                 Knob::Toggle("Icons", true),
                 Knob::Toggle("Details", true),
                 Knob::Toggle("Expanded", true),
                 Knob::Toggle("Checkboxes", false),
+                Knob::Toggle("States", true),
             ],
             play: Some(play_tree),
             code: code_tree,
@@ -544,6 +545,7 @@ pub fn stories() -> Vec<Story> {
             dos: &[
                 "Keep a node's details short and right-aligned; long names scroll out from under them.",
                 "Remember what was expanded.",
+                "Show a row's state on its icon (set_node_states), with its words for the tooltip and screen readers, rather than in a column that takes the name's room.",
             ],
             donts: &["Nest more than a few levels without a reason; flatten or group."],
         },
@@ -2116,6 +2118,20 @@ fn play_tree(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
         details[4] = Some(vec!["+240".into(), String::new()]);
         view.set_node_details(details);
     }
+    if k.on("States") {
+        let mut states = vec![None; 6];
+        states[2] = Some(NodeState {
+            spinning: true,
+            dot: None,
+            text: "Working".into(),
+        });
+        states[3] = Some(NodeState {
+            spinning: false,
+            dot: Some(theme::ATTENTION.into()),
+            text: "Needs input".into(),
+        });
+        view.set_node_states(states);
+    }
     if k.on("Expanded") {
         view.expand_all();
     }
@@ -2134,6 +2150,9 @@ fn code_tree(k: &Knobs) -> String {
     s += "\n    .on_open(|cx, path| { /* open the file */ });";
     if k.on("Details") {
         s += "\n// Right-aligned columns per node: lines added, removed.\nview.set_node_details(details);";
+    }
+    if k.on("States") {
+        s += "\n// A row's state on its icon: a spinner, or a dot, and its words.\nview.set_node_states(vec![None, None, Some(NodeState { spinning: true, dot: None, text: \"Working\".into() }), /* … */]);";
     }
     if k.on("Expanded") {
         s += "\nview.expand_all();";
