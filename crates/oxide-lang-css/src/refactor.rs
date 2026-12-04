@@ -74,13 +74,10 @@ fn top(text: &str) -> usize {
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         let t = line.trim_start();
-        if t.starts_with("@charset")
-            || t.starts_with("@use")
-            || t.starts_with("@import")
-            || t.starts_with("@forward")
-        {
-            at += line.len();
-        } else if t.trim().is_empty() && at > 0 {
+        let import = ["@charset", "@use", "@import", "@forward"]
+            .iter()
+            .any(|k| t.starts_with(k));
+        if import || (t.trim().is_empty() && at > 0) {
             at += line.len();
         } else {
             break;
@@ -206,7 +203,7 @@ fn inline(path: &Path, text: &str, sel: Range<usize>) -> Option<Intention> {
     edits.sort_by_key(|(r, _)| r.start);
     Some(Intention {
         id: "css-inline-variable",
-        title: format!("Inline variable '{}'", &uses[0]),
+        title: format!("Inline variable '{}'", uses[0]),
         edits,
         caret: None,
     })
