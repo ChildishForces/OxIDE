@@ -831,7 +831,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Update a recent project from the Home screen (§4, L659, medium; D-992): Recent-project rows have no Version Control popup (update, branches, worktree)
 - [x] New Worktree from the Home screen (§4, L702, medium; moved from S19, D-928; D-992): a branch's menu has New Worktree… (D-928); the Welcome screen has no Git to offer it from (goes with L659 below)
 - [x] Amend an older commit (choose which) (§4, L668, medium; D-993): Amend targets the last commit only (git.md:160); Fixup… from the log is a workaround, but there's no choice of target commit in Amend
-- [ ] Warnings: CRLF, detached HEAD, during a rebase (§4, L671, medium): No CRLF line-separator warning (core.autocrlf fix) or detached-HEAD/rebase commit warning found
+- [x] Warnings: CRLF, detached HEAD, during a rebase (§4, L671, medium; D-994): No CRLF line-separator warning (core.autocrlf fix) or detached-HEAD/rebase commit warning found
 - [ ] Commit window options (§4, L673, medium): Window/Float view modes now come with every tool window (D-917) and changes can group by repository (D-891); missing: toggle commit controls, Local Changes as a Git-window tab, double-click Diff/Source option, Group By directory or module
 - [ ] Compare with Current, whole-tree diff (§4, L695, medium): Compare with Current opens the commits popup (D-320; git.md:326, 419); no Git-window tab, combined changed-file list, or Swap Branches
 - [ ] Configure GPG Key and signature status (§4, L707, medium): git's own commit.gpgsign applies since OxIDE runs the user's git; no key picker and no signature status in details or as a log column (no gpg/%G? code found)

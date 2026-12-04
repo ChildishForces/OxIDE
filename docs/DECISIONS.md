@@ -12722,6 +12722,11 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (IntelliJ's choice of commit to amend):** with **Amend** ticked, a chooser beside it lists the branch's 10 latest commits (merges left out): **Last commit: …** first, then each as its short hash and subject; choosing one fills in its message (the same as ticking Amend fills in the last one's). Committing to an earlier one commits the changes (and the message) as a commit of its own, then folds it into the chosen one with that message: a rebase from the chosen commit's parent with the new commit moved after it as a fixup whose message replaces the chosen one's (`oxide_git::rewrite::fold_head_into`, D-663's rewrite engine, with `--autostash`). A conflict stops it as any rebase, for the usual Continue/Abort. Works for every way a commit is made (ticked files, partly ticked files' own index, the staging area's index): `CommitOptions::amend_target`, `older_target` (none when it's `HEAD`, an ordinary `--amend`), `amend_args`, `finish_amend`.
 - **Verified:** `amends_an_older_commit` (the older commit gets the change and message, the later one stays on top, an uncommitted change elsewhere is put back) and `amend_chooses_its_commit` (the window's chooser and messages).
 
+### D-994 · S24: warnings before a commit: CRLF, detached HEAD, a rebase (L671)
+
+- **What (IntelliJ's):** before a commit's checks (`commit_warnings.rs`, from `start_commit`), one dialog at a time: **Line Separators Warning** when files to commit contain CRLF (files up to 4 MB, binary ones skipped) and `core.autocrlf` isn't `true` or `input`: **Fix and Commit** (sets it for the repository: `input`, `true` on Windows), **Commit As Is**, **Cancel**; **Commit in Detached HEAD** (HEAD isn't a `ref:`) or **Commit During Rebase** (`rebase-merge` or `rebase-apply` in the Git folder): Commit / Cancel. The repository's state read from its files, no process; `core.autocrlf` with one `git config`. Settings (on, Version Control ▸ Git ▸ Commit): `git.warn_crlf`, `git.warn_detached`.
+- **Verified:** `commit_warnings_crlf_and_detached` on a real repository (its own `core.autocrlf false`): both warnings in order, Fix setting `input`, the file committed with LF.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

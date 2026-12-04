@@ -105,6 +105,16 @@ OxIDE saves every open editor first, then commits exactly the ticked files, what
 
 To sign off every commit (a `Signed-off-by` line), turn on **Settings ▸ Version Control ▸ Commit ▸ Sign off commits** (a per-project setting).
 
+### Warnings before a commit
+
+Before committing, OxIDE warns you, as IntelliJ does, when:
+
+- **files have CRLF line separators** and Git won't convert them (`core.autocrlf` isn't set): **Fix and Commit** sets `core.autocrlf` for the repository (`input`; `true` on Windows), so they're committed with LF; **Commit As Is**, or **Cancel**;
+- **HEAD is detached**: no branch points at the commit, so it may be lost when you check out something else;
+- **a rebase is under way**: the commit goes in the middle of it.
+
+Turn them off in **Settings ▸ Version Control ▸ Git ▸ Commit**.
+
 ### Committing part of a file
 
 Open a file's diff from the Commit tool window (double-click it, or select it and press Enter) to choose which of its changes go into the commit:

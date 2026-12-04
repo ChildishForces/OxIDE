@@ -47,6 +47,7 @@ mod commit;
 mod commit_box;
 mod commit_checks;
 mod commit_message;
+mod commit_warnings;
 mod completion;
 pub mod components;
 pub mod components_page;
@@ -2572,6 +2573,9 @@ pub struct Workbench {
     abbreviations: Vec<language::AbbreviationContribution>,
     /// Git ▸ Add's questions (S24): new files, ignored files.
     git_asking: Option<git_add::Asking>,
+    /// A commit's warning shown (S24), and its commit warned about.
+    commit_warning: Option<commit_warnings::Warned>,
+    commit_warned: bool,
     emmet_dialog: Option<(history_dialogs::TextDialog, WidgetId)>,
     ctx_actions: Option<CtxActions>,
     native_found: (
@@ -4894,6 +4898,8 @@ impl Workbench {
             intention_catalogue: Vec::new(),
             abbreviations: Vec::new(),
             git_asking: None,
+            commit_warning: None,
+            commit_warned: false,
             emmet_dialog: None,
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
@@ -35633,6 +35639,7 @@ impl WindowDelegate for Workbench {
         self.run_recent_changes(tree);
         self.run_surround_with_emmet(tree);
         self.run_git_add(tree);
+        self.run_commit_warnings(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
@@ -39692,6 +39699,68 @@ pub(crate) mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Commit warnings (S24): CRLF files (Fix and Commit sets
+    /// core.autocrlf), then a detached HEAD; answered, the commit goes.
+    #[test]
+    fn commit_warnings_crlf_and_detached() {
+        let dir = std::env::temp_dir().join(format!("oxide-warn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "t"]);
+        g(&["config", "user.email", "t@e"]);
+        g(&["config", "core.autocrlf", "false"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "a"]);
+        g(&["checkout", "-q", "--detach"]);
+        std::fs::write(dir.join("w.txt"), "one\r\ntwo\r\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let req = commit_checks::CommitRequest {
+            files: vec![dir.join("w.txt")],
+            message: "w".into(),
+            amend: false,
+            amend_target: None,
+            push: false,
+            parts: Vec::new(),
+            stage: None,
+        };
+        wb.start_commit(&mut tree, req);
+        assert_eq!(
+            wb.commit_warning_for_tests(),
+            Some(commit_warnings::Warning::Crlf(vec![dir.join("w.txt")]))
+        );
+        wb.answer_commit_warning_for_tests(0);
+        wb.run_commit_warnings(&mut tree);
+        assert_eq!(g(&["config", "core.autocrlf"]), "input");
+        assert_eq!(
+            wb.commit_warning_for_tests(),
+            Some(commit_warnings::Warning::Detached)
+        );
+        wb.answer_commit_warning_for_tests(0);
+        wb.run_commit_warnings(&mut tree);
+        assert!(wb.commit_warning_for_tests().is_none());
+        let mut done = false;
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            if g(&["log", "--format=%s"]).starts_with("w") {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(done, "committed");
+        // Committed with LF, as core.autocrlf=input does.
+        assert_eq!(g(&["show", "HEAD:w.txt"]), "one\ntwo");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

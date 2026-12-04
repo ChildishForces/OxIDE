@@ -225,6 +225,10 @@ impl Workbench {
     /// Commit pressed (D-652): the checks that run before it, then the
     /// commit; or the commit straight away when none do.
     pub(crate) fn start_commit(&mut self, tree: &mut WidgetTree, req: CommitRequest) {
+        // Its warnings first (S24): CRLF, detached HEAD, a rebase.
+        let Some(req) = self.warn_before_commit(tree, req) else {
+            return;
+        };
         // Another commit's checks before it: wait for them. The last
         // commit's, after it: set aside for this one.
         match &self.check_run {
