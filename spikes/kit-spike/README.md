@@ -9,4 +9,4 @@ cargo run --release -p kit-spike -- --bench          # 10 s idle with a blinking
 ```
 
 - How the framework works: [`docs/ui-kit.md`](../../docs/ui-kit.md).
-- Results: [`docs/DECISIONS.md`](../../docs/DECISIONS.md) D-045 to D-047.
+- Results: [`docs/decisions.md`](../../docs/decisions.md) D-045 to D-047.

@@ -9,4 +9,4 @@ cargo test -p core-spike                          # incrementality tests
 ```
 
 - Walkthrough: [`docs/core.md`](../../docs/core.md).
-- Decisions and results: [`docs/DECISIONS.md`](../../docs/DECISIONS.md), D-029 to D-034 and "Spike 3 results".
+- Decisions and results: [`docs/decisions.md`](../../docs/decisions.md), D-029 to D-034 and "Spike 3 results".

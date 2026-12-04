@@ -1,15 +1,17 @@
 # OxIDE: working rules
 
-OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. The overall plan is in [`PLAN.md`](PLAN.md). **Phase 0** (architecture spikes) is done; see [`docs/PHASE0-REPORT.md`](docs/PHASE0-REPORT.md). We are in **Phase 1**: a Rust IDE usable daily, built so every language-specific feature lives in a **Language Profile** (D-070).
+OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. The overall plan is in [`PLAN.md`](PLAN.md). **Phase 0** (architecture spikes) is done; see [`docs/phase0-report.md`](docs/phase0-report.md). We are in **Phase 1**: a Rust IDE usable daily, built so every language-specific feature lives in a **Language Profile** (D-070).
 
 These rules apply to anyone (human or agent) working in this repo.
 
 ## Process
 
-- **Log every non-trivial decision** in [`docs/DECISIONS.md`](docs/DECISIONS.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions Chris made as `(user)`. Superseding a decision means a new entry that says so, not an edit of the old one.
+- **Log every non-trivial decision** in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions Chris made as `(user)`. Superseding a decision means a new entry that says so, not an edit of the old one.
 - **Big, hard-to-reverse choices get an ADR** in [`docs/adr/`](docs/adr/). Present options with a recommendation and **let Chris decide**: framework models, licensing, platform priorities, anything user-visible in product direction. Don't pick these yourself.
 - **Ask when a decision is genuinely Chris's.** Otherwise choose a sensible default, log it, and keep going.
-- **Keep the "Open Phase 0 items" checklist** at the end of `DECISIONS.md` current.
+- **Keep the "Open Phase 0 items" checklist** at the end of `decisions.md` current.
+- **What's left to build is in [`ROADMAP.md`](ROADMAP.md).** Work its items as it says, and remove each one in the commit that finishes it.
+- **Docs file names:** UPPERCASE at the repository's root (`PLAN.md`, `GAPS.md`, `ROADMAP.md`), lowercase with hyphens in `docs/` (Chris, D-1037).
 - **Report honestly.** Give measured numbers, say what you couldn't verify and why, and include results that didn't go as hoped (see D-047).
 - **Finish what you start (user, D-630).** A feature is done when all of it works as its reference (RustRover, IntelliJ) does, not when the main path works. Don't end a task with a "Not done" list of parts you could have built: build them. Leave something out only when it's genuinely blocked (it needs a decision that is Chris's, a tool or service that isn't available, or it belongs to a separate roadmap stage), and say which and why.
 
@@ -69,7 +71,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference) |
-| `docs/` | `DECISIONS.md`, `adr/`, and how-it-works docs |
+| `docs/` | `decisions.md`, `adr/`, and how-it-works docs |
 
 **Keep the how-it-works docs current when you change the code they describe:**
 - [`rendering.md`](docs/rendering.md): the renderer;

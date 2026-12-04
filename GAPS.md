@@ -4,7 +4,7 @@
 
 **How it was made:**
 - **The source:** all 423 entries of the help's table of contents were fetched (409 distinct pages; the rest are links outside the help or repeats) and turned into text.
-- **The comparison:** eight reviewers each took a group of sections and checked every feature against OxIDE's user docs, `docs/DECISIONS.md` and the code before calling it missing.
+- **The comparison:** eight reviewers each took a group of sections and checked every feature against OxIDE's user docs, `docs/decisions.md` and the code before calling it missing.
 - **Each gap gives:** what RustRover does, OxIDE's state (`Missing`, or `Partial` with what exists and a reference), an importance for a daily Rust IDE (High / Medium / Low), and the help page it comes from (relative to `https://www.jetbrains.com/help/rust/`).
 - **Each section ends** with what was checked and is already covered.
 - **Caveat:** importance is the reviewers' judgement, for you to re-rank.
@@ -78,7 +78,7 @@ Some gaps appear in more than one section, because the help repeats them: format
 
 ## 1. Getting started, Configure the IDE, Plugins, CLI, Get help, Reference
 
-Sources: `00-Getting_started.txt`, `01-Configure_the_IDE.txt`, `14-Plugins.txt`, `15-Command_line_interface.txt`, `16-Get_help.txt`, `17-Reference.txt`. I checked each against OxIDE's user docs (`crates/oxide-workbench/src/docs/pages/*.md`, `crates/oxide-lang-rust/docs/profile-rust.md`, `docs/plugins.md`), `docs/DECISIONS.md`, `PLAN.md`, the action ids registered in `crates/` (`Action::new(..)`), the setting keys in `oxide-workbench`, and `oxide-app`'s argument parser.
+Sources: `00-Getting_started.txt`, `01-Configure_the_IDE.txt`, `14-Plugins.txt`, `15-Command_line_interface.txt`, `16-Get_help.txt`, `17-Reference.txt`. I checked each against OxIDE's user docs (`crates/oxide-workbench/src/docs/pages/*.md`, `crates/oxide-lang-rust/docs/profile-rust.md`, `docs/plugins.md`), `docs/decisions.md`, `PLAN.md`, the action ids registered in `crates/` (`Action::new(..)`), the setting keys in `oxide-workbench`, and `oxide-app`'s argument parser.
 
 #### Install, first run and updates
 
@@ -119,7 +119,7 @@ Sources: `00-Getting_started.txt`, `01-Configure_the_IDE.txt`, `14-Plugins.txt`,
 
 #### Accessibility
 
-- **Screen reader support**: a "Support screen readers" mode that adapts keyboard navigation, turns on sounds and disables hover tooltips; tested with NVDA, JAWS, VoiceOver and Orca. OxIDE: `Partial`: every widget exposes AccessKit accessibility (D-024), but live VoiceOver testing is still open (D-024; DECISIONS open items), and there's no screen-reader mode. Importance: Medium. `accessibility.html`
+- **Screen reader support**: a "Support screen readers" mode that adapts keyboard navigation, turns on sounds and disables hover tooltips; tested with NVDA, JAWS, VoiceOver and Orca. OxIDE: `Partial`: every widget exposes AccessKit accessibility (D-024), but live VoiceOver testing is still open (D-024; decisions.md's open items), and there's no screen-reader mode. Importance: Medium. `accessibility.html`
 - **Sound signals for editor line marks and notifications**: sounds when the caret line has an error, warning, breakpoint, VCS change or fold, plus per-notification-group sounds. OxIDE: `Partial`: Settings ▸ Sounds covers agent, run, test and debugger events (appearance.md "Alert sounds"). Line marks and notifications have no sounds. Importance: Low. `accessibility.html`
 - **Keyboard focus for the main toolbar and status bar**: ⌥PgUp and ⌥PgDn focus the title-bar widgets and status-bar widgets, Tab moves between them, and Esc returns. OxIDE: `Missing`. D-145 also records keyboard access to the breadcrumb bar as "Not yet". Importance: Medium. `accessibility.html`
 - **Keyboard focus for the gutter**: ⌥⇧6 F focuses the gutter so a screen reader can read line numbers and icons (with their tooltips). OxIDE: `Missing`. Importance: Low. `accessibility.html`
@@ -268,7 +268,7 @@ I checked these and OxIDE has them, so they aren't listed above:
 
 ## 2. Manage Rust projects, Build/run/debug, Testing (sections 02, 04, 05)
 
-Checked against `crates/oxide-workbench/src/docs/pages/{run-configurations,debugger,tests,project-view}.md`, `crates/oxide-lang-rust/docs/profile-rust.md`, `docs/DECISIONS.md` and the code (`oxide-workbench/src/{debug,run_configs,test_runner,lib}.rs`, `oxide-lang-rust/src/{run,runnables,templates}.rs`).
+Checked against `crates/oxide-workbench/src/docs/pages/{run-configurations,debugger,tests,project-view}.md`, `crates/oxide-lang-rust/docs/profile-rust.md`, `docs/decisions.md` and the code (`oxide-workbench/src/{debug,run_configs,test_runner,lib}.rs`, `oxide-lang-rust/src/{run,runnables,templates}.rs`).
 
 ### Manage Rust projects
 
@@ -438,7 +438,7 @@ OxIDE already has (checked in docs and code): Cargo workspace detection and sync
 
 ## 3. Work with source code
 
-Checked against OxIDE's user docs (`crates/oxide-workbench/src/docs/pages/*.md`, `crates/oxide-lang-rust/docs/profile-rust.md`), the generated action reference (`reference-actions`), `docs/DECISIONS.md`, the settings registry (`crates/oxide-workbench/src/settings.rs`), the editor (`crates/oxide-editor/src/lib.rs`, `crates/oxide-text/src/lib.rs`) and the LSP methods OxIDE actually sends (`crates/oxide-lsp/src/lib.rs`: no `documentHighlight`, `callHierarchy`, `typeHierarchy`, `codeLens`, `onTypeFormatting`, `linkedEditing`, or rust-analyzer extensions such as `expandMacro`, `externalDocs`, `ssr`, `parentModule`, `moveItem`, `joinLines`).
+Checked against OxIDE's user docs (`crates/oxide-workbench/src/docs/pages/*.md`, `crates/oxide-lang-rust/docs/profile-rust.md`), the generated action reference (`reference-actions`), `docs/decisions.md`, the settings registry (`crates/oxide-workbench/src/settings.rs`), the editor (`crates/oxide-editor/src/lib.rs`, `crates/oxide-text/src/lib.rs`) and the LSP methods OxIDE actually sends (`crates/oxide-lsp/src/lib.rs`: no `documentHighlight`, `callHierarchy`, `typeHierarchy`, `codeLens`, `onTypeFormatting`, `linkedEditing`, or rust-analyzer extensions such as `expandMacro`, `externalDocs`, `ssr`, `parentModule`, `moveItem`, `joinLines`).
 
 #### Editing basics (working-with-source-code.html, using-code-editor.html)
 - **Auto-closing brackets and quotes** — typing `(`, `[`, `{`, `<`, `"` or `'` inserts the closing one, typing over the closer steps past it, and Enter between braces puts `}` on its own line. — OxIDE: `Missing`: typed text goes straight to `Buffer::insert` with no pairing (`oxide-editor` `key()`); Enter only indents after `{` (editor.md) — **High** — completing-punctuation.html
@@ -633,7 +633,7 @@ Checked and present in OxIDE: Find Action and Search Everywhere tabs (classes, f
 
 ## 4. Version control
 
-Source: the help extract `07-Version_control`, all 47 pages. The extract has no Perforce, SVN, Mercurial or Local History pages, only passing mentions, so those aren't assessed here. What OxIDE has comes from `crates/oxide-workbench/src/docs/pages/git.md`, `docs/DECISIONS.md` (D-151 to D-157, D-308 to D-320, D-428 to D-436, D-548) and the code (`crates/oxide-git/src`, `crates/oxide-workbench/src/{commit,log,diff,merge,git,branches/*}.rs`).
+Source: the help extract `07-Version_control`, all 47 pages. The extract has no Perforce, SVN, Mercurial or Local History pages, only passing mentions, so those aren't assessed here. What OxIDE has comes from `crates/oxide-workbench/src/docs/pages/git.md`, `docs/decisions.md` (D-151 to D-157, D-308 to D-320, D-428 to D-436, D-548) and the code (`crates/oxide-git/src`, `crates/oxide-workbench/src/{commit,log,diff,merge,git,branches/*}.rs`).
 
 #### Repository setup and cloning
 - **Clone from a hosting service, shallow clone, unshallow**: the Clone dialog lists the signed-in GitHub/GitLab account's repositories, and can clone with history cut to N commits; Git ▸ Unshallow Repository fetches the rest later. OxIDE: Partial: Clone takes a URL only, with progress, cancel and errors (git.md "Cloning a repository"). There's no hosting list, no shallow option and no Unshallow. Medium. (set-up-a-git-repository.html)
@@ -803,7 +803,7 @@ OxIDE already has these; I checked each against git.md, the decision log and the
 
 Source: the help extract `09-Supported_languages`, all 35 pages: JSON, HTML, Markdown, XML (plus validation, DTD/XSD generation, schema references, XPath/XSLT, 6 pages), JavaScript (plus Bower, libraries, JSDoc, Chrome debugging, debugger console and configuration, coverage, documentation, postfix templates, linters, ESLint, refactoring), TypeScript (plus refactoring, running/debugging, linting, testing), Language Services, Style Sheets. This section has **no** pages for TOML, YAML, SQL, shell, Dockerfiles, HTTP client or regular expressions, so those aren't assessed here.
 
-OxIDE references are relative to the repo root (`crates/…`, `docs/DECISIONS.md`).
+OxIDE references are relative to the repo root (`crates/…`, `docs/decisions.md`).
 
 #### JSON
 
@@ -906,7 +906,7 @@ Not in this section's pages, but checked while here: no CSS colour swatches or c
 
 ## 6. Integrated tools and Deployment
 
-Sources: `13-Integrated_tools.txt` (Terminal, Rust REPL, Axum, HTTP Client and its 11 reference pages, HTTP Client CLI, LinkedIn Connected Apps, Solana) and `06-Deployment.txt` (14 pages: deployment, server configurations, Remote Host, upload/download, folder diff, remote editing, SSH configurations, SSH terminal). OxIDE was checked in `crates/oxide-workbench/src/docs/pages/terminal.md`, `crates/oxide-workbench/src/terminal.rs`, `crates/oxide-terminal/src/lib.rs`, `crates/oxide-lang-http/src/lib.rs` and `docs/DECISIONS.md` (D-444, D-453, D-531).
+Sources: `13-Integrated_tools.txt` (Terminal, Rust REPL, Axum, HTTP Client and its 11 reference pages, HTTP Client CLI, LinkedIn Connected Apps, Solana) and `06-Deployment.txt` (14 pages: deployment, server configurations, Remote Host, upload/download, folder diff, remote editing, SSH configurations, SSH terminal). OxIDE was checked in `crates/oxide-workbench/src/docs/pages/terminal.md`, `crates/oxide-workbench/src/terminal.rs`, `crates/oxide-terminal/src/lib.rs`, `crates/oxide-lang-http/src/lib.rs` and `docs/decisions.md` (D-444, D-453, D-531).
 
 #### Terminal
 
@@ -982,7 +982,7 @@ References are paths in the OxIDE repo. "Agent docs" means `crates/oxide-workben
 
 #### AI: in-editor assistance (AI Assistant)
 
-- **Inline code completion (single line and whole block)**: AI Assistant suggests the rest of a line or a whole block as ghost text while you type, following the project's style and naming. OxIDE: `Missing`. Nothing in the code or DECISIONS.md under "inline completion", "ghost text" or "copilot"; `completion.md` covers only the language server's popup. Importance: High. ai-assistant-in-jetbrains-ides.html
+- **Inline code completion (single line and whole block)**: AI Assistant suggests the rest of a line or a whole block as ghost text while you type, following the project's style and naming. OxIDE: `Missing`. Nothing in the code or decisions.md under "inline completion", "ghost text" or "copilot"; `completion.md` covers only the language server's popup. Importance: High. ai-assistant-in-jetbrains-ides.html
 - **Next edit suggestions**: after an edit, AI Assistant proposes the next related edit and jumps to the next place that probably needs changing. OxIDE: `Missing`. Importance: Medium. ai-assistant-in-jetbrains-ides.html, ai.html
 - **AI Chat with models (no agent needed)**: a chat with a chosen model that answers questions about the project, with files, folders, symbols or commits as context and a switch to agent mode. OxIDE: `Partial`: every chat is an ACP agent session (agent docs). There is no model chat without an agent and no agent-mode toggle. Importance: Low (agents cover most of it). ai-assistant-in-jetbrains-ides.html
 - **AI provider setup (subscription, own API keys, local models)**: AI Assistant runs on JetBrains AI, the user's own keys for third-party models, provider accounts or local models. OxIDE: `Partial`: agents use their own sign-in (ADR 0014). OxIDE has no model or provider layer of its own, so there are no API keys or local models. `oxide-acp` parses `authMethods` (`AuthMethod`, lib.rs:49), but the workbench never shows or uses them, so an agent that needs signing in can't do it from OxIDE. Importance: Medium. ai-assistant-in-jetbrains-ides.html, agents-in-rustrover.html
@@ -997,7 +997,7 @@ References are paths in the OxIDE repo. "Agent docs" means `crates/oxide-workben
 - **Agent widget in the main toolbar and a global prompt (Ctrl twice)**: start a session from anywhere with a prompt popup. OxIDE: `Partial`: there is `agents.newSession` and the Agent Sessions window, but no toolbar widget or global prompt popup. Importance: Low. agents-in-rustrover.html
 - **Run an agent in the cloud**: sessions run on remote or cloud infrastructure, not only locally or in a worktree. OxIDE: `Missing` (local and worktree only). Importance: Low. agents-in-rustrover.html
 - **Agent sessions in the agent's terminal interface**: a session can use the agent's own TUI instead of the structured chat, and still be managed as a session. OxIDE: `Partial`: a CLI agent can be run by hand in the Terminal, but it isn't a session (it doesn't appear in Agent Sessions and its changes aren't tracked). Importance: Low. agents-in-rustrover.html
-- **More context for attachments: folders, commits, screen, skills**: a prompt can attach folders, commits, context from the screen or particular agent skills. OxIDE: `Partial`: files, selections, images and video, drag and drop, and `@` file lookup (agent docs "Adding files and selections"). It can't attach folders, commits, symbols, screen context or skills; DECISIONS.md D-287 left the + menu's "MCP Servers…" and "Skills…" out on purpose. Importance: Medium. agents-in-rustrover.html
+- **More context for attachments: folders, commits, screen, skills**: a prompt can attach folders, commits, context from the screen or particular agent skills. OxIDE: `Partial`: files, selections, images and video, drag and drop, and `@` file lookup (agent docs "Adding files and selections"). It can't attach folders, commits, symbols, screen context or skills; decisions.md D-287 left the + menu's "MCP Servers…" and "Skills…" out on purpose. Importance: Medium. agents-in-rustrover.html
 - **Review changes with code notes**: while reviewing an agent's diff, add notes on code snippets asking it to explain or rework them. OxIDE: `Partial`: there is a Review diff, Undo and Rollback per file, the Changes sidebar, and plan "Request changes" (agent docs). Diff lines can't carry notes back to the agent. Importance: Medium. agents-in-rustrover.html
 - **User-configured MCP servers for agents**: extend agents with external MCP tools and data sources configured in the IDE. OxIDE: `Missing`: only OxIDE's own `oxide` server is passed (`set_mcp_servers` in `crates/oxide-workbench/src/agents.rs`); D-287 says "no MCP configuration is passed to agents". Importance: Medium. ai-assistant-in-jetbrains-ides.html
 
@@ -1012,7 +1012,7 @@ References are paths in the OxIDE repo. "Agent docs" means `crates/oxide-workben
 
 #### Remote development (Gateway, SSH backends, WSL)
 
-- **Remote development over SSH (thin client and remote backend)**: from the Welcome screen or File ▸ Remote Development, connect over SSH and deploy an IDE backend to the host (download, upload, or the company's own build), and work on a remote project with indexing, build, run and debug on the server. OxIDE: `Missing`. DECISIONS.md has no remote backend; the only SSH is the Terminal's "New SSH Session…" (D-444, a plain `ssh` pty). The run configuration reference leaves out "Run on" since there are no remote targets (D-173). Importance: High (for users who build on servers or Linux boxes), otherwise Medium. remote-development-starting-page.html, remote-development-a.html, remote-development-overview.html
+- **Remote development over SSH (thin client and remote backend)**: from the Welcome screen or File ▸ Remote Development, connect over SSH and deploy an IDE backend to the host (download, upload, or the company's own build), and work on a remote project with indexing, build, run and debug on the server. OxIDE: `Missing`. decisions.md has no remote backend; the only SSH is the Terminal's "New SSH Session…" (D-444, a plain `ssh` pty). The run configuration reference leaves out "Run on" since there are no remote targets (D-173). Importance: High (for users who build on servers or Linux boxes), otherwise Medium. remote-development-starting-page.html, remote-development-a.html, remote-development-overview.html
 - **SSH configurations**: saved host, port, user, password or key pair with passphrase, `~/.ssh/config` parsing, proxy, Test Connection. OxIDE: `Missing` (D-444: "no saved hosts, keys or options"). Importance: Medium. remote-development-a.html
 - **Backend management**: choose and change the backend version, custom install path, heap size, stop a backend, uninstall backends, register a backend installed by hand, recent remote projects. OxIDE: `Missing`. Importance: Low (depends on remote development). remote-development-a.html
 - **Server-to-client flow (connection links)**: start a headless backend on the server (`remote-dev-server.sh run`) and join it with a tcp, https or gateway link. OxIDE: `Missing`. Importance: Low. remote-development-a.html, security-model.html

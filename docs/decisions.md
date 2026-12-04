@@ -2667,13 +2667,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** the snapshot shows the preview coloured after the parse lands; Find in Files' tests; fmt, clippy, all tests.
 
 ### D-209 · Parsing a file on opening gives up after 16 ms (supersedes D-077's line limit alone)
-- **What:** D-077 parses files up to 5,000 lines on the UI thread when they open, so they're coloured on the first frame, sized for Rust (about 20 ms). Markdown is far slower per line: opening `DECISIONS.md` (2,708 lines) blocked for 108 ms. That's 44 ms for tree-sitter-md's block parse, 9 ms to find its 2,193 inline layers, and the rest parsing them.
+- **What:** D-077 parses files up to 5,000 lines on the UI thread when they open, so they're coloured on the first frame, sized for Rust (about 20 ms). Markdown is far slower per line: opening `decisions.md` (2,708 lines) blocked for 108 ms. That's 44 ms for tree-sitter-md's block parse, 9 ms to find its 2,193 inline layers, and the rest parsing them.
 - **Fix:** `SyntaxDoc::new_within(…, budget)` gives up once the budget passes. The main parse is cancelled through tree-sitter's progress callback (`parse_until`; the parser is reset after), and the injected layers are checked after finding them and before each one. The workbench passes 16 ms (`PARSE_NOW_BUDGET`, two frames at 120 Hz); a file that doesn't fit goes to the syntax thread like a big one, so its first frame has the interim colours. The 5,000-line limit stays.
 - **Measured** (first frame, opening the file):
 
   | File | Lines | `syntax.sync` before | after |
   |---|---|---|---|
-  | `docs/DECISIONS.md` | 2,708 | 107.6 ms | 16.8 ms (then the syntax thread) |
+  | `docs/decisions.md` | 2,708 | 107.6 ms | 16.8 ms (then the syntax thread) |
   | `CLAUDE.md` | 184 | 7.0 ms | 6.8 ms |
   | `oxide-index/src/index.rs` | 813 | 4.7 ms | 4.6 ms |
   | `find_in_files.rs` | 2,356 | — | 10.4 ms |
@@ -8561,7 +8561,7 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 
 ### D-581 · The gaps to RustRover, staged (user)
 
-- **What:** [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) stages GAPS.md's High and Medium gaps, 262 entries (40 High), each in exactly one place. There are 16 stages (S1–S16), a sweep of the Low gaps (S17), and an ADR track (A1–A6).
+- **What:** `ROADMAP-GAPS.md` (removed in D-1037; what's left is in [`ROADMAP.md`](../ROADMAP.md)) staged GAPS.md's High and Medium gaps, 262 entries (40 High), each in exactly one place. There are 16 stages (S1–S16), a sweep of the Low gaps (S17), and an ADR track (A1–A6).
 - **The ordering (Chris):** daily-use value first. Editing essentials, then appearance, save and format, Rust intelligence, building and running, and live templates; then version control (commit and push, history, rewriting); then Markdown, agents, the terminal and breadth. A stage may mix areas.
 - **The ADR track (Chris):** nothing is built for these areas before Chris decides:
   - A1, AI in the editor: inline completion, next edit, providers;
@@ -11590,7 +11590,7 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 
 ### D-894 · The split deferred; Docker integration first (user)
 
-- **What (Chris):** "Put your findings in a document for revisiting and for now just build the docker integration." The spike's findings are in [`REMOTE-SPIKE-REPORT.md`](REMOTE-SPIKE-REPORT.md). ADR 0023's Question 1 (stream frames, A2, or a local UI with an agent, B) stays open until S17 or the Dev Container flow comes up. S18's Docker integration (Docker connections, containers, images, networks, volumes, Compose, registries) is built now, on the `docker` CLI as D-892 decided.
+- **What (Chris):** "Put your findings in a document for revisiting and for now just build the docker integration." The spike's findings are in [`remote-spike-report.md`](remote-spike-report.md). ADR 0023's Question 1 (stream frames, A2, or a local UI with an agent, B) stays open until S17 or the Dev Container flow comes up. S18's Docker integration (Docker connections, containers, images, networks, volumes, Compose, registries) is built now, on the `docker` CLI as D-892 decided.
 - **Revisit:** when Dev Containers or S17 start.
 
 ### D-895 · Docker in a platform Services window, whenever docker is installed (user)
@@ -13033,9 +13033,16 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Left out:** editing only a selected fragment of another file as a table (IntelliJ's Edit as Table on a selection): it needs a table over part of a text, which the table pane (a whole file's) doesn't do; a separate item if wanted.
 - **Verified:** unit tests (CSV formats both ways with comments, NULL, escapes, prefixes, trimming and quoting; spans with CRLF and quoted line breaks; the form's round trip; the platform: cells written in place twice with spans moving, a row insert writing the whole text, a format re-reading, a 300,000-row text read on the worker); the measurement above (an ignored test).
 
+### D-1037 · Docs file names made consistent; ROADMAP.md holds what's left of the gaps (user)
+
+- **What (Chris):** "make docs files all consistent naming, and move the remaining outstanding work for gaps into a ROADMAP.md, then remove ROADMAP-GAPS.md." Chris chose the convention: UPPERCASE at the root (`PLAN.md`, `GAPS.md`, `ROADMAP.md`, beside `AGENTS.md` and `CLAUDE.md`), lowercase with hyphens in `docs/`.
+- **Renamed:** `docs/DECISIONS.md` → `docs/decisions.md`, `docs/PHASE0-REPORT.md` → `docs/phase0-report.md`, `docs/REMOTE-SPIKE-REPORT.md` → `docs/remote-spike-report.md`; every reference updated (CLAUDE.md, PLAN.md, GAPS.md, the how-it-works docs, an ADR, spikes' READMEs, code comments).
+- **`ROADMAP.md`** (new, at the root) has every item `docs/ROADMAP-GAPS.md` still had open (95: S17 Remote development, S18 Dev Containers, S20 Updates, settings sync, L1 AI in the editor, P5a Database tools, P5b Plugin marketplace), with how to work an item, plus the parts S25 and S26 left out (D-1014 to D-1036's notes, 10 items). A script checked every open line was carried over. `docs/ROADMAP-GAPS.md` is removed; how each stage's gaps were closed stays in this log and git's history. CLAUDE.md now points at ROADMAP.md and states the naming.
+- **Older entries** keep their text: mentions of `ROADMAP-GAPS.md` there describe what was.
+
 ## Open Phase 0 items
 
-Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
+Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
 
 - [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
 - [ ] On hold: OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567): the native interface (C ABI or Rust ABI) undecided; a Rust-dylib spike proposed first
@@ -13070,9 +13077,9 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
-- [ ] Skia and Vello versions of the same scene for comparison (D-016): proposed to drop (PHASE0-REPORT §7)
+- [ ] Skia and Vello versions of the same scene for comparison (D-016): proposed to drop (phase0-report.md §7)
 - [x] Text weight vs Core Text measured and matched on macOS (D-069)
 - [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
 - [ ] Variable fonts: apply variation coordinates when rasterizing, then consider the variable Inter (D-136)
-- [ ] The gaps to RustRover: stages S1–S20 in [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) (D-581, D-582)
+- [ ] The gaps to RustRover: what's left of them in [`ROADMAP.md`](../ROADMAP.md) (D-581, D-582, D-1037)
 - [ ] Later (Chris, D-582): loop back to AI in the editor (inline completion, next edit, providers)

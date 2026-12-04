@@ -8,4 +8,4 @@ cargo build --release --target wasm32-wasip2 --manifest-path plugins/todo-inspec
 cargo run --release -p plugin-spike
 ```
 
-Results and decisions: [`docs/DECISIONS.md`](../../docs/DECISIONS.md) D-043.
+Results and decisions: [`docs/decisions.md`](../../docs/decisions.md) D-043.

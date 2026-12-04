@@ -1,6 +1,6 @@
 # How OxIDE draws a frame
 
-This document explains `crates/oxide-render` end to end: what happens between "the UI wants to show something" and "pixels are on the screen". Read it before changing the renderer. The decisions behind each choice are logged in [`DECISIONS.md`](DECISIONS.md) (D-007 to D-018); this file explains the mechanics.
+This document explains `crates/oxide-render` end to end: what happens between "the UI wants to show something" and "pixels are on the screen". Read it before changing the renderer. The decisions behind each choice are logged in [`decisions.md`](decisions.md) (D-007 to D-018); this file explains the mechanics.
 
 ```
  ┌──────────────── CPU, every frame ────────────────┐   ┌──────── GPU ────────┐

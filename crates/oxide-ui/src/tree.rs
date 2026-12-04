@@ -12,7 +12,7 @@
 //!   field, selects the next matching row and highlights matches, like
 //!   IntelliJ. Up/Down jump between matches; Esc closes.
 //! - **Accessibility**: rows near the viewport are exposed as `TreeItem`s
-//!   (DECISIONS.md D-024).
+//!   (decisions.md D-024).
 //! - It's a `kit` widget (ADR 0001) with precise damage: selection repaints
 //!   two rows, scrolling moves pixels (`scroll_rect`), expand/collapse
 //!   repaints from the toggled row down (D-051).

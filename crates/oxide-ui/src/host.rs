@@ -8,7 +8,7 @@
 //! window with [`Cx::open_window`] (a command line, as the app's own) and
 //! the [`App`] makes it; [`run`] is an app of one window.
 //!
-//! Phase 0 model (DECISIONS.md D-020): views own their state, receive raw
+//! Phase 0 model (decisions.md D-020): views own their state, receive raw
 //! winit events, and repaint the whole scene each frame. There is no
 //! element tree or layout engine yet; that's decided at the end of Phase 0.
 
@@ -814,7 +814,7 @@ impl Host {
         let mut config = surface
             .get_default_config(&gfx.gpu.adapter, size.width.max(1), size.height.max(1))
             .expect("surface unsupported by adapter");
-        // sRGB-space blending; see DECISIONS.md D-009.
+        // sRGB-space blending; see decisions.md D-009.
         config.format = config.format.remove_srgb_suffix();
         config.present_mode = wgpu::PresentMode::Fifo;
         // 3 (triple buffering) didn't reduce compositor-caused drops and
@@ -2505,7 +2505,7 @@ impl Host {
             // shown, and winit only sends `Occluded(false)` if it saw the
             // window become hidden. So while occluded, poll at 10 Hz
             // instead of waiting for an event that may never come
-            // (DECISIONS.md D-022). `new_events` requests the retry when
+            // (decisions.md D-022). `new_events` requests the retry when
             // the timer fires. In the first second after the window is
             // shown, every 8 ms: the first frame is usually ready before
             // macOS calls the window visible (D-206).

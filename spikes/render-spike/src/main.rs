@@ -524,7 +524,7 @@ impl App {
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .expect("surface unsupported by adapter");
         // Blend in sRGB space (like browsers and most native toolkits) rather
-        // than linear: text keeps the weight users expect. See DECISIONS.md.
+        // than linear: text keeps the weight users expect. See decisions.md.
         config.format = config.format.remove_srgb_suffix();
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;

@@ -2,7 +2,7 @@
 
 > **Note:** the tree, the editor and the kit demo now run as `kit` widgets in a `KitWindow`. See [`ui-kit.md`](ui-kit.md) for the framework. The host (§1) and `TextInput` (§2) sections below are still current. The tree (§3) keeps its model, search and accessibility as described, but its painting and events now follow the `kit` model (D-051).
 
-This is the companion to [`rendering.md`](rendering.md), which covers how a `Scene` becomes pixels. This file covers what sits above that: the window host, views, input, IME, accessibility, and the tree widget. The decisions are D-020 to D-028 in [`DECISIONS.md`](DECISIONS.md).
+This is the companion to [`rendering.md`](rendering.md), which covers how a `Scene` becomes pixels. This file covers what sits above that: the window host, views, input, IME, accessibility, and the tree widget. The decisions are D-020 to D-028 in [`decisions.md`](decisions.md).
 
 `oxide-ui` is deliberately **not a framework yet** (D-020). Treat everything here as a working prototype, and expect the APIs to change at the end-of-Phase-0 framework decision.
 

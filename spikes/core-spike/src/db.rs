@@ -77,7 +77,7 @@ pub struct Diagnostic {
 /// deliberately not its line. Positions shift on every edit above them;
 /// item indices only change when items are added, removed or reordered.
 /// Keeping positions out of this high-fan-in data is what lets a body edit
-/// stop at `file_symbols` (DECISIONS.md D-031).
+/// stop at `file_symbols` (decisions.md D-031).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub struct Def {
     pub file: SourceFile,
@@ -131,7 +131,7 @@ impl RootDatabase {
     /// std): set with `Durability::HIGH`, because they almost never change.
     /// salsa then skips re-verifying anything that depends only on
     /// high-durability inputs when a low-durability (workspace) file is
-    /// edited (DECISIONS.md D-041).
+    /// edited (decisions.md D-041).
     pub fn with_libraries(files: Vec<(String, String)>, library_from: usize) -> Self {
         use salsa::Durability;
         let mut db = Self {
@@ -272,7 +272,7 @@ pub fn symbol_index(db: &dyn Db, ws: Workspace) -> HashMap<String, Vec<Def>> {
 
 /// Name → definitions across library files only. Depends only on
 /// high-durability inputs, so editing workspace code never invalidates it,
-/// nor anything that depends only on it (DECISIONS.md D-041).
+/// nor anything that depends only on it (decisions.md D-041).
 #[salsa::tracked(returns(ref))]
 pub fn library_index(db: &dyn Db, ws: Workspace) -> HashMap<String, Vec<Def>> {
     build_index(db, ws, true)
@@ -288,7 +288,7 @@ fn build_index(db: &dyn Db, ws: Workspace, libraries_only: bool) -> HashMap<Stri
     };
     for &file in files {
         // A long, query-free loop: check for cancellation ourselves, or an
-        // edit waits for the whole index to finish (DECISIONS.md D-032).
+        // edit waits for the whole index to finish (decisions.md D-032).
         db.unwind_if_revision_cancelled();
         for (item, name) in file_symbols(db, file).iter().enumerate() {
             index.entry(name.clone()).or_default().push(Def {
