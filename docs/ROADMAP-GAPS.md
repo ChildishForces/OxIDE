@@ -814,7 +814,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Problems window extras (§3, L565, medium; D-982): Read-only preview, quick fixes, filter and grouping exist (problems.md); no copy of descriptions, details dialog, F4, tab cycling, editable preview or Rustfmt tab
 - [x] Variable lifetime visualization (§3, L566, large; D-983): Nothing; rust-analyzer gives no borrow lifetimes, so it needs analysis of its own
 - [x] Intention settings (§3, L569, medium; D-984): No Editor ▸ Intentions page listing intentions with descriptions or a disable switch
-- [ ] Refactoring preview in the Find window and conflict dialog (§3, L584, medium): Change Signature and Move preview in a Find tab with Do Refactor and have a Problems Detected Continue/Cancel dialog (D-610, code-actions.md:120,147); usages can't be excluded there and Rename and other refactorings have no such preview
+- [x] Refactoring preview in the Find window and conflict dialog (§3, L584, medium; D-985): Change Signature and Move preview in a Find tab with Do Refactor and have a Problems Detected Continue/Cancel dialog (D-610, code-actions.md:120,147); usages can't be excluded there and Rename and other refactorings have no such preview
 - [ ] Emmet (§3, L598, large): No Emmet anywhere
 - [ ] Recent Changes (§3, L618, medium): Listed as not done (DECISIONS.md:11080)
 - [ ] Copyright profiles (§3, L623, medium): No copyright profiles or Update Copyright

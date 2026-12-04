@@ -244,6 +244,8 @@ pub struct TextDialog {
     pub overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
     form: TextForm,
+    /// The button that cancels (the last).
+    cancel: usize,
 }
 
 impl TextDialog {
@@ -274,6 +276,40 @@ impl TextDialog {
         ok: &str,
         secure: bool,
     ) -> Self {
+        Self::show_buttons_with(
+            tree,
+            title,
+            prompt,
+            initial,
+            toggle,
+            &[ok, "Cancel"],
+            secure,
+        )
+    }
+
+    /// With buttons of its own (S23: Rename's Refactor, Preview, Cancel),
+    /// the first the default and the last cancelling; answered by
+    /// [`sync_choice`](Self::sync_choice).
+    pub fn show_buttons(
+        tree: &mut WidgetTree,
+        title: &str,
+        prompt: &str,
+        initial: &str,
+        buttons: &[&str],
+    ) -> Self {
+        Self::show_buttons_with(tree, title, prompt, initial, None, buttons, false)
+    }
+
+    fn show_buttons_with(
+        tree: &mut WidgetTree,
+        title: &str,
+        prompt: &str,
+        initial: &str,
+        toggle: Option<(&str, bool)>,
+        buttons: &[&str],
+        secure: bool,
+    ) -> Self {
+        let cancel = buttons.len().saturating_sub(1);
         let form = TextForm {
             prompt: prompt.to_string(),
             initial: initial.to_string(),
@@ -290,19 +326,33 @@ impl TextDialog {
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 oxide_ui::kit::view::hosting(tree, body, f);
             })),
-            &[ok, "Cancel"],
+            buttons,
             0,
-            1,
+            cancel,
         );
         Self {
             overlay,
             choice,
             form,
+            cancel,
         }
     }
 
     fn text(&self) -> String {
         self.form.text.borrow().map(|t| t.get()).unwrap_or_default()
+    }
+
+    /// The button pressed (not the cancelling one) and the text, once
+    /// answered (`Some(None)`: cancelled); only with some text.
+    pub fn sync_choice(&mut self, tree: &mut WidgetTree) -> Option<Option<(usize, String)>> {
+        let empty = self.text().trim().is_empty();
+        Dialog::set_default_enabled(tree, self.overlay, !empty);
+        let c = self.choice.take()?;
+        if c != self.cancel && empty {
+            return None;
+        }
+        tree.close_overlay(self.overlay);
+        Some((c != self.cancel).then(|| (c, self.text().trim().to_string())))
     }
 
     /// The text and the option once accepted (`Some(None)`: cancelled); OK
@@ -311,12 +361,12 @@ impl TextDialog {
         let empty = self.text().trim().is_empty();
         Dialog::set_default_enabled(tree, self.overlay, !empty);
         let c = self.choice.take()?;
-        if c == 0 && empty {
+        if c != self.cancel && empty {
             return None;
         }
         tree.close_overlay(self.overlay);
         let on = self.form.on.borrow().is_some_and(|o| o.get());
-        Some((c == 0).then(|| (self.text().trim().to_string(), on)))
+        Some((c != self.cancel).then(|| (self.text().trim().to_string(), on)))
     }
 
     /// `text` typed and OK pressed (tests).

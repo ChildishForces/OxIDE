@@ -85,6 +85,9 @@ struct Tab {
     spans: Vec<Option<Spans>>,
     /// Each node's file (a file's and its usages'), for file colours.
     files: Vec<Option<PathBuf>>,
+    /// Nodes excluded from a refactoring (S23, IntelliJ's Exclude): shown
+    /// struck through, left out by Do Refactor.
+    excluded: Vec<bool>,
 }
 
 /// The results' tabs, and the one shown.
@@ -114,6 +117,11 @@ const NEXT: usize = 2;
 const EXPAND: usize = 3;
 const COLLAPSE: usize = 4;
 const PREVIEW: usize = 5;
+
+/// A right-click on a row: its node and where.
+type MenuAt = (u32, (f32, f32));
+/// A row menu open: its overlay and the row chosen.
+type OpenMenu = (WidgetId, Rc<Cell<Option<usize>>>);
 
 #[derive(Default)]
 pub struct Usages {
@@ -147,6 +155,10 @@ pub struct Usages {
     /// clicks (true: Do Refactor).
     footer: Rc<Cell<Option<WidgetId>>>,
     refactor_clicks: Rc<RefCell<Vec<bool>>>,
+    /// A right-click on a row (S23), and the menu it opened with its row
+    /// chosen.
+    menu_at: Rc<RefCell<Option<MenuAt>>>,
+    menu: RefCell<Option<OpenMenu>>,
 }
 
 fn fill_column() -> Style {
@@ -200,6 +212,7 @@ impl Usages {
         );
         let handle_cell = self.handle.clone();
         let (footer_cell, clicks) = (self.footer.clone(), self.refactor_clicks.clone());
+        let menus = self.menu_at.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: ID.into(),
@@ -330,6 +343,11 @@ impl Usages {
                                 handle.open_at(u.path.clone(), (u.line, u.start));
                             }
                         });
+                // A refactoring preview's row: Exclude or Include (S23).
+                let menu = menus.clone();
+                view = view.on_menu_node(move |_, node, at| {
+                    *menu.borrow_mut() = Some((node, at));
+                });
                 view.set_hide_root(true);
                 view_cell.set(Some(tree.add_child(list_box, view)));
                 // The preview: the selected usage's file, or a hint.
@@ -519,20 +537,148 @@ impl Usages {
     }
 
     /// Do Refactor (true) or Cancel pressed under a refactoring preview:
-    /// its tag; the tab closes either way.
-    pub fn take_refactor(&self, tree: &mut WidgetTree) -> Option<(u64, bool)> {
+    /// its tag, and the usages excluded from it; the tab closes either way.
+    pub fn take_refactor(&self, tree: &mut WidgetTree) -> Option<(u64, bool, Vec<Usage>)> {
         let go = self.refactor_clicks.borrow_mut().pop()?;
         self.refactor_clicks.borrow_mut().clear();
-        let tag = {
+        let (tag, excluded) = {
             let mut t = self.tabs.borrow_mut();
             let i = t.current;
             let tag = t.tabs.get(i).and_then(|tab| tab.refactor)?;
-            t.tabs.remove(i);
+            let tab = t.tabs.remove(i);
             t.current = t.current.min(t.tabs.len().saturating_sub(1));
-            tag
+            let excluded: Vec<Usage> = tab
+                .usages
+                .iter()
+                .zip(&tab.excluded)
+                .filter(|(_, x)| **x)
+                .filter_map(|(u, _)| u.clone())
+                .collect();
+            (tag, excluded)
         };
         self.refresh(tree);
-        Some((tag, go))
+        Some((tag, go, excluded))
+    }
+
+    /// Whether the current tab is a refactoring's preview and its tree has
+    /// the focus (its Delete excludes).
+    pub fn refactoring_focused(&self, tree: &WidgetTree) -> bool {
+        let refactoring = self
+            .tabs
+            .borrow()
+            .tab()
+            .is_some_and(|t| t.refactor.is_some());
+        refactoring && self.view.get().is_some_and(|v| tree.focused() == Some(v))
+    }
+
+    /// Exclude the selected row (and what's under it) from the refactoring,
+    /// or include it again if it's excluded (S23, IntelliJ's Exclude).
+    pub fn toggle_excluded(&self, tree: &mut WidgetTree) {
+        let Some(id) = self.view.get() else { return };
+        let Some(node) = tree
+            .get_mut_quiet::<TreeView>(id)
+            .map(|v| v.selected_node())
+        else {
+            return;
+        };
+        self.set_excluded(tree, node, None);
+    }
+
+    /// Exclude `node` and what's under it (`Some(true)`), include them, or
+    /// (`None`) the opposite of what it is.
+    fn set_excluded(&self, tree: &mut WidgetTree, node: u32, to: Option<bool>) {
+        let spans = {
+            let mut t = self.tabs.borrow_mut();
+            let i = t.current;
+            let Some(tab) = t.tabs.get_mut(i).filter(|t| t.refactor.is_some()) else {
+                return;
+            };
+            if tab.excluded.len() != tab.usages.len() {
+                tab.excluded = vec![false; tab.usages.len()];
+            }
+            let Some(&was) = tab.excluded.get(node as usize) else {
+                return;
+            };
+            let on = to.unwrap_or(!was);
+            let mut stack = vec![node];
+            while let Some(n) = stack.pop() {
+                if let Some(x) = tab.excluded.get_mut(n as usize) {
+                    *x = on;
+                }
+                if let Some(nd) = tab.tree.nodes.get(n as usize) {
+                    stack.extend(nd.children.iter().copied());
+                }
+            }
+            // A file whose usages are all excluded is too; one with any
+            // included isn't.
+            for f in 0..tab.tree.nodes.len() {
+                let children = &tab.tree.nodes[f].children;
+                if f > 0 && !children.is_empty() {
+                    let all = children.iter().all(|c| tab.excluded[*c as usize]);
+                    tab.excluded[f] = all;
+                }
+            }
+            shown_spans(tab)
+        };
+        if let Some(id) = self.view.get()
+            && let Some(v) = tree.get_mut::<TreeView>(id)
+        {
+            v.set_node_spans(spans);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The row menu (Exclude / Include) on a refactoring preview's row.
+    pub fn sync_menu(&self, tree: &mut WidgetTree) {
+        if let Some((node, at)) = self.menu_at.borrow_mut().take() {
+            let excluded = {
+                let t = self.tabs.borrow();
+                match t.tab() {
+                    Some(tab) if tab.refactor.is_some() => {
+                        tab.excluded.get(node as usize).copied().unwrap_or(false)
+                    }
+                    _ => return,
+                }
+            };
+            if let Some(id) = self.view.get()
+                && let Some(v) = tree.get_mut::<TreeView>(id)
+            {
+                v.select_node(node);
+            }
+            let title = if excluded { "Include" } else { "Exclude" };
+            let row = oxide_ui::kit::widgets::MenuRow::new(title, 0).keys("⌫");
+            let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+            let m = oxide_ui::kit::widgets::ContextMenu::show(
+                tree,
+                vec![oxide_ui::kit::widgets::MenuEntry::Item(row)],
+                at,
+                chosen.clone(),
+            );
+            *self.menu.borrow_mut() = Some((m, chosen));
+        }
+        let open = self.menu.borrow_mut().take();
+        if let Some((m, chosen)) = open {
+            if chosen.get().is_some() {
+                tree.close_overlay(m);
+                self.toggle_excluded(tree);
+            } else if tree.is_overlay(m) {
+                *self.menu.borrow_mut() = Some((m, chosen));
+            }
+        }
+    }
+
+    /// Exclude usage `u` of the current tab (tests).
+    #[cfg(test)]
+    pub fn exclude_usage_for_tests(&self, tree: &mut WidgetTree, u: &Usage) {
+        let node = self
+            .tabs
+            .borrow()
+            .tab()
+            .and_then(|t| t.usages.iter().position(|x| x.as_ref() == Some(u)));
+        if let Some(n) = node {
+            self.set_excluded(tree, n as u32, Some(true));
+        }
     }
 
     /// Press Do Refactor or Cancel (tests).
@@ -570,6 +716,7 @@ impl Usages {
                 iconless: vec![true],
                 spans: vec![None],
                 files: vec![None],
+                excluded: vec![false],
             });
             view.set_tree(tab.tree.clone());
             // Files' scope colours (S19), by the rows' paths in the tree.
@@ -585,7 +732,7 @@ impl Usages {
             }));
             view.set_node_icons(tab.icons.clone());
             view.set_iconless(tab.iconless.clone());
-            view.set_node_spans(tab.spans.clone());
+            view.set_node_spans(shown_spans(&tab));
             view.expand_all();
             if let Some(first) = tab.usages.iter().position(Option::is_some) {
                 view.select_node(first as u32);
@@ -853,6 +1000,7 @@ fn build(
         iconless: vec![true],
         spans: vec![None],
         files: vec![None],
+        excluded: Vec::new(),
     };
     let plain = SpanStyle {
         color: theme::UI_TEXT.get(),
@@ -1070,6 +1218,26 @@ pub fn word_at(line: &str, at: usize) -> Option<String> {
         .find(|(_, c)| !is(*c))
         .map_or(line.len(), |(i, _)| at + i);
     (start < end).then(|| line[start..end].to_string())
+}
+
+/// A tab's labels' styles, its excluded rows struck through and muted.
+fn shown_spans(tab: &Tab) -> Vec<Option<Spans>> {
+    tab.spans
+        .iter()
+        .enumerate()
+        .map(|(i, sp)| {
+            if !tab.excluded.get(i).copied().unwrap_or(false) {
+                return sp.clone();
+            }
+            let len = tab.tree.nodes.get(i).map_or(0, |n| n.name.len());
+            let strike = SpanStyle {
+                color: theme::TEXT_MUTED.get(),
+                strikethrough: true,
+                ..SpanStyle::default()
+            };
+            Some(vec![(0..len, strike)])
+        })
+        .collect()
 }
 
 #[cfg(test)]

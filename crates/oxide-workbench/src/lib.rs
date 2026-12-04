@@ -2829,6 +2829,9 @@ pub struct Workbench {
     /// window has it (its tab keys).
     problems_focus: bool,
     problems_focus_within: bool,
+    /// A refactoring preview's tree in the Find window has the focus (S23:
+    /// Delete excludes).
+    find_refactor_focus: bool,
     /// Profiles' Problems tabs (S23), their checks' answers, and the
     /// saves seen.
     problem_tabs: Vec<profile::ProblemsTab>,
@@ -3139,6 +3142,13 @@ pub struct Workbench {
     /// file to rename once the rename's edit is in.
     rename_files: Vec<&'static str>,
     rename_file_after: Option<(PathBuf, PathBuf)>,
+    /// Rename's dialog (⇧F6 twice, S23) and what it renames; the rename
+    /// asked of the server (what, the new name, whether to preview); its
+    /// Problems Detected; its preview in the Find window.
+    rename_dialog: Option<(history_dialogs::TextDialog, analysis::RenameTarget)>,
+    rename_asked: Option<(analysis::RenameTarget, String, bool)>,
+    rename_conflicts: Option<RenameConflicts>,
+    rename_preview: Option<(oxide_lsp::WorkspaceEdit, u64)>,
     file_status_labels: Option<(u64, PathBuf, Vec<Option<String>>)>,
     file_choice_open: Option<(usize, PathBuf)>,
     /// What the inspection resolver's scopes were matched for (D-724).
@@ -4976,6 +4986,7 @@ impl Workbench {
             terminal_focus: None,
             problems_focus: false,
             problems_focus_within: false,
+            find_refactor_focus: false,
             problem_tabs: Vec::new(),
             problem_tabs_done: std::sync::mpsc::channel(),
             problem_tabs_saves: 0,
@@ -5127,6 +5138,10 @@ impl Workbench {
             file_status: Vec::new(),
             rename_files: Vec::new(),
             rename_file_after: None,
+            rename_dialog: None,
+            rename_asked: None,
+            rename_conflicts: None,
+            rename_preview: None,
             file_status_labels: None,
             file_choice_open: None,
             inspection_scopes_for: None,
@@ -12035,6 +12050,139 @@ impl Workbench {
         }
     }
 
+    /// The rename made, or (`preview`) its edits listed in the Find window
+    /// for Do Refactor.
+    fn rename_go(
+        &mut self,
+        tree: &mut WidgetTree,
+        edit: oxide_lsp::WorkspaceEdit,
+        name: &str,
+        preview: bool,
+    ) {
+        if !preview {
+            self.rename_apply(tree, &edit);
+            return;
+        }
+        let mut list = Vec::new();
+        let mut texts: Vec<(PathBuf, String)> = Vec::new();
+        for c in &edit.changes {
+            let oxide_lsp::FileChange::Edit { uri, edits, .. } = c else {
+                continue;
+            };
+            let Some(path) = oxide_lsp::uri_to_path(uri) else {
+                continue;
+            };
+            for (r, _) in edits {
+                list.push(rename_usage(&path, r));
+            }
+            if let Some(t) = self.text_now(tree, &path) {
+                texts.push((path, t));
+            }
+        }
+        let tag = self.next_refactor_tag;
+        self.next_refactor_tag += 1;
+        let root = self.root_dir.clone();
+        let text_of = |p: &Path| texts.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone());
+        self.set_usage_looks(tree);
+        self.usages
+            .show_refactoring(tree, name, list, &root, &text_of, tag);
+        self.show_tool_window(tree, &usages::Usages::action(), false);
+        self.rename_preview = Some((edit, tag));
+    }
+
+    /// Apply a rename's edit, and the file's rename that follows it.
+    fn rename_apply(&mut self, tree: &mut WidgetTree, edit: &oxide_lsp::WorkspaceEdit) {
+        self.apply_edit(tree, edit);
+        if let Some((from, to)) = self.rename_file_after.take()
+            && !to.exists()
+        {
+            self.start_move(tree, vec![(from, to)]);
+        }
+    }
+
+    /// Rename's problems (S23): `name` already a word where the renamed
+    /// symbol lives (a local's scope, else its file) other than where the
+    /// rename writes it.
+    fn rename_problems(
+        &mut self,
+        tree: &mut WidgetTree,
+        target: &analysis::RenameTarget,
+        name: &str,
+        edit: &oxide_lsp::WorkspaceEdit,
+    ) -> Vec<String> {
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        if name.is_empty() || !name.chars().all(ident) {
+            return Vec::new();
+        }
+        let Some(path) = self.path_of(target.editor) else {
+            return Vec::new();
+        };
+        let Some(text) = self.text_now(tree, &path) else {
+            return Vec::new();
+        };
+        let (scope, local) = {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(target.editor) else {
+                return Vec::new();
+            };
+            let rope = e.buffer.rope().clone();
+            let len = rope.len_chars();
+            let bytes = rope.char_to_byte(target.range.start.min(len))
+                ..rope.char_to_byte(target.range.end.min(len));
+            match self.syntax.variable_scope_end(target.editor, bytes.clone()) {
+                Some(end) => {
+                    // The block it's in: back to its declaration's line.
+                    let start = text[..bytes.start].rfind('\n').map_or(0, |i| i + 1);
+                    (start..end.min(text.len()), true)
+                }
+                None => (0..text.len(), false),
+            }
+        };
+        // Where the rename writes, in this file (bytes).
+        let uri = oxide_lsp::path_to_uri(&path);
+        let written: Vec<std::ops::Range<usize>> = edit
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                oxide_lsp::FileChange::Edit { uri: u, edits, .. } if *u == uri => Some(edits),
+                _ => None,
+            })
+            .flatten()
+            .map(|(r, _)| byte_at(&text, r.start)..byte_at(&text, r.end))
+            .collect();
+        let mut lines = Vec::new();
+        for (at, _) in text[scope.clone()].match_indices(name) {
+            let at = scope.start + at;
+            let before = text[..at].chars().next_back();
+            let after = text[at + name.len()..].chars().next();
+            if before.is_some_and(ident) || after.is_some_and(ident) {
+                continue;
+            }
+            if written
+                .iter()
+                .any(|w| w.start <= at && at < w.end.max(w.start + 1))
+            {
+                continue;
+            }
+            let line = text[..at].matches('\n').count() + 1;
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let shown: Vec<String> = lines.iter().take(5).map(|l| l.to_string()).collect();
+        let place = if local { "in its scope" } else { "in its file" };
+        vec![format!(
+            "'{name}' is already used {place} ({file}, line {}): after renaming '{}', code there may refer to something else.",
+            shown.join(", "),
+            target.name
+        )]
+    }
+
     /// Jump to Source from Problems (F4, S23): the selected row's place,
     /// the editor focused.
     fn problems_jump(&mut self, tree: &mut WidgetTree) {
@@ -12375,7 +12523,28 @@ impl Workbench {
             self.intentions.close(tree);
             self.rename.start(tree, target);
         }
-        if let Some((target, name)) = self.rename.finished(tree) {
+        // The Rename dialog's answer (S23).
+        let mut asked = self.rename.finished(tree).map(|(t, n)| (t, n, false));
+        if let Some((d, target)) = self.rename_dialog.as_mut() {
+            match d.sync_choice(tree) {
+                None => {}
+                Some(None) => {
+                    let editor = target.editor;
+                    self.rename_dialog = None;
+                    tree.set_focus(Some(editor));
+                }
+                Some(Some((button, name))) => {
+                    let target = target.clone();
+                    self.rename_dialog = None;
+                    tree.set_focus(Some(target.editor));
+                    if name != target.name {
+                        asked = Some((target, name, button == 1));
+                    }
+                }
+            }
+        }
+        if let Some((target, name, preview)) = asked {
+            self.rename_asked = Some((target.clone(), name.clone(), preview));
             // A symbol named as its file (D-912): the file follows.
             self.rename_file_after = self.path_of(target.editor).and_then(|p| {
                 let ext = p.extension()?.to_str()?.to_string();
@@ -12391,11 +12560,63 @@ impl Workbench {
             self.analysis.rename(tree, target.editor, target.at, &name);
         }
         if let Some(edit) = self.analysis.rename_edit.take() {
-            self.apply_edit(tree, &edit);
-            if let Some((from, to)) = self.rename_file_after.take()
-                && !to.exists()
-            {
-                self.start_move(tree, vec![(from, to)]);
+            let asked = self.rename_asked.take();
+            // Problems first (S23): the new name already used where the
+            // symbol lives.
+            let problems = asked
+                .as_ref()
+                .map(|(t, n, _)| self.rename_problems(tree, t, n, &edit))
+                .unwrap_or_default();
+            let preview = asked.as_ref().is_some_and(|a| a.2);
+            // Listed as the old name's usages.
+            let name = asked.map(|a| a.0.name).unwrap_or_default();
+            if problems.is_empty() {
+                self.rename_go(tree, edit, &name, preview);
+            } else {
+                let lines: Vec<&str> = problems.iter().map(String::as_str).collect();
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Problems Detected",
+                    &lines,
+                    &["Continue", "Cancel"],
+                    0,
+                    1,
+                );
+                self.rename_conflicts = Some(RenameConflicts {
+                    overlay,
+                    choice,
+                    edit,
+                    name,
+                    preview,
+                });
+            }
+        }
+        if let Some(c) = self.rename_conflicts.take() {
+            match c.choice.get() {
+                Some(0) => {
+                    tree.close_overlay(c.overlay);
+                    self.rename_go(tree, c.edit, &c.name, c.preview);
+                }
+                Some(_) => {
+                    tree.close_overlay(c.overlay);
+                    self.rename_file_after = None;
+                }
+                None if tree.is_overlay(c.overlay) => self.rename_conflicts = Some(c),
+                None => self.rename_file_after = None,
+            }
+        }
+        // Its preview's Do Refactor, without the usages excluded.
+        if let Some((edit, tag)) = self.rename_preview.take() {
+            match self.usages.take_refactor(tree) {
+                Some((t, go, excluded)) if t == tag => {
+                    if go {
+                        let edit = without_excluded(edit, &excluded);
+                        self.rename_apply(tree, &edit);
+                    } else {
+                        self.rename_file_after = None;
+                    }
+                }
+                Some(_) | None => self.rename_preview = Some((edit, tag)),
             }
         }
         if let Some(msg) = self.analysis.rename_error.take() {
@@ -18022,9 +18243,27 @@ impl Workbench {
                 }
             },
             MoveFlow::Previewing { find, outcome, tag } => match self.usages.take_refactor(tree) {
-                Some((t, go)) if t == tag => {
-                    if go {
+                Some((t, go, excluded)) if t == tag => {
+                    if go && excluded.is_empty() {
                         self.apply_move(tree, &find, outcome);
+                    } else if go {
+                        // References excluded (S23): planned again without
+                        // them, so their code stays as it is.
+                        let mut find = find;
+                        let refs = std::mem::take(&mut find.refs);
+                        for r in refs {
+                            let u = self.usage_of(tree, &r.1, r.2.clone());
+                            if !u.is_some_and(|u| excluded.contains(&u)) {
+                                find.refs.push(r);
+                            }
+                        }
+                        match self.move_outcome(tree, &find) {
+                            Some(Ok(outcome)) => self.apply_move(tree, &find, outcome),
+                            Some(Err(e)) => {
+                                self.sig_hint(tree, &format!("Cannot perform refactoring.\n{e}"))
+                            }
+                            None => {}
+                        }
                     }
                 }
                 Some(_) | None => {
@@ -18574,12 +18813,13 @@ impl Workbench {
         }));
     }
 
-    /// The language's plan, with the references found; its problems shown
-    /// first, if any.
-    fn move_plan(&mut self, tree: &mut WidgetTree, f: MoveFind) {
-        let Some(mover) = language::move_for(&self.moves, &f.source) else {
-            return;
-        };
+    /// The language's plan for `f`, with the references found.
+    fn move_outcome(
+        &self,
+        tree: &mut WidgetTree,
+        f: &MoveFind,
+    ) -> Option<Result<language::MoveOutcome, String>> {
+        let mover = language::move_for(&self.moves, &f.source)?;
         let open = self.open_texts(tree);
         let created = f.created.clone();
         let read = |p: &Path| {
@@ -18606,16 +18846,47 @@ impl Workbench {
             read: &read,
             refs: &refs,
         };
-        match (mover.plan)(&request) {
-            Err(e) => self.sig_hint(tree, &format!("Cannot perform refactoring.\n{e}")),
-            Ok(mut outcome) => {
-                // The new file and its declaration, where the move itself
-                // didn't change them further.
-                for (p, t) in &f.created {
-                    if !outcome.files.iter().any(|(q, _)| q == p) {
-                        outcome.files.push((p.clone(), t.clone()));
-                    }
+        Some((mover.plan)(&request).map(|mut outcome| {
+            // The new file and its declaration, where the move itself
+            // didn't change them further.
+            for (p, t) in &f.created {
+                if !outcome.files.iter().any(|(q, _)| q == p) {
+                    outcome.files.push((p.clone(), t.clone()));
                 }
+            }
+            outcome
+        }))
+    }
+
+    /// Where `range` (bytes) of `path` is, as the Find window lists it.
+    fn usage_of(
+        &self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        range: std::ops::Range<usize>,
+    ) -> Option<usages::Usage> {
+        let t = self.text_now(tree, path)?;
+        let a = lsp_position(&t, range.start);
+        let b = lsp_position(&t, range.end);
+        Some(usages::Usage {
+            path: path.to_path_buf(),
+            line: a.line,
+            start: a.character,
+            end: if b.line == a.line {
+                b.character
+            } else {
+                a.character
+            },
+        })
+    }
+
+    /// The language's plan, with the references found; its problems shown
+    /// first, if any.
+    fn move_plan(&mut self, tree: &mut WidgetTree, f: MoveFind) {
+        match self.move_outcome(tree, &f) {
+            None => {}
+            Some(Err(e)) => self.sig_hint(tree, &format!("Cannot perform refactoring.\n{e}")),
+            Some(Ok(outcome)) => {
                 if outcome.conflicts.is_empty() {
                     self.move_go(tree, f, outcome);
                     return;
@@ -18968,8 +19239,19 @@ impl Workbench {
                 }
             },
             SigFlow::Previewing { change, tag } => match self.usages.take_refactor(tree) {
-                Some((t, go)) if t == tag => {
+                Some((t, go, excluded)) if t == tag => {
                     if go {
+                        // Usages excluded (S23): left as they are.
+                        let mut change = change;
+                        if !excluded.is_empty() {
+                            let usages = std::mem::take(&mut change.usages);
+                            for u in usages {
+                                let at = self.usage_of(tree, &u.0, u.2.clone());
+                                if !at.is_some_and(|a| excluded.contains(&a)) {
+                                    change.usages.push(u);
+                                }
+                            }
+                        }
                         self.apply_signature(tree, change);
                     }
                 }
@@ -32423,6 +32705,12 @@ impl Workbench {
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
         // The Problems list's (S23): copy, Jump to Source, its tabs.
+        if self.find_refactor_focus
+            && (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
+        {
+            self.usages.toggle_excluded(tree);
+            return true;
+        }
         if self.problems_focus && *action == actions::COPY {
             self.problems_copy(tree);
             return true;
@@ -33808,6 +34096,19 @@ impl Workbench {
             }
             return true;
         } else if *action == actions::RENAME {
+            // Pressed again while renaming in place: the Rename dialog
+            // (S23, IntelliJ's), with Preview.
+            if let Some((target, typed)) = self.rename.take_for_dialog(tree) {
+                let d = history_dialogs::TextDialog::show_buttons(
+                    tree,
+                    "Rename",
+                    &format!("Rename '{}' and its usages to:", target.name),
+                    &typed,
+                    &["Refactor", "Preview", "Cancel"],
+                );
+                self.rename_dialog = Some((d, target));
+                return true;
+            }
             let Some(d) = self.editors.active() else {
                 return false;
             };
@@ -34180,6 +34481,11 @@ impl WindowDelegate for Workbench {
             return self.problems_focus;
         }
         if self.problems_focus_within && (*action == NEXT_TAB || *action == PREVIOUS_TAB) {
+            return true;
+        }
+        if self.find_refactor_focus
+            && (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
+        {
             return true;
         }
         if *action == switcher::SWITCHER || *action == switcher::SWITCHER_BACK {
@@ -35012,6 +35318,9 @@ impl WindowDelegate for Workbench {
         step.done("run_gear");
         // The Find window's tabs (D-199).
         self.usages.sync(tree);
+        // A refactoring preview's Exclude (S23): its menu, and Delete.
+        self.usages.sync_menu(tree);
+        self.find_refactor_focus = self.usages.refactoring_focused(tree);
         self.run_find_window(tree);
         step.done("usages.sync");
         self.run_conflicts(tree);
@@ -36044,6 +36353,49 @@ impl Workbench {
         let docs = self.docs.clone();
         self.docs_window.show(tree, &docs, page);
     }
+}
+
+/// Rename's Problems Detected (S23): its dialog, and the rename to make
+/// on Continue.
+struct RenameConflicts {
+    overlay: WidgetId,
+    choice: Rc<std::cell::Cell<Option<usize>>>,
+    edit: oxide_lsp::WorkspaceEdit,
+    name: String,
+    preview: bool,
+}
+
+/// Where a rename's edit `r` of `path` is, as the Find window lists it.
+fn rename_usage(path: &Path, r: &oxide_lsp::Range) -> usages::Usage {
+    usages::Usage {
+        path: path.to_path_buf(),
+        line: r.start.line,
+        start: r.start.character,
+        end: if r.end.line == r.start.line {
+            r.end.character
+        } else {
+            r.start.character
+        },
+    }
+}
+
+/// `edit` without the edits at `excluded` (a refactoring preview's
+/// Exclude, S23).
+fn without_excluded(
+    mut edit: oxide_lsp::WorkspaceEdit,
+    excluded: &[usages::Usage],
+) -> oxide_lsp::WorkspaceEdit {
+    if excluded.is_empty() {
+        return edit;
+    }
+    for c in &mut edit.changes {
+        if let oxide_lsp::FileChange::Edit { uri, edits, .. } = c
+            && let Some(path) = oxide_lsp::uri_to_path(uri)
+        {
+            edits.retain(|(r, _)| !excluded.contains(&rename_usage(&path, r)));
+        }
+    }
+    edit
 }
 
 #[cfg(test)]
@@ -43651,6 +44003,72 @@ pub(crate) mod tests {
         wb.analysis.saves += 1;
         wb.sync_problems(&mut tree);
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// Rename's preview (S23): the server's edits listed in the Find
+    /// window, one excluded and left alone by Do Refactor; the new name
+    /// already used in the file asked about first.
+    #[test]
+    fn rename_preview_excludes_and_problems() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "x = 1\ny = x\nz = x\n").unwrap();
+        let i = wb.open(&mut tree, &a).unwrap();
+        let e = wb.editors.docs[i].editor;
+        let at = |line: u32, ch: u32| oxide_lsp::Position {
+            line,
+            character: ch,
+        };
+        let edit = |list: &[(u32, u32)]| oxide_lsp::WorkspaceEdit {
+            changes: vec![oxide_lsp::FileChange::Edit {
+                uri: oxide_lsp::path_to_uri(&a),
+                version: None,
+                edits: list
+                    .iter()
+                    .map(|&(l, c)| {
+                        (
+                            oxide_lsp::Range {
+                                start: at(l, c),
+                                end: at(l, c + 1),
+                            },
+                            "w".to_string(),
+                        )
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        };
+        let target = analysis::RenameTarget {
+            editor: e,
+            range: 0..1,
+            at: (0, 0),
+            name: "x".into(),
+        };
+        // Preview: three places listed; the last excluded.
+        wb.rename_asked = Some((target.clone(), "w".into(), true));
+        wb.analysis.rename_edit = Some(edit(&[(0, 0), (1, 4), (2, 4)]));
+        wb.run_intentions(&mut tree);
+        let (_, listed) = wb.usages.current_for_tests().expect("a preview tab");
+        assert_eq!(listed.len(), 3);
+        wb.usages.exclude_usage_for_tests(&mut tree, &listed[2]);
+        wb.usages.press_refactor_for_tests(true);
+        wb.run_intentions(&mut tree);
+        assert_eq!(
+            tree.get_mut::<EditorView>(e).unwrap().buffer.text(),
+            "w = 1\ny = w\nz = x\n"
+        );
+        // To a name already there: Problems Detected first.
+        wb.rename_asked = Some((target, "y".into(), false));
+        wb.analysis.rename_edit = Some(edit(&[(2, 4)]));
+        wb.run_intentions(&mut tree);
+        let c = wb.rename_conflicts.as_ref().expect("problems shown");
+        c.choice.set(Some(0));
+        wb.run_intentions(&mut tree);
+        assert_eq!(
+            tree.get_mut::<EditorView>(e).unwrap().buffer.text(),
+            "w = 1\ny = w\nz = w\n",
+            "Continue: the rename made"
+        );
     }
 
     #[test]

@@ -78,6 +78,10 @@ Every file the rename changes is changed as one undo step in that file, and the 
 
 If there's nothing to rename at the caret, the status bar gives the language server's reason.
 
+Press {{action:refactoring.rename}} again while renaming in place for the **Rename** dialog, IntelliJ's, with the name typed so far: **Refactor** renames, as Enter does, and **Preview** lists every place the rename would change in the **Find** tool window, in a **Refactoring Preview** tab, to look through before pressing **Do Refactor** there (or **Cancel**).
+
+Before renaming, OxIDE checks whether the new name is already used where the symbol lives: in a local variable's scope, or for anything else in its file. If it is, **Problems Detected** says where, since code there may come to refer to something else: **Continue** renames anyway, **Cancel** stops.
+
 In languages whose files are named after what they declare (a class in a file of the same name), renaming that symbol renames its file too, and the code importing the file follows.
 
 To rename a file or folder, use the [Project view](doc:project-view): renaming or moving a file there also lets the language server update the code that refers to it.
@@ -130,6 +134,10 @@ Before changing anything, OxIDE looks for problems and lists them in **Problems 
 It refuses a function in another crate (a dependency's), and one with a parameter switched off by `#[cfg(…)]`.
 
 **Preview** lists the declaration, its implementations and every use in the **Find** tool window, in a **Refactoring Preview** tab: look through them, then press **Do Refactor** there to make the change, or **Cancel**.
+
+### Excluding usages from a refactoring
+
+In a **Refactoring Preview** tab (Change Signature's, Move's or Rename's), select a usage and press ⌫ (Delete), or right-click it and choose **Exclude**, to leave it out: it's struck through, and **Do Refactor** leaves that code as it is. Excluding a file or folder excludes everything under it. **Include** (or ⌫ again) puts it back. Move plans the move again without the references excluded; Change Signature leaves those calls as they are; Rename leaves those occurrences.
 
 ## Move
 

@@ -79,6 +79,17 @@ impl Rename {
         (!name.is_empty() && name != target.name).then_some((target, name))
     }
 
+    /// The in-place editor closed for the Rename dialog (⇧F6 again, S23):
+    /// what it renames, and the name typed so far.
+    pub fn take_for_dialog(&mut self, tree: &mut WidgetTree) -> Option<(RenameTarget, String)> {
+        let (overlay, target, _) = self.open.take()?;
+        let typed = tree
+            .get_mut_quiet::<InlineEdit>(overlay)
+            .map_or_else(|| target.name.clone(), |e| e.text().to_string());
+        tree.close_overlay(overlay);
+        Some((target, typed))
+    }
+
     pub fn cancel(&mut self, tree: &mut WidgetTree) {
         if let Some((overlay, target, _)) = self.open.take() {
             tree.close_overlay(overlay);
