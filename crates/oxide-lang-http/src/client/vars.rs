@@ -59,6 +59,12 @@ pub struct Resolver {
     /// What the run should say about values it changed (a clamped
     /// length).
     notes: std::cell::RefCell<Vec<String>>,
+    /// Where OAuth 2.0 tokens are kept for (the project and environment):
+    /// `$auth.token(…)` gives one kept; `None`: never.
+    auth_scope: Option<String>,
+    /// `$auth.token(…)` names asked for that had no token (the run
+    /// acquires them and resolves again).
+    auth_wanted: std::cell::RefCell<Vec<String>>,
 }
 
 /// The longest random string a dynamic variable makes (a typo's
@@ -85,7 +91,32 @@ impl Resolver {
             predefined: Vec::new(),
             seed: Cell::new(seed | 1),
             notes: Default::default(),
+            auth_scope: None,
+            auth_wanted: Default::default(),
         }
+    }
+
+    /// OAuth 2.0 tokens kept for `scope` are given for `$auth.token(…)`.
+    pub fn with_auth_scope(mut self, scope: impl Into<String>) -> Self {
+        self.auth_scope = Some(scope.into());
+        self
+    }
+
+    /// The `$auth.token(…)` / `$auth.idToken(…)` names asked for with no
+    /// token to give, by [`super::oauth::name`].
+    pub fn auth_wanted(&self) -> Vec<String> {
+        self.auth_wanted.borrow().clone()
+    }
+
+    /// The environment's variables.
+    pub fn env_vars(&self) -> &[(String, String)] {
+        &self.env
+    }
+
+    /// Give a predefined variable's value (a token acquired).
+    pub fn add(&mut self, name: &str, value: impl Into<String>) {
+        self.predefined.retain(|(k, _)| k != name);
+        self.predefined.push((name.to_string(), value.into()));
     }
 
     /// The system's environment as it is.
@@ -212,6 +243,20 @@ impl Resolver {
     }
 
     fn value(&self, name: &str, depth: usize, missing: &mut Vec<String>) -> Option<String> {
+        if let Some((id_token, id)) = super::oauth::reference(name) {
+            let key = super::oauth::name(id_token, &id);
+            if let Some((_, v)) = self.predefined.iter().find(|(k, _)| *k == key) {
+                return Some(v.clone());
+            }
+            let kept = self.auth_scope.as_ref().and_then(|scope| {
+                let c = super::oauth::config(&self.env, &id, &|s| self.resolve_known(s)).ok()?;
+                super::oauth::kept(scope, &c, id_token)
+            });
+            if kept.is_none() && !self.auth_wanted.borrow().contains(&key) {
+                self.auth_wanted.borrow_mut().push(key);
+            }
+            return kept;
+        }
         if let Some(d) = name.strip_prefix('$') {
             if let Some((_, v)) = self.predefined.iter().find(|(k, _)| k == name) {
                 return Some(v.clone());
@@ -382,7 +427,20 @@ pub fn completions_with(
             out.push((v.name.clone(), format!("File variable: {}", v.value)));
         }
     }
+    for id in super::oauth::ids(env_vars) {
+        out.push((
+            super::oauth::name(false, &id),
+            format!("OAuth 2.0 access token of '{id}'"),
+        ));
+        out.push((
+            super::oauth::name(true, &id),
+            format!("OAuth 2.0 ID token of '{id}'"),
+        ));
+    }
     for (k, v) in env_vars {
+        if k == "Security" {
+            continue;
+        }
         if !out.iter().any(|(n, _)| n == k) {
             out.push((k.clone(), format!("Environment: {v}")));
         }

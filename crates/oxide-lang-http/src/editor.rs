@@ -36,6 +36,7 @@ pub const EXTENSIONS: &[&str] = &["http", "rest"];
 pub const COPY_AS_CURL: Action = Action::new("http.copyAsCurl");
 pub const FROM_CURL: Action = Action::new("http.convertFromCurl");
 pub const ADD_REQUEST: Action = Action::new("http.addRequest");
+pub const FORGET_TOKENS: Action = Action::new("http.forgetOAuthTokens");
 
 /// "No Environment", the choice of none.
 pub const NO_ENV: &str = "No Environment";
@@ -295,7 +296,9 @@ fn copy_as_curl(cx: &CommandCx) -> Result<(String, String), String> {
         envs = Environments::load(cx.path, Some(root));
     }
     let env = env.filter(|e| envs.names().contains(e));
-    let resolver = Resolver::new(&f, envs.vars(env.as_deref()), Resolver::system_env());
+    // OAuth 2.0 tokens already kept (never signing in from here).
+    let resolver = Resolver::new(&f, envs.vars(env.as_deref()), Resolver::system_env())
+        .with_auth_scope(crate::client::oauth::scope(root, env.as_deref()));
     let base = cx.path.parent().unwrap_or(root);
     let p = prepare_unread(block, &f, &resolver, base)?;
     Ok((
@@ -447,6 +450,23 @@ pub fn commands() -> CommandsContribution {
                 toolbar: None,
                 insert: true,
                 run: CommandRun::Choice(template_titles, add_template),
+                applies: None,
+                menu: oxide_workbench::language::CommandMenu::None,
+            },
+            EditorCommand {
+                action: FORGET_TOKENS,
+                title: "Forget OAuth 2.0 Tokens",
+                keys: None,
+                icon: None,
+                toolbar: None,
+                insert: false,
+                run: CommandRun::Notice(|_| match crate::client::oauth::forget_all() {
+                    0 => "No OAuth 2.0 tokens were kept".into(),
+                    1 => "Forgot 1 OAuth 2.0 token: the next request acquires it again".into(),
+                    n => {
+                        format!("Forgot {n} OAuth 2.0 tokens: the next requests acquire them again")
+                    }
+                }),
                 applies: None,
                 menu: oxide_workbench::language::CommandMenu::None,
             },

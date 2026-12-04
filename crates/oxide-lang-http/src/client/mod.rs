@@ -9,5 +9,6 @@ pub mod env;
 pub mod exec;
 pub mod format;
 pub mod history;
+pub mod oauth;
 pub mod parse;
 pub mod vars;

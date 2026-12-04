@@ -27,6 +27,8 @@ md-5 = "0.10"
 wasmtime = { version = "48", default-features = false, features = ["component-model", "cranelift", "runtime", "parallel-compilation", "std"] }
 wasmtime-wasi = "48"
 sha2 = "0.10"
+# OAuth 2.0's state and PKCE verifier.
+getrandom = "0.3"
 tree-sitter-language = "0.1"
 
 [build-dependencies]

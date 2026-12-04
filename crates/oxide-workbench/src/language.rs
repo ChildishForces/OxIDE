@@ -1506,6 +1506,9 @@ pub enum CommandRun {
         FormFields,
         fn(&CommandCx, &[String]) -> FilesAnswer,
     ),
+    /// Something done at once, its outcome said in the status bar (S26:
+    /// Forget OAuth 2.0 Tokens).
+    Notice(fn(&CommandCx) -> String),
 }
 
 /// A share's service and how to post to it (S21).

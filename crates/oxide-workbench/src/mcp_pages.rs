@@ -958,7 +958,7 @@ impl ServersPage {
         let text = servers_json(servers);
         let mut s = self.draft.0.borrow_mut();
         if project {
-            let v = (!text.is_empty()).then(|| Value::String(text));
+            let v = (!text.is_empty()).then_some(Value::String(text));
             s.set(PROJECT_SERVERS_KEY, v, Scope::Project);
         } else {
             s.set(SERVERS_KEY, Some(Value::String(text)), Scope::Global);

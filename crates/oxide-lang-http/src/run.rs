@@ -29,6 +29,7 @@ use crate::client::env::Environments;
 use crate::client::exec::{Exchange, Prepared, prepare, send_cancellable, write_redirect};
 use crate::client::format::{self, BodyKind};
 use crate::client::history::{self, Stamp};
+use crate::client::oauth;
 use crate::client::parse::{BodyPart, HttpFile, RequestBlock, Script, parse};
 use crate::client::vars::Resolver;
 use crate::scripts;
@@ -307,6 +308,7 @@ impl Cx<'_> {
     fn resolver(&self, env: Vec<(String, String)>, request: &Map<String, Value>) -> Resolver {
         let g = scripts::globals(self.job.root);
         let mut r = Resolver::new(self.file, env, Resolver::system_env())
+            .with_auth_scope(self.auth_scope())
             .with("$projectRoot", self.job.root.display().to_string())
             .with_globals(
                 g.vars
@@ -324,6 +326,32 @@ impl Cx<'_> {
                 .collect(),
         );
         r
+    }
+
+    /// What OAuth 2.0 tokens are kept for: the project and environment.
+    fn auth_scope(&self) -> String {
+        oauth::scope(self.job.root, self.job.env)
+    }
+
+    /// Acquire (or refresh) the token a `$auth.token(…)` name asks for.
+    fn auth_token(&self, out: &TaskOut, resolver: &Resolver, name: &str) -> Result<String, String> {
+        let Some((id_token, id)) = oauth::reference(name) else {
+            return Err(format!("Unresolved variable: {name}"));
+        };
+        let c = oauth::config(resolver.env_vars(), &id, &|s| resolver.resolve_known(s))?;
+        let cancel = out.cancel_flag();
+        let say = |s: &str| out.system(s);
+        let open = |u: &str| oxide_ui::open_url(u);
+        oauth::token(
+            &self.auth_scope(),
+            &c,
+            id_token,
+            &oauth::Ctx {
+                cancel: &cancel,
+                say: &say,
+                open: &open,
+            },
+        )
     }
 
     /// The scripts of a list, read: the file's shared block first.
@@ -453,8 +481,26 @@ fn run_block(out: &TaskOut, cx: &Cx, block: &RequestBlock, first: &mut bool) -> 
                 iteration + 1
             ));
         }
-        let resolver = cx.resolver(env, &request_vars);
-        let prepared = prepare(block, cx.file, &resolver, cx.base);
+        let mut resolver = cx.resolver(env, &request_vars);
+        let mut prepared = prepare(block, cx.file, &resolver, cx.base);
+        // OAuth 2.0 tokens it uses that aren't kept: acquired, then the
+        // request put together again.
+        let wanted = resolver.auth_wanted();
+        if !wanted.is_empty() {
+            for name in &wanted {
+                match cx.auth_token(out, &resolver, name) {
+                    Ok(t) => resolver.add(name, t),
+                    Err(e) => {
+                        if out.cancelled() {
+                            return None;
+                        }
+                        out.err(&format!("{}: {e}\n", block.title()));
+                        return Some(false);
+                    }
+                }
+            }
+            prepared = prepare(block, cx.file, &resolver, cx.base);
+        }
         for note in resolver.take_notes() {
             out.system(&format!("{note}\n"));
         }
@@ -1426,6 +1472,71 @@ mod tests {
     /// The editor's choice of an environment that's no longer in the
     /// files runs with none, as the toolbar then shows (D-837); one the
     /// configuration names still must exist.
+    /// `{{$auth.token("id")}}`: the environment's OAuth 2.0 configuration
+    /// (its secret from the private file) acquires a token before the
+    /// request, and the next run uses the one kept.
+    #[test]
+    fn oauth_tokens_are_acquired_then_kept() {
+        let base = serve("{\"access_token\":\"T1\",\"expires_in\":3600}");
+        let dir = tmp("oauth");
+        std::fs::write(
+            dir.join("http-client.env.json"),
+            format!(
+                r#"{{"dev": {{"Security": {{"Auth": {{"api": {{"Type": "OAuth2", "Grant Type": "Client Credentials", "Token URL": "{base}/token", "Client ID": "me"}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("http-client.private.env.json"),
+            r#"{"dev": {"Security": {"Auth": {"api": {"Client Secret": "s"}}}}}"#,
+        )
+        .unwrap();
+        let file = dir.join("a.http");
+        std::fs::write(
+            &file,
+            format!("GET {base}/x\nAuthorization: Bearer {{{{$auth.token(\"api\")}}}}\n"),
+        )
+        .unwrap();
+        let job = Job {
+            file: &file,
+            request: "",
+            env: Some("dev"),
+            root: &dir,
+            history: None,
+            scratch: false,
+            tests: false,
+            env_chosen: false,
+        };
+        let text = |rx: std::sync::mpsc::Receiver<Chunk>| -> String {
+            rx.try_iter()
+                .map(|c| match c {
+                    Chunk::System(s) => s,
+                    Chunk::Err(b) => String::from_utf8_lossy(&b).into_owned(),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        let (out, rx) = TaskOut::channel();
+        assert_eq!(run(&out, &job), Some(0));
+        let said = text(rx);
+        assert!(
+            said.contains("OAuth 2.0 'api': acquiring a token"),
+            "{said}"
+        );
+        let (out, rx) = TaskOut::channel();
+        assert_eq!(run(&out, &job), Some(0));
+        let said = text(rx);
+        assert!(!said.contains("acquiring"), "kept: {said}");
+        // The private file's secret joined the public configuration.
+        let envs = Environments::load(&file, Some(&dir));
+        let c = oauth::config(&envs.vars(Some("dev")), "api", &|s| s.to_string()).unwrap();
+        assert_eq!(
+            (c.client_id.as_str(), c.client_secret.as_str()),
+            ("me", "s")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_vanished_choice_runs_with_no_environment() {
         let base = serve("{}");

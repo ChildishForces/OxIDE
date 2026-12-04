@@ -1118,6 +1118,10 @@ impl crate::Workbench {
         let cmd = self.commands.get(id).clone();
         let edit = match cmd.run {
             CommandRun::Edit(f) => f(&cx),
+            CommandRun::Notice(f) => {
+                self.notice = Some(f(&cx));
+                return;
+            }
             CommandRun::Copy(f) => {
                 match f(&cx) {
                     Ok((text, said)) => {

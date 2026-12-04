@@ -108,6 +108,45 @@ In a scratch file, each run adds a `<> file` line under its request, newest firs
 - **Dynamic variables:** `{{=$uuid}}` (or `$random.uuid`), `{{=$timestamp}}`, `{{=$isoTimestamp}}`, `{{=$randomInt}}`, `{{=$random.integer(1, 10)}}`, `{{=$random.float(0, 1)}}`, `{{=$random.alphabetic(8)}}`, `{{=$random.alphanumeric(8)}}`, `{{=$random.hexadecimal(8)}}`, `{{=$random.email}}`, and the system's environment: `{{=$env.HOME}}` (or `$processEnv.HOME`). `{{=$projectRoot}}` and `{{=$historyFolder}}` are the project's folder and its history's.
 - A request with a variable nothing defines isn't sent: the run says which.
 
+## OAuth 2.0
+
+An environment can say how to sign in to an API with OAuth 2.0, and requests then use the token it gets: `{{=$auth.token("my-api")}}` is the access token, `{{=$auth.idToken("my-api")}}` the ID token (OpenID Connect).
+
+```json
+{
+  "dev": {
+    "Security": {
+      "Auth": {
+        "my-api": {
+          "Type": "OAuth2",
+          "Grant Type": "Authorization Code",
+          "Auth URL": "https://auth.example.org/authorize",
+          "Token URL": "https://auth.example.org/token",
+          "Redirect URL": "http://localhost:8765/callback",
+          "Client ID": "my-client",
+          "Scope": "openid profile",
+          "PKCE": true
+        }
+      }
+    }
+  }
+}
+```
+
+```http
+GET https://api.example.org/me
+Authorization: Bearer {{=$auth.token("my-api")}}
+```
+
+- **Grant Type:** `Authorization Code` (the default), `Implicit`, `Client Credentials`, `Password` (with `Username` and `Password`) or `Device Authorization` (with `Device Auth URL`).
+- **Signing in in the browser** (Authorization Code and Implicit): OxIDE opens your browser at the `Auth URL` and waits, up to 5 minutes, for the answer on the `Redirect URL`, which must be on your computer (`http://localhost:<port>/…` or `http://127.0.0.1:<port>/…`) and registered with the service. With no `Redirect URL`, a free port's `/callback` is used. Stop ends the wait. **Device Authorization** shows a code in the Run window and opens the page to enter it on.
+- **PKCE:** `true` (SHA-256), or `{"Code Challenge Method": "Plain", "Code Verifier": "…"}`.
+- **The client's credentials:** `Client ID` and `Client Secret` (put the secret in `http-client.private.env.json`, under the same names: its `Security` joins the public file's), sent as `Authorization: Basic` unless `"Client Credentials"` says `"in body"` or `"none"`.
+- **Custom Request Parameters** and **Custom Request Headers:** objects of names and values (a value may be a list, or `{"Value": "…", "Use": "In Auth Request"}` or `"In Token Request"`; else everywhere). `"Use ID Token": true` makes `$auth.token` give the ID token.
+- Values may use variables (`"Client Secret": "{{=secret}}"`), and completion inside double braces offers each configuration's `$auth.token` and `$auth.idToken`.
+
+A token is acquired when a request first needs it and kept, for the project and environment, until OxIDE quits; one that has expired is refreshed with its refresh token if it came with one, else acquired again. Changing the configuration acquires a new one. {{action:http.forgetOAuthTokens}} forgets them all (a token the service has revoked). Tokens are never written to disk; Copy as cURL uses a token already kept, and never signs in.
+
 ## cURL
 
 - **Paste a cURL command** into a request file and it becomes a request, the command kept above it as a comment. **Paste as Plain Text** pastes it as it is.

@@ -7758,6 +7758,7 @@ name = "oxide-lang-http"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "getrandom 0.3.4",
  "md-5",
  "oxide-lsp",
  "oxide-net",

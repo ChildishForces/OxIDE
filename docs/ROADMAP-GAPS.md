@@ -893,8 +893,8 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** the medium and large Low gaps of §6, §7, §8 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
-- [ ] Separators between executed commands (§6, L919, medium): Still no shell integration (D-453 left out; DECISIONS.md:10988 "Revisit: with shell integration")
-- [ ] OAuth 2.0 authorization (§6, L944, medium): No OAuth/`$auth` support in the HTTP client (no hits in crates)
+- [x] Separators between executed commands (§6, L919, medium; D-937): Still no shell integration (D-453 left out; DECISIONS.md:10988 "Revisit: with shell integration")
+- [x] OAuth 2.0 authorization (§6, L944, medium; D-1029): No OAuth/`$auth` support in the HTTP client (no hits in crates)
 - [ ] Editing assistance for `.http` files (§6, L946, medium): Completion of methods, headers, content types, variables and endpoint URLs, variable hover, Add Request templates (http-client.md; server.rs; D-914); no header docs, reformat, `gtr`/`mptr` live templates, OpenAPI completion or Move HTTP Requests
 - [ ] Request syntax options (§6, L947, medium): Requests now run, with `@no-redirect`, `@no-log`, `@timeout`, `@connection-timeout`, multipart files and `< file` bodies (parse.rs:286-292, D-807); no HTTP/2 / Prior Knowledge, no `@delay`, and `@no-cookie-jar` is parsed with no jar behind it
 - [ ] Cookies jar, WebSocket, GraphQL, proxy, client certificates (§6, L948, large): Only proxies (oxide-net `Proxy::Env`/`Url`, the environment's by default); no cookie jar (D-807), WebSocket or GraphQL requests, or client SSL/TLS certificates

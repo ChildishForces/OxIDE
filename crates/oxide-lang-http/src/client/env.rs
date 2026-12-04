@@ -65,6 +65,9 @@ impl Folder {
                 if n == name {
                     for (k, v) in vars {
                         match out.iter_mut().find(|(o, _)| o == k) {
+                            // OAuth 2.0's configurations: the private
+                            // file's secrets join the public file's.
+                            Some(e) if k == "Security" => e.1 = merge_json(&e.1, v),
                             Some(e) => e.1 = v.clone(),
                             None => out.push((k.clone(), v.clone())),
                         }
@@ -77,6 +80,35 @@ impl Folder {
         put(&self.public, env);
         put(&self.private, env);
         out
+    }
+}
+
+/// `over` merged into `base` (objects key by key), as JSON text.
+fn merge_json(base: &str, over: &str) -> String {
+    fn merge(a: &mut Value, b: Value) {
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                for (k, v) in b {
+                    match a.get_mut(&k) {
+                        Some(x) => merge(x, v),
+                        None => {
+                            a.insert(k, v);
+                        }
+                    }
+                }
+            }
+            (a, b) => *a = b,
+        }
+    }
+    match (
+        serde_json::from_str::<Value>(base),
+        serde_json::from_str::<Value>(over),
+    ) {
+        (Ok(mut a), Ok(b)) => {
+            merge(&mut a, b);
+            a.to_string()
+        }
+        _ => over.to_string(),
     }
 }
 
