@@ -19,7 +19,9 @@ use oxide_render::Rect;
 pub struct NativeLayer {
     /// The platform's id for it (on macOS a Core Animation context's id).
     pub id: u32,
-    /// Where its content goes (window px): it's scaled from `size` to fit.
+    /// Where its content goes (window px, in UI units: the platform turns
+    /// them into its points with the IDE's zoom, D-1043): it's scaled from
+    /// `size` to fit.
     pub rect: Rect,
     /// Its own size, in points.
     pub size: (f32, f32),

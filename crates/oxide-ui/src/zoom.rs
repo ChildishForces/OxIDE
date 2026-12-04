@@ -39,6 +39,17 @@ pub fn to_os(v: f32) -> f64 {
     (v * zoom()) as f64
 }
 
+/// A rect in UI units as the OS's logical points (D-1043: native layers
+/// placed over the content).
+pub fn rect_to_os(r: oxide_render::Rect) -> oxide_render::Rect {
+    rect_at(r, zoom())
+}
+
+/// `r` in UI units as OS points at zoom `z`.
+fn rect_at(r: oxide_render::Rect, z: f32) -> oxide_render::Rect {
+    oxide_render::Rect::new(r.x * z, r.y * z, r.w * z, r.h * z)
+}
+
 /// The OS's logical points as UI units.
 pub fn from_os(v: f64) -> f32 {
     (v / zoom() as f64) as f32
@@ -70,5 +81,22 @@ mod tests {
         assert_eq!(clamp(1.25), 1.25);
         assert_eq!(zoom(), 1.0, "100% unless set");
         assert_eq!(to_os(10.0), 10.0);
+    }
+
+    /// A native layer's rect (D-1043): its place and size both scaled, so
+    /// at 125% a preview centred in its pane stays centred.
+    #[test]
+    fn rects_scale_place_and_size() {
+        use oxide_render::Rect;
+        let pane = Rect::new(1566.0, 92.0, 459.0, 1015.0);
+        // Centred: 28.5 px either side.
+        let phone = Rect::new(1594.5, 162.0, 402.0, 874.0);
+        let (p, f) = (rect_at(pane, 1.25), rect_at(phone, 1.25));
+        assert_eq!(f, Rect::new(1993.125, 202.5, 502.5, 1092.5));
+        // Still centred in the pane, both sides scaled alike.
+        assert_eq!(f.x - p.x, (p.x + p.w) - (f.x + f.w));
+        assert_eq!(f.x - p.x, 28.5 * 1.25);
+        assert_eq!(rect_at(phone, 1.0), phone);
+        assert_eq!(rect_to_os(phone), phone, "100% unless set");
     }
 }

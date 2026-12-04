@@ -272,6 +272,9 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     started: Option<Instant>,
     /// The native layers shown over the window (D-347), as last synced.
     native_layers: Vec<super::PlacedLayer>,
+    /// The IDE's zoom they were placed at (D-1043): a change places them
+    /// again, as the OS sees their rects differently.
+    native_zoom: f32,
     /// Overlays' own windows (D-427), and window requests for them not yet
     /// taken by the host.
     overlay_wins: Vec<OverlayWin>,
@@ -383,6 +386,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                 .unwrap_or_default(),
             started: None,
             native_layers: Vec::new(),
+            native_zoom: 1.0,
             overlay_wins: Vec::new(),
             overlay_requests: Vec::new(),
             overlay_mode_set: false,
@@ -750,9 +754,11 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         // Native layers follow the layout just made (D-347).
         if let Some(w) = self.tree.window.clone() {
             let layers = self.tree.native_layers();
-            if layers != self.native_layers {
+            let zoom = crate::zoom::zoom();
+            if layers != self.native_layers || zoom != self.native_zoom {
                 crate::platform::sync_native_layers(&w, &layers);
                 self.native_layers = layers;
+                self.native_zoom = zoom;
             }
         }
         if crate::host::trace_stalls() {

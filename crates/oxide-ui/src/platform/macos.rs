@@ -786,7 +786,12 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
         state.container.setFrame(b);
         let height = b.size.height as f32;
         let flipped = state.container.contentsAreFlipped();
-        // Top-left window px → the container's own coordinates.
+        // The layers' rects are in UI units: the OS's points are those
+        // times the IDE's zoom (D-591, D-1043; zoomed out, a preview was
+        // placed and sized as at 100%: too big, off to the right and down;
+        // zoomed in, too small, up and to the left).
+        let os = crate::zoom::rect_to_os;
+        // Top-left window points → the container's own coordinates.
         let place = |r: oxide_render::Rect| {
             if flipped {
                 rect(r.x, r.y, r.w, r.h)
@@ -819,7 +824,9 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
             state.pieces.push(Piece { clip, host, id: 0 });
         }
         for (piece, (placed, visible)) in state.pieces.iter_mut().zip(&wanted) {
-            let l = placed.layer;
+            let mut l = placed.layer;
+            l.rect = os(l.rect);
+            let visible = &os(*visible);
             if piece.id != l.id {
                 piece.id = l.id;
                 // SAFETY: `-[CALayerHost setContextId:]` takes a uint32.

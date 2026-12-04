@@ -13072,6 +13072,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (Chris):** "ensure that documentation panel has the hairline border on scroll." Its scroll view now has the top hairline (`ScrollView::set_top_hairline`, D-433): a `SHELL` line under the header while the page is scrolled down, none at the top, as the Git log's and the trees' (D-227).
 - **Verified:** a workbench test that the window's scroll view has it (`ScrollView::top_hairline`); the scroll view's own test covers drawing it once scrolled and never blitting it. **Not verified:** a snapshot of it scrolled: scripted snapshots didn't bring documentation into the window (neither Quick Documentation nor Auto-Update filled it within the script), so its content stayed one line.
 
+### D-1043 · Native layers placed at the IDE's zoom
+
+- **Found (Chris: "The preview panel no longer centers the preview inside the panel"; then "It's the IDE zoom"):** an iPhone preview, a native layer (D-347), sat about 200 pt right of and 120 pt below its place, at its own size, its left edge near the pane's middle. `platform::sync_native_layers` placed the layers' rects as the OS's points, but they're UI units (D-591: a UI unit is an OS point divided by the zoom). At 100% the two are the same, so it showed only once the IDE was zoomed: zoomed out (about 90% here) the layer was placed and sized as at 100%, so too big, right and down; zoomed in it would be too small, up and left. Frames (drawn by us) were right all along.
+- **Fix:** the rects (each piece's and the layer's) go through `zoom::rect_to_os` first, so a layer is placed and scaled as the rest of the UI is (a preview at 125% is 125% as big, as its pane is). `KitWindow` places the layers again when the zoom changes even if their rects in UI units didn't.
+- **Verified:** a unit test of the conversion (place and size scaled alike, a centred rect stays centred). **Not verified:** a live iPhone or macOS preview at a zoom other than 100% (native layers don't show in headless snapshots); Chris's check.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
