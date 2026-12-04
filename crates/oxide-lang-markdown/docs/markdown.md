@@ -92,6 +92,15 @@ Every image in the document (`![alt](path)` or an `<img>` tag) has an icon in th
 
 Drag files from the Project view, or from another app, into a document to link them where you let go: a picture as an image (`![name](path)`), anything else as a link (`[name](path)`), with its path relative to the document. A picture from outside the project is copied into the document's folder first (under a new name if one there already has its name), so the link keeps working.
 
+## Exporting and importing
+
+**File ▸ Export** has **Markdown to HTML…** and **Markdown to PDF…** for the Markdown file you're editing. Each asks where to save (beside the document to start with, a path from the project's folder or a full one) and whether to replace a file that's there.
+
+- **HTML** is a page of its own, styled as a README on GitHub, with diagrams and math drawn into it as pictures. Its images link to their files, or, with **Embed images in the page** ticked, are put inside the page so it can be sent on its own.
+- **PDF** is laid out by OxIDE on A4 pages: headings, paragraphs with bold, italic, code and clickable links, lists and task lists, quotes, code blocks, tables, rules, images, and diagrams and math as pictures. Text is set in Inter, which is embedded in the file, and code in a monospaced font from your computer (Menlo, DejaVu Sans Mono or Consolas).
+
+With **Pandoc** installed (it's found on your `PATH` or where Homebrew puts it), the Project view's right-click menu has **Export to Word (DOCX)** on a Markdown file and **Import as Markdown** on a Word document. Each makes its file beside the original (under a new name if one is there already); an imported document's pictures go into a `media` folder beside it. The status bar says when it's done.
+
 ## Comments
 
 {{action:editor.commentWithLineComment}} comments out each selected line as `[//]: # (…)`, a link reference that no Markdown renderer shows, so the comment stays out of the page and needs no closing line. Press it again to uncomment them. {{action:editor.commentWithBlockComment}} wraps the selection in `<!-- … -->` instead.

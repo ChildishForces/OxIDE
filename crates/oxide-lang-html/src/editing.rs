@@ -233,7 +233,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                 insert: false,
                 run: CommandRun::Form("Wrap with Tag", tag_fields, wrap),
                 applies: None,
-                refactor: false,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
             // Refactor ▸ Extract Include File… (S25).
             EditorCommand {
@@ -249,7 +249,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                     crate::extract::extract,
                 ),
                 applies: Some(crate::extract::applies),
-                refactor: true,
+                menu: oxide_workbench::language::CommandMenu::Refactor,
             },
             EditorCommand {
                 action: OPEN_IN_BROWSER,
@@ -261,7 +261,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                 insert: false,
                 run: CommandRun::Browse,
                 applies: None,
-                refactor: false,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
         ],
         hide_toolbar: None,

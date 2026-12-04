@@ -7,6 +7,7 @@ use oxide_workbench::language::{
 };
 
 mod commands;
+mod export;
 mod fences;
 mod format;
 mod images;
@@ -14,9 +15,11 @@ mod keys;
 pub mod links;
 mod math;
 mod outline;
+mod pdf;
 mod run;
 pub mod server;
 mod table;
+mod tooling;
 
 /// Whether `path` is a Markdown document.
 pub fn is_markdown(path: &std::path::Path) -> bool {
@@ -85,6 +88,11 @@ impl Language for Markdown {
 
     fn name(&self) -> &'static str {
         "Markdown"
+    }
+
+    /// Pandoc, where it's installed (S25: Word export and import).
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::pandoc::PandocProfile)]
     }
 
     fn contributions(&self) -> LanguageContributions {

@@ -22469,7 +22469,11 @@ impl Workbench {
             // Languages' refactorings at the Refactor menu's end (S25).
             if let Some(m) = bar.menus.iter_mut().find(|m| m.title == "Refactor") {
                 let mut first = true;
-                for c in self.commands.all().filter(|c| c.refactor) {
+                for c in self
+                    .commands
+                    .all()
+                    .filter(|c| c.menu == language::CommandMenu::Refactor)
+                {
                     if m.items
                         .iter()
                         .any(|i| matches!(i, MenuItem::Action(a) if *a == c.action))
@@ -22482,6 +22486,36 @@ impl Workbench {
                     }
                     m.items.push(MenuItem::Action(c.action.clone()));
                 }
+            }
+            // Languages' exports in File ▸ Export (S25: a document as
+            // HTML, PDF or Word).
+            let exports: Vec<Action> = self
+                .commands
+                .all()
+                .filter(|c| c.menu == language::CommandMenu::Export)
+                .map(|c| c.action.clone())
+                .collect();
+            if !exports.is_empty()
+                && let Some(m) = bar.menus.iter_mut().find(|m| m.title == "File")
+                && !m
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Submenu(s) if s.title == "Export"))
+            {
+                let at = m
+                    .items
+                    .iter()
+                    .position(
+                        |i| matches!(i, MenuItem::Action(a) if *a == settings_zip::EXPORT_SETTINGS),
+                    )
+                    .map_or(m.items.len(), |i| i + 1);
+                m.items.insert(
+                    at,
+                    MenuItem::Submenu(oxide_ui::kit::Menu::new(
+                        "Export",
+                        exports.into_iter().map(MenuItem::Action).collect(),
+                    )),
+                );
             }
             // A Build menu, after Refactor (D-614), as IntelliJ's.
             if !bar.menus.iter().any(|m| m.title == "Build") {
@@ -32780,6 +32814,8 @@ impl Workbench {
 
     /// Diagram languages (D-384): their code blocks drawn in previews.
     pub fn set_diagrams(&mut self, diagrams: Vec<language::DiagramContribution>) {
+        // Exports draw them too (S25).
+        language::set_all_diagrams(diagrams.clone());
         // Show Diagram's writer (S21): the first language that can write
         // a graph.
         self.graph_writer = diagrams.iter().find_map(|d| {
@@ -45103,7 +45139,7 @@ pub(crate) mod tests {
             insert: false,
             run,
             applies: None,
-            refactor: false,
+            menu: crate::language::CommandMenu::None,
         };
         wb.set_commands(vec![CommandsContribution {
             extensions: vec!["md"],
@@ -45134,7 +45170,7 @@ pub(crate) mod tests {
                 },
                 // A refactoring that makes a file (S25).
                 EditorCommand {
-                    refactor: true,
+                    menu: crate::language::CommandMenu::Refactor,
                     title: "Extract It…",
                     ..base(
                         Action::new("lang.extract"),
@@ -45145,7 +45181,10 @@ pub(crate) mod tests {
                                     edits: vec![(cx.selection.clone(), format!("@{}", v[0]))],
                                     selections: Vec::new(),
                                 },
-                                vec![(file, cx.text[cx.selection.clone()].to_string())],
+                                vec![language::NewFile::text(
+                                    file,
+                                    cx.text[cx.selection.clone()].to_string(),
+                                )],
                             ))
                         }),
                     )
@@ -45285,7 +45324,7 @@ pub(crate) mod tests {
                 insert: false,
                 run: CommandRun::Edit(wrap),
                 applies: Some(applies),
-                refactor: false,
+                menu: crate::language::CommandMenu::None,
             }],
             hide_toolbar: None,
         }]);

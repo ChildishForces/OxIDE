@@ -19,9 +19,16 @@ oxide-text.workspace = true
 oxide-ui.workspace = true
 serde_json = "1"
 # Links and headings, read as the preview reads them (D-671).
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Finding fences fast as keys are typed (D-682).
 memchr = "2"
 # TeX math drawn in the preview (S25): pure Rust, MIT OR Apache-2.0, with
 # STIX Two Math's outlines (OFL-1.1). 2.1 for Rust 1.98 (3.x needs 1.99).
+# Export to PDF (S25, Chris's choice): typst's writer, pure Rust, MIT OR
+# Apache-2.0; fonts read for it with ttf-parser; pictures decoded and the
+# streams compressed.
+pdf-writer = "0.15"
+ttf-parser = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+flate2 = "1"
 latex-rust = { version = "=2.1.1", default-features = false, features = ["std"] }

@@ -426,7 +426,7 @@ pub fn commands() -> CommandsContribution {
                         .count();
                     parse(cx.text).request_at_line(line).is_some()
                 }),
-                refactor: false,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
             EditorCommand {
                 action: FROM_CURL,
@@ -437,7 +437,7 @@ pub fn commands() -> CommandsContribution {
                 insert: true,
                 run: CommandRun::Form("Convert cURL to HTTP Request", curl_fields, from_curl),
                 applies: None,
-                refactor: false,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
             EditorCommand {
                 action: ADD_REQUEST,
@@ -448,7 +448,7 @@ pub fn commands() -> CommandsContribution {
                 insert: true,
                 run: CommandRun::Choice(template_titles, add_template),
                 applies: None,
-                refactor: false,
+                menu: oxide_workbench::language::CommandMenu::None,
             },
         ],
         hide_toolbar: None,

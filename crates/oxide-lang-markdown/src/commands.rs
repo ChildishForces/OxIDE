@@ -45,7 +45,7 @@ fn cmd(id: &'static str, title: &'static str, run: CommandRun) -> EditorCommand 
         insert: false,
         run,
         applies: None,
-        refactor: false,
+        menu: oxide_workbench::language::CommandMenu::None,
     }
 }
 
@@ -65,7 +65,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("bold.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
-            refactor: false,
+            menu: oxide_workbench::language::CommandMenu::None,
             ..cmd("markdown.toggleBold", "Bold", CommandRun::Edit(bold))
         },
         EditorCommand {
@@ -73,7 +73,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("italic.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
-            refactor: false,
+            menu: oxide_workbench::language::CommandMenu::None,
             ..cmd("markdown.toggleItalic", "Italic", CommandRun::Edit(italic))
         },
         EditorCommand {
@@ -81,7 +81,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("strikeThrough.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
-            refactor: false,
+            menu: oxide_workbench::language::CommandMenu::None,
             ..cmd(
                 "markdown.toggleStrikethrough",
                 "Strikethrough",
@@ -93,7 +93,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("codeSpan.svg"),
             toolbar: Some(1),
             applies: Some(code_apply),
-            refactor: false,
+            menu: oxide_workbench::language::CommandMenu::None,
             ..cmd("markdown.toggleCode", "Code", CommandRun::Edit(code))
         },
         EditorCommand {
@@ -163,6 +163,8 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
         ..cmd("", "Fill Paragraph", CommandRun::Edit(fill_paragraph))
     });
     commands.extend(table_commands());
+    // File ▸ Export (S25).
+    commands.extend(crate::export::commands());
     CommandsContribution {
         extensions,
         commands,
@@ -955,7 +957,7 @@ fn table_commands() -> Vec<EditorCommand> {
              icon: Option<fn() -> oxide_render::Icon>| EditorCommand {
         icon,
         applies: Some(in_table as fn(&CommandCx) -> bool),
-        refactor: false,
+        menu: oxide_workbench::language::CommandMenu::None,
         ..cmd(id, title, CommandRun::Edit(f))
     };
     vec![

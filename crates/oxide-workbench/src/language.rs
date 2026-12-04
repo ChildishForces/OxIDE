@@ -340,6 +340,47 @@ impl DiagramColors {
     }
 }
 
+impl DiagramColors {
+    /// For a printed or exported page (S25: Export to HTML or PDF): the
+    /// Light theme's diagram colours on white, whatever the UI's theme.
+    pub fn page() -> Self {
+        let s = |v: &str| v.to_string();
+        Self {
+            dark: false,
+            background: s("#ffffff"),
+            node: s("#f3f3f3"),
+            node_border: s("#8a8a8a"),
+            text: s("#1f1f1f"),
+            line: s("#6e6e6e"),
+            group: s("#f7f7f7"),
+            note: s("#fff5d6"),
+            note_border: s("#d9b45a"),
+            accent: s("#e3ebfc"),
+            font: s("Inter"),
+        }
+    }
+}
+
+/// The languages' diagrams, for exports (S25): set by the window.
+static ALL_DIAGRAMS: std::sync::Mutex<Vec<DiagramContribution>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_all_diagrams(diagrams: Vec<DiagramContribution>) {
+    if let Ok(mut d) = ALL_DIAGRAMS.lock() {
+        *d = diagrams;
+    }
+}
+
+/// A code block of a diagram's language drawn for a page, if a language
+/// draws `lang`.
+pub fn render_diagram(lang: &str, code: &str) -> Option<Result<String, String>> {
+    let render = ALL_DIAGRAMS.lock().ok().and_then(|d| {
+        d.iter()
+            .find(|d| d.names.iter().any(|n| n.eq_ignore_ascii_case(lang)))
+            .map(|d| d.render)
+    })?;
+    Some(render(code, &DiagramColors::page()))
+}
+
 /// Code blocks coloured by these grammars' languages, as previews colour
 /// them (for a host without a workbench: the UI kitchen sink, D-384).
 pub fn code_styler(grammars: Vec<GrammarContribution>) -> oxide_ui::kit::widgets::CodeStyler {
@@ -1396,9 +1437,29 @@ pub struct FormField {
 /// A command's form's fields, for the text and selection.
 pub type FormFields = fn(&CommandCx) -> Vec<FormField>;
 
-/// A [`CommandRun::FormFiles`] answer: the edit and the new files (each
-/// path and text), or why not.
-pub type FilesAnswer = Result<(CommandEdit, Vec<(PathBuf, String)>), String>;
+/// A [`CommandRun::FormFiles`] answer: the edit and the files to write,
+/// or why not.
+pub type FilesAnswer = Result<(CommandEdit, Vec<NewFile>), String>;
+
+/// A file a command writes (S25): never over one that's there unless
+/// `replace`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewFile {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub replace: bool,
+}
+
+impl NewFile {
+    /// A new file of `text`.
+    pub fn text(path: PathBuf, text: String) -> Self {
+        Self {
+            path,
+            bytes: text.into_bytes(),
+            replace: false,
+        }
+    }
+}
 
 /// How an editor command runs (D-675).
 #[derive(Clone, Copy)]
@@ -1475,8 +1536,20 @@ pub struct EditorCommand {
     /// Whether it applies at the selection, for menus and the toolbar
     /// (`None`: always).
     pub applies: Option<fn(&CommandCx) -> bool>,
-    /// A refactoring (S25: Extract Include File): in the Refactor menus.
-    pub refactor: bool,
+    /// Its place in the menus (S25).
+    pub menu: CommandMenu,
+}
+
+/// Where a language's command is in the menus, besides Find Action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandMenu {
+    #[default]
+    None,
+    /// A refactoring (Extract Include File): the Refactor menus and
+    /// Refactor This.
+    Refactor,
+    /// File ▸ Export (a document exported to another format).
+    Export,
 }
 
 /// A language's editor commands, for files of `extensions` (D-675).

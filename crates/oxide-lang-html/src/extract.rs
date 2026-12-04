@@ -171,7 +171,7 @@ pub fn extract(cx: &CommandCx, v: &[String]) -> FilesAnswer {
             edits,
             selections: std::iter::once(end..end).collect(),
         },
-        vec![(file, body)],
+        vec![oxide_workbench::language::NewFile::text(file, body)],
     ))
 }
 
@@ -223,8 +223,8 @@ mod tests {
         assert_eq!(fields(&cx)[1].value, "site");
         let (edit, files) =
             extract(&cx, &["nav".into(), "site/parts".into(), "true".into()]).unwrap();
-        assert_eq!(files[0].0, Path::new("/p/site/parts/nav.html"));
-        assert_eq!(files[0].1, "<nav>\n  <a href=\"/\">Home</a>\n</nav>\n");
+        assert_eq!(files[0].path, Path::new("/p/site/parts/nav.html"));
+        assert_eq!(files[0].bytes, b"<nav>\n  <a href=\"/\">Home</a>\n</nav>\n");
         let inc = "<!--#include virtual=\"parts/nav.html\" -->";
         assert_eq!(edit.edits.len(), 2, "the duplicate too");
         assert!(edit.edits.iter().all(|(_, t)| t == inc));

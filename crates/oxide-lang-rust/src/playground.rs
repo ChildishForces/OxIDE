@@ -27,7 +27,7 @@ pub fn commands() -> CommandsContribution {
                 post,
             }),
             applies: None,
-            refactor: false,
+            menu: oxide_workbench::language::CommandMenu::None,
         }],
         hide_toolbar: None,
     }

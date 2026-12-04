@@ -93,7 +93,7 @@ impl EditorCommands {
             .iter()
             .filter(|k| k.extensions.contains(&ext))
             .flat_map(|k| &k.commands)
-            .filter(|c| c.refactor)
+            .filter(|c| c.menu == crate::language::CommandMenu::Refactor)
             .map(|c| (c.action.clone(), c.title))
             .collect()
     }
@@ -1329,18 +1329,25 @@ impl crate::Workbench {
                 // New files first, none over one that's there (S25).
                 (CommandRun::FormFiles(_, _, f), Answer::Form(v)) => match f(&cx, &v) {
                     Ok((edit, files)) => {
-                        if let Some((p, _)) = files.iter().find(|(p, _)| p.exists()) {
-                            self.notice = Some(format!("{} exists already", p.display()));
+                        if let Some(f) = files.iter().find(|f| !f.replace && f.path.exists()) {
+                            self.notice = Some(format!("{} exists already", f.path.display()));
                             return;
                         }
-                        for (p, text) in &files {
-                            if let Some(dir) = p.parent() {
+                        for f in &files {
+                            if let Some(dir) = f.path.parent() {
                                 let _ = std::fs::create_dir_all(dir);
                             }
-                            if let Err(e) = std::fs::write(p, text) {
-                                self.notice = Some(format!("Can't write {}: {e}", p.display()));
+                            if let Err(e) = std::fs::write(&f.path, &f.bytes) {
+                                self.notice =
+                                    Some(format!("Can't write {}: {e}", f.path.display()));
                                 return;
                             }
+                        }
+                        // Said where, for a command that edits nothing.
+                        if edit.edits.is_empty()
+                            && let Some(f) = files.first()
+                        {
+                            self.notice = Some(format!("Saved {}", f.path.display()));
                         }
                         Some(edit)
                     }

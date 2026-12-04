@@ -486,6 +486,12 @@ const BUNDLED_FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/Inter-Bold.ttf"),
 ];
 
+/// A font that ships with OxIDE (S25: embedded in exported PDFs): Inter
+/// Regular (0), Medium (1) or Bold (2).
+pub fn bundled_font(i: usize) -> &'static [u8] {
+    BUNDLED_FONTS[i.min(BUNDLED_FONTS.len() - 1)]
+}
+
 impl TextSystem {
     pub fn new() -> Self {
         let mut font_cx = FontContext::new();
