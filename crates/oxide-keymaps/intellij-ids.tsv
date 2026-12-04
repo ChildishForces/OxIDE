@@ -239,3 +239,4 @@ deleteWordForwardInDifferentHumpsMode	EditorDeleteToWordEndInDifferentHumpsMode
 localHistory.recentChanges	RecentChanges
 git.add	ChangesView.AddUnversioned
 diff.settingsPopup	Diff.ShowSettingsPopup
+images.editExternally	Images.EditExternaly
