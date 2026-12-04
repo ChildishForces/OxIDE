@@ -114,6 +114,9 @@ pub struct PopupItem {
     /// It opens a submenu (D-710: ⌥⏎'s options for a fix): a chevron at
     /// its end; → or a click on the chevron opens it (`on_submenu`).
     pub submenu: bool,
+    /// Deprecated (a completion the server marks so, S25): the label
+    /// muted and struck through, as IntelliJ's.
+    pub deprecated: bool,
 }
 
 /// A submenu's chevron's room at a row's end.
@@ -703,8 +706,9 @@ impl PopupList {
                 } else {
                     Vec::new()
                 };
+                let color = if it.deprecated { muted } else { label_color };
                 (
-                    text.shape_line(&it.label, &hl, label_color, &mono, scale),
+                    text.shape_line(&it.label, &hl, color, &mono, scale),
                     text.shape_line(&it.detail, &[], muted, &style, scale),
                     (!it.label_detail.is_empty())
                         .then(|| text.shape_line(&it.label_detail, &[], muted, &mono, scale)),
@@ -878,6 +882,13 @@ impl Widget for PopupList {
             cx.scene
                 .push_clip(Rect::new(x, r.y, (room - x).max(0.0), r.h));
             cx.text.paint_line(cx.scene, label, (x, y));
+            if self.items[row].deprecated {
+                let mid = ((r.y + r.h / 2.0) * s).round() / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, mid, label.width / s, 1.0),
+                    self.colors.1.get(),
+                ));
+            }
             let mut lx = x + label.width / s;
             if let Some(h) = &self.hints[row] {
                 lx += HINT_GAP;

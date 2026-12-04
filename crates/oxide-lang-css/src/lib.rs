@@ -97,6 +97,8 @@ impl Language for Css {
         LanguageContributions {
             // Emmet (S23).
             abbreviations: vec![emmet::contribution(vec!["css", "scss", "less"])],
+            // External Documentation: MDN's page (S25).
+            server_requests: vec![external_docs(vec!["css", "scss", "less"])],
             // What types in pairs (D-583).
             pairs: vec![
                 oxide_workbench::language::PairsContribution::quotes(vec!["css", "scss", "less"], &['"', '\'']),
@@ -209,9 +211,67 @@ fn less_grammar() -> Result<oxide_syntax::Grammar, String> {
     )
 }
 
+/// External Documentation (⇧F1, S25): the MDN page the server's hover
+/// names (its `[MDN Reference](…)` link), opened.
+pub fn mdn_reference(v: &serde_json::Value) -> oxide_workbench::language::ServerAnswer {
+    use oxide_workbench::language::ServerAnswer;
+    let contents = &v["contents"];
+    let text = contents
+        .as_str()
+        .or_else(|| contents["value"].as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            contents.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().or_else(|| c["value"].as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        })
+        .unwrap_or_default();
+    let url = text.match_indices("](").find_map(|(i, _)| {
+        let rest = &text[i + 2..];
+        let end = rest.find(')')?;
+        let url = &rest[..end];
+        url.starts_with("https://developer.mozilla.org/")
+            .then(|| url.to_string())
+    });
+    match url {
+        Some(u) => ServerAnswer::Open(u),
+        None => ServerAnswer::Nothing("No external documentation for this".into()),
+    }
+}
+
+/// The request.
+fn external_docs(extensions: Vec<&'static str>) -> oxide_workbench::language::ServerRequest {
+    oxide_workbench::language::ServerRequest {
+        extensions,
+        action: oxide_ui::kit::Action::new("editor.externalDocumentation"),
+        title: "External Documentation",
+        keys: Some("shift+f1"),
+        method: "textDocument/hover",
+        params: oxide_workbench::language::position_params,
+        answer: mdn_reference,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mdn_reference_from_hover() {
+        use oxide_workbench::language::ServerAnswer;
+        let v = serde_json::json!({ "contents": { "kind": "markdown", "value": "Sets the colour.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/CSS/color)" } });
+        assert_eq!(
+            mdn_reference(&v),
+            ServerAnswer::Open("https://developer.mozilla.org/docs/Web/CSS/color".into())
+        );
+        assert!(matches!(
+            mdn_reference(&serde_json::json!({ "contents": "plain" })),
+            ServerAnswer::Nothing(_)
+        ));
+    }
 
     #[test]
     fn one_server_tells_css_from_scss() {

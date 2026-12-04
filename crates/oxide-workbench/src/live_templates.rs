@@ -1699,6 +1699,7 @@ impl Engine {
                     icon: None,
                     inline: Vec::new(),
                     submenu: false,
+                    deprecated: false,
                 }
             })
             .collect();

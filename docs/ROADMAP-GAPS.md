@@ -856,7 +856,7 @@ Low gaps placed here by S19 (D-918):
 **Goal:** the medium and large Low gaps of §5 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
 - [x] Generate tags from a dropped file (§5, L821, medium; D-1009): No drop-into-editor handling exists (no file-drop contribution in oxide-workbench/editor; only chat and terminal take drops)
-- [ ] MDN docs with browser compatibility (§5, L822, medium): Server hover with MDN text and link only; no compatibility/deprecation styling, and HTML/CSS contribute no External Documentation (the platform action exists, only Rust uses it: oxide-lang-rust/src/requests.rs)
+- [x] MDN docs with browser compatibility (§5, L822, medium; D-1010): Server hover with MDN text and link only; no compatibility/deprecation styling, and HTML/CSS contribute no External Documentation (the platform action exists, only Rust uses it: oxide-lang-rust/src/requests.rs)
 - [x] Images from references (§5, L823, medium; D-1009): Go to file opens the image viewer tab (D-532); no Ctrl+Shift+I image popup preview, no external image editor setting
 - [ ] HTML descriptions in schemas (§5, L815, medium; moved from S19, D-929): nothing reads `x-intellij-html-description`; hover is the JSON server's, which ignores it, so showing it needs OxIDE to resolve schemas itself
 - [ ] Extract Include File (§5, L825, medium): No such refactoring in oxide-lang-html (src: editing.rs, lib.rs only)
@@ -878,7 +878,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Interactive debugger console (REPL) (§5, L869, medium): TypeScript's "Debugger Console" evaluates with history and Tab completion (D-873, typescript lib.rs:362); no object previews/trees in it, console.group trees, severity filters, %c styling or source links per log line
 - [ ] Coverage for JS, TS and CSS (§5, L871, medium): The platform's LCOV coverage (D-878: Run with Coverage, gutter, Coverage window) exists, but JS/TS configurations set `coverage: None` (run.rs:259/351/784) and docs say coverage isn't supported; Chrome/CSS coverage also absent
 - [ ] Postfix templates (§5, L873, medium): No platform postfix templates; only Rust's come from rust-analyzer
-- [ ] Documentation look-up extras (§5, L874, medium): Server hover/Quick Documentation only; TS contributes no External Documentation (platform action exists, Rust-only), no npm docs, no Documentation tool window
+- [x] Documentation look-up extras (§5, L874, medium; D-1010): Server hover/Quick Documentation only; TS contributes no External Documentation (platform action exists, Rust-only), no npm docs, no Documentation tool window
 - [ ] JavaScript libraries (§5, L875, large): Unchanged: server resolves node_modules; no library configuration, @types download, scopes, or External Libraries node (none in the Project view for any language)
 - [ ] Auto-import options (§5, L876, medium): Server's add-import quick fixes and completion imports; TS doesn't opt into the platform's on-the-fly/paste auto-import (no ImportsContribution in oxide-lang-typescript; D-601) and has no ES6/CommonJS or `type` modifier settings
 - [ ] More new-project templates (§5, L878, medium): Still only TypeScript ▸ Application and JavaScript ▸ Application (profile-typescript.md "New JavaScript and TypeScript projects")

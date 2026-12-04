@@ -37,6 +37,10 @@ A name left out comes from its parent (`ul>.x` is an `li`, a row's cells are `td
 
 **Code ▸ Surround with Emmet…** asks for an abbreviation and puts the selection (or the caret's line) inside it: `div.box` wraps it, and `ul>li*` (a `*` without a number) makes a list item of each selected line.
 
+## Documentation and browser support
+
+Hover over an element or attribute, or press {{action:editor.quickDocumentation}}, for its description from MDN, with how widely browsers support it (its Baseline badge and status) and whether it's deprecated. {{action:editor.externalDocumentation}} opens its MDN page in your browser; so it does in style sheets (CSS, SCSS and LESS), for properties, at-rules, pseudo-classes and functions.
+
 ## Dropping files in
 
 Drag a file from the Project view, or from another app, into an HTML file, and the tag for it goes in where you let go, its path relative to the page: `<link rel="stylesheet">` for a style sheet, `<script src>` for a script, `<img>` for a picture, `<video>` or `<audio>` for media, and `<a href>` for anything else.

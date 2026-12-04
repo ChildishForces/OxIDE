@@ -183,6 +183,10 @@ The server's hints show in the code: by default, parameter names before literal 
 
 **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns them all off, as it does for every language.
 
+## External Documentation
+
+{{action:editor.externalDocumentation}} opens the web page about the name at the caret, found from where it's declared: MDN's page for JavaScript's built-ins (`Array.prototype.map`) and the browser's APIs (`Element.addEventListener`), and for a name from a package, the package's homepage (from its `package.json`), else its page on npm (`@types/` packages lead to the package they describe).
+
 ## Linters and formatters: ESLint, oxlint, Biome, oxfmt, Prettier
 
 Where your project uses them, OxIDE runs them beside the TypeScript server, through their own language servers. Nothing is installed for you: each is your project's own copy, from `node_modules`.

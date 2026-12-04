@@ -710,6 +710,7 @@ impl Completer {
                 }),
                 inline: Vec::new(),
                 submenu: false,
+                deprecated: false,
             })
             .collect();
         self.shown = items;

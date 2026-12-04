@@ -120,6 +120,9 @@ pub struct CompletionItem {
     /// Completion is asked for again once it's accepted (its command is
     /// `editor.action.triggerSuggest`: a folder in a path, D-685).
     pub retrigger: bool,
+    /// The server marks it deprecated (`tags: [1]`, or the older
+    /// `deprecated: true`).
+    pub deprecated: bool,
 }
 
 /// An inlay hint: a label shown at a position.
@@ -1152,6 +1155,10 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
                 preselect: i["preselect"].as_bool().unwrap_or(false),
                 resolve: i.get("data").map(|_| i.clone()),
                 retrigger: i["command"]["command"].as_str() == Some("editor.action.triggerSuggest"),
+                deprecated: i["deprecated"].as_bool().unwrap_or(false)
+                    || i["tags"]
+                        .as_array()
+                        .is_some_and(|t| t.iter().any(|t| t.as_u64() == Some(1))),
                 detail: i["detail"]
                     .as_str()
                     .or(ld["description"].as_str())

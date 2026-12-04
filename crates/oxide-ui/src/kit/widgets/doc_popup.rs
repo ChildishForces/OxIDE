@@ -277,6 +277,66 @@ impl std::fmt::Debug for ImageRef {
     }
 }
 
+/// An SVG written into the document as a `data:` address (S25: a
+/// language server's Baseline badge in its hover), base64 or not.
+fn data_svg(src: &str) -> Option<Rc<DocImage>> {
+    let rest = src.strip_prefix("data:image/svg+xml")?;
+    let (head, body) = rest.split_once(',')?;
+    let text = if head.ends_with(";base64") {
+        String::from_utf8(base64_decode(body)?).ok()?
+    } else {
+        percent_decoded(body)
+    };
+    oxide_render::SvgImage::parse(&text)
+        .ok()
+        .map(|svg| Rc::new(DocImage::Svg(Box::new(svg))))
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// An image in a run of them (D-672): where it's from, its alt text, the
 /// link around it, the size the document asks for, and what was loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -674,7 +734,11 @@ impl Reader<'_> {
 
     /// An image read: loaded, and placed with the others in its row.
     fn image_done(&mut self, mut item: ImageItem) {
-        item.image = self.images.and_then(|load| load(&item.src)).map(ImageRef);
+        item.image = self
+            .images
+            .and_then(|load| load(&item.src))
+            .or_else(|| data_svg(&item.src))
+            .map(ImageRef);
         if !self.text.trim().is_empty()
             && marker_len(self.text.trim_end()) != self.text.trim_end().len()
         {
@@ -3892,6 +3956,33 @@ mod tests {
     /// right; in fixed rows, columns padded to line up.
     /// A theme change reads the text again (its colours are the theme's
     /// as read, D-688); a popup made of blocks, not Markdown, keeps them.
+    #[test]
+    fn data_svg_images() {
+        assert_eq!(base64_decode("aGk=").unwrap(), b"hi");
+        let svg = r#"<svg width="18" height="10" xmlns="http://www.w3.org/2000/svg"><rect width="18" height="10"/></svg>"#;
+        let b64: String = {
+            const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut o = String::new();
+            for c in svg.as_bytes().chunks(3) {
+                let n = (c[0] as u32) << 16
+                    | (*c.get(1).unwrap_or(&0) as u32) << 8
+                    | *c.get(2).unwrap_or(&0) as u32;
+                for k in 0..4 {
+                    if k <= c.len() {
+                        o.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+                    } else {
+                        o.push('=');
+                    }
+                }
+            }
+            o
+        };
+        let img = data_svg(&format!("data:image/svg+xml;base64,{b64}")).expect("decoded");
+        assert_eq!(img.size(), (18.0, 10.0));
+        assert!(data_svg("data:image/svg+xml,%3Csvg%20width%3D%224%22%20height%3D%224%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E").is_some());
+        assert!(data_svg("img.png").is_none());
+    }
+
     #[test]
     fn theme_changes_read_the_text_again() {
         let mut p = DocPopup::new("Some [link](x) and > text", None);

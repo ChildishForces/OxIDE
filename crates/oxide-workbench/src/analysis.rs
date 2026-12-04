@@ -234,6 +234,7 @@ fn completion_entries(
                 retrigger: i.retrigger,
                 files: Vec::new(),
             },
+            deprecated: i.deprecated,
             label: i.label,
         })
         .collect();
@@ -358,6 +359,7 @@ impl Analysis {
                     preselect: i.preselect,
                     resolve: None,
                     retrigger: false,
+                    deprecated: false,
                     label: i.label,
                 })
                 .collect();
@@ -4855,6 +4857,7 @@ mod tests {
             preselect,
             resolve: None,
             retrigger: false,
+            deprecated: false,
         }
     }
 

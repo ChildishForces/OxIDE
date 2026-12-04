@@ -22,6 +22,7 @@
 pub mod tooling;
 
 pub mod classes;
+mod external_docs;
 mod inlay;
 mod intentions;
 mod jsdoc;
@@ -308,6 +309,8 @@ impl Language for TypeScript {
             .chain(linters::servers(all.clone()))
             .collect(),
             commands: vec![linters::commands(all.clone())],
+            // External Documentation: MDN's or the package's page (S25).
+            server_requests: vec![external_docs::request(all.clone())],
             // A class's file renamed with it (D-912).
             rename_files: all.clone(),
             // Change Signature (D-912).

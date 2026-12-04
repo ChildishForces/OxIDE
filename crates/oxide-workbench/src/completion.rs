@@ -56,6 +56,8 @@ pub struct Entry {
     /// Markdown, shown beside the lookup for the selected item.
     pub documentation: Option<String>,
     pub choice: Choice,
+    /// Struck through (S25).
+    pub deprecated: bool,
 }
 
 #[derive(Default)]
@@ -229,6 +231,7 @@ impl Completion {
                 hint: String::new(),
                 inline: Vec::new(),
                 submenu: false,
+                deprecated: e.deprecated,
             })
             .collect();
         let Some(editor) = tree.get_mut_quiet::<EditorView>(editor_id) else {
@@ -353,6 +356,7 @@ mod tests {
                 retrigger,
                 files: Vec::new(),
             },
+            deprecated: false,
         };
         c.present(&mut tree, editor, 4, vec![entry(true)], 0);
         assert!(

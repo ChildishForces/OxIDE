@@ -36,6 +36,8 @@ Each row shows a badge for its kind (function, field, type and so on), the name 
 - **One undo step:** everything a suggestion changed undoes together.
 - **Multiple carets:** with several carets, the suggestion goes in at every caret where you typed the same thing.
 
+Items the language server marks as deprecated are shown muted and struck through in the list, as are deprecated names in the code.
+
 ## Documentation beside the completion list
 
 The selected suggestion's documentation shows beside the list: its type or signature, coloured as code, then its documentation. It follows the selection as you move through the list and never takes your keys. It sits to the right of the list, or to the left when there's no room, and never covers the line you're typing.
@@ -64,7 +66,8 @@ In Settings ▸ Editor ▸ General ▸ Auto Import, **Add unambiguous imports on
 
 - **Hover:** rest the mouse on a name for half a second to see its documentation in a popup under it. **Settings ▸ Editor ▸ General ▸ Documentation** turns this off, sets the delay, and sets the documentation popups' **font size** (Small, Normal, Large, Larger). Moving to the popup is safe: it stays open while the mouse is over it, and closes a moment after the mouse leaves both the name and the popup.
 - **Quick Documentation:** {{action:editor.quickDocumentation}} (**View** menu) shows the documentation for the name at the caret, without the mouse. If there's none, the status bar says "No documentation found".
-- **Quick Definition:** {{action:editor.quickDefinition}} (**View** menu) shows the source of the declaration of the name at the caret in a popup, with the file it's in, without leaving the file you're in.
+- **Quick Definition:** {{action:editor.quickDefinition}} (**View** menu) shows the source of the declaration of the name at the caret in a popup, with the file it's in, without leaving the file you're in. On the path of an image, it shows the image (see [File previews](doc:file-previews#images-a-file-names)).
+- **External Documentation:** {{action:editor.externalDocumentation}} opens the web page about the name at the caret in your browser, in languages that know where their documentation lives (each language's page says which page it opens).
 - **Type Info:** {{action:editor.expressionTypeInfo}} (**View** menu) shows the type of the expression at the caret, or of the selected expression, in a small popup.
 
 A language can add requests of its own to its server in the same way, each an action with its own popup; the language's page lists them.
