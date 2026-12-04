@@ -38,6 +38,7 @@ oxide-lang-toml = { path = "crates/oxide-lang-toml" }
 oxide-lang-yaml = { path = "crates/oxide-lang-yaml" }
 oxide-lang-xml = { path = "crates/oxide-lang-xml" }
 oxide-lang-mermaid = { path = "crates/oxide-lang-mermaid" }
+oxide-lang-plantuml = { path = "crates/oxide-lang-plantuml" }
 oxide-lang-csv = { path = "crates/oxide-lang-csv" }
 oxide-lang-bash = { path = "crates/oxide-lang-bash" }
 oxide-lang-wit = { path = "crates/oxide-lang-wit" }

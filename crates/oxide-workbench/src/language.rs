@@ -346,6 +346,75 @@ pub fn code_styler(grammars: Vec<GrammarContribution>) -> oxide_ui::kit::widgets
     crate::syntax::Syntax::new(grammars).code_styler()
 }
 
+/// Drawn diagrams change when a worker finishes one (S25: PlantUML's,
+/// drawn by Java): previews render again.
+static DIAGRAMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DIAGRAM_WAKERS: std::sync::Mutex<Vec<oxide_ui::Waker>> = std::sync::Mutex::new(Vec::new());
+
+/// A diagram finished drawing elsewhere (any thread): previews show it.
+pub fn diagrams_changed() {
+    DIAGRAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(w) = DIAGRAM_WAKERS.lock() {
+        for w in w.iter() {
+            w.wake();
+        }
+    }
+}
+
+/// How many times diagrams have changed (previews compare).
+pub fn diagrams_generation() -> u64 {
+    DIAGRAMS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Wake `waker`'s window when diagrams change.
+pub fn wake_on_diagrams(waker: oxide_ui::Waker) {
+    if let Ok(mut w) = DIAGRAM_WAKERS.lock() {
+        w.push(waker);
+    }
+}
+
+/// Tools languages asked to download (S25: PlantUML): who wants each, and
+/// it. The window asks first (consent), then fetches it.
+static TOOL_ASKS: std::sync::Mutex<Vec<(String, ServerDownload)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Ask for `d` to be downloaded for `who` ("PlantUML diagrams"), once:
+/// the user is asked first. Any thread.
+pub fn request_tool(who: &str, d: &ServerDownload) {
+    if let Ok(mut asks) = TOOL_ASKS.lock()
+        && !asks.iter().any(|(_, x)| x.folder == d.folder)
+    {
+        asks.push((who.to_string(), d.clone()));
+    }
+    if let Ok(w) = DIAGRAM_WAKERS.lock() {
+        for w in w.iter() {
+            w.wake();
+        }
+    }
+}
+
+/// Tools turned down this session (Not Now: asked again next time).
+static TOOLS_DECLINED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the user turned `d` down this session.
+pub fn tool_declined(d: &ServerDownload) -> bool {
+    TOOLS_DECLINED.lock().is_ok_and(|v| v.contains(&d.folder))
+}
+
+pub(crate) fn decline_tool(d: &ServerDownload) {
+    if let Ok(mut v) = TOOLS_DECLINED.lock()
+        && !v.contains(&d.folder)
+    {
+        v.push(d.folder);
+    }
+}
+
+/// The next tool asked for, taken.
+pub(crate) fn next_tool_ask() -> Option<(String, ServerDownload)> {
+    let mut asks = TOOL_ASKS.lock().ok()?;
+    (!asks.is_empty()).then(|| asks.remove(0))
+}
+
 /// Every diagram language's code blocks drawn as pictures in the
 /// theme's colours at the time (D-384).
 pub fn diagram_renderer(

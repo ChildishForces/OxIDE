@@ -201,6 +201,7 @@ pub mod test_history;
 pub mod test_runner;
 pub mod themes;
 mod todo;
+mod tool_downloads;
 pub mod tool_modes;
 mod tool_runs;
 pub mod trust;
@@ -2444,6 +2445,9 @@ pub struct Workbench {
     /// Languages' code fragments, and those open (S25).
     fragment_finders: Vec<language::FragmentContribution>,
     fragment_links: Vec<fragments::Link>,
+    /// Tools languages download (S25), and the diagrams' generation seen.
+    tools: tool_downloads::ToolDownloads,
+    diagrams_seen: u64,
     /// The active profiles' rows for files in the Project view's menu
     /// (D-753), their environment (D-754), and files their tasks asked to
     /// choose, waiting for the window (and chosen).
@@ -4912,6 +4916,8 @@ impl Workbench {
             drops: Vec::new(),
             fragment_finders: Vec::new(),
             fragment_links: Vec::new(),
+            tools: Default::default(),
+            diagrams_seen: 0,
             file_actions: Vec::new(),
             profile_env: Vec::new(),
             file_choices: Vec::new(),
@@ -22285,6 +22291,7 @@ impl Workbench {
             if self.persist {
                 logs::install_panic_hook(Some(w.clone()));
             }
+            language::wake_on_diagrams(w.clone());
             self.waker = Some(w);
             self.apply_mcp_settings();
             self.start_index();
@@ -35942,6 +35949,9 @@ impl WindowDelegate for Workbench {
         step.done("run_errors_dialogs");
         // Code fragments' edits, both ways (S25).
         self.run_fragments(tree);
+        // Tools languages asked for, and diagrams drawn elsewhere (S25).
+        self.run_tool_downloads(tree);
+        self.run_diagram_changes();
         self.run_terminal(tree);
         step.done("run_terminal");
         self.run_runs(tree);

@@ -7499,6 +7499,7 @@ dependencies = [
  "oxide-lang-mermaid",
  "oxide-lang-nix",
  "oxide-lang-perl",
+ "oxide-lang-plantuml",
  "oxide-lang-powershell",
  "oxide-lang-proto",
  "oxide-lang-python",
@@ -7887,6 +7888,13 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "ts-parser-perl",
+]
+
+[[package]]
+name = "oxide-lang-plantuml"
+version = "0.1.0"
+dependencies = [
+ "oxide-workbench",
 ]
 
 [[package]]

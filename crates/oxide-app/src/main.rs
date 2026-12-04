@@ -93,6 +93,7 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_swift::Swift),
         // Diagrams in documents (D-384).
         Box::new(oxide_lang_mermaid::Mermaid),
+        Box::new(oxide_lang_plantuml::PlantUml),
         Box::new(oxide_lang_csv::Csv),
         Box::new(oxide_lang_bash::Bash),
         Box::new(oxide_lang_wit::Wit),

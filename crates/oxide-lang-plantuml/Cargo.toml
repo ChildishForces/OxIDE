@@ -1,0 +1,13 @@
+[package]
+name = "oxide-lang-plantuml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# PlantUML diagrams (S25): code blocks fenced `plantuml` drawn in Markdown
+# previews, and `.puml` files previewed, by PlantUML's own jar (MIT
+# edition), downloaded with consent and run with a Java on the machine.
+[dependencies]
+oxide-workbench.workspace = true

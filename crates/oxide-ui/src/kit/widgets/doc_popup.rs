@@ -967,15 +967,27 @@ impl Reader<'_> {
                 return;
             }
             Some(Err(e)) => {
-                let message = format!("Can't draw this diagram: {e}");
+                // One still being drawn elsewhere says so (S25: "Drawing
+                // the diagram…"), muted.
+                let pending = e.ends_with('…');
+                let message = if pending {
+                    e
+                } else {
+                    format!("Can't draw this diagram: {e}")
+                };
                 let len = message.len();
+                let color = if pending {
+                    theme::UI_TEXT_SECONDARY.get()
+                } else {
+                    theme::ERROR_TEXT.get()
+                };
                 self.push(Block::Code {
                     lines: body.lines().map(str::to_string).collect(),
                     styles: Vec::new(),
                 });
                 self.push(Block::Text {
                     text: message,
-                    spans: vec![(0..len, SpanStyle::from(theme::ERROR_TEXT.get()))],
+                    spans: vec![(0..len, SpanStyle::from(color))],
                     indent: 0.0,
                     heading: 0,
                     links: Vec::new(),

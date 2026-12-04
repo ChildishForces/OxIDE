@@ -12858,6 +12858,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** inline math (`$x^2$`) shows its source as code: the preview lays text out in lines of shaped runs and has no inline boxes for pictures; a formula it can't parse is shown as written, without the reason.
 - **Verified:** a unit test (a formula drawn in the colour asked, an unfinished one and an empty one refused); a snapshot of a document with inline, `$$` and ```` ```math ```` formulas and a broken one.
 
+### D-1015 · S25: PlantUML diagrams, drawn by PlantUML's jar (user); tools languages download; diagrams drawn elsewhere (L844)
+
+- **What (Chris chose the local jar):** a new `oxide-lang-plantuml`: ```` ```plantuml ```` and `puml` blocks drawn in Markdown previews, `.puml`/`.plantuml`/`.iuml`/`.pu` files previewed, their comments, New ▸ PlantUML File, a docs page. Drawing (`src/tooling/plantuml.rs`): PlantUML 1.2026.10's MIT edition (18.3 MB, GitHub's release digest pinned), unpacked into `downloads/` (a jar is a zip) and run as `java -cp <dir> net.sourceforge.plantuml.Run -tsvg -pipe` (`-darkmode` in a dark theme), with `JAVA_HOME`'s Java, macOS's `java_home`, one on the `PATH` (not macOS's stub), or a runtime OxIDE downloaded; each diagram on a worker, once, kept in memory and in the cache by its text and theme; a mistake comes back as PlantUML's picture of it. Platform: `language::request_tool` (a language asks for a download; `tool_downloads.rs` asks as the debugger's download does, fetches with D-463's downloads; **Not Now** is for the session, so there's no answer to undo), `language::diagrams_changed` (a worker finished a diagram: windows woken, previews rendered again), and a diagram still coming shown muted ("Drawing the diagram…") instead of as an error.
+- **Why:** the roadmap's item; nothing is sent to a PlantUML server. The MIT edition rather than the GPL one: it draws the UML diagrams, and keeps what OxIDE runs simply licensed.
+- **Verified:** unit tests (the text made whole, keys by theme, the download's size); the jar itself (fetched to a scratch folder, its SHA-256 matching the pinned one, `Main-Class` as run) drawing a sequence diagram, its dark version and a broken one's picture with Java 17 (`OXIDE_TEST_PLANTUML`); snapshots: a fresh state folder asking "Download PlantUML 1.2026.10?" with the preview waiting, and with PlantUML in a scratch state folder's downloads, the diagram drawn in the preview.
+- **Not verified:** the download through the dialog (the jar was placed by hand for the snapshot), Windows and Linux Java lookup.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
