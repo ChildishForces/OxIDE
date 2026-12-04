@@ -2739,6 +2739,13 @@ pub struct Workbench {
     /// Put Label's name being asked (D-817).
     folder_history: Option<history_window::FolderHistory>,
     label_dialog: Option<history_dialogs::TextDialog>,
+    /// Recent Changes' popup (S23): its menu, the row chosen, the changes.
+    #[allow(clippy::type_complexity)]
+    recent_changes: Option<(
+        WidgetId,
+        Rc<std::cell::Cell<Option<usize>>>,
+        Vec<history::Change>,
+    )>,
     /// External Tools (D-818): the user's, their settings page, a run's
     /// questions and the runs under way.
     ext_tools: tool_runs::ExternalTools,
@@ -3663,6 +3670,12 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+alt+shift+u", diagrams::SHOW_DIAGRAM, "Show Diagram…"),
         // IntelliJ's Load Changes (S22).
         ("cmd+shift+i", reload::LOAD_CHANGES, "Load Changes"),
+        // IntelliJ's Recent Changes (S23).
+        (
+            "alt+shift+c",
+            local_history::RECENT_CHANGES,
+            "Recent Changes",
+        ),
         (
             "ctrl+alt+shift+h",
             CONFIGURE_ANALYSIS,
@@ -4948,6 +4961,7 @@ impl Workbench {
             history_jobs: Default::default(),
             folder_history: None,
             label_dialog: None,
+            recent_changes: None,
             ext_tools: Default::default(),
             intention_actions_installed: None,
             wanted_intention: None,
@@ -8392,6 +8406,14 @@ impl Workbench {
         entries.push(MenuEntry::Separator);
         let history = vec![
             row(tr, wb, "Show History", "", LOCAL_HISTORY).into(),
+            row(
+                tr,
+                wb,
+                "Recent Changes",
+                "⌥⇧C",
+                local_history::RECENT_CHANGES,
+            )
+            .into(),
             row(tr, wb, "Revert to Revision…", "", LOCAL_HISTORY_REVERT).into(),
             MenuEntry::Separator,
             row(tr, wb, "Put Label…", "", LOCAL_HISTORY_LABEL).into(),
@@ -22373,6 +22395,7 @@ impl Workbench {
                     "Local History",
                     vec![
                         MenuItem::Action(LOCAL_HISTORY),
+                        MenuItem::Action(local_history::RECENT_CHANGES),
                         MenuItem::Action(LOCAL_HISTORY_REVERT),
                         MenuItem::Separator,
                         MenuItem::Action(LOCAL_HISTORY_LABEL),
@@ -32983,6 +33006,10 @@ impl Workbench {
             self.ask_label(tree);
             return true;
         }
+        if *action == local_history::RECENT_CHANGES {
+            self.show_recent_changes(tree);
+            return true;
+        }
         // Show History on the Project view's folder or several files: their
         // changes (D-815).
         if *action == LOCAL_HISTORY
@@ -35490,6 +35517,7 @@ impl WindowDelegate for Workbench {
         step.done("remember_folds");
         self.run_history(tree);
         self.run_folder_history(tree);
+        self.run_recent_changes(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);

@@ -12671,6 +12671,11 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
   - **Rename's Problems Detected** (Continue/Cancel), before renaming or previewing: the new name already a whole word where the symbol lives (a local's scope from the syntax layer, D-983's `variable_scope_end`, from its declaration's line; anything else, its file), other than where the rename writes.
 - **Limits:** the server's own conflict checks are its business (rust-analyzer refuses some renames itself, and its reason shows); OxIDE's check is textual, so a name used in a comment or string counts. Other refactorings run through the server's code actions (Extract, Inline) have no preview of their own: their edit shows in ⌥⏎'s preview pane.
 
+### D-986 · S23: Recent Changes (⌥⇧C)
+
+- **What (IntelliJ's):** **Recent Changes** (`localHistory.recentChanges`, ⌥⇧C, File ▸ Local History and the editor's Local History menu): the project's latest Local History changes (30, newest first, as the Local History window words them: when, why, the file or how many) in a popup (a `ContextMenu`, so typing narrows it). The one chosen opens the project's Local History window (D-815) with that change selected (`FolderHistory::select_at`, by its place in the log), where Show Difference and Revert are. What's open is saved first, as Show History does. Mapped to IntelliJ's `RecentChanges` for the other keymaps (`intellij-ids.tsv`, regenerated).
+- **Why a popup into the window, not IntelliJ's two-step popup:** IntelliJ's second popup lists the change's files to diff; the window already shows a change's files and their diffs, so the choice goes straight there.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

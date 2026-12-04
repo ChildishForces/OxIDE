@@ -77,6 +77,7 @@ name = "Eclipse (macOS)"
 "ide.gotoFile" = ["shift+cmd+r"]
 "ide.lastEditLocation" = ["ctrl+q"]
 "ide.replaceInPath" = []
+"localHistory.recentChanges" = []
 "moveWordLeftAndModifySelection" = ["alt+shift+left"]
 "moveWordRightAndModifySelection" = ["alt+shift+right"]
 "redo" = ["shift+cmd+z"]

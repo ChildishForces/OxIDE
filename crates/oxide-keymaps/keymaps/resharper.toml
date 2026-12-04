@@ -71,6 +71,7 @@ name = "ReSharper (macOS)"
 "ide.replaceInPath" = ["shift+cmd+h"]
 "ide.searchEverywhere" = ["cmd+n"]
 "ide.showBookmarks" = ["ctrl+`"]
+"localHistory.recentChanges" = []
 "project.new" = []
 "redo" = ["cmd+y", "shift+cmd+z", "alt+shift+backspace"]
 "refactoring.refactorThis" = ["shift+cmd+r"]

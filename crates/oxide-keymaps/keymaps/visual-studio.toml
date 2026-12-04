@@ -85,6 +85,7 @@ name = "Visual Studio (macOS)"
 "ide.replaceInPath" = ["shift+cmd+h"]
 "ide.searchEverywhere" = ["cmd+t"]
 "ide.showBookmarks" = ["ctrl+`", "cmd+k, w", "cmd+k, cmd+w"]
+"localHistory.recentChanges" = []
 "project.new" = ["cmd+n"]
 "redo" = ["cmd+y", "shift+cmd+z", "alt+shift+backspace"]
 "refactoring.changeSignature" = ["cmd+r, s", "cmd+r, cmd+s"]

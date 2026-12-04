@@ -13,6 +13,13 @@ use crate::Workbench;
 use crate::history::{self, Blobs, Change, Kind, ReadText, Restore};
 use crate::history_window::{FolderHistory, Outcome};
 
+/// Recent Changes lists this many.
+const RECENT: usize = 30;
+
+/// Recent Changes' action (⌥⇧C, S23).
+pub const RECENT_CHANGES: oxide_ui::kit::Action =
+    oxide_ui::kit::Action::new("localHistory.recentChanges");
+
 impl Workbench {
     /// How many days Local History keeps (0: it's off; D-816).
     pub(crate) fn history_days(&self) -> u64 {
@@ -31,6 +38,74 @@ impl Workbench {
         }
         let root = self.root_dir.clone();
         self.folder_history = Some(FolderHistory::show(tree, &self.history, &root, scope));
+    }
+
+    /// Recent Changes (⌥⇧C, S23, IntelliJ's): the project's latest
+    /// changes in a popup; the one chosen opens in the project's Local
+    /// History.
+    pub(crate) fn show_recent_changes(&mut self, tree: &mut WidgetTree) {
+        if !self.history_on() {
+            self.notice = Some("Local History is off (Advanced Settings ▸ IDE)".into());
+            return;
+        }
+        // What's open is kept first, as Show History does.
+        self.save_all(tree);
+        self.run_history(tree);
+        let root = self.root_dir.clone();
+        let changes: Vec<Change> = self
+            .history
+            .changes(std::slice::from_ref(&root))
+            .into_iter()
+            .take(RECENT)
+            .collect();
+        if changes.is_empty() {
+            self.notice = Some("No recent changes".into());
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs() as i64);
+        let offset = oxide_ui::local_utc_offset();
+        let entries: Vec<oxide_ui::kit::widgets::MenuEntry> = changes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                oxide_ui::kit::widgets::MenuEntry::Item(oxide_ui::kit::widgets::MenuRow::new(
+                    crate::history_window::change_text(c, offset, now),
+                    i,
+                ))
+            })
+            .collect();
+        let frame = tree
+            .root()
+            .map_or(oxide_render::Rect::new(0.0, 0.0, 1200.0, 800.0), |r| {
+                tree.frame(r)
+            });
+        let at = (frame.x + frame.w / 2.0 - 220.0, frame.y + 90.0);
+        let chosen: std::rc::Rc<std::cell::Cell<Option<usize>>> = Default::default();
+        let menu = oxide_ui::kit::widgets::ContextMenu::show(tree, entries, at, chosen.clone());
+        self.recent_changes = Some((menu, chosen, changes));
+    }
+
+    /// Each frame: Recent Changes' choice.
+    pub(crate) fn run_recent_changes(&mut self, tree: &mut WidgetTree) {
+        let Some((menu, chosen, changes)) = self.recent_changes.take() else {
+            return;
+        };
+        match chosen.get() {
+            Some(i) => {
+                tree.close_overlay(menu);
+                if let Some(c) = changes.get(i) {
+                    let root = self.root_dir.clone();
+                    self.show_folder_history(tree, vec![root]);
+                    if let Some(w) = self.folder_history.as_mut() {
+                        w.select_at(tree, c.at);
+                    }
+                }
+            }
+            None if tree.is_overlay(menu) => self.recent_changes = Some((menu, chosen, changes)),
+            None => {}
+        }
     }
 
     /// Put Label… (D-817): its name asked.
@@ -721,6 +796,32 @@ mod tests {
             wb.notice.as_deref(),
             Some("Couldn't move c.txt to the Trash")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Recent Changes (S23): the project's changes, newest first, in a
+    /// popup; the one chosen selected in the project's Local History.
+    #[test]
+    fn recent_changes_open_the_one_chosen() {
+        let (mut tree, mut wb, dir) = bench("recent");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        // Their first texts, then three changes.
+        wb.history.record(&a, "zero", "Opened");
+        wb.history.record(&b, "zero", "Opened");
+        wb.history.record(&a, "one", "Saved");
+        wb.history.record(&b, "two", "Agent's edit");
+        wb.history.record(&a, "three", "External change");
+        wb.show_recent_changes(&mut tree);
+        let (menu, chosen, changes) = wb.recent_changes.clone().expect("a popup");
+        assert!(tree.is_overlay(menu));
+        let labels: Vec<&str> = changes.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels[..3], ["External change", "Agent's edit", "Saved"]);
+        chosen.set(Some(1));
+        wb.run_recent_changes(&mut tree);
+        assert!(!tree.is_overlay(menu));
+        let w = wb.folder_history.as_ref().expect("Local History open");
+        assert_eq!(w.scope, vec![wb.root_dir.clone()]);
+        assert_eq!(w.selected_at(), Some(changes[1].at));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

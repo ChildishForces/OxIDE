@@ -60,6 +60,10 @@ The field beside the buttons searches the files' text: type a word and the list 
 
 Your open files are saved first, so unsaved edits are reverted too. Files that weren't open are written; open ones change in their editors, as one undo step, and are saved. A file that didn't exist then goes to the Trash. If a file that isn't open was changed by another program since Local History last kept it (or a new file is where a deleted one was), its text is kept first, as an "External change", so a revert never loses it. The revert is itself a change in the history ("Revert to …"), the files it deletes included, so you can revert it in turn.
 
+### Recent Changes
+
+{{action:localHistory.recentChanges}} (**Recent Changes**, in **File ▸ Local History**) lists the project's latest changes in a popup, newest first: when, what made it (Saved, an agent's edit, a change on disk, a label) and the file or how many files. Type to narrow the list. Choosing one opens the project's Local History window with that change selected, to see its files' differences or revert it.
+
 ### Getting a deleted file back
 
 1. Show the history of the folder the file was in (or the project's).

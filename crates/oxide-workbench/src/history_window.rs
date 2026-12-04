@@ -309,6 +309,22 @@ impl FolderHistory {
         w
     }
 
+    /// Select the change starting at `at` in the log (Recent Changes'
+    /// choice, S23), if it's listed.
+    pub fn select_at(&mut self, tree: &mut WidgetTree, at: usize) {
+        let k = self.changes.borrow().iter().position(|c| c.at == at);
+        if let Some(k) = k {
+            self.select_change(tree, k);
+        }
+    }
+
+    /// The selected change's place in the log (tests).
+    #[cfg(test)]
+    pub fn selected_at(&self) -> Option<usize> {
+        let k = self.change?;
+        self.changes.borrow().get(k).map(|c| c.at)
+    }
+
     fn select_change(&mut self, tree: &mut WidgetTree, k: usize) {
         self.change = Some(k);
         let entries = self
@@ -527,7 +543,7 @@ impl FolderHistory {
 }
 
 /// A change's row: when, why, and how many files (a label: its name).
-fn change_text(c: &Change, offset: i32, now: i64) -> String {
+pub(crate) fn change_text(c: &Change, offset: i32, now: i64) -> String {
     let when = oxide_git::when(c.time as i64, offset, now);
     if c.is_label {
         return format!("{when}   Label: {}", c.label);
