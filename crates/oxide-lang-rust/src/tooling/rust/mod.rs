@@ -13,6 +13,7 @@ mod cargo_options;
 pub(crate) mod cargo_toml;
 mod clippy;
 pub mod code_style;
+mod crate_deps;
 mod crates_io;
 mod diagrams;
 mod features;
@@ -221,6 +222,14 @@ impl LanguageProfile for RustProfile {
                 .section("Commit Checks")
                 .help("Formats the Rust files being committed with rustfmt before the commit.")
                 .per_project(),
+                // RustRover's Add crate dependencies on paste (S23).
+                SettingDef::bool(
+                    crate_deps::ON_PASTE,
+                    "Offer to add crate dependencies on paste",
+                    PAGE,
+                    true,
+                )
+                .help("Pasted Rust code that uses crates the package doesn't depend on asks whether to add them to its Cargo.toml (at their newest versions on crates.io)."),
                 // RustRover's Offline mode (S19).
                 SettingDef::bool(toolchain::OFFLINE, "Offline mode", PAGE, false)
                     .help("Cargo uses only what's downloaded already: syncing, builds, runs and rust-analyzer run with CARGO_NET_OFFLINE=true, as --offline does.")
@@ -479,7 +488,9 @@ impl LanguageProfile for RustProfile {
             // Clippy's lints as inspections (D-710).
             inspections: vec![clippy::contribution(), cargo_toml::inspections()],
             // Cargo.toml's crates.io completion and navigation (D-720).
-            completions: vec![cargo_toml::completion()],
+            // …and crates not yet depended on, in Rust code (S23).
+            completions: vec![cargo_toml::completion(), crate_deps::completion()],
+            paste_checks: vec![crate_deps::paste_check()],
             definitions: vec![cargo_toml::definitions()],
             services: Vec::new(),
         }

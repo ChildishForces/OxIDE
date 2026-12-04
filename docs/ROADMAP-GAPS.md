@@ -809,8 +809,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Sorting and filters in File Structure and Structure (§3, L526, medium; D-978): File order with speed search only (navigation.md "File Structure popup"); no alphabetical/visibility sort or narrow-down toggle
 - [x] Bookmarks tool window and lists (§3, L531, medium; D-979): Still one popup (Show All Bookmarks); no Bookmarks tool window or named lists (D-905 notes it as a separate gap)
 - [x] Documentation tool window (§3, L539, medium; D-980): Documentation is a popup only; no docked, caret-following doc tool window
-- [ ] Add crate dependencies on paste (§3, L551, medium): No offer to add a crate to Cargo.toml on paste (auto-import on paste is for `use` only)
-- [ ] Completion for crates not yet in dependencies (§3, L552, medium): Crate completion from crates.io exists only inside Cargo.toml (D-720); not in Rust code
+- [x] Add crate dependencies on paste (§3, L551, medium; D-981): No offer to add a crate to Cargo.toml on paste (auto-import on paste is for `use` only)
+- [x] Completion for crates not yet in dependencies (§3, L552, medium; D-981): Crate completion from crates.io exists only inside Cargo.toml (D-720); not in Rust code
 - [ ] Problems window extras (§3, L565, medium): Read-only preview, quick fixes, filter and grouping exist (problems.md); no copy of descriptions, details dialog, F4, tab cycling, editable preview or Rustfmt tab
 - [ ] Variable lifetime visualization (§3, L566, large): Nothing; rust-analyzer gives no borrow lifetimes, so it needs analysis of its own
 - [ ] Intention settings (§3, L569, medium): No Editor ▸ Intentions page listing intentions with descriptions or a disable switch

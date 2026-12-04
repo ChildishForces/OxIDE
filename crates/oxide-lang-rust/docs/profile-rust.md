@@ -112,6 +112,14 @@ These are inspections under **Rust ▸ Cargo.toml** in **Settings ▸ Editor ▸
 
 Beside each crates.io dependency, a documentation icon in the gutter opens the crate's documentation on docs.rs, at the version the line asks for (`serde = "1.0.200"` opens `docs.rs/serde/1.0.200`; a version that's a range or missing opens its latest).
 
+### Crates not yet in your dependencies
+
+In Rust code, crates.io helps too, as in RustRover:
+
+- **Completion:** in a `use` item's first name (`use ser…`, `pub use ::ra…`) or after `extern crate`, the completion list shows, after rust-analyzer's own names, the crates crates.io finds for what you've typed that the package doesn't depend on yet, each with its newest version and description. Choosing one inserts its name (`serde_json` for `serde-json`) and adds `name = "version"` to the end of the package's `[dependencies]` (a new `[dependencies]` table if it has none). An open `Cargo.toml` is changed in its editor, so {{action:undo}} there takes it back.
+- **On paste:** pasting Rust code that names crates the package doesn't depend on (its `use` items, paths such as `serde_json::to_string`) opens **Add Dependencies**, listing each that crates.io has, at its newest version, ticked; **OK** adds those ticked to `[dependencies]`. Names the file declares or imports, modules beside it, the standard library's crates and primitive types aren't asked about. **Offer to add crate dependencies on paste** in Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo turns it off.
+
+
 ## Clippy on save: the external linter
 
 After every save, autosaves included, rust-analyzer runs the **external linter**, `cargo clippy`, over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.

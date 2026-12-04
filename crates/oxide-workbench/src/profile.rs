@@ -186,6 +186,9 @@ pub struct Contributions {
     /// versions), asked beside the language server's and taking over
     /// where it answers.
     pub completions: Vec<CompletionSource>,
+    /// Checks of code pasted into the files they serve (S23), each
+    /// offering changes elsewhere (a dependency to add).
+    pub paste_checks: Vec<PasteCheck>,
     /// Go to Declaration in the tool's files (D-720: a manifest's paths
     /// and features), asked before the language server.
     pub definitions: Vec<DefinitionSource>,
@@ -332,6 +335,46 @@ pub struct CompletionSource {
     pub names: Vec<&'static str>,
     pub extensions: Vec<&'static str>,
     pub complete: CompleteFn,
+    /// Its items join the language server's instead of replacing them
+    /// (S23: crates not yet depended on, beside the server's names).
+    pub adds: bool,
+}
+
+/// Text put into another file (S23), by a completion item when it's
+/// accepted or a paste check's offer when it's taken: at the start of
+/// 0-based `line`, or appended (on a line of its own) past the end. Into
+/// the file's editor if it's open (undoable), else on disk.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileInsert {
+    pub path: PathBuf,
+    pub line: usize,
+    pub text: String,
+}
+
+/// A check of pasted code (S23): given the file and the text pasted, run
+/// off the UI thread (it may wait for a download), what it offers. Those
+/// offered are listed in a dialog titled `title` under `prompt`, each
+/// ticked; OK makes the ticked ones' inserts. `setting` (a boolean) turns
+/// it off.
+#[derive(Clone)]
+pub struct PasteCheck {
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    pub title: &'static str,
+    pub prompt: &'static str,
+    pub setting: Option<&'static str>,
+    pub check: PasteCheckFn,
+}
+
+/// See [`PasteCheck::check`].
+pub type PasteCheckFn = std::sync::Arc<dyn Fn(&Path, &str) -> Vec<PasteOffer> + Send + Sync>;
+
+/// What a paste check offers: its row in the dialog and what taking it
+/// puts where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasteOffer {
+    pub title: String,
+    pub inserts: Vec<FileInsert>,
 }
 
 /// See [`CompletionSource::complete`].
@@ -352,6 +395,8 @@ pub struct SourceItem {
     pub kind: Option<u32>,
     pub sort: String,
     pub preselect: bool,
+    /// Put into other files when it's accepted (S23).
+    pub also: Vec<FileInsert>,
 }
 
 /// A profile's Go to Declaration (see [`Contributions::definitions`]):

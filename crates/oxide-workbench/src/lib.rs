@@ -120,6 +120,7 @@ mod navigation;
 mod notifications;
 mod params;
 mod partial;
+mod paste_checks;
 pub mod plugins_page;
 mod pr_review;
 mod preview_panel;
@@ -2805,6 +2806,8 @@ pub struct Workbench {
     bookmark_lists: Vec<String>,
     bookmark_groups: Vec<(PathBuf, usize, String)>,
     bookmarks_window: bookmarks_window::BookmarksWindow,
+    /// Profiles' checks of pasted code (S23).
+    paste_checks: paste_checks::PasteChecks,
     documentation: documentation_window::DocumentationWindow,
     /// Open Source Code from URL's dialog (S19).
     url_dialog: Option<history_dialogs::TextDialog>,
@@ -4921,6 +4924,7 @@ impl Workbench {
             bookmark_lists: Vec::new(),
             bookmark_groups: Vec::new(),
             bookmarks_window,
+            paste_checks: paste_checks::PasteChecks::default(),
             documentation,
             bookmark_dialog: None,
             url_dialog: None,
@@ -12440,6 +12444,7 @@ impl Workbench {
             self.apply_edit(tree, &edit);
         }
         self.run_import_dialog(tree);
+        self.run_paste_checks(tree);
     }
 
     /// Import Settings answered (D-903): what the source has, applied to
@@ -43197,6 +43202,72 @@ pub(crate) mod tests {
     /// The Bookmarks window and its lists (S23): bookmarks in the default
     /// list, a new list, one moved there, the default changed, a list
     /// renamed and deleted with its bookmarks; kept in the workspace.
+    /// Checks of pasted code (S23): a profile's offers in a dialog, those
+    /// ticked put into their files (on disk, or the open editor's text);
+    /// completion items' inserts the same way.
+    #[test]
+    fn pasted_code_offers_changes_elsewhere() {
+        let (mut tree, mut wb, dir) = bench();
+        let manifest = dir.join("deps.txt");
+        std::fs::write(&manifest, "[deps]\n").unwrap();
+        let m = manifest.clone();
+        wb.paste_checks.checks = vec![profile::PasteCheck {
+            names: Vec::new(),
+            extensions: vec!["txt"],
+            title: "Add Things",
+            prompt: "Add them?",
+            setting: None,
+            check: std::sync::Arc::new(move |_, pasted| {
+                pasted
+                    .split_whitespace()
+                    .filter(|w| w.starts_with("dep:"))
+                    .map(|w| profile::PasteOffer {
+                        title: w.to_string(),
+                        inserts: vec![profile::FileInsert {
+                            path: m.clone(),
+                            line: 1,
+                            text: format!("{}\n", &w[4..]),
+                        }],
+                    })
+                    .collect()
+            }),
+        }];
+        let i = wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let e = wb.editors.docs[i].editor;
+        tree.get_mut::<EditorView>(e)
+            .unwrap()
+            .paste_text("x dep:one dep:two\n");
+        wb.run_paste_checks(&mut tree);
+        let d = wb.paste_dialog_for_tests().expect("offered");
+        assert_eq!(d.ticked(), [0, 1]);
+        d.untick_for_tests(0);
+        d.choose_for_tests(0);
+        wb.run_paste_checks(&mut tree);
+        assert!(wb.paste_dialog_for_tests().is_none());
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "[deps]\ntwo\n");
+        // Nothing offered: no dialog.
+        tree.get_mut::<EditorView>(e).unwrap().paste_text("plain\n");
+        wb.run_paste_checks(&mut tree);
+        assert!(wb.paste_dialog_for_tests().is_none());
+        // A completion's insert into an open file: its editor's text.
+        let j = wb.open(&mut tree, &manifest).unwrap();
+        let me = wb.editors.docs[j].editor;
+        wb.analysis
+            .completion
+            .file_inserts
+            .borrow_mut()
+            .push(profile::FileInsert {
+                path: manifest.clone(),
+                line: usize::MAX,
+                text: "three\n".into(),
+            });
+        wb.run_paste_checks(&mut tree);
+        assert_eq!(
+            tree.get_mut::<EditorView>(me).unwrap().buffer.text(),
+            "[deps]\ntwo\nthree\n"
+        );
+    }
+
     #[test]
     fn the_documentation_window_follows_the_caret() {
         let (mut tree, mut wb, dir) = bench();

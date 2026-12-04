@@ -15,6 +15,7 @@ pub const MAX: usize = 16;
 
 #[derive(Clone)]
 struct Form {
+    prompt: &'static str,
     titles: Vec<String>,
     states: Rc<RefCell<Vec<State<bool>>>>,
 }
@@ -37,9 +38,7 @@ impl Component for Form {
             .map(|(t, s)| toggle(t.clone(), *s))
             .collect();
         vstack![
-            label("Pasted code uses names not imported here. Add these imports?")
-                .size(12.0)
-                .secondary(),
+            label(self.prompt).size(12.0).secondary(),
             oxide_ui::kit::view::vstack(rows).spacing(6.0),
         ]
         .spacing(10.0)
@@ -59,15 +58,32 @@ pub struct ImportDialog {
 impl ImportDialog {
     /// Show it for the imports titled `titles`.
     pub fn show(tree: &mut WidgetTree, titles: Vec<String>) -> Self {
+        Self::show_titled(
+            tree,
+            "Select Imports to Add",
+            "Pasted code uses names not imported here. Add these imports?",
+            titles,
+        )
+    }
+
+    /// The same dialog for other offers about pasted code (S23: a
+    /// profile's paste check), with its own title and question.
+    pub fn show_titled(
+        tree: &mut WidgetTree,
+        title: &'static str,
+        prompt: &'static str,
+        titles: Vec<String>,
+    ) -> Self {
         let states: Rc<RefCell<Vec<State<bool>>>> = Rc::default();
         let count = titles.len().min(MAX);
         let form = Form {
+            prompt,
             titles: titles.into_iter().take(MAX).collect(),
             states: states.clone(),
         };
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Select Imports to Add",
+            title,
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 oxide_ui::kit::view::hosting(tree, body, form);

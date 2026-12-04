@@ -232,6 +232,7 @@ fn completion_entries(
                     .collect(),
                 resolve: i.resolve.clone(),
                 retrigger: i.retrigger,
+                files: Vec::new(),
             },
             label: i.label,
         })
@@ -253,6 +254,7 @@ impl Analysis {
     fn ask_completion_source(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         self.source_asked = None;
         self.held_lookup = None;
+        self.source_entries = None;
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return false;
         };
@@ -267,6 +269,7 @@ impl Analysis {
         else {
             return false;
         };
+        self.source_adds = source.adds;
         let (version, caret) = (e.buffer.version(), e.buffer.caret());
         let text = e.buffer.text();
         let byte = e.buffer.rope().char_to_byte(caret);
@@ -325,6 +328,13 @@ impl Analysis {
                     b.utf16_position(rope.byte_to_char(byte.min(rope.len_bytes())));
                 oxide_lsp::Position { line, character }
             };
+            // What each item puts elsewhere (S23), found again by what it
+            // shows and inserts once the rows are made.
+            let also: Vec<((String, String), Vec<crate::profile::FileInsert>)> = items
+                .iter()
+                .filter(|i| !i.also.is_empty())
+                .map(|i| ((i.label.clone(), i.insert.clone()), i.also.clone()))
+                .collect();
             let start_byte = items.iter().map(|i| i.replace.start).min().unwrap_or(0);
             let start = rope
                 .byte_to_char(start_byte.min(rope.len_bytes()))
@@ -352,7 +362,29 @@ impl Analysis {
                 })
                 .collect();
             let prefix: String = rope.slice(start..caret).to_string();
-            let (entries, selected) = completion_entries(b, lsp, &prefix, start..caret);
+            let (mut entries, selected) = completion_entries(b, lsp, &prefix, start..caret);
+            for e in &mut entries {
+                if let Some((_, files)) = also
+                    .iter()
+                    .find(|((l, t), _)| *l == e.label && *t == e.choice.text)
+                {
+                    e.choice.files = files.clone();
+                }
+            }
+            // Joining the server's (S23): after its rows, now if they're
+            // here, else when they come.
+            if self.source_adds {
+                if let Some((he, hs, mut held, hsel, language)) = self.held_lookup.take()
+                    && he == editor
+                    && hs == start
+                {
+                    held.extend(entries);
+                    self.completion.language = language;
+                    self.completion.present(tree, editor, start, held, hsel);
+                    continue;
+                }
+                self.source_entries = Some((editor, version, caret, start, entries.clone()));
+            }
             self.completion.language = String::new();
             self.completion
                 .present(tree, editor, start, entries, selected);
@@ -806,6 +838,11 @@ pub struct Analysis {
         usize,
         String,
     )>,
+    /// The profile's source asked adds to the server's items (S23), and
+    /// what it gave, while the server's are still to come (editor,
+    /// version, caret, start, rows).
+    source_adds: bool,
+    source_entries: Option<(WidgetId, u64, usize, usize, Vec<crate::completion::Entry>)>,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
     /// The in-process servers have been started for the project (D-671).
@@ -1038,6 +1075,8 @@ impl Analysis {
             source_done: std::sync::mpsc::channel(),
             source_asked: None,
             held_lookup: None,
+            source_adds: false,
+            source_entries: None,
             project_root: None,
             in_process_started: false,
             notices: Vec::new(),
@@ -3572,6 +3611,20 @@ impl Analysis {
                     && (e, v, c) == (editor_id, version, caret)
                 {
                     match took {
+                        // A source that adds: the server's rows, then its.
+                        Some(true) if self.source_adds => {
+                            let mut entries = entries;
+                            if let Some((se, sv, sc, ss, theirs)) = self.source_entries.take()
+                                && (se, sv, sc) == (editor_id, version, caret)
+                                && ss == start
+                            {
+                                entries.extend(theirs);
+                            }
+                            self.completion.language = language;
+                            self.completion
+                                .present(tree, editor_id, start, entries, selected);
+                            return;
+                        }
                         Some(true) => return,
                         None => {
                             self.held_lookup =

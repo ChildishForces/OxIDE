@@ -318,6 +318,10 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.completions.iter().cloned())
             .collect();
+        self.paste_checks.checks = parts
+            .iter()
+            .flat_map(|p| p.contributions.paste_checks.iter().cloned())
+            .collect();
         self.definition_sources = parts
             .iter()
             .flat_map(|p| p.contributions.definitions.iter().cloned())

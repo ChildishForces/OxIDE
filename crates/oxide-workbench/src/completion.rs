@@ -32,6 +32,8 @@ pub struct Choice {
     pub resolve: Option<serde_json::Value>,
     /// Completion opens again once it's in (D-685).
     pub retrigger: bool,
+    /// Put into other files once it's in (S23).
+    pub files: Vec<crate::profile::FileInsert>,
 }
 
 /// An accepted item whose other edits are still to come: editor, the item,
@@ -66,6 +68,8 @@ pub struct Completion {
     just_accepted: Rc<Cell<bool>>,
     /// Accepted items to resolve (their imports).
     pub to_resolve: Rc<RefCell<Vec<Resolve>>>,
+    /// Accepted items' inserts into other files (S23), for the workbench.
+    pub file_inserts: Rc<RefCell<Vec<crate::profile::FileInsert>>>,
     /// The editor an accepted item inserted a call into (its text has a
     /// `(`): Parameter Info opens there.
     accepted_call: Rc<Cell<Option<WidgetId>>>,
@@ -251,6 +255,7 @@ impl Completion {
                         ..Default::default()
                     },
                 );
+                let inserts = self.file_inserts.clone();
                 let (shown, accepted, resolve, call, again) = (
                     self.shown.clone(),
                     self.just_accepted.clone(),
@@ -280,6 +285,7 @@ impl Completion {
                         if let Some(item) = c.resolve {
                             resolve.borrow_mut().push((editor_id, item, version, start));
                         }
+                        inserts.borrow_mut().extend(c.files);
                     }
                 });
                 list.set_selected(selected);
@@ -345,6 +351,7 @@ mod tests {
                 others: Vec::new(),
                 resolve: None,
                 retrigger,
+                files: Vec::new(),
             },
         };
         c.present(&mut tree, editor, 4, vec![entry(true)], 0);

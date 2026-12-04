@@ -1030,6 +1030,8 @@ pub struct EditorView {
     related: Vec<RelatedMark>,
     /// Markers over pasted code (D-601), for `take_pasted`.
     pasted: Vec<usize>,
+    /// The text pasted since last taken (S23), for `take_pasted_text`.
+    pasted_text: Vec<String>,
     annotation_w: f32,
     /// The blame column at its full width, how far it's open (0 to 1,
     /// linear in time), and whether it's opening (D-475): it slides open
@@ -2999,6 +3001,7 @@ impl EditorView {
             value_clicks: Vec::new(),
             related: Vec::new(),
             pasted: Vec::new(),
+            pasted_text: Vec::new(),
             annotation_w: 0.0,
             annotation_full: 0.0,
             annotation_chars: 0,
@@ -6463,6 +6466,9 @@ impl EditorView {
             let m = self.buffer.add_marker(start..end);
             self.pasted.push(m);
         }
+        if self.pasted_text.len() < 8 {
+            self.pasted_text.push(text.to_string());
+        }
         self.reveal_caret();
     }
 
@@ -6476,6 +6482,11 @@ impl EditorView {
                 r
             })
             .collect()
+    }
+
+    /// The text pasted since last taken (S23: checks of pasted code).
+    pub fn take_pasted_text(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pasted_text)
     }
 
     /// Whether code was pasted since last taken.

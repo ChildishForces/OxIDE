@@ -985,6 +985,7 @@ pub fn completion() -> CompletionSource {
         complete: Arc::new(|path, text, at| {
             complete(text, at, &Context::for_manifest(path, Client::shared()))
         }),
+        adds: false,
     }
 }
 
