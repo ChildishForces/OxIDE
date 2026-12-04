@@ -47,7 +47,10 @@ pub struct Rust;
 
 impl Language for Rust {
     fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
-        vec![Box::new(tooling::rust::RustProfile)]
+        vec![
+            Box::new(tooling::rust::RustProfile),
+            Box::new(tooling::anchor::AnchorProfile),
+        ]
     }
 
     fn id(&self) -> &'static str {
@@ -504,6 +507,10 @@ impl Language for Rust {
                     oxide_render::Icon::from_svg(include_bytes!("../icons/cargo.svg"))
                         .expect("our own SVG"),
                 )),
+                // Anchor and a Surfpool localnet (S26).
+                tooling::anchor::run::anchor_type(oxide_render::Icon::from_svg(include_bytes!(
+                    "../icons/solana.svg"
+                ))),
                 // RustRover's wasm-pack (S19).
                 run::wasm_pack_type(Some(
                     oxide_render::Icon::from_svg(include_bytes!("../icons/targetLib.svg"))

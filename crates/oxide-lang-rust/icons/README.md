@@ -31,3 +31,7 @@ variant). Contents are unchanged.
 `targetLib.svg`, `targetBin.svg`, `targetTest.svg`, `targetBench.svg` and
 `targetExample.svg` (a Cargo target's kind in the Cargo tool window, D-290)
 are OxIDE's own, not from intellij-rust.
+
+## OxIDE's own
+
+`solana.svg` (the Solana tool window and the Anchor run configuration, S26): drawn for OxIDE, a coin with three lines; not Solana's logo.

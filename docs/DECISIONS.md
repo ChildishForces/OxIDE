@@ -12989,6 +12989,20 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why:** the roadmap's item. One runner for both, so the CLI can't drift from the editor's behaviour.
 - **Verified:** unit tests (arguments, the JUnit XML, Docker URLs; a run against a local server with a passing and a failing test, the report checked); the built binary run on a request file against https://example.org with `-L BASIC` (request line, response code, the test's ✓, exit 0).
 
+### D-1033 · S26: Anchor and Solana (L954)
+
+- **What:** a second profile of Rust's tooling, `oxide-lang-rust/src/tooling/anchor/` (**Anchor (Solana)**, active with an `Anchor.toml`, beside Rust's):
+  - `anchor_toml.rs`: `Anchor.toml` completion (sections, keys, clusters, package managers, booleans, the workspace's programs with their keypairs' IDs) and inspections (Rust ▸ Anchor: invalid program ID; an ID, in `[programs.*]` or a program's `declare_id!`, that isn't its keypair's, with Use … and Sync Anchor Keys as fixes; unknown program; unknown cluster; missing wallet file).
+  - `keys.rs`: base58, a keypair's public half, Sync Anchor Keys natively (`toml_edit` keeps the file's layout).
+  - `run.rs`: the **Anchor** run configuration (build, test, deploy, localnet, keys sync, idl build, clean, run a script; a cluster; Surfpool's `surfpool start` as a command), Anchor Build and Anchor Test detected.
+  - `rpc.rs`: Solana's JSON-RPC through oxide-net (balance, account, deployed or not, transaction, airdrop), clusters (Solana's, `Anchor.toml`'s URL, custom networks from **Languages & Frameworks ▸ Rust ▸ Solana**), Solana Explorer links.
+  - `window.rs`: the **Solana** tool window, a declarative view over a model its task fills from worker threads: cluster picker and Refresh, wallet address and balance (Copy Address, Airdrop off mainnet), programs (ID, deployed, Copy ID, Deploy as an Anchor run, Explorer), Sync Anchor Keys, and an explorer (Look Up an address or signature; Open in Solana Explorer).
+  - An icon of OxIDE's own (not Solana's logo); `.anchor` and `test-ledger` excluded; a docs page.
+- **Why:** the roadmap's item; ADR 0021 puts a build tool's support in its language's crate as a profile.
+- **Privacy:** the wallet's keypair file is read for its public half only, and only that address is sent (to the cluster the user picked). The cluster is asked only once the window is shown.
+- **Verified:** unit tests (base58 both ways and known addresses, keypair addresses, Sync Keys rewriting `declare_id!` and `Anchor.toml` with its comments kept, completion, all five inspections, the run configuration's command lines and detection, RPC calls against a fake node, cluster lookups and Explorer links, the task's model and Deploy's run request); a snapshot of a scratch Anchor project: the profile active beside Rust's, the mismatch warning on the program ID, and the window with the wallet, programs and explorer (the balance says why the local validator couldn't be reached).
+- **Not verified:** a real cluster, deploy or Surfpool (none installed or running; no network calls from tests).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
