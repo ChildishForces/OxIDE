@@ -265,6 +265,7 @@ impl Language for Rust {
             editor_toolbars: Vec::new(),
             pastes: Vec::new(),
             drops: Vec::new(),
+            fragments: Vec::new(),
             file_status: Vec::new(),
             rename_files: Vec::new(),
             runnables: vec![RunnablesContribution {

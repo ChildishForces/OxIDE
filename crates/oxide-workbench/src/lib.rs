@@ -84,6 +84,7 @@ mod file_drops;
 mod find;
 mod find_in_files;
 pub mod folders;
+mod fragments;
 mod gear;
 mod git;
 mod git_add;
@@ -2440,6 +2441,9 @@ pub struct Workbench {
     pastes: Vec<language::PasteContribution>,
     /// Languages' drops (S25).
     drops: Vec<language::DropContribution>,
+    /// Languages' code fragments, and those open (S25).
+    fragment_finders: Vec<language::FragmentContribution>,
+    fragment_links: Vec<fragments::Link>,
     /// The active profiles' rows for files in the Project view's menu
     /// (D-753), their environment (D-754), and files their tasks asked to
     /// choose, waiting for the window (and chosen).
@@ -3970,6 +3974,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (STAGE_LINES, "Stage Lines"),
         (UNSTAGE_LINES, "Unstage Lines"),
         (COMPARE_THREE, "Compare HEAD, Staged and Local Versions"),
+        (fragments::EDIT, "Edit Code Fragment"),
         (diff_settings::SETTINGS_POPUP, "Diff Settings"),
         (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
         (gpg::CONFIGURE, "Configure GPG Key…"),
@@ -4905,6 +4910,8 @@ impl Workbench {
             toolbars: editor_toolbar::Toolbars::new(toolbar_clicks),
             pastes: Vec::new(),
             drops: Vec::new(),
+            fragment_finders: Vec::new(),
+            fragment_links: Vec::new(),
             file_actions: Vec::new(),
             profile_env: Vec::new(),
             file_choices: Vec::new(),
@@ -13264,6 +13271,8 @@ impl Workbench {
         // intentions): turn it off or on, remove it, edit it.
         if matches!(what, Ask::Context { .. }) {
             commands.extend(self.breakpoint_commands(tree, editor));
+            // Edit Code Fragment, in a code block (S25).
+            commands.extend(self.fragment_commands(tree, editor));
         }
         // Refactor This: the language's own refactorings that apply here
         // (S25: Extract Include File), before the server's.
@@ -16602,6 +16611,7 @@ impl Workbench {
             }
             Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
             Some(CtxCommand::EditorCommand(id)) => self.run_editor_command(tree, id, None),
+            Some(CtxCommand::EditFragment(editor)) => self.edit_fragment(tree, editor),
             Some(CtxCommand::AssignShortcut(title)) => self.assign_intention_shortcut(tree, &title),
             Some(CtxCommand::DisableIntention(key, title)) => {
                 let mut off = intentions_page::disabled(&self.settings);
@@ -18017,6 +18027,11 @@ impl Workbench {
     /// Languages' drops (S25).
     pub fn set_drops(&mut self, drops: Vec<language::DropContribution>) {
         self.drops = drops;
+    }
+
+    /// Languages' code fragments (S25).
+    pub fn set_fragments(&mut self, fragments: Vec<language::FragmentContribution>) {
+        self.fragment_finders = fragments;
     }
 
     /// Extensions whose files are renamed with the symbol they're named
@@ -34405,6 +34420,10 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if *action == fragments::EDIT {
+            if let Some(editor) = self.editors.active().map(|d| d.editor) {
+                self.edit_fragment(tree, editor);
+            }
         } else if *action == file_drops::EXTERNAL {
             self.edit_image_externally(tree);
         } else if self.gitlab_action(tree, action) {
@@ -35921,6 +35940,8 @@ impl WindowDelegate for Workbench {
         step.done("run_conflicts");
         self.run_errors_dialogs(tree);
         step.done("run_errors_dialogs");
+        // Code fragments' edits, both ways (S25).
+        self.run_fragments(tree);
         self.run_terminal(tree);
         step.done("run_terminal");
         self.run_runs(tree);
@@ -36416,6 +36437,8 @@ enum CtxCommand {
     DisableIntention(String, String),
     /// A language's refactoring (S25), from Refactor This.
     EditorCommand(editor_commands::CommandId),
+    /// Edit Code Fragment (S25) in this editor.
+    EditFragment(WidgetId),
 }
 
 /// What a breakpoint's ⌥⏎ row does (S22).
@@ -43348,6 +43371,76 @@ pub(crate) mod tests {
     /// have their own; a language's gutter links (D-802) show and open; a
     /// language's paste (D-804) converts what's pasted; a run's edit
     /// (D-801) goes into the open editor as one undo step.
+    #[test]
+    fn code_fragments_edited_both_ways() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_fragments(vec![language::FragmentContribution {
+            extensions: vec!["mdx2"],
+            find: |t| {
+                // A block between `{` and `}` lines, two spaces in.
+                let (Some(a), Some(b)) = (t.find("{\n"), t.find("  }")) else {
+                    return Vec::new();
+                };
+                vec![language::Fragment {
+                    body: a + 2..b,
+                    extension: "txt".into(),
+                    language: "Text".into(),
+                    indent: 2,
+                }]
+            },
+        }]);
+        let host = dir.join("doc.mdx2");
+        std::fs::write(&host, "intro\n  {\n  one\n    two\n  }\n").unwrap();
+        let i = wb.open(&mut tree, &host).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        tree.set_focus(Some(editor));
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_selections(&[oxide_text::Selection {
+                anchor: 13,
+                head: 13,
+            }]);
+        // ⌥⏎'s row, then the fragment opened, its indent taken off.
+        let rows = wb.fragment_commands(&mut tree, editor);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Edit Text Fragment");
+        wb.edit_fragment(&mut tree, editor);
+        let files = wb.fragment_files();
+        assert_eq!(files.len(), 1);
+        let frag = wb.editors.active().unwrap().editor;
+        assert_eq!(wb.editors.active().unwrap().path, files[0]);
+        let text = |tree: &mut WidgetTree, e: WidgetId| {
+            tree.get_mut_quiet::<EditorView>(e).unwrap().buffer.text()
+        };
+        assert_eq!(text(&mut tree, frag), "one\n  two\n");
+        // Typed in the fragment: into the block, indented.
+        tree.get_mut::<EditorView>(frag)
+            .unwrap()
+            .buffer
+            .apply_edits(vec![(0..3, "ONE".into())], 3);
+        wb.run_fragments(&mut tree);
+        assert_eq!(text(&mut tree, editor), "intro\n  {\n  ONE\n    two\n  }\n");
+        // Typed in the block: into the fragment.
+        let at = text(&mut tree, editor).find("two").unwrap();
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .apply_edits(vec![(at..at + 3, "TWO".into())], at);
+        wb.run_fragments(&mut tree);
+        assert_eq!(text(&mut tree, frag), "ONE\n  TWO\n");
+        // Not in a block: no row.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_selections(&[oxide_text::Selection { anchor: 1, head: 1 }]);
+        assert!(wb.fragment_commands(&mut tree, editor).is_empty());
+        // The fragment's tab closed: the link goes.
+        wb.close_tab(&mut tree, frag);
+        wb.run_fragments(&mut tree);
+        assert!(wb.fragment_files().is_empty());
+    }
+
     #[test]
     fn files_dropped_into_editors_and_images_shown() {
         let (mut tree, mut wb, dir) = bench();

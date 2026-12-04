@@ -165,6 +165,9 @@ pub struct LanguageContributions {
     /// What a file dropped into its files inserts (S25: an `<img>` tag in
     /// HTML, a link in Markdown).
     pub drops: Vec<DropContribution>,
+    /// Code of other languages in its files (S25: Markdown's code
+    /// blocks), for Edit Code Fragment.
+    pub fragments: Vec<FragmentContribution>,
     /// Status bar choices for its files (D-906: the JSON schema in use).
     pub file_status: Vec<FileStatus>,
     /// Its web frameworks' endpoints (D-914: Axum's routes), for the
@@ -1091,6 +1094,25 @@ pub fn endpoint_matches(pattern: &str, path: &str) -> bool {
 pub struct PasteContribution {
     pub extensions: Vec<&'static str>,
     pub convert: fn(&str) -> Option<String>,
+}
+
+/// Code of another language in files of `extensions` (S25).
+#[derive(Clone)]
+pub struct FragmentContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: fn(&str) -> Vec<Fragment>,
+}
+
+/// One piece of another language's code in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fragment {
+    /// Its text (bytes), whole lines, the last `\n` included.
+    pub body: std::ops::Range<usize>,
+    /// The ending its language's files have (`rs`, `ts`), and its name.
+    pub extension: String,
+    pub language: String,
+    /// The columns of indentation its lines share (a block in a list).
+    pub indent: usize,
 }
 
 /// A file dropped into a file of `extensions` (S25, IntelliJ's): from the
@@ -2588,6 +2610,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.editor_toolbars.extend(c.editor_toolbars);
         all.pastes.extend(c.pastes);
         all.drops.extend(c.drops);
+        all.fragments.extend(c.fragments);
         all.file_status.extend(c.file_status);
         all.rename_files.extend(c.rename_files);
         all.endpoints.extend(c.endpoints);

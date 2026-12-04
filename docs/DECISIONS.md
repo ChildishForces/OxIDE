@@ -12844,6 +12844,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (a nav extracted with its duplicate, the file's text dedented, the include's relative path and the caret after it; only this one; half an element and an empty selection refused; balancing with void elements and script text); the workbench's command test (the refactoring listed for its files only; its form answered: the file made, the selection replaced; a name that's taken: nothing written, nothing changed, the notice).
 - **Refactor This** (⌃T) lists the language's refactorings that apply at the selection before the server's (`CtxCommand::EditorCommand`). Not verified: that list (it shows once a server has answered, and the tests' files have none).
 
+### D-1013 · S25: Edit Code Fragment, for Markdown's code blocks (L841)
+
+- **What (IntelliJ's Edit Fragment for injected code):** a platform `FragmentContribution` (a language finds other languages' code in its files: each body's range, file ending, name and shared indent) and `fragments.rs`: **Edit <Language> Fragment** in ⌥⏎ (and the action Edit Code Fragment) opens the block at the caret as a file of its language in OxIDE's cache (`fragments/<host hash>/<name>-<n>.<ext>`), dedented, in a tab; each frame (by buffer versions only), the fragment's edits go back into the block re-indented, or the block's into the fragment, whichever changed; the link goes when the tab closes. Markdown contributes its fenced blocks (``` and ~~~, any indent, longer fences nesting) in 37 languages by their info string.
+- **Why:** completion, problems, intentions and navigation in a code block, from the language's own server and tools, without teaching servers about positions inside a Markdown file. IntelliJ does both: injected assistance in place, and Edit Fragment.
+- **Not done:** assistance in the block itself (completion and problems shown in the Markdown editor), which would need servers fed virtual documents with positions mapped both ways; the block stays highlighted in place (D-080's injections), and the fragment's tab has everything else.
+- **Verified:** unit tests (blocks found with their languages, ranges and indents, plain and nested fences left out; indentation off and back); a workbench test (the ⌥⏎ row only in a block; the fragment opened dedented; typed there and into the block, each way; the link dropped with its tab).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

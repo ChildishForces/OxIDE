@@ -107,6 +107,10 @@ With the caret in a table, {{action:editor.showIntentionActions}} offers what to
 
 **Select Row** and **Select Column Cells** (a selection in each of the column's cells, to type in them all at once) are in Find Action.
 
+## Editing code blocks in their own language
+
+Code blocks are coloured in their language. To edit one with that language's help (completion, problems, navigation, quick-fixes), put the caret in it, press {{action:editor.showIntentionActions}} and choose **Edit Rust Fragment** (or the block's language), or use **Edit Code Fragment** from {{action:ide.findAction}}. The block's code opens in a tab of its own, as a file of its language, without the block's indentation. What you type there goes back into the block as you type, indented as it was, and changes you make in the block show in the fragment's tab. Close the tab when you're done. The language is the block's first word after the fence (`rust`, `ts`, `python`, `json`, `sh`…).
+
 ## Running commands from code blocks
 
 A shell code block (` ```sh `, `bash`, `zsh`, `shell` or `console`) gets a ▶ in the gutter beside each command, and one on its first line that runs all of them in turn. In a `console` block only the lines starting with `$ ` are commands; the others are output. A command continued with `\` on the next lines is run whole.

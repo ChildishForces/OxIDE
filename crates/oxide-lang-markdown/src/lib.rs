@@ -7,6 +7,7 @@ use oxide_workbench::language::{
 };
 
 mod commands;
+mod fences;
 mod format;
 mod images;
 mod keys;
@@ -172,6 +173,11 @@ impl Language for Markdown {
             // The toolbar's styles and keys, the Insert popup, table
             // actions (D-675 to D-677).
             commands: vec![commands::contribution(EXTENSIONS.to_vec())],
+            // Code blocks, for Edit Code Fragment (S25).
+            fragments: vec![oxide_workbench::language::FragmentContribution {
+                extensions: EXTENSIONS.to_vec(),
+                find: fences::find,
+            }],
             // Files dropped in, and images' gutter icons (S25).
             drops: vec![oxide_workbench::language::DropContribution {
                 extensions: EXTENSIONS.to_vec(),
