@@ -14,6 +14,7 @@
 
 pub mod emmet;
 mod indented;
+mod refactor;
 
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
@@ -217,6 +218,20 @@ impl Language for Css {
                     line_wrap: None,
                 },
             ],
+            // Introduce and Inline Variable (S25).
+            intentions: vec![oxide_workbench::language::IntentionContribution {
+                extensions: vec!["css", "scss", "less"],
+                find: std::sync::Arc::new(|_, _| Vec::new()),
+                hide_kinds: Vec::new(),
+                surround: Vec::new(),
+                unwrap: None,
+                find_at: Some(std::sync::Arc::new(refactor::find)),
+                hide_titles: Vec::new(),
+            }],
+            intention_catalogue: refactor::catalogue(),
+            docs: vec![oxide_workbench::docs::page("lang-css", include_str!("../docs/css.md"))],
+            // Move Ruleset to File… (S25), in Refactor.
+            commands: vec![refactor::commands::contribution()],
             // Sass's indented syntax and Stylus (S25): highlighted a line
             // at a time, as there's no grammar for either.
             highlighters: vec![

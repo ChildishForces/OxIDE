@@ -12943,6 +12943,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** folding and Structure for them (they come from grammars); a Stylus language server (none is maintained).
 - **Verified:** unit tests (Sass's and Stylus's lines: variables, selectors, properties, numbers, mixins, at-rules, `&:hover`, comments, functions); a snapshot of a Stylus file coloured; editor-spike's partial redraw verifier, 0 differing pixels. Not verified: Some Sass's server (it would be fetched through npx).
 
+### D-1027 · S25: style sheet refactorings: Introduce and Inline Variable, Move Ruleset to File (L898)
+
+- **What:** `oxide-lang-css`'s `refactor.rs`: ⌥⏎'s **Introduce variable** (the declaration's value at the caret, or the selected part, as a custom property in `:root` used through `var(--name)` in CSS, `$name` in SCSS, `@name` in LESS, declared at the top after `@charset`/`@use`/`@import`/`@forward`; named after the property, numbered if taken; one-line rules read) and **Inline variable** (a variable's uses replaced by its value, whole names only, its declaration removed with its line when it stands alone), both in the Intentions settings' catalogue; **Move Ruleset to File…** (Refactor menus and Refactor This: the rule the caret is in, nested braces counted, appended to another style sheet through `FormFiles`, which now may replace a file that's there). A docs page for style sheets.
+- **Why:** the roadmap's item: IntelliJ's CSS refactorings beyond the server's actions.
+- **Verified:** unit tests (introduced in CSS with and without `:root`, a taken name, SCSS after `@use` with `!important` kept, LESS; inlined back to where it began; nothing offered on a selector; rulesets found, nested and in `@media`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
