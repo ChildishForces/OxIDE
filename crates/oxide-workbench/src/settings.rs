@@ -1038,6 +1038,16 @@ pub const INTENTION_ACTIONS: &str = "keymap.intention_actions";
 
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
+        // Files' table formats (S26: Configure Format…), set from the
+        // table's menu.
+        SettingDef::list(
+            crate::table_file::FORMATS_KEY,
+            "Table formats",
+            "Editor/File Types",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .help("Each file's table format, as its table's Configure Format… sets it: the file's path in the project, a tab, the format's options. Remove a line to read the file as it shows again.")
+        .per_project(),
         // The predefined keymap (D-902), chosen on the Keymap page.
         SettingDef::list(
             MOUSE_SHORTCUTS,

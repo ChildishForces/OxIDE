@@ -98,6 +98,10 @@ pub enum PreviewContent {
         table: crate::language::TableContribution,
         extension: String,
         filter: Rc<std::cell::RefCell<Option<String>>>,
+        /// The file's format options (S26: Configure Format), as last read.
+        options: String,
+        /// A large text being read on a worker (S26): for this version.
+        pending: Option<(u64, std::sync::mpsc::Receiver<crate::language::TableText>)>,
     },
     /// A shader drawn live, its uniforms under it (D-555).
     Shader(Box<crate::shader_pane::ShaderPane>),
@@ -344,6 +348,10 @@ pub enum TableAct {
     /// Export the table in a format, to a file (`true`) or the clipboard
     /// (S19).
     Export(crate::table_export::Extractor, bool),
+    /// Configure Format… (S26); a preset of the language's format (its
+    /// index; `None`: as the text shows, the file's options removed).
+    ConfigureFormat,
+    FormatPreset(Option<usize>),
 }
 
 /// The table, and the editor whose text it shows, of table view `view`.
@@ -371,7 +379,13 @@ pub fn table_of(
 /// undo takes it back whole; the text changed (typing, undo, a file read
 /// again): read into the table again. A filter asked for goes to the view.
 /// Kept in step while hidden too, so the text is never stale.
-fn sync_table(tree: &mut WidgetTree, editor: WidgetId, content: &mut PreviewContent) {
+fn sync_table(
+    tree: &mut WidgetTree,
+    editor: WidgetId,
+    content: &mut PreviewContent,
+    file_options: &str,
+    wake: Option<&crate::shader_pane::Wake>,
+) {
     use oxide_ui::kit::widgets::{TableModel, TableView};
     let PreviewContent::Table {
         view,
@@ -381,6 +395,8 @@ fn sync_table(tree: &mut WidgetTree, editor: WidgetId, content: &mut PreviewCont
         table,
         extension,
         filter,
+        options,
+        pending,
     } = content
     else {
         return;
@@ -391,23 +407,100 @@ fn sync_table(tree: &mut WidgetTree, editor: WidgetId, content: &mut PreviewCont
     {
         t.set_filter(&f);
     }
+    // The format changed (Configure Format): read again with it.
+    if options != file_options {
+        *options = file_options.to_string();
+        *version = None;
+        *pending = None;
+    }
     let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
         return;
     };
     let now = model.borrow().version();
-    if version.is_some() && now != *written {
-        // The table's change into the text.
-        let old = e.buffer.text();
-        let new = (table.write)(&model.borrow().text, &old, extension);
-        if let Some((range, text)) = crate::table_file::diff(&old, &new) {
-            let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
-            for r in rects {
-                tree.invalidate(r);
+    if version.is_some() && now != *written && pending.is_none() {
+        // The table's change into the text: only the changed records,
+        // written in place, when only cells changed (S26: a large file
+        // isn't written whole for one cell); else the whole text, as one
+        // edit (undo takes it back whole).
+        let mut invalid = Vec::new();
+        let dirty = model.borrow_mut().take_dirty();
+        let in_place = match (dirty, table.write_row) {
+            (Some(rows), Some(write_row)) => {
+                let rope = e.buffer.rope().clone();
+                let sample: String = rope
+                    .slice(..rope.byte_to_char(rope.len_bytes().min(64 << 10)))
+                    .to_string();
+                let mut edits = Vec::new();
+                let mut lens = Vec::new();
+                let m = model.borrow();
+                for k in &rows {
+                    let (Some(rec), Some(span)) = (m.record(*k), m.text.spans.get(*k)) else {
+                        continue;
+                    };
+                    if span.end > rope.len_bytes() {
+                        continue;
+                    }
+                    let text = write_row(rec, &sample, extension, options);
+                    let range = rope.byte_to_char(span.start)..rope.byte_to_char(span.end);
+                    lens.push((*k, text.len()));
+                    edits.push((range, text));
+                }
+                drop(m);
+                if !edits.is_empty() {
+                    let rects = e.apply_edits_keeping_caret(edits);
+                    invalid.extend(rects);
+                }
+                let mut m = model.borrow_mut();
+                for (k, len) in lens {
+                    m.rewrote(k, len);
+                }
+                true
             }
+            _ => false,
+        };
+        if !in_place {
+            let old = e.buffer.text();
+            let new = (table.write)(&model.borrow().text, &old, extension, options);
+            if let Some((range, text)) = crate::table_file::diff(&old, &new) {
+                let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
+                invalid.extend(rects);
+            }
+            // Where the records are now is read again with the text.
+            model.borrow_mut().forget_spans();
         }
-        *written = now;
+        for r in invalid {
+            tree.invalidate(r);
+        }
+        *written = model.borrow().version();
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
             *version = Some(e.buffer.version());
+            if !in_place && e.buffer.rope().len_bytes() > BIG_TABLE {
+                // The spans for the next cell's edit, from a worker.
+                *version = None;
+            }
+        }
+        return;
+    }
+    // A worker's reading arrived: the table, if the text is still as it
+    // was (else read again).
+    if let Some((v, rx)) = pending {
+        match rx.try_recv() {
+            Ok(t) => {
+                let v = *v;
+                *pending = None;
+                if e.buffer.version() == v && model.borrow().version() == *written {
+                    model.borrow_mut().replace(t);
+                    *written = model.borrow().version();
+                    *version = Some(v);
+                    if let Some(t) = tree.get_mut::<TableView>(view) {
+                        t.set_model(model.clone());
+                    }
+                } else {
+                    *version = None;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => *pending = None,
         }
         return;
     }
@@ -415,15 +508,64 @@ fn sync_table(tree: &mut WidgetTree, editor: WidgetId, content: &mut PreviewCont
     if *version == Some(v) {
         return;
     }
-    // The text's change into the table.
+    // The text's change into the table: a large text read on a worker
+    // (S26: no stall while typing in a 100 MB file).
     let text = e.buffer.text();
-    model.borrow_mut().replace((table.read)(&text, extension));
+    if text.len() > BIG_TABLE {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (read, ext, opts) = (table.read, extension.clone(), options.clone());
+        let wake = wake.cloned();
+        std::thread::spawn(move || {
+            let _ = tx.send(read(&text, &ext, &opts));
+            if let Some(w) = wake {
+                w();
+            }
+        });
+        *pending = Some((v, rx));
+        return;
+    }
+    model
+        .borrow_mut()
+        .replace((table.read)(&text, extension, options));
     *written = model.borrow().version();
     *version = Some(v);
     if let Some(t) = tree.get_mut::<TableView>(view) {
         t.set_model(model.clone());
     }
 }
+
+/// Table view `view`'s file, its language's table contribution and the
+/// text it shows (S26: Configure Format).
+pub fn table_file(
+    areas: &[&EditorArea],
+    tree: &mut WidgetTree,
+    view: WidgetId,
+) -> Option<(PathBuf, crate::language::TableContribution, String, String)> {
+    areas
+        .iter()
+        .flat_map(|a| &a.docs)
+        .find_map(|d| match &d.preview {
+            Some(Preview {
+                content:
+                    PreviewContent::Table {
+                        view: v,
+                        table,
+                        extension,
+                        ..
+                    },
+                ..
+            }) if *v == view => {
+                let text = tree
+                    .get_mut_quiet::<EditorView>(d.editor)
+                    .map(|e| e.buffer.text())?;
+                Some((d.path.clone(), table.clone(), extension.clone(), text))
+            }
+            _ => None,
+        })
+}
+
+/// A text this large (bytes) is read into its table on a worker (S26).
+pub const BIG_TABLE: usize = 4 << 20;
 
 /// Move item `from` to `to` in a tab model, and the selection with the tab
 /// it was on (D-344).
@@ -689,6 +831,8 @@ fn previewed(
                 table,
                 extension,
                 filter,
+                options: String::new(),
+                pending: None,
             }
         }
         // The text rendered, padded, scrolling.
@@ -1287,6 +1431,7 @@ impl EditorArea {
     /// Each frame: previews follow their view menus and their texts
     /// (D-316), rendered again only when the text changed while shown.
     /// Shader previews' errors that changed come back, by editor (D-555).
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_previews(
         &mut self,
         tree: &mut WidgetTree,
@@ -1295,6 +1440,7 @@ impl EditorArea {
         wake: Option<&crate::shader_pane::Wake>,
         scale: f32,
         setting: &dyn Fn(&str) -> bool,
+        table_options: &dyn Fn(&Path) -> String,
     ) -> Vec<(WidgetId, Vec<oxide_render::shader_preview::CompileError>)> {
         let mut errors = Vec::new();
         for d in &mut self.docs {
@@ -1341,7 +1487,8 @@ impl EditorArea {
             }
             let shown = p.mode != PreviewMode::Editor && !tree.is_hidden(host);
             if let PreviewContent::Table { .. } = &p.content {
-                sync_table(tree, d.editor, &mut p.content);
+                let opts = table_options(&d.path);
+                sync_table(tree, d.editor, &mut p.content, &opts, wake);
                 continue;
             }
             if let PreviewContent::Shader(s) = &mut p.content {
@@ -1881,15 +2028,19 @@ mod tests {
     fn a_table_file_and_its_text_stay_in_step() {
         use crate::language::{TableContribution, TableText};
         use oxide_ui::kit::widgets::{TableModel, TableView};
-        fn read(text: &str, _: &str) -> TableText {
+        fn read(text: &str, _: &str, _: &str) -> TableText {
             let mut rows: Vec<Vec<String>> = text
                 .lines()
                 .map(|l| l.split(',').map(str::to_string).collect())
                 .collect();
             let header = Some(rows.remove(0));
-            TableText { header, rows }
+            TableText {
+                header,
+                rows,
+                ..Default::default()
+            }
         }
-        fn write(t: &TableText, _: &str, _: &str) -> String {
+        fn write(t: &TableText, _: &str, _: &str, _: &str) -> String {
             t.header
                 .iter()
                 .chain(&t.rows)
@@ -1902,12 +2053,16 @@ mod tests {
             extensions: vec!["csv"],
             read,
             write,
+            write_row: None,
+            format: None,
         }]);
         let text = "name,age\nAda,36\nGrace,85\n";
         let path = Path::new("/p/a.csv");
         let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
         let i = area.add_view(&mut tree, path, e);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let editor = area.docs[i].editor;
         let Some(Preview {
             content: PreviewContent::Table { view, model, .. },
@@ -1923,26 +2078,233 @@ mod tests {
         assert_eq!(model.borrow().cell(1, 0), "Grace");
         // The table edited: one edit to the text, undone whole.
         model.borrow_mut().set_cell(0, 1, "37");
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "name,age\nAda,37\nGrace,85\n");
         e.buffer.undo();
         assert_eq!(e.buffer.text(), text);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         assert_eq!(model.borrow().cell(0, 1), "36", "undo reaches the table");
         // Typing in the text: the table read again.
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer
             .apply_edits(vec![(end..end, "Alan,41\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         assert_eq!(model.borrow().rows(), 3);
         // Through the view: a row inserted is written too.
         let t = tree.get_mut::<TableView>(view).unwrap();
         t.insert_row(true);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text().lines().count(), 5);
+    }
+
+    /// What a cell's edit costs in a 100 MB table (S26): `cargo test
+    /// --release -p oxide-workbench --lib -- --ignored edit_cost
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn edit_cost_in_a_large_table() {
+        use crate::language::{TableContribution, TableText};
+        use oxide_ui::kit::widgets::TableModel;
+        fn read(text: &str, _: &str, _: &str) -> TableText {
+            let mut t = TableText::default();
+            let mut at = 0;
+            for line in text.split_inclusive('\n') {
+                let l = line.trim_end_matches('\n');
+                t.rows.push(l.split(',').map(str::to_string).collect());
+                t.spans.push(at..at + l.len());
+                at += line.len();
+            }
+            t.header = Some(t.rows.remove(0));
+            t
+        }
+        fn write(t: &TableText, _: &str, _: &str, _: &str) -> String {
+            t.header
+                .iter()
+                .chain(&t.rows)
+                .map(|r| r.join(",") + "\n")
+                .collect()
+        }
+        fn write_row(r: &[String], _: &str, _: &str, _: &str) -> String {
+            r.join(",")
+        }
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.tables = Rc::new(vec![TableContribution {
+            extensions: vec!["csv"],
+            read,
+            write,
+            write_row: Some(write_row),
+            format: None,
+        }]);
+        let mut text = String::from("id,name,city,amount\n");
+        let mut i = 0u64;
+        while text.len() < 100 << 20 {
+            text.push_str(&format!("{i},Name {i},City {},{}\n", i % 97, i * 7 % 10000));
+            i += 1;
+        }
+        let path = Path::new("/p/big.csv");
+        let t0 = std::time::Instant::now();
+        let e = EditorView::new(&text, Some(path.into()), Box::new(|_| Vec::new()));
+        let k = area.add_view(&mut tree, path, e);
+        let opened = t0.elapsed();
+        let none = |_: &Path| String::new();
+        let Some(Preview {
+            content: PreviewContent::Table { model, .. },
+            ..
+        }) = &area.docs[k].preview
+        else {
+            panic!();
+        };
+        let model = model.clone();
+        let t0 = std::time::Instant::now();
+        let mut first_frame = None;
+        while model.borrow().rows() == 0 {
+            let f = std::time::Instant::now();
+            area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+            first_frame.get_or_insert(f.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let read = t0.elapsed();
+        let mut worst = std::time::Duration::ZERO;
+        for n in 0..20 {
+            model.borrow_mut().set_cell(n * 1000, 1, "edited");
+            let f = std::time::Instant::now();
+            area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+            worst = worst.max(f.elapsed());
+        }
+        eprintln!(
+            "{} MB, {} rows: editor opened {opened:?}; first frame {first_frame:?}; read on the worker {read:?}; a cell's edit, worst of 20: {worst:?}",
+            text.len() >> 20,
+            model.borrow().rows()
+        );
+    }
+
+    /// Large files (S26): a cell's edit is written in place (the whole
+    /// text isn't written again); a format chosen reads the table again
+    /// with it; a large text is read on a worker.
+    #[test]
+    fn tables_write_cells_in_place_and_read_large_texts_aside() {
+        use crate::language::{TableContribution, TableText};
+        use oxide_ui::kit::widgets::TableModel;
+        fn read(text: &str, _: &str, options: &str) -> TableText {
+            let mut t = TableText::default();
+            let mut at = 0;
+            for line in text.split_inclusive('\n') {
+                let l = line.trim_end_matches('\n');
+                t.rows.push(l.split(',').map(str::to_string).collect());
+                t.spans.push(at..at + l.len());
+                at += line.len();
+            }
+            if options != "no header" && !t.rows.is_empty() {
+                t.header = Some(t.rows.remove(0));
+            }
+            t
+        }
+        // A whole write marks itself, so an in-place one can be told.
+        fn write(t: &TableText, _: &str, _: &str, _: &str) -> String {
+            let mut out: String = t
+                .header
+                .iter()
+                .chain(&t.rows)
+                .map(|r| r.join(",") + "\n")
+                .collect();
+            out.push_str("whole\n");
+            out
+        }
+        fn write_row(r: &[String], _: &str, _: &str, _: &str) -> String {
+            r.join(",")
+        }
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.tables = Rc::new(vec![TableContribution {
+            extensions: vec!["csv"],
+            read,
+            write,
+            write_row: Some(write_row),
+            format: None,
+        }]);
+        let text = "name,age\nAda,36\nGrace,85\n";
+        let path = Path::new("/p/a.csv");
+        let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
+        let i = area.add_view(&mut tree, path, e);
+        let none = |_: &Path| String::new();
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+        let editor = area.docs[i].editor;
+        let Some(Preview {
+            content: PreviewContent::Table { model, .. },
+            ..
+        }) = &area.docs[i].preview
+        else {
+            panic!("a table pane");
+        };
+        let model = model.clone();
+        model.borrow_mut().set_cell(0, 1, "137");
+        model.borrow_mut().set_cell(1, 0, "Grace H");
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(
+            e.buffer.text(),
+            "name,age\nAda,137\nGrace H,85\n",
+            "in place"
+        );
+        // The spans moved with it: another edit lands right.
+        model.borrow_mut().set_cell(1, 1, "86");
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "name,age\nAda,137\nGrace H,86\n");
+        // A row inserted: the whole text.
+        model.borrow_mut().insert_rows(0, 1);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &none);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert!(e.buffer.text().ends_with("whole\n"));
+        // A format: read again with it.
+        let no_header = |_: &Path| "no header".to_string();
+        area.sync_previews(
+            &mut tree,
+            &no_styler(),
+            None,
+            None,
+            1.0,
+            &|_| true,
+            &no_header,
+        );
+        assert!(!model.borrow().has_header());
+        // A large text: read on a worker, the table filled when it's done.
+        let big: String = (0..300_000).map(|i| format!("{i},row {i}\n")).collect();
+        assert!(big.len() > BIG_TABLE);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        let end = e.buffer.len_chars();
+        e.buffer.apply_edits(vec![(0..end, big)], 0);
+        let start = std::time::Instant::now();
+        loop {
+            area.sync_previews(
+                &mut tree,
+                &no_styler(),
+                None,
+                None,
+                1.0,
+                &|_| true,
+                &no_header,
+            );
+            if model.borrow().rows() == 300_000
+                || start.elapsed() > std::time::Duration::from_secs(20)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.borrow().rows(), 300_000);
     }
 
     /// A file whose language previews it opens with the preview beside it
@@ -1974,7 +2336,9 @@ mod tests {
         );
         assert!(area.docs[rs].host.is_none() && area.docs[rs].preview.is_none());
         area.select(&mut tree, i);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let d = &area.docs[i];
         let (host, editor) = (d.host.unwrap(), d.editor);
         assert!(
@@ -1989,22 +2353,30 @@ mod tests {
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer.apply_edits(vec![(end..end, "More\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Preview alone: the editor's side hidden.
         p.asked.set(Some(PreviewMode::Preview));
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let split = area.docs[i].preview.as_ref().unwrap().split;
         assert!(!is_flex_visible(&mut tree, split) && is_pane_visible(&mut tree, split));
         // The editor alone: the preview hidden, and not rendered while so.
         let p = area.docs[i].preview.as_ref().unwrap();
         p.asked.set(Some(PreviewMode::Editor));
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         assert!(is_flex_visible(&mut tree, split) && !is_pane_visible(&mut tree, split));
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         e.buffer.apply_edits(vec![(0..0, "x".into())], 0);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+            String::new()
+        });
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Closed: the host goes with it.

@@ -110,6 +110,20 @@ Right-click in the table for:
 - **Insert Column Left**, **Insert Column Right**, **Rename Column…** and **Delete Column** (right-click a column's header to act on that column);
 - **Use First Row as Header**, or **First Row Isn't a Header**, when the guess was wrong. Your choice is kept as you edit;
 - **Export Table to Clipboard** and **Export Table to File**: see below.
+- **Configure Format…** and **Format ▸**: see below.
+
+## The file's format
+
+The table reads the file as its text shows it: the language works out the separator, the quoting and the line endings, and writes edits back the same way. When the guess is wrong, or the file is written another way, right-click in the table:
+
+- **Format ▸** offers the language's presets (for delimited files: CSV, TSV, pipe- and semicolon-separated) and **As the File Shows (Detected)**, which goes back to the guess.
+- **Configure Format…** sets each part, as the language offers them. For delimited files: the value separator and the record separator (type `\t` for a tab, `\n` or `\r\n` for a line break), the quote character (empty: values are never quoted), how quotes inside values are escaped (doubled, or with a backslash), when values are quoted on writing (as needed, always or never), a NULL text (cells with exactly that text show as `<null>`), a prefix and suffix around each row, the start of comment lines (kept where they are, but not rows), whether the first row is the header (auto, yes or no) and whether to trim the space around values.
+
+The format is kept for the file in the project's settings (**Settings ▸ Editor ▸ File Types ▸ Table formats**, a line per file), and the table reads the file again with it at once.
+
+## Large files
+
+A large file (over 4 MB) is read into its table in the background, so typing in its text never waits for it: the table catches up a moment later. Editing a cell writes only that row's text, in place, however large the file (a cell's edit in a 100 MB file takes a few milliseconds); inserting or deleting rows or columns, or changing the header, writes the whole text, as before.
 
 ## Exporting a table
 

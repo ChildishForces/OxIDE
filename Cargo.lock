@@ -7667,6 +7667,7 @@ version = "0.1.0"
 dependencies = [
  "oxide-render",
  "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]

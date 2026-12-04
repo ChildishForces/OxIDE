@@ -204,6 +204,7 @@ mod tests {
         TableText {
             header: Some(vec!["name".into(), "age".into()]),
             rows: vec![vec!["Ann, Jr".into(), "36".into()], vec!["O'Neil".into()]],
+            ..Default::default()
         }
     }
 
@@ -238,6 +239,7 @@ mod tests {
         let t = TableText {
             header: None,
             rows: vec![vec!["a".into(), "b".into()]],
+            ..Default::default()
         };
         assert_eq!(export(&t, Extractor::Csv, "x"), "Column 1,Column 2\na,b\n");
     }

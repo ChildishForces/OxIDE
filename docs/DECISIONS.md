@@ -13022,6 +13022,17 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (presets' format both ways, what a preset changes and what it leaves; a terminal session's record, effect, label and reopening with the resume arguments, the records file keeping it); a snapshot of the Agents button's menu. Existing agents tests pass with the menus shared.
 - **Not verified:** a real agent's mode and options set from a preset, and a real agent CLI in a terminal tab (no agent is run from tests or snapshots).
 
+### D-1036 · S26: tables' formats (CSV's Configure Format) and large files (L1127, L1129)
+
+- **What:**
+  - **Platform:** `TableContribution`'s `read`/`write` take the file's options (an opaque string the platform keeps per file, project setting `tables.formats`, a line `path<TAB>options`); `write_row` writes one record; `TableFormat` (a form's fields from the options, options from the answer, named presets). The table's menu: **Configure Format…** (the editor commands' `FormDialog`) and **Format ▸** (presets, As the File Shows). `TableText` gains each record's byte `spans` and `kept` lines (comments), written back where they were (`FileTable` keeps their places through row inserts and deletes).
+  - **Large files:** `FileTable` tracks the records whose cells changed; with spans known and a `write_row`, `sync_table` replaces only those records' bytes (`rewrote` moves later spans), else writes the whole text as before (then the spans are read again). Texts over 4 MB are read into the table on a worker (`pending`, applied only if neither the text nor the table changed meanwhile). `table_file::diff` works on bytes (kept to char boundaries) instead of two `Vec<char>`s of the text.
+  - **CSV:** `Format` (delimiter and record separator of any text, quote character or none, doubled or backslash escapes, quoting policy, NULL text shown as `<null>`, row prefix and suffix, trim, forced header, comment prefix) over the detected dialect; one parser on bytes giving records, spans and comments; the form and its JSON options; presets CSV, TSV, pipe, semicolon.
+- **Measured** (release, M-series Mac, a 100 MB file of 3.2 M rows): a cell's edit now 2.5 ms worst of 20 (was a whole write, 487 ms for 1.9 M rows in the CSV crate, plus a char diff of both texts); the frame that starts the worker 8 ms, the read 310 ms off the UI thread (was on it); the editor opening the text 577 ms (unchanged, the editor's).
+- **Why:** the roadmap's items. The options are opaque to the platform (D-070: it names no format); the language's form says what they mean.
+- **Left out:** editing only a selected fragment of another file as a table (IntelliJ's Edit as Table on a selection): it needs a table over part of a text, which the table pane (a whole file's) doesn't do; a separate item if wanted.
+- **Verified:** unit tests (CSV formats both ways with comments, NULL, escapes, prefixes, trimming and quoting; spans with CRLF and quoted line breaks; the form's round trip; the platform: cells written in place twice with spans moving, a row insert writing the whole text, a format re-reading, a 300,000-row text read on the worker); the measurement above (an ignored test).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

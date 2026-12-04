@@ -3293,6 +3293,8 @@ pub struct Workbench {
     run_widget: WidgetId,
     /// The title bar's gear (D-327), its click, and its open menu.
     gear: WidgetId,
+    /// Configure Format's form (S26): the file and its language's format.
+    table_format: Option<(editor_commands::FormDialog, PathBuf, language::TableFormat)>,
     /// The main toolbar's Agents button (S26).
     agents_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
@@ -5344,6 +5346,7 @@ impl Workbench {
             gear,
             gear_clicked,
             agents_clicked,
+            table_format: None,
             gear_menu: None,
             branch_widget,
             profile_picker,
@@ -8719,6 +8722,16 @@ impl Workbench {
             TableSpot::Empty => None,
         };
         let on_cell = matches!(spot, TableSpot::Cell(_));
+        // The language's format (S26: Configure Format, presets).
+        let format = {
+            let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .collect();
+            editors::table_file(&areas, tree, view).and_then(|(_, t, _, _)| t.format)
+        };
+        let presets: Vec<&'static str> = format
+            .map(|f| (f.presets)().into_iter().map(|(n, _)| n).collect())
+            .unwrap_or_default();
         let mut acts: Vec<CtxAct> = Vec::new();
         let mut row = |title: &str, keys: &str, act: CtxAct, on: bool| {
             acts.push(act);
@@ -8774,6 +8787,28 @@ impl Workbench {
                 true,
             ),
             MenuEntry::Separator,
+            row(
+                "Configure Format…",
+                "",
+                t(T::ConfigureFormat),
+                format.is_some(),
+            ),
+            {
+                let mut rows = vec![row(
+                    "As the File Shows (Detected)",
+                    "",
+                    t(T::FormatPreset(None)),
+                    format.is_some(),
+                )];
+                rows.extend(
+                    presets
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| row(name, "", t(T::FormatPreset(Some(i))), true)),
+                );
+                MenuEntry::Item(MenuRow::submenu("Format", rows))
+            },
+            MenuEntry::Separator,
             {
                 let rows = table_export::Extractor::ALL
                     .iter()
@@ -8800,9 +8835,62 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// A file's table options (S26), as the project's settings keep them.
+    pub(crate) fn table_options(&self, path: &Path) -> String {
+        let rel = path.strip_prefix(&self.root_dir).unwrap_or(path);
+        table_file::options_for(
+            &self.settings.list(table_file::FORMATS_KEY),
+            &rel.to_string_lossy(),
+        )
+    }
+
+    /// Set a file's table options (S26): the table reads again with them.
+    pub(crate) fn set_table_options(&mut self, path: &Path, options: &str) {
+        let rel = path.strip_prefix(&self.root_dir).unwrap_or(path);
+        let lines = table_file::with_options(
+            &self.settings.list(table_file::FORMATS_KEY),
+            &rel.to_string_lossy(),
+            options,
+        );
+        self.settings.set(
+            table_file::FORMATS_KEY,
+            Some(serde_json::json!(lines)),
+            settings::Scope::Project,
+        );
+        self.save_settings();
+    }
+
     fn run_table_act(&mut self, tree: &mut WidgetTree, view: WidgetId, act: editors::TableAct) {
         use editors::TableAct as T;
         use oxide_ui::kit::widgets::TableView;
+        if matches!(act, T::ConfigureFormat | T::FormatPreset(_)) {
+            let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .collect();
+            let Some((path, table, ext, text)) = editors::table_file(&areas, tree, view) else {
+                return;
+            };
+            let Some(format) = table.format else {
+                return;
+            };
+            match act {
+                T::ConfigureFormat => {
+                    let options = self.table_options(&path);
+                    let fields = (format.fields)(&options, &text, &ext);
+                    let form = editor_commands::FormDialog::show(tree, format.title, fields);
+                    self.table_format = Some((form, path, format));
+                }
+                T::FormatPreset(None) => self.set_table_options(&path, ""),
+                T::FormatPreset(Some(i)) => {
+                    if let Some((_, o)) = (format.presets)().get(i) {
+                        let o = o.clone();
+                        self.set_table_options(&path, &o);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if let T::Header(on) = act {
             let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
                 .chain(&self.other_groups)
@@ -8848,7 +8936,11 @@ impl Workbench {
             T::DeleteRows => t.delete_rows(),
             T::InsertColumn { right } => t.insert_column(right, "New Column"),
             T::DeleteColumn => t.delete_column(),
-            T::RenameColumn(_) | T::Header(_) | T::Export(..) => {}
+            T::RenameColumn(_)
+            | T::Header(_)
+            | T::Export(..)
+            | T::ConfigureFormat
+            | T::FormatPreset(_) => {}
         }
     }
 
@@ -36306,6 +36398,12 @@ impl WindowDelegate for Workbench {
         let diagrams = self.diagrams.clone();
         let settings = &self.settings;
         let setting = |key: &str| settings.bool(key);
+        let formats = self.settings.list(table_file::FORMATS_KEY);
+        let root = self.root_dir.clone();
+        let table_options = move |p: &Path| {
+            let rel = p.strip_prefix(&root).unwrap_or(p);
+            table_file::options_for(&formats, &rel.to_string_lossy())
+        };
         let mut shader_errors = self.editors.sync_previews(
             tree,
             &styler,
@@ -36313,6 +36411,7 @@ impl WindowDelegate for Workbench {
             wake.as_ref(),
             cx.scale,
             &setting,
+            &table_options,
         );
         step.done("editors.sync_previews");
         for g in &mut self.other_groups {
@@ -36323,6 +36422,7 @@ impl WindowDelegate for Workbench {
                 wake.as_ref(),
                 cx.scale,
                 &setting,
+                &table_options,
             ));
         }
         // Languages' editor commands: the floating toolbar, pickers and

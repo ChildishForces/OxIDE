@@ -275,6 +275,12 @@ pub struct LanguageContributions {
 pub struct TableText {
     pub header: Option<Vec<String>>,
     pub rows: Vec<Vec<String>>,
+    /// Each record's bytes in the text it was read from, the header's
+    /// first (S26: a cell's edit is written in place); empty: unknown.
+    pub spans: Vec<std::ops::Range<usize>>,
+    /// Lines that aren't records (comments), kept to be written back:
+    /// the record they come before (header included), and the line.
+    pub kept: Vec<(usize, String)>,
 }
 
 /// A table language (D-387): the files it reads (by extension), how its
@@ -284,8 +290,30 @@ pub struct TableText {
 #[derive(Clone)]
 pub struct TableContribution {
     pub extensions: Vec<&'static str>,
-    pub read: fn(text: &str, extension: &str) -> TableText,
-    pub write: fn(table: &TableText, original: &str, extension: &str) -> String,
+    /// `options`: the file's format as Configure Format left it (S26;
+    /// empty: as the text shows).
+    pub read: fn(text: &str, extension: &str, options: &str) -> TableText,
+    pub write: fn(table: &TableText, original: &str, extension: &str, options: &str) -> String,
+    /// One record as written (S26): a cell's edit written in place in a
+    /// large file, rather than the whole text.
+    pub write_row: Option<WriteRow>,
+    /// Configure Format (S26).
+    pub format: Option<TableFormat>,
+}
+
+/// One record as its file writes it (S26): the record, the original
+/// text (its format), the extension and the file's options.
+pub type WriteRow = fn(record: &[String], original: &str, extension: &str, options: &str) -> String;
+
+/// A table language's format settings (S26, IntelliJ's Configure CSV
+/// Format): a form for the file's options, the options from its answer,
+/// and named presets.
+#[derive(Clone, Copy)]
+pub struct TableFormat {
+    pub title: &'static str,
+    pub fields: fn(options: &str, text: &str, extension: &str) -> Vec<FormField>,
+    pub options: fn(values: &[String]) -> String,
+    pub presets: fn() -> Vec<(&'static str, String)>,
 }
 
 /// A diagram language (D-384): the names its code blocks are fenced with

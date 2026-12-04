@@ -939,7 +939,7 @@ pub struct FormDialog {
 }
 
 impl FormDialog {
-    fn show(tree: &mut WidgetTree, title: &str, fields: Vec<FormField>) -> Self {
+    pub(crate) fn show(tree: &mut WidgetTree, title: &str, fields: Vec<FormField>) -> Self {
         let form = Form {
             fields,
             states: Rc::default(),
@@ -989,7 +989,7 @@ impl FormDialog {
     }
 
     /// The values once OK'd (`Some(None)`: cancelled).
-    fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<Vec<String>>> {
+    pub(crate) fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<Vec<String>>> {
         let c = self.choice.take()?;
         self.close(tree);
         Some((c == 0).then(|| self.values()))
@@ -1307,6 +1307,17 @@ impl crate::Workbench {
         {
             self.commands.menu_at = Some(rect);
             self.run_editor_command(tree, id, None);
+        }
+        // Configure Format's answer (S26): the file's table format.
+        if let Some((form, path, format)) = &mut self.table_format
+            && let Some(answer) = form.sync(tree)
+        {
+            let (path, format) = (path.clone(), *format);
+            self.table_format = None;
+            if let Some(values) = answer {
+                let options = (format.options)(&values);
+                self.set_table_options(&path, &options);
+            }
         }
         if let Some((id, editor, answer)) = self.commands.take_answer(tree) {
             let path = self

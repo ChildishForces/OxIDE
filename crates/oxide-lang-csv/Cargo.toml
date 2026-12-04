@@ -9,5 +9,7 @@ license.workspace = true
 # CSV and TSV (D-387): read and written as a table beside their text, the
 # file's own separator, quoting and line endings kept. No tooling.
 [dependencies]
+# A file's format, kept as JSON (S26).
+serde_json = "1"
 oxide-render.workspace = true
 oxide-workbench.workspace = true
