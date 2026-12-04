@@ -12,6 +12,7 @@ mod format;
 mod images;
 mod keys;
 pub mod links;
+mod math;
 mod outline;
 mod run;
 pub mod server;
@@ -173,6 +174,12 @@ impl Language for Markdown {
             // The toolbar's styles and keys, the Insert popup, table
             // actions (D-675 to D-677).
             commands: vec![commands::contribution(EXTENSIONS.to_vec())],
+            // TeX math in the preview (S25).
+            diagrams: vec![oxide_workbench::language::DiagramContribution {
+                names: math::NAMES.to_vec(),
+                render: math::render,
+                graph: None,
+            }],
             // Code blocks, for Edit Code Fragment (S25).
             fragments: vec![oxide_workbench::language::FragmentContribution {
                 extensions: EXTENSIONS.to_vec(),

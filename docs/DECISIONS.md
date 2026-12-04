@@ -12851,6 +12851,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** assistance in the block itself (completion and problems shown in the Markdown editor), which would need servers fed virtual documents with positions mapped both ways; the block stays highlighted in place (D-080's injections), and the fragment's tab has everything else.
 - **Verified:** unit tests (blocks found with their languages, ranges and indents, plain and nested fences left out; indentation off and back); a workbench test (the ⌥⏎ row only in a block; the fragment opened dedented; typed there and into the block, each way; the link dropped with its tab).
 
+### D-1014 · S25: TeX math in the Markdown preview (L843)
+
+- **What:** the preview typesets display math, `$$…$$` and ```` ```math ```` (also `latex`, `tex`) blocks, as SVG drawn by the `latex-rust` crate (2.1.1: pure Rust, MIT OR Apache-2.0, TeX's layout rules, STIX Two Math's outlines, OFL-1.1, built in), in the theme's text colour, through the diagrams' path (`DiagramContribution` named `math`; D-384). `DocPopup` turns on pulldown-cmark's math only where something draws diagrams, so other popups read `$` as before. About 0.4 ms a formula.
+- **Why:** the roadmap's item; there's no browser for KaTeX (IntelliJ's way), and pure Rust dependencies need no decision beyond this entry (CLAUDE.md). 2.1.1, not 3.x: 3.x needs Rust 1.99.
+- **Not done:** inline math (`$x^2$`) shows its source as code: the preview lays text out in lines of shaped runs and has no inline boxes for pictures; a formula it can't parse is shown as written, without the reason.
+- **Verified:** a unit test (a formula drawn in the colour asked, an unfinished one and an empty one refused); a snapshot of a document with inline, `$$` and ```` ```math ```` formulas and a broken one.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

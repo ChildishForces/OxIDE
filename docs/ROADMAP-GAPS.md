@@ -862,7 +862,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Extract Include File (§5, L825, medium; D-1012): No such refactoring in oxide-lang-html (src: editing.rs, lib.rs only)
 - [x] Coding assistance inside code fences (§5, L841, large; D-1013): Fences are highlighted (queries/injections.scm) and shell fences run (D-678); no completion, diagnostics or intentions in fences and no settings for them
 - [x] Drag and drop images or files to insert links (§5, L842, medium; D-1009): Insert ▸ Image… dialog with size and "Convert to HTML" exists (markdown.md "Inserting", commands.rs:128); dropping files into the editor and the image gutter action are missing
-- [ ] Math (§5, L843, large): `$$` math is only preserved by Reformat (markdown.md:116); nothing renders TeX in the preview
+- [x] Math (§5, L843, large; D-1014): `$$` math is only preserved by Reformat (markdown.md:116); nothing renders TeX in the preview
 - [ ] PlantUML diagrams (§5, L844, medium): Mermaid is drawn (D-384, oxide-lang-mermaid); no PlantUML anywhere (D-672 lists it as a Low gap); needs a choice of renderer (Java jar or a server)
 - [ ] Preview layout and styling (§5, L846, medium): The editor/preview split is horizontal only (oxide-workbench/src/editors.rs:658), with no layout setting, preview font size actions or custom CSS
 - [ ] Export and import (§5, L848, large): No HTML/PDF/DOCX export or Pandoc import (no pandoc or export code in crates)

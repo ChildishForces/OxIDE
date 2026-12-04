@@ -619,10 +619,14 @@ fn parse_full(
         center: Vec::new(),
         hidden: false,
     };
-    let options = Options::ENABLE_STRIKETHROUGH
+    let mut options = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
+    // `$…$` and `$$…$$` (S25), where something draws math.
+    if diagrams.is_some() {
+        options |= Options::ENABLE_MATH;
+    }
     for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         r.event(event, range.start);
     }
@@ -919,6 +923,14 @@ impl Reader<'_> {
             }
             Md::Text(t) => self.push_text(&t, false),
             Md::Code(t) => self.push_text(&t, true),
+            // Math (S25): a display formula drawn as its own block, by the
+            // diagram renderer's `math`; an inline one as its source, as
+            // code.
+            Md::DisplayMath(t) => {
+                self.flush();
+                self.code_block("math".into(), t.to_string());
+            }
+            Md::InlineMath(t) => self.push_text(&t, true),
             Md::SoftBreak => {
                 if self.image.is_none() && self.pending.is_empty() {
                     self.text.push(' ');

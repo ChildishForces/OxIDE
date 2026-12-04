@@ -39,6 +39,7 @@ The preview draws the whole document as GitHub does, as far as OxIDE's renderer 
 - **Task lists**: `- [ ]` and `- [x]` items with checkboxes.
 - **HTML** written in the document: images, line breaks, bold, italic, struck-out and underlined text, code and keys, links, headings, paragraphs (and centring with `align="center"`), rules, lists and quotes. Comments and other tags aren't shown; their text is.
 - **Strikethrough** (`~~text~~`), **footnotes** and tables, and code blocks coloured by their language, with diagrams drawn.
+- **Math**: formulas written in TeX between `$$` and `$$`, or in a code block marked `math`, are typeset as formulas (fractions, roots, sums and integrals with their limits, matrices, `aligned` and `cases`). A formula OxIDE can't read is shown as written. Math inside a line (`$x^2$`) shows its TeX source, as code.
 
 **Links in the preview** work too: a web link opens in your browser, a link to another file opens it in the editor (at the heading its `#anchor` names), and a link to a heading in the same document scrolls the preview to it.
 
