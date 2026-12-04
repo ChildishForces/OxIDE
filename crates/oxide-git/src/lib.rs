@@ -28,6 +28,7 @@ pub mod remotes;
 pub mod rewrite;
 pub mod roots;
 pub mod shelf;
+pub mod signing;
 pub mod stage;
 pub mod stash;
 pub mod worktree;

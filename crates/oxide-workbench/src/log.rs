@@ -182,6 +182,9 @@ type CommitMenu = (
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
 
+/// The signed commits (S24): each one's `%G?`.
+type Signed = Rc<RefCell<HashMap<String, char>>>;
+
 const ROW: f32 = 22.0;
 const LANE: f32 = 12.0;
 /// The first lane's centre from the log's left: clear of the selection's
@@ -441,6 +444,9 @@ pub fn filtered(
 pub struct LogView {
     /// The repository has a GitHub remote (S15): Open on GitHub enabled.
     github: Rc<std::cell::Cell<bool>>,
+    /// The signed commits (S24) and each one's `%G?`, shared by the log
+    /// and its tabs.
+    signed: Signed,
     /// Everything loaded, its refs, and the filter; `commits` is what
     /// shows.
     all: Vec<Commit>,
@@ -467,9 +473,10 @@ pub struct LogView {
 }
 
 impl LogView {
-    fn new(requests: Requests, github: Rc<std::cell::Cell<bool>>) -> Self {
+    fn new(requests: Requests, github: Rc<std::cell::Cell<bool>>, signed: Signed) -> Self {
         LogView {
             github,
+            signed,
             all: Vec::new(),
             all_refs: Vec::new(),
             filter: Filter::default(),
@@ -1036,6 +1043,15 @@ impl Widget for LogView {
             // Labels right-aligned in the subject column, as RustRover's:
             // the ref's icon and its name, muted (HEAD's branch bold).
             let mut lx = author_x - 8.0;
+            // Signed (S24): a lock, faint unless the signature's verified.
+            if let Some(&sig) = self.signed.borrow().get(&c.id) {
+                lx -= 14.0;
+                let iy = ((y + (ROW - 14.0) / 2.0) * s).round() / s;
+                let alpha = if sig == 'G' { 0.9 } else { 0.4 };
+                cx.text
+                    .paint_icon(cx.scene, oxide_ui::icons::lock(), (lx, iy), 14.0, alpha);
+                lx -= 8.0;
+            }
             if let Some(refs) = self.refs.get(&c.id) {
                 for r in refs.iter().rev() {
                     let current = r.kind == RefKind::Local && self.head.as_deref() == Some(&r.name);
@@ -1163,6 +1179,8 @@ pub struct Details {
     commit: Option<Commit>,
     /// Several commits selected (S24): each listed.
     many: Vec<Commit>,
+    /// The commit's signature, described (S24).
+    signature: Option<String>,
     /// The message wrapped (mono) and the author's line, for a width and
     /// scale (D-433).
     message: Option<(f32, f32, ShapedLine, ShapedLine)>,
@@ -1177,6 +1195,7 @@ impl Details {
             part,
             commit: None,
             many: Vec::new(),
+            signature: None,
             message: None,
         }
     }
@@ -1184,6 +1203,7 @@ impl Details {
     fn set(&mut self, commit: Option<Commit>) {
         self.commit = commit;
         self.many.clear();
+        self.signature = None;
         self.message = None;
     }
 
@@ -1191,6 +1211,7 @@ impl Details {
     fn set_many(&mut self, commits: Vec<Commit>) {
         self.commit = commits.first().cloned();
         self.many = commits;
+        self.signature = None;
         self.message = None;
     }
 
@@ -1252,12 +1273,17 @@ impl Details {
             let meta = if self.many.len() > 1 {
                 format!("{} commits selected", self.many.len())
             } else {
-                format!(
+                let mut m = format!(
                     "{} <{}>  ·  {}",
                     c.author,
                     c.email,
                     &c.id[..c.id.len().min(10)]
-                )
+                );
+                if let Some(sig) = &self.signature {
+                    m.push('\n');
+                    m.push_str(sig);
+                }
+                m
             };
             let secondary = theme::UI_TEXT_SECONDARY.get();
             let meta = text.shape_block(
@@ -1943,6 +1969,8 @@ pub struct Log {
     next_history: std::cell::Cell<u32>,
     /// The repository has a GitHub remote (S15), for the commits' menus.
     github: Rc<std::cell::Cell<bool>>,
+    /// The signed commits (S24), for every commit list.
+    signed: Signed,
     icon_for: RefCell<Option<IconFor>>,
 }
 
@@ -1999,6 +2027,7 @@ impl Log {
             histories: RefCell::default(),
             next_history: Default::default(),
             github: Rc::default(),
+            signed: Rc::default(),
             icon_for: RefCell::default(),
         }
     }
@@ -2009,6 +2038,7 @@ impl Log {
         *self.icon_for.borrow_mut() = Some(icon_for.clone());
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let github = self.github.clone();
+        let signed = self.signed.clone();
         let (filter, dirty, choices) = (
             self.filter.clone(),
             self.filter_dirty.clone(),
@@ -2282,7 +2312,10 @@ impl Log {
                 if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
                     s.set_top_hairline(true);
                 }
-                let view = tree.add_child(doc, LogView::new(requests.clone(), github.clone()));
+                let view = tree.add_child(
+                    doc,
+                    LogView::new(requests.clone(), github.clone(), signed.clone()),
+                );
                 // The details: the commit's changes, its message below.
                 let details = details_pane(tree, &root, &icon_for, &changes, &requests);
                 let right = details.right;
@@ -2669,6 +2702,65 @@ impl Log {
         tree.set_needs_layout();
     }
 
+    /// The signed commits found (S24), added to what the lists show.
+    pub fn add_signatures(&self, tree: &mut WidgetTree, found: HashMap<String, char>) {
+        if found.is_empty() {
+            return;
+        }
+        self.signed.borrow_mut().extend(found);
+        let mut views: Vec<WidgetId> = self.histories.borrow().iter().map(|h| h.view).collect();
+        views.extend(self.ids.borrow().map(|i| i.view));
+        for v in views {
+            let f = tree.frame(v);
+            tree.invalidate(f);
+        }
+    }
+
+    /// Commit `id`'s signature (S24), in whichever details show it.
+    pub fn set_signature(
+        &self,
+        tree: &mut WidgetTree,
+        id: &str,
+        sig: Option<oxide_git::signing::Signature>,
+    ) {
+        let Some(sig) = sig else {
+            return;
+        };
+        let text = sig.describe();
+        let mut panes: Vec<WidgetId> = self
+            .histories
+            .borrow()
+            .iter()
+            .map(|h| h.details.message)
+            .collect();
+        panes.extend(self.ids.borrow().map(|i| i.message));
+        for p in panes {
+            if let Some(d) = tree.get_mut::<Details>(p)
+                && d.many.is_empty()
+                && d.commit.as_ref().is_some_and(|c| c.id == id)
+            {
+                d.signature = Some(text.clone());
+                d.message = None;
+            }
+        }
+        tree.set_needs_layout();
+    }
+
+    /// The signed commits known (tests).
+    #[cfg(test)]
+    pub fn signed_for_tests(&self) -> HashMap<String, char> {
+        self.signed.borrow().clone()
+    }
+
+    /// The details' text shown for the main log's commit (tests): its
+    /// author's line, with the signature.
+    #[cfg(test)]
+    pub fn signature_for_tests(&self, tree: &mut WidgetTree) -> Option<String> {
+        let ids = (*self.ids.borrow())?;
+        tree.get_mut_quiet::<Details>(ids.message)
+            .and_then(|d| d.signature.clone())
+    }
+
     /// Open a History or Compare tab and show it.
     fn open_tab(
         &self,
@@ -2744,7 +2836,10 @@ impl Log {
         if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
             s.set_top_hairline(true);
         }
-        let view = tree.add_child(doc, LogView::new(requests.clone(), github.clone()));
+        let view = tree.add_child(
+            doc,
+            LogView::new(requests.clone(), github.clone(), self.signed.clone()),
+        );
         let root = self.root.borrow().clone();
         let icon_for = self
             .icon_for

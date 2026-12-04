@@ -135,6 +135,20 @@ pub enum Done {
     CommitFiles(String, Vec<(char, PathBuf)>),
     /// The ignored files and folders (Show Ignored Files, S15).
     Ignored(Vec<PathBuf>),
+    /// Configure GPG Key's (S24): the repository, GnuPG's secret keys and
+    /// its signing config.
+    GpgKeys(
+        PathBuf,
+        Vec<oxide_git::signing::SecretKey>,
+        oxide_git::signing::SigningConfig,
+    ),
+    /// Signed commits found (S24), each with its `%G?`.
+    SignatureMarks(HashMap<String, char>),
+    /// A commit's signature (S24), for its details.
+    Signature {
+        commit: String,
+        result: Result<Option<oxide_git::signing::Signature>, String>,
+    },
     /// The staging area's state (D-655).
     StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
     /// Another root's staging area (S16), merged into one

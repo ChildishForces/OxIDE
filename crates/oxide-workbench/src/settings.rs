@@ -2775,6 +2775,7 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::commit_view::settings())
         // Commit warnings (S24).
         .chain(crate::commit_warnings::settings())
+        .chain(crate::gpg::settings())
         // Grammar (S23).
         .chain(crate::spell::grammar::settings())
         .collect()

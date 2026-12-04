@@ -90,6 +90,7 @@ mod git_op_dialog;
 mod git_worktrees;
 mod github;
 mod github_dialogs;
+mod gpg;
 mod hierarchy;
 pub mod hierarchy_query;
 mod history;
@@ -2576,6 +2577,10 @@ pub struct Workbench {
     git_asking: Option<git_add::Asking>,
     /// A commit's warning shown (S24), and its commit warned about.
     commit_warning: Option<commit_warnings::Warned>,
+    /// Configure GPG Key's dialog (S24).
+    gpg_dialog: Option<gpg::Configuring>,
+    /// The commits whose signatures have been checked (S24).
+    signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
     /// The Commit window's View Options menu (S24), and what its view was
     /// last set from.
@@ -4907,6 +4912,8 @@ impl Workbench {
             abbreviations: Vec::new(),
             git_asking: None,
             commit_warning: None,
+            gpg_dialog: None,
+            signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
             commit_view_seen: None,
@@ -22990,6 +22997,10 @@ impl Workbench {
             self.show_level_menu(tree, editor, at);
             return Some(true);
         }
+        if *action == gpg::CONFIGURE {
+            self.configure_gpg_key();
+            return Some(true);
+        }
         if *action == proxy::SET_PASSWORD || *action == proxy::CHECK_CONNECTION {
             let checking = *action == proxy::CHECK_CONNECTION;
             let d = if checking {
@@ -25345,6 +25356,7 @@ impl Workbench {
                     }
                 }
                 git::Done::Log(Ok((commits, refs))) => {
+                    self.check_signatures(commits.iter().map(|c| c.id.clone()).collect());
                     let head = self.git.branches.current.clone();
                     self.git_log.set_log(tree, commits, refs, head);
                     let id = self.git.branches.head_commit.clone();
@@ -25356,6 +25368,15 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Git log: {e}")),
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
+                git::Done::GpgKeys(root, keys, config) => {
+                    self.show_gpg_dialog(tree, root, keys, config);
+                }
+                git::Done::SignatureMarks(found) => self.git_log.add_signatures(tree, found),
+                git::Done::Signature { commit, result } => {
+                    if let Ok(sig) = result {
+                        self.git_log.set_signature(tree, &commit, sig);
+                    }
+                }
                 git::Done::Worktrees(l) => {
                     self.git_log.set_worktrees(tree, l);
                     self.sync_worktree_prs(tree);
@@ -25945,7 +25966,14 @@ impl Workbench {
         }
         for r in self.git_log.take() {
             match r {
-                log::Request::Select(id) => self.git.commit_files(&id),
+                log::Request::Select(id) => {
+                    self.git.commit_files(&id);
+                    let at = self
+                        .git
+                        .commit_root(&id)
+                        .unwrap_or_else(|| self.root_dir.clone());
+                    self.check_signature(&at, id);
+                }
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
                 log::Request::Refresh => self.git.log(),
@@ -26031,6 +26059,7 @@ impl Workbench {
                         .git_log
                         .history_path(history)
                         .unwrap_or_else(|| self.root_dir.clone());
+                    self.check_signature(&at, commit.clone());
                     self.git.spawn_at(&at, move |root| {
                         let result = oxide_git::cli::commit_files(root, &commit);
                         git::Done::HistoryFiles {
@@ -35699,6 +35728,7 @@ impl WindowDelegate for Workbench {
         self.run_surround_with_emmet(tree);
         self.run_git_add(tree);
         self.run_commit_warnings(tree);
+        self.run_gpg_dialog(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -38940,6 +38970,112 @@ pub(crate) mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Signing (S24): the log's signed commits and a commit's signature
+    /// in its details (signed with a throwaway SSH key made here: no GPG
+    /// key of anyone's is used), and Configure GPG Key writing the
+    /// repository's config.
+    #[test]
+    fn commit_signatures_and_gpg_key() {
+        let dir = std::env::temp_dir().join(format!("oxide-signing-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let key = dir.join(".key");
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "t@t", "-f"])
+            .arg(&key)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("no ssh-keygen: skipped");
+            return;
+        }
+        let pubkey = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        std::fs::write(dir.join(".signers"), format!("t@t {pubkey}")).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "gpg.format", "ssh"]);
+        g(&[
+            "config",
+            "user.signingkey",
+            &key.with_extension("pub").to_string_lossy(),
+        ]);
+        g(&[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            &dir.join(".signers").to_string_lossy(),
+        ]);
+        g(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join(".gitignore"), ".key*\n.signers\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "plain"]);
+        let plain = g(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        g(&["commit", "-qam", "signed", "-S"]);
+        let signed = g(&["rev-parse", "HEAD"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    done: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        // The log's marks: only the signed commit, verified.
+        wb.check_signatures(vec![plain.clone(), signed.clone()]);
+        wait(&mut wb, &mut tree, &|wb, _| {
+            !wb.git_log.signed_for_tests().is_empty()
+        });
+        assert_eq!(
+            wb.git_log.signed_for_tests(),
+            std::collections::HashMap::from([(signed.clone(), 'G')])
+        );
+        // Its details: whose signature.
+        wb.git.log();
+        wait(&mut wb, &mut tree, &|wb, tree| {
+            wb.git_log.select(tree, &signed);
+            wb.git_log.signature_for_tests(tree).is_some()
+        });
+        assert_eq!(
+            wb.git_log.signature_for_tests(&mut tree).as_deref(),
+            Some("Signed by t@t (verified)")
+        );
+        // Configure GPG Key: OK writes the repository's config.
+        wb.show_gpg_dialog(
+            &mut tree,
+            dir.clone(),
+            vec![oxide_git::signing::SecretKey {
+                id: "AAAA1111BBBB2222".into(),
+                user: "T <t@t>".into(),
+            }],
+            oxide_git::signing::SigningConfig::default(),
+        );
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.answer_gpg_for_tests(true, "AAAA1111BBBB2222");
+        wb.run_gpg_dialog(&mut tree);
+        wait(&mut wb, &mut tree, &|_, _| {
+            oxide_git::signing::signing_config(&dir).key.as_deref() == Some("AAAA1111BBBB2222")
+        });
+        assert!(oxide_git::signing::signing_config(&dir).sign);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Compare with Current (S24): a Git window tab of the branch's

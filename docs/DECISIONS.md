@@ -12740,6 +12740,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** a unit test of the combining (modified across two commits, deleted, added, added-then-deleted); a workbench test (tab title, commits, combined files and the diff chain's versions, Swap Branches); snapshots on a scratch repo: the tab, its banner, Show Diff selecting both commits with a.txt and b.txt (added) and the commit list.
 - **Not as IntelliJ's:** a non-contiguous selection combines each file per its own commits, as IntelliJ does, but commits between them that weren't selected aren't excluded from a file whose selected changes straddle them (git compares the two versions).
 
+### D-997 · S24: Configure GPG Key and signature status (L707)
+
+- **What (IntelliJ's):** Settings ▸ Version Control ▸ Git ▸ Commit has **Configure GPG Key…** (`gpg.rs`, a settings button performing `git.configureGpgKey`): GnuPG's secret keys (`gpg --list-secret-keys --with-colons` through `gpg.program`, revoked, expired, disabled and non-signing keys left out; `oxide_git::signing`) and the repository's `commit.gpgsign`/`user.signingkey` read off the UI thread, then a dialog: **Sign commits with GPG key** and the key (a key in the config GnuPG didn't list is kept, "(not found)"); OK writes both with `git config --local`. The log marks signed commits with a lock (opaque when `%G?` is G, faint otherwise), found by `git show -s --format=%H %G?` over commits not yet checked, in chunks of 200 per repository (`signatures_checked`, so a log refresh checks only new commits); a selected commit's details add its signature (`%G?%GS%GK`: verified, key not trusted, expired, revoked, bad, can't be checked).
+- **Why:** the roadmap's signing gap; OxIDE already signed when git's config said so (it runs the user's git), but had no way to choose a key and showed nothing of signatures.
+- **Verified:** unit tests (the colon listing with an expired key and an escaped uid, signature descriptions, the config round trip); a workbench test signing with a throwaway SSH key made in a temp folder (no GPG key of anyone's used): the log's marks (only the signed commit, G), "Signed by t@t (verified)" in its details, and the dialog's OK writing the config; snapshots of the lock, the details line and the dialog on a scratch repository signed the same way.
+- **Not verified:** a real GnuPG key listed in the dialog (this machine's GnuPG listed none); the colon parsing is tested on GnuPG's documented format.
+- **Revisit:** SSH signing (`gpg.format ssh`) is shown in the log and details but the dialog only picks GPG keys, as IntelliJ's.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

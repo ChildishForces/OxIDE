@@ -217,6 +217,12 @@ A file with both staged and unstaged changes is in both groups.
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).
 
+## Signing commits
+
+To sign this repository's commits with a GPG key, open Settings ▸ Version Control ▸ Git and click **Configure GPG Key…** under Commit. Tick **Sign commits with GPG key** and choose one of your GnuPG secret keys: OK sets `commit.gpgsign` and `user.signingkey` in the repository's config, so every commit Git makes there is signed (Git asks GnuPG, which may ask for the key's passphrase). Untick it to stop signing. With no keys, the dialog says how to make one.
+
+In the Git log a signed commit has a lock beside its labels: clear if Git verified the signature, faint otherwise. Select it to see whose signature it is under its author: verified, signed by a key that isn't trusted, expired or revoked, a bad signature, or one that can't be checked here (its key missing).
+
 ## Change markers in the gutter
 
 Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, grey for lines whose only change is whitespace, and a small grey mark where lines were deleted. They update as you type. The same colours mark them on the editor's scrollbar, so you can see where in the file the changes are.
