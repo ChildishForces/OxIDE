@@ -13010,6 +13010,18 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** a test against the fake adapter (a session's state text running and stopped: reason, stack, variables; Evaluate's answer counted); the tools' list. The MCP plumbing is the other tools' (tested there).
 - **Not verified:** an agent driving a real debug session (no agent run from the tests).
 
+### D-1035 · S26: agent presets, the Agents button and Ask Agent, sessions in the agent's terminal interface (L996, L997, L999)
+
+- **What:**
+  - **Presets:** `agents::Preset` (an agent, a mode, options by id), kept in the `agents.presets` setting a line each (`Name: agent=claude; mode=plan; model=opus; effort=high`, editable in Settings ▸ Tools ▸ AI Agents ▸ Presets); **Save Session as Preset…** takes the shown session's setup; a preset's new session applies its mode and options once the agent has opened it (`preset_changes`: only what the agent offers and isn't so already).
+  - **The Agents button** in the title bar, left of the gear (the gear widget's second kind; the run widget moved over): new sessions with each agent and in each agent's terminal, presets, the five most recent sessions, Ask Agent…, Save Session as Preset…, Configure Agents…. New Session ▾ in the Agent Sessions window shows the same menu without recent sessions.
+  - **Ask Agent…** (`agents.ask`): a prompt over the window; Return starts a session with the default agent and sends it.
+  - **Terminal sessions:** `AgentContribution::terminal` (Claude Code `claude` / `--continue`, Codex `codex` / `resume --last`, Gemini `gemini`, OpenCode `opencode` / `--continue`); a session runs the agent's program in a Terminal tab in the project's folder (`Terminal::request_program_in`, `select_program`), is kept as a `Record` with `terminal: true` and listed with the others; opening it shows its tab or starts the program again continuing its last session; a Local History label marks its start, and its menu's **Show Changes in Local History** shows the project's history.
+- **Why:** the roadmap's items.
+- **Ask Agent has no default keys:** RustRover's global prompt is said to be ⌃⌃, but ⌃⌃ is IntelliJ's Run Anything, which OxIDE binds (CLAUDE.md: don't take IntelliJ's shortcuts for something else). Chris may want ⌃⌃ for it instead; it's a keymap entry away (documented). **Revisit:** if Chris decides.
+- **Verified:** unit tests (presets' format both ways, what a preset changes and what it leaves; a terminal session's record, effect, label and reopening with the resume arguments, the records file keeping it); a snapshot of the Agents button's menu. Existing agents tests pass with the menus shared.
+- **Not verified:** a real agent's mode and options set from a preset, and a real agent CLI in a terminal tab (no agent is run from tests or snapshots).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

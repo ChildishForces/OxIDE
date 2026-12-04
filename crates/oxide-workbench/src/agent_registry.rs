@@ -699,6 +699,7 @@ pub fn contribution(i: &Installed) -> crate::agents::AgentContribution {
         mcp_client: None,
         skills: None,
         api_key_env: None,
+        terminal: None,
     }
 }
 

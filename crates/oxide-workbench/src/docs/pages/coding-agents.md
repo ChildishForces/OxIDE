@@ -40,6 +40,19 @@ For agents that can use an API key instead, each agent's group on the AI Agents 
 - {{action:agents.newSession}} starts a session with the first agent that can start, and opens the Agent Sessions window.
 - In the **Agent Sessions** tool window (at the right; {{action:toolwindow.agents}}), click **New Session**. Its ▾ opens a menu to choose the agent, plus **Configure Agents…**, which opens the AI Agents settings.
 
+- The **Agents** button in the title bar, left of the gear, opens a menu from anywhere: a new session with each agent that's on, a session for each of your presets, your five most recent sessions, **Ask Agent…**, **Save Session as Preset…** and **Configure Agents…**.
+- {{action:agents.ask}} (also in that menu) asks what the agent should do in a box over the window; Return starts a session with the first agent that can start and sends it what you typed. It has no keys to start with, because ⌃⌃ is Run Anything's, as in IntelliJ: give it some in **Settings ▸ Keymap** if you like (⌃⌃ included).
+
+### Sessions in the agent's own terminal interface
+
+Agents that have a command-line interface of their own can run a session there instead of the chat: choose **New … Session in Terminal** in the Agents button's menu or **New Session ▾**. It opens a [Terminal](doc:terminal) tab running the agent's program in the project's folder, and the session is listed in the Agent Sessions window like any other, titled **… in Terminal #N**. Double-click it to go back to its tab; if the tab has been closed, it opens again with the agent continuing its last session, where the agent can. Its changes are the files it writes on disk: when it starts, OxIDE puts a label in [Local History](doc:local-history), and the session's menu has **Show Changes in Local History**, which shows the project's history with that label in it. (The chat's Review and Undo work on a chat session's own edits, which a terminal session doesn't report.) The program must be installed; the menu says when it isn't.
+
+### Presets
+
+A preset is a saved setup for new sessions: an agent, its mode, and its options as the agent offers them (the model, reasoning effort and so on). To make one, set a session up as you like it, then choose **Save Session as Preset…** in the Agents button's menu and name it. Your presets are listed in that menu and in the Agent Sessions window's **New Session ▾**; choosing one starts a session with that agent and, once the agent has opened it, sets its mode and options (any the agent no longer offers are left as they are).
+
+Presets are kept in **Settings ▸ Tools ▸ AI Agents ▸ Presets**, a line each, where you can edit, reorder or delete them: `Name: agent=my-agent; mode=plan; model=fast; effort=high`, with the agent's id and the mode's and options' ids as the agent names them.
+
 A new session opens as a chat tab in the editor area. The tab is titled after the session, with the agent's icon, and spins while the agent works.
 
 ## The Agent Sessions window

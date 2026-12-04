@@ -23,6 +23,10 @@ pub fn agent() -> AgentContribution {
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: Some("OPENAI_API_KEY"),
+        terminal: Some(agents::TerminalCommand {
+            program: "codex",
+            resume: &["resume", "--last"],
+        }),
     }
 }
 

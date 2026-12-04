@@ -1196,6 +1196,16 @@ pub(crate) enum CtxAct {
     DeleteSession(String, String),
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
+    /// A preset's new session (S26), by its index; save the shown
+    /// session's setup as one; Ask Agent…; a recent session opened.
+    AgentPreset(usize),
+    AgentSavePreset,
+    AgentAsk,
+    AgentOpenSession(String),
+    /// A session in an agent's terminal interface (S26), by its index;
+    /// a terminal session's changes since it started (Local History).
+    AgentTerminal(usize),
+    AgentTerminalChanges,
     AgentSettings,
     /// A chat's changes reviewed (false) or undone (true).
     AgentChanges(usize, bool),
@@ -1264,6 +1274,10 @@ enum FilePrompt {
     RenameTerminal(WidgetId),
     /// Attach to an Unstarted Process (S22): its name or path.
     AttachUnstarted,
+    /// A preset's name (S26: Save Session as Preset…).
+    SavePreset,
+    /// Ask Agent…'s prompt (S26).
+    AskAgent,
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -3279,6 +3293,8 @@ pub struct Workbench {
     run_widget: WidgetId,
     /// The title bar's gear (D-327), its click, and its open menu.
     gear: WidgetId,
+    /// The main toolbar's Agents button (S26).
+    agents_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     gear_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     /// The title bar's branch (D-257), and where it was clicked.
@@ -4090,6 +4106,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::VIEW_AS_HEX, "View as Hex"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
+        (agents::ASK, "Ask Agent…"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         (DOCUMENTATION, "OxIDE Documentation"),
         (
@@ -4221,6 +4238,9 @@ impl Workbench {
         // The gear, at the title bar's right end (D-327).
         let gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
         let gear = tree.add_child(title_row, gear::Gear::new(gear_clicked.clone()));
+        // The Agents button, left of the gear (S26).
+        let agents_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
+        tree.add_child(title_row, gear::Gear::agents(agents_clicked.clone()));
         // The navigation bar at the top (S21), under the title bar; its
         // crumbs work as the status bar's do.
         let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
@@ -5323,6 +5343,7 @@ impl Workbench {
             run_widget,
             gear,
             gear_clicked,
+            agents_clicked,
             gear_menu: None,
             branch_widget,
             profile_picker,
@@ -9140,6 +9161,37 @@ impl Workbench {
                     self.agent_effect(tree, e);
                 }
             }
+            CtxAct::AgentPreset(i) => {
+                for e in self.agents.new_session_with_preset(tree, i) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::AgentOpenSession(id) => {
+                for e in self.agents.open_session(tree, &id) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::AgentAsk => self.ask_agent(tree),
+            CtxAct::AgentTerminal(i) => {
+                for e in self.agents.new_terminal_session(i) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::AgentTerminalChanges => {
+                self.show_folder_history(tree, vec![self.root_dir.clone()])
+            }
+            CtxAct::AgentSavePreset => {
+                let at = anchor();
+                self.file_prompt.show_titled_with(
+                    tree,
+                    at,
+                    "Save Session as Preset",
+                    "Name",
+                    "",
+                    0..0,
+                );
+                self.file_prompt_for = Some(FilePrompt::SavePreset);
+            }
             CtxAct::AgentSettings => self.agent_effect(tree, agents::Effect::OpenSettings),
             CtxAct::AgentChanges(chat, undo) => self.agents.changes_action(chat, undo),
             CtxAct::OpenUrl(url) => {
@@ -9312,6 +9364,26 @@ impl Workbench {
                 }
             }
             FilePrompt::RenameSession(id) => self.agents.rename(&id, name),
+            FilePrompt::SavePreset => {
+                if let Some(p) = self.agents.preset_from_shown(name) {
+                    let mut lines = self.settings.list(agents::PRESETS_KEY);
+                    lines.retain(|l| agents::Preset::parse(l).is_none_or(|o| o.name != p.name));
+                    lines.push(p.line());
+                    self.settings.set(
+                        agents::PRESETS_KEY,
+                        Some(serde_json::json!(lines)),
+                        settings::Scope::Global,
+                    );
+                    self.save_settings();
+                    self.apply_agent_settings();
+                    self.notice = Some(format!("Saved the preset {}", p.name));
+                }
+            }
+            FilePrompt::AskAgent => {
+                for e in self.agents.new_session_with_prompt(tree, name) {
+                    self.agent_effect(tree, e);
+                }
+            }
             FilePrompt::RenameColumn(view, col) => {
                 if let Some(t) = tree.get_mut::<oxide_ui::kit::widgets::TableView>(view) {
                     t.rename_column(col, name);
@@ -17271,6 +17343,7 @@ impl Workbench {
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -17339,6 +17412,16 @@ impl Workbench {
             .section("Behaviour")
         });
         defs.push(
+            settings::SettingDef::list(
+                agents::PRESETS_KEY,
+                "Presets",
+                page,
+                oxide_ui::kit::widgets::ListItems::Text,
+            )
+            .help("Saved setups for new sessions, one a line: Name: agent=my-agent; mode=plan; model=opus; effort=high (the mode's and options' ids, as the agent names them). Save Session as Preset… in the Agents button's menu adds one from a session.")
+            .section("Presets"),
+        );
+        defs.push(
             settings::SettingDef::text(
                 "agents.custom.name",
                 "Custom agent's name",
@@ -17371,6 +17454,7 @@ impl Workbench {
             .set_enabled(|id| settings.bool(&agents::enabled_key(id)));
         self.agents
             .set_ask_questions(settings.bool(agents::ASK_QUESTIONS_KEY));
+        self.agents.set_presets(&settings.list(agents::PRESETS_KEY));
         let name = self.settings.text("agents.custom.name");
         let name = if name.trim().is_empty() {
             "Custom agent".to_string()
@@ -17642,26 +17726,8 @@ impl Workbench {
                     self.editors.refresh_tabs(tree);
                 }
             }
-            agents::Effect::AgentMenu { agents, at } => {
-                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-                let mut acts = Vec::new();
-                let mut entries: Vec<MenuEntry> = Vec::new();
-                for (i, name, why) in agents {
-                    acts.push(CtxAct::AgentNew(*i));
-                    let title = match why {
-                        Some(w) => format!("{name} ({w})"),
-                        None => name.clone(),
-                    };
-                    entries.push(
-                        MenuRow::new(title, acts.len() - 1)
-                            .enabled(why.is_none())
-                            .into(),
-                    );
-                }
-                entries.push(MenuEntry::Separator);
-                acts.push(CtxAct::AgentSettings);
-                entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
-                self.show_ctx_menu(tree, entries, acts, *at);
+            agents::Effect::AgentMenu { agents: _, at } => {
+                self.show_agents_menu(tree, *at, false);
             }
             agents::Effect::AssetsMenu { chat, at, items } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
@@ -17860,15 +17926,32 @@ impl Workbench {
             }
             agents::Effect::SessionMenu { id, title, at } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-                let acts = vec![
+                let mut acts = vec![
                     CtxAct::RenameSession(id.clone(), title.clone()),
                     CtxAct::DeleteSession(id.clone(), title.clone()),
                 ];
-                let entries: Vec<MenuEntry> = vec![
+                let mut entries: Vec<MenuEntry> = vec![
                     MenuRow::new("Rename…", 0).into(),
                     MenuRow::new("Delete…", 1).into(),
                 ];
+                // A terminal session's changes (S26): Local History,
+                // from its label.
+                if self.agents.is_terminal_session(id) {
+                    acts.push(CtxAct::AgentTerminalChanges);
+                    entries.push(MenuRow::new("Show Changes in Local History", 2).into());
+                }
                 self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::TerminalSession { title, argv, label } => {
+                if let Some(l) = label {
+                    self.history.put_label(&self.root_dir, l);
+                }
+                if !self.terminal.select_program(tree, title) {
+                    self.terminal
+                        .request_program_in(title, argv.clone(), self.root_dir.clone());
+                }
+                let action = oxide_ui::kit::Action(format!("toolwindow.{}", "terminal").into());
+                self.show_tool_window(tree, &action, true);
             }
             agents::Effect::OpenSettings => {
                 self.settings_dialog.show(tree, &self.settings, true);
@@ -28289,7 +28372,97 @@ impl Workbench {
 
     /// The title bar's gear (D-327): its menu under it, OpenIDEA's (with
     /// what OxIDE has), and what's chosen done.
+    /// Ask Agent…'s prompt (S26), at the top of the window.
+    fn ask_agent(&mut self, tree: &mut WidgetTree) {
+        let w = tree
+            .root()
+            .map_or(oxide_render::Rect::new(0.0, 0.0, 1200.0, 800.0), |r| {
+                tree.frame(r)
+            });
+        let at = oxide_render::Rect::new(w.x + w.w / 2.0 - 260.0, w.y + 80.0, 520.0, 1.0);
+        self.file_prompt.show_titled_with(
+            tree,
+            at,
+            "Ask Agent",
+            "What should the agent do?",
+            "",
+            0..0,
+        );
+        self.file_prompt_for = Some(FilePrompt::AskAgent);
+    }
+
+    /// The Agents button's menu (S26): New Session with each agent, the
+    /// presets, recent sessions, Ask Agent…, Save Session as Preset….
+    fn show_agents_menu(&mut self, tree: &mut WidgetTree, at: (f32, f32), recent: bool) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        for (i, name, why) in self.agents.menu_agents() {
+            acts.push(CtxAct::AgentNew(i));
+            let title = match &why {
+                Some(w) => format!("New {name} Session ({w})"),
+                None => format!("New {name} Session"),
+            };
+            entries.push(
+                MenuRow::new(title, acts.len() - 1)
+                    .enabled(why.is_none())
+                    .into(),
+            );
+        }
+        // In the agent's own interface, in the Terminal (S26).
+        for (i, name, why) in self.agents.terminal_agents() {
+            acts.push(CtxAct::AgentTerminal(i));
+            let title = match &why {
+                Some(w) => format!("New {name} Session in Terminal ({w})"),
+                None => format!("New {name} Session in Terminal"),
+            };
+            entries.push(
+                MenuRow::new(title, acts.len() - 1)
+                    .enabled(why.is_none())
+                    .into(),
+            );
+        }
+        let presets: Vec<String> = self
+            .agents
+            .presets()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        if !presets.is_empty() {
+            entries.push(MenuEntry::Separator);
+            for (i, p) in presets.into_iter().enumerate() {
+                acts.push(CtxAct::AgentPreset(i));
+                entries.push(MenuRow::new(format!("New Session: {p}"), acts.len() - 1).into());
+            }
+        }
+        if recent {
+            let sessions = self.agents.recent_sessions(5);
+            if !sessions.is_empty() {
+                entries.push(MenuEntry::Separator);
+                for (id, title) in sessions {
+                    acts.push(CtxAct::AgentOpenSession(id));
+                    entries.push(MenuRow::new(title, acts.len() - 1).into());
+                }
+            }
+        }
+        entries.push(MenuEntry::Separator);
+        acts.push(CtxAct::AgentAsk);
+        entries.push(MenuRow::new("Ask Agent…", acts.len() - 1).into());
+        acts.push(CtxAct::AgentSavePreset);
+        entries.push(
+            MenuRow::new("Save Session as Preset…", acts.len() - 1)
+                .enabled(self.agents.has_chat())
+                .into(),
+        );
+        acts.push(CtxAct::AgentSettings);
+        entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
     fn run_gear(&mut self, tree: &mut WidgetTree) {
+        if let Some(r) = self.agents_clicked.take() {
+            self.show_agents_menu(tree, (r.x + r.w - 260.0, r.y + r.h + 4.0), true);
+        }
         let open = self
             .gear_menu
             .as_ref()
@@ -34027,6 +34200,11 @@ impl Workbench {
             }
             return true;
         }
+        // Ask Agent… (S26): a prompt for a new session, over the window.
+        if *action == agents::ASK {
+            self.ask_agent(tree);
+            return true;
+        }
         // New Agent Session (ADR 0014): opened on the next frame.
         if *action == agents::NEW_SESSION {
             self.agents.request_new_session();
@@ -35408,7 +35586,7 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == actions::REOPEN_CLOSED_TAB && !self.editors.closed.borrow().is_empty())
             || (*action == actions::PIN_TAB && self.editors.selected.is_some())
-            || (*action == agents::NEW_SESSION && self.agents.has_agents())
+            || ((*action == agents::NEW_SESSION || *action == agents::ASK) && self.agents.has_agents())
             || (*action == agents::ADD_TO_CHAT
                 && self.agents.has_agents()
                 && self.editors.active().is_some_and(|d| d.path.is_file()))

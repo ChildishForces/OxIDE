@@ -900,9 +900,9 @@ Low gaps placed here by S19 (D-918):
 - [x] Cookies jar, WebSocket, GraphQL, proxy, client certificates (§6, L948, large; D-1031): Only proxies (oxide-net `Proxy::Env`/`Url`, the environment's by default); no cookie jar (D-807), WebSocket or GraphQL requests, or client SSL/TLS certificates
 - [x] HTTP Client CLI (`ijhttp`) (§6, L950, medium; D-1032): No headless command runs `.http` files (oxide-app's only subcommand-like mode is `mcp`)
 - [x] Anchor/Solana support (§6, L954, large; D-1033): No Anchor.toml or Solana code anywhere
-- [ ] Agent presets (§7, L996, medium)
-- [ ] Agent widget in the main toolbar and a global prompt (Ctrl twice) (§7, L997, medium)
-- [ ] Agent sessions in the agent's terminal interface (§7, L999, medium)
+- [x] Agent presets (§7, L996, medium)
+- [x] Agent widget in the main toolbar and a global prompt (Ctrl twice) (§7, L997, medium)
+- [x] Agent sessions in the agent's terminal interface (§7, L999, medium)
 - [x] Debugger tools (§7, L1009, medium)
 - [ ] CSV format configuration (§8, L1127, medium)
 - [ ] Large DSV files (§8, L1129, medium)
@@ -921,7 +921,7 @@ Not in the stages: one area to loop back to, and two that are Phase 5.
 - [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
 - [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
 
-Low gaps placed here by S19 (D-918; D-1034):
+Low gaps placed here by S19 (D-918; D-1034; D-1035; D-1035; D-1035):
 
 - [ ] ML-ranked completion (§3, L553, Low)
 - [ ] Full Line completion (§5, L827, Low)

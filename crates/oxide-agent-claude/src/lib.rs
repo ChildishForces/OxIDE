@@ -39,6 +39,10 @@ pub fn agent() -> AgentContribution {
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: Some("ANTHROPIC_API_KEY"),
+        terminal: Some(agents::TerminalCommand {
+            program: "claude",
+            resume: &["--continue"],
+        }),
     }
 }
 

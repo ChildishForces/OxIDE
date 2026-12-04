@@ -934,6 +934,26 @@ impl Terminal {
         }
     }
 
+    /// Show the open session titled `title` running a program (S26): false
+    /// if there's none.
+    pub fn select_program(&mut self, tree: &mut WidgetTree, title: &str) -> bool {
+        let found = self.groups.iter().enumerate().find_map(|(g, grp)| {
+            grp.tabs
+                .iter()
+                .position(|t| {
+                    matches!(&t.launch, Launch::Program { title: x, .. } if x == title) && !t.ended
+                })
+                .map(|i| (g, i))
+        });
+        match found {
+            Some((g, i)) => {
+                self.select(tree, g, i);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The open session titled `title` running a program, its view.
     pub fn program_view(&self, title: &str) -> Option<WidgetId> {
         self.groups
@@ -960,6 +980,24 @@ impl Terminal {
                 }
                 None => self.program_input.push((title, text)),
             }
+        }
+    }
+
+    /// A session running `argv` in `dir` (S26: an agent's own interface),
+    /// titled, on the next `sync`.
+    pub fn request_program_in(&mut self, title: &str, argv: Vec<String>, dir: PathBuf) {
+        if !argv.is_empty() {
+            self.starts.push(Start {
+                launch: Launch::Program {
+                    title: title.to_string(),
+                    argv,
+                },
+                dir: Some(dir),
+                name: None,
+                group: None,
+                select: true,
+                history: None,
+            });
         }
     }
 

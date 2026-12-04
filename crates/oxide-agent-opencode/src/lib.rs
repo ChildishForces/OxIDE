@@ -25,6 +25,10 @@ pub fn agent() -> AgentContribution {
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: None,
+        terminal: Some(agents::TerminalCommand {
+            program: "opencode",
+            resume: &["--continue"],
+        }),
     }
 }
 

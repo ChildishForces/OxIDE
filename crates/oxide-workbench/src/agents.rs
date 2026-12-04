@@ -76,6 +76,18 @@ pub struct AgentContribution {
     /// (`ANTHROPIC_API_KEY`), for signing in with a key kept in the
     /// keychain instead of its own sign-in (S21).
     pub api_key_env: Option<&'static str>,
+    /// Its own command line's interface (S26): a session can run there,
+    /// in a Terminal tab, instead of the chat.
+    pub terminal: Option<TerminalCommand>,
+}
+
+/// An agent's own terminal program (S26): what starts it, and the
+/// arguments that continue its last session in the folder (empty: it
+/// starts afresh).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalCommand {
+    pub program: &'static str,
+    pub resume: &'static [&'static str],
 }
 
 /// A coding agent's CLI as an MCP client of the IDE (D-693).
@@ -435,6 +447,8 @@ pub fn custom_command(command: &str) -> Result<AgentCommand, String> {
 
 /// New Agent Session: a chat with the first agent that can start.
 pub const NEW_SESSION: Action = Action::new("agents.newSession");
+/// Ask Agent… (S26, the global prompt): a prompt for a new session.
+pub const ASK: Action = Action::new("agents.ask");
 
 /// Add to Agent Chat: the editor's selection (else its file) on the last
 /// chat's prompt (D-261).
@@ -459,6 +473,8 @@ pub struct Record {
     pub updated: u64,
     /// The worktree it runs in, if not the project folder (D-267).
     pub worktree: Option<SessionWorktree>,
+    /// It runs in the agent's own interface, in a Terminal tab (S26).
+    pub terminal: bool,
 }
 
 /// A session's own checkout (D-267): the git worktree, the folder the
@@ -529,6 +545,9 @@ pub fn records_to_json(records: &[Record]) -> Value {
                     "id": r.id, "agent": r.agent, "title": r.title,
                     "created": r.created, "updated": r.updated,
                 });
+                if r.terminal {
+                    v["terminal"] = json!(true);
+                }
                 if let Some(w) = &r.worktree {
                     v["worktree"] = json!({
                         "path": w.tree.path, "branch": w.tree.branch, "base": w.tree.base,
@@ -551,6 +570,7 @@ pub fn records_from_json(v: &Value) -> Vec<Record> {
                     title: r["title"].as_str().unwrap_or("").to_string(),
                     created: r["created"].as_u64().unwrap_or(0),
                     updated: r["updated"].as_u64().unwrap_or(0),
+                    terminal: r["terminal"].as_bool().unwrap_or(false),
                     worktree: r.get("worktree").and_then(|w| {
                         Some(SessionWorktree {
                             tree: oxide_git::worktree::Worktree {
@@ -633,6 +653,14 @@ pub enum Effect {
     ReviewAll(Vec<(PathBuf, Vec<Step>)>),
     /// Settings ▸ Tools ▸ AI Agents (the panel's Settings).
     OpenSettings,
+    /// A session in the agent's own interface (S26): the Terminal tab
+    /// titled so, else one started running `argv`; a Local History label
+    /// put first when it's new.
+    TerminalSession {
+        title: String,
+        argv: Vec<String>,
+        label: Option<String>,
+    },
     /// New Session's ▾ (D-262): the agents that are on, each with why it
     /// can't start if it can't (index, name, why not), at a point.
     AgentMenu {
@@ -888,6 +916,8 @@ struct Chat {
     record: Record,
     agent: usize,
     session: Option<String>,
+    /// A preset to apply once the agent has opened the session (S26).
+    preset: Option<Preset>,
     /// `session/new` or `session/load` under way.
     opening: Option<RequestId>,
     /// Its agent asked for a sign-in first (S21): not opened again until
@@ -1145,6 +1175,8 @@ pub struct Agents {
     ask_questions: bool,
     /// The chat last shown or typed in (where Add to Agent Chat goes).
     last_chat: Option<WidgetId>,
+    /// Saved setups of agent, mode and options (S26), from the settings.
+    presets: Vec<Preset>,
     /// The project's Git branch (chats' headers).
     branch: Option<String>,
     /// Each agent's account limits, as it last reported them (D-264).
@@ -1191,6 +1223,78 @@ pub fn enabled_key(id: &str) -> String {
 
 /// The agents' page in Settings.
 pub const SETTINGS_PAGE: &str = "Tools/AI Agents";
+
+/// Presets (S26): a line each.
+pub const PRESETS_KEY: &str = "agents.presets";
+
+/// A saved setup (S26, RustRover's agent presets): an agent, its mode and
+/// options (the model, reasoning effort… by their ids), under a name.
+/// Kept in the settings as a line: `Name: agent=my-agent; mode=plan;
+/// model=opus; effort=high`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub agent: String,
+    pub mode: Option<String>,
+    pub options: Vec<(String, String)>,
+}
+
+impl Preset {
+    pub fn parse(line: &str) -> Option<Self> {
+        let (name, rest) = line.split_once(':')?;
+        let mut p = Preset {
+            name: name.trim().to_string(),
+            ..Default::default()
+        };
+        for pair in rest.split(';') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "agent" => p.agent = v.to_string(),
+                "mode" => p.mode = Some(v.to_string()),
+                "" => {}
+                _ => p.options.push((k.to_string(), v.to_string())),
+            }
+        }
+        (!p.name.is_empty() && !p.agent.is_empty()).then_some(p)
+    }
+
+    pub fn line(&self) -> String {
+        let mut parts = vec![format!("agent={}", self.agent)];
+        if let Some(m) = &self.mode {
+            parts.push(format!("mode={m}"));
+        }
+        parts.extend(self.options.iter().map(|(k, v)| format!("{k}={v}")));
+        format!("{}: {}", self.name, parts.join("; "))
+    }
+}
+
+/// What applying a preset to a session changes: (`mode` or an option's
+/// id, value), only what the agent offers and isn't so already.
+pub fn preset_changes(
+    p: &Preset,
+    modes: Option<&Modes>,
+    config: &[ConfigOption],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let (Some(m), Some(ms)) = (&p.mode, modes)
+        && ms.current != *m
+        && ms.available.iter().any(|a| a.id == *m)
+    {
+        out.push(("mode".to_string(), m.clone()));
+    }
+    for (id, v) in &p.options {
+        if let Some(o) = config.iter().find(|o| o.id == *id)
+            && o.current != *v
+            && (o.choices.is_empty() || o.choices.iter().any(|c| c.0 == *v))
+        {
+            out.push((id.clone(), v.clone()));
+        }
+    }
+    out
+}
 
 /// How agent `id` signs in (S21): `agent` (its own sign-in) or `api_key`
 /// (a key from the keychain).
@@ -1323,6 +1427,164 @@ impl Agents {
     /// them before others (D-287).
     pub fn set_open_files(&mut self, files: Vec<PathBuf>) {
         self.open_files = files;
+    }
+
+    /// The presets (S26), from the settings' lines.
+    pub fn set_presets(&mut self, lines: &[String]) {
+        self.presets = lines.iter().filter_map(|l| Preset::parse(l)).collect();
+    }
+
+    pub fn presets(&self) -> &[Preset] {
+        &self.presets
+    }
+
+    /// A new session set up as preset `i` (S26): its agent, then its mode
+    /// and options once the agent has opened it.
+    pub fn new_session_with_preset(&mut self, tree: &mut WidgetTree, i: usize) -> Vec<Effect> {
+        let Some(p) = self.presets.get(i).cloned() else {
+            return Vec::new();
+        };
+        let Some(agent) = self.agents.iter().position(|a| a.id == p.agent) else {
+            return vec![Effect::Notice(format!(
+                "The preset {} names an agent OxIDE doesn't have ({})",
+                p.name, p.agent
+            ))];
+        };
+        if !self.enabled[agent] {
+            return vec![Effect::Notice(format!(
+                "{} is off (Settings ▸ Tools ▸ AI Agents)",
+                self.agents[agent].name
+            ))];
+        }
+        let out = self.new_session(tree, Some(agent));
+        if let Some(c) = self.chats.last_mut() {
+            c.preset = Some(p);
+        }
+        out
+    }
+
+    /// A new session that's sent `prompt` once it's open (S26: Ask Agent).
+    pub fn new_session_with_prompt(&mut self, tree: &mut WidgetTree, prompt: &str) -> Vec<Effect> {
+        let n = self.chats.len();
+        let out = self.new_session(tree, None);
+        if self.chats.len() > n
+            && let Some(c) = self.chats.last_mut()
+        {
+            c.queued.push((prompt.to_string(), Vec::new()));
+        }
+        out
+    }
+
+    /// The chat last shown's setup, as a preset named `name` (S26).
+    pub fn preset_from_shown(&self, name: &str) -> Option<Preset> {
+        let c = self
+            .chats
+            .iter()
+            .find(|c| Some(c.container) == self.last_chat)
+            .or_else(|| self.chats.last())?;
+        Some(Preset {
+            name: name.trim().to_string(),
+            agent: self.agents[c.agent].id.to_string(),
+            mode: c.modes.as_ref().map(|m| m.current.clone()),
+            options: c
+                .config
+                .iter()
+                .filter(|o| !o.current.is_empty())
+                .map(|o| (o.id.clone(), o.current.clone()))
+                .collect(),
+        })
+    }
+
+    /// Open a remembered session by its id (S26: the toolbar's menu).
+    pub fn open_session(&mut self, tree: &mut WidgetTree, id: &str) -> Vec<Effect> {
+        match self.sorted_records().iter().position(|r| r.id == id) {
+            Some(r) => self.open_record(tree, r),
+            None => Vec::new(),
+        }
+    }
+
+    /// The agents that are on and have a terminal interface (S26):
+    /// (index, name, why it can't start there).
+    pub fn terminal_agents(&self) -> Vec<(usize, String, Option<String>)> {
+        (0..self.agents.len())
+            .filter(|&i| self.enabled[i])
+            .filter_map(|i| {
+                let a = &self.agents[i];
+                let cmd = a.terminal?;
+                let why = find_program(cmd.program)
+                    .is_none()
+                    .then(|| format!("{} isn't installed", cmd.program));
+                Some((i, a.name.clone(), why))
+            })
+            .collect()
+    }
+
+    /// A session in agent `agent`'s own interface, in a Terminal tab (S26):
+    /// listed with the others, its changes kept from its start by Local
+    /// History (a label).
+    pub fn new_terminal_session(&mut self, agent: usize) -> Vec<Effect> {
+        let Some(cmd) = self.agents.get(agent).and_then(|a| a.terminal) else {
+            return Vec::new();
+        };
+        let Some(program) = find_program(cmd.program) else {
+            return vec![Effect::Notice(format!("{} isn't installed", cmd.program))];
+        };
+        let name = self.agents[agent].name.clone();
+        let t = now();
+        let n = self
+            .records
+            .iter()
+            .filter(|r| r.terminal && r.agent == self.agents[agent].id)
+            .count()
+            + 1;
+        let title = format!("{name} in Terminal #{n}");
+        self.records.push(Record {
+            id: format!("terminal-{t}-{n}"),
+            agent: self.agents[agent].id.to_string(),
+            title: title.clone(),
+            created: t,
+            updated: t,
+            worktree: None,
+            terminal: true,
+        });
+        self.save();
+        self.panel_dirty = true;
+        vec![Effect::TerminalSession {
+            label: Some(format!("{title} started")),
+            title,
+            argv: vec![program.to_string_lossy().into_owned()],
+        }]
+    }
+
+    /// Whether session `id` runs in a terminal (S26).
+    pub fn is_terminal_session(&self, id: &str) -> bool {
+        self.records.iter().any(|r| r.id == id && r.terminal)
+    }
+
+    /// The agents that are on: (index, name, why it can't start).
+    pub fn menu_agents(&self) -> Vec<(usize, String, Option<String>)> {
+        (0..self.agents.len())
+            .filter(|&i| self.enabled[i])
+            .map(|i| {
+                let a = &self.agents[i];
+                (i, a.name.clone(), a.command.as_ref().err().cloned())
+            })
+            .collect()
+    }
+
+    /// Whether a chat is open (to save a preset from).
+    pub fn has_chat(&self) -> bool {
+        !self.chats.is_empty()
+    }
+
+    /// The most recent sessions (S26: the toolbar's menu): id and title.
+    pub fn recent_sessions(&self, n: usize) -> Vec<(String, String)> {
+        let mut r: Vec<&Record> = self.records.iter().collect();
+        r.sort_by_key(|r| std::cmp::Reverse(r.updated));
+        r.into_iter()
+            .take(n)
+            .map(|r| (r.id.clone(), r.title.clone()))
+            .collect()
     }
 
     /// New Session with the first agent that can start, on the next poll.
@@ -1999,6 +2261,7 @@ impl Agents {
             created: now(),
             updated: now(),
             worktree: None,
+            terminal: false,
         };
         let i = self.open_chat(tree, agent, record, false);
         vec![self.show_effect(i)]
@@ -2115,6 +2378,7 @@ impl Agents {
             git_rows: Vec::new(),
             modes: None,
             config: Vec::new(),
+            preset: None,
             clicks,
             shown: Default::default(),
             tab_title: String::new(),
@@ -2368,6 +2632,31 @@ impl Agents {
         let Some(record) = self.sorted_records().get(r).cloned() else {
             return Vec::new();
         };
+        // A terminal session (S26): its tab, else the agent's own
+        // interface again, continuing its last session.
+        if record.terminal {
+            let Some(cmd) = self
+                .agents
+                .iter()
+                .find(|a| a.id == record.agent)
+                .and_then(|a| a.terminal)
+            else {
+                return vec![Effect::Notice(format!(
+                    "No agent \"{}\" installed",
+                    record.agent
+                ))];
+            };
+            let Some(program) = find_program(cmd.program) else {
+                return vec![Effect::Notice(format!("{} isn't installed", cmd.program))];
+            };
+            let mut argv = vec![program.to_string_lossy().into_owned()];
+            argv.extend(cmd.resume.iter().map(|s| s.to_string()));
+            return vec![Effect::TerminalSession {
+                title: record.title.clone(),
+                argv,
+                label: None,
+            }];
+        }
         if let Some(i) = self.chats.iter().position(|c| c.record.id == record.id) {
             return vec![self.show_effect(i)];
         }
@@ -2681,6 +2970,30 @@ impl Agents {
                 c.loading = false;
                 c.modes = modes;
                 c.config = config;
+                // A preset's mode and options (S26), those the agent has.
+                if let (Some(p), Some(s)) = (c.preset.take(), c.session.clone()) {
+                    let changes = preset_changes(&p, c.modes.as_ref(), &c.config);
+                    if let Some(client) = self.client(a) {
+                        for (id, value) in &changes {
+                            if id == "mode" {
+                                client.set_mode(&s, value);
+                            } else {
+                                client.set_config_option(&s, id, value);
+                            }
+                        }
+                    }
+                    let c = &mut self.chats[i];
+                    for (id, value) in changes {
+                        if id == "mode" {
+                            if let Some(ms) = c.modes.as_mut() {
+                                ms.current = value;
+                            }
+                        } else if let Some(o) = c.config.iter_mut().find(|o| o.id == id) {
+                            o.current = value;
+                        }
+                    }
+                }
+                let c = &mut self.chats[i];
                 if c.record.id.is_empty()
                     && let Some(id) = &c.session
                 {
@@ -3335,6 +3648,7 @@ impl Agents {
             updated: now(),
             // In the same checkout as the session it's from.
             worktree: self.chats[i].worktree.clone(),
+            terminal: false,
         };
         let k = self.open_chat(tree, a, record, false);
         let entries = self.chats[i].log.entries.clone();
@@ -6260,6 +6574,115 @@ impl Widget for DiffView {
 mod tests {
     use super::*;
 
+    /// A session in the agent's own interface (S26): listed and kept as
+    /// any, its Terminal tab asked for with a Local History label; opened
+    /// again, the agent's program continues its last session.
+    #[test]
+    fn terminal_sessions() {
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            // A program every Unix machine has.
+            terminal: Some(TerminalCommand {
+                program: "sh",
+                resume: &["-l"],
+            }),
+        };
+        if find_program("sh").is_none() {
+            return;
+        }
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        assert_eq!(agents.terminal_agents().len(), 1);
+        let fx = agents.new_terminal_session(0);
+        let Some(Effect::TerminalSession { title, argv, label }) = fx.first() else {
+            panic!("{fx:?}");
+        };
+        assert_eq!(title, "Fake in Terminal #1");
+        assert!(argv[0].ends_with("sh"));
+        assert_eq!(label.as_deref(), Some("Fake in Terminal #1 started"));
+        let id = agents.records[0].id.clone();
+        assert!(agents.is_terminal_session(&id));
+        // Kept, and read back.
+        let back = records_from_json(&records_to_json(&agents.records));
+        assert!(back[0].terminal);
+        let fx = agents.open_session(&mut tree, &id);
+        let Some(Effect::TerminalSession { argv, label, .. }) = fx.first() else {
+            panic!("{fx:?}");
+        };
+        assert_eq!(argv[1], "-l");
+        assert!(label.is_none());
+        assert!(agents.chats.is_empty(), "no chat tab for it");
+    }
+
+    /// Presets (S26): read from and written as a line, and applied as
+    /// only what the agent offers and isn't so already.
+    #[test]
+    fn presets() {
+        let p = Preset::parse("Careful review: agent=my-agent; mode=plan; model=opus; effort=high")
+            .unwrap();
+        assert_eq!(
+            (p.name.as_str(), p.agent.as_str(), p.mode.as_deref()),
+            ("Careful review", "my-agent", Some("plan"))
+        );
+        assert_eq!(
+            p.options,
+            [
+                ("model".to_string(), "opus".to_string()),
+                ("effort".to_string(), "high".to_string())
+            ]
+        );
+        assert_eq!(Preset::parse(&p.line()).unwrap(), p);
+        assert!(Preset::parse("no agent: mode=plan").is_none());
+        assert!(Preset::parse("nothing").is_none());
+        let modes = Modes {
+            current: "default".into(),
+            available: vec![
+                oxide_acp::Mode {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    description: None,
+                },
+                oxide_acp::Mode {
+                    id: "plan".into(),
+                    name: "Plan".into(),
+                    description: None,
+                },
+            ],
+        };
+        let option = |id: &str, current: &str, choices: &[&str]| ConfigOption {
+            id: id.into(),
+            name: id.into(),
+            category: None,
+            current: current.into(),
+            choices: choices
+                .iter()
+                .map(|c| (c.to_string(), c.to_string(), None))
+                .collect(),
+        };
+        let config = vec![
+            option("model", "sonnet", &["sonnet", "opus"]),
+            option("effort", "high", &["low", "high"]),
+        ];
+        assert_eq!(
+            preset_changes(&p, Some(&modes), &config),
+            [
+                ("mode".to_string(), "plan".to_string()),
+                ("model".to_string(), "opus".to_string())
+            ]
+        );
+        let odd = Preset::parse("x: agent=my-agent; mode=yolo; model=gpt").unwrap();
+        assert!(preset_changes(&odd, Some(&modes), &config).is_empty());
+    }
+
     /// Slash commands: names starting with what's typed first, then names
     /// containing it; none past a space or for the whole name; one line of
     /// description, cut (D-270).
@@ -6296,6 +6719,7 @@ mod tests {
             title: "Fix the build".into(),
             created: 1,
             updated: 2,
+            terminal: false,
             worktree: Some(SessionWorktree {
                 tree: oxide_git::worktree::Worktree {
                     path: "/w/agent-1".into(),
@@ -6402,6 +6826,7 @@ mod tests {
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6541,6 +6966,7 @@ mod tests {
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6691,6 +7117,7 @@ mod tests {
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -6799,6 +7226,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6933,6 +7361,7 @@ done"##,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -7033,6 +7462,7 @@ done"#;
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let store = dir.join("agents.json");
         std::fs::write(
@@ -7113,6 +7543,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: Some("FAKE_API_KEY"),
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -7194,6 +7625,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -7454,6 +7886,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let store = dir.join("state/agents.json");
         let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
@@ -7568,6 +8001,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7601,6 +8035,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7661,6 +8096,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7717,6 +8153,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7760,6 +8197,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7796,6 +8234,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7845,6 +8284,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7905,6 +8345,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -7972,6 +8413,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -8033,6 +8475,7 @@ done"#,
             mcp_client: None,
             skills: None,
             api_key_env: None,
+            terminal: None,
         };
         let mut a = Agents::new(
             "/p".into(),
