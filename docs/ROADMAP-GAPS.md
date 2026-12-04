@@ -844,10 +844,10 @@ Low gaps placed here by S19 (D-918):
 - [x] Issue navigation patterns (§4, L766, medium; D-1003): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
 - [x] Share Project on GitHub (§4, L770, medium; D-1004): No create-repository-and-push action found
 - [x] Create Gist (§4, L775, medium; D-1005): Not found (the token requests the `gist` scope, but nothing uses it)
-- [ ] GitHub Actions authoring (§4, L776, large): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates
+- [x] GitHub Actions authoring (§4, L776, large; D-1006): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates
 - [ ] GitLab accounts, clone, share, open (§4, L779, large): No GitLab integration (only link titles in agent chat)
 - [ ] GitLab snippets (§4, L781, medium): Not found; depends on GitLab accounts
-- [ ] GitLab CI/CD authoring (§4, L782, large): Only SchemaStore schema validation/completion; no job/stage navigation, Find Usages, rename, inspections, or shell injections (oxide-lang-yaml has no injections.scm)
+- [x] GitLab CI/CD authoring (§4, L782, large; D-1007): Only SchemaStore schema validation/completion; no job/stage navigation, Find Usages, rename, inspections, or shell injections (oxide-lang-yaml has no injections.scm)
 
 ### S25. Other languages
 

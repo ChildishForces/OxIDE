@@ -9,6 +9,8 @@
 //! workflows, Docker Compose…) from its catalog, downloaded as needed
 //! (Settings ▸ Languages & Frameworks ▸ YAML turns that off).
 
+pub mod tooling;
+
 use oxide_workbench::language::{
     CommentContribution, FileTypeContribution, GrammarContribution, Language,
     LanguageContributions, LanguageServer, ServerConfig, repository_root,
@@ -35,6 +37,10 @@ const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 pub struct Yaml;
 
 impl Language for Yaml {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::ci::CiProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "yaml"
     }
@@ -56,6 +62,14 @@ impl Language for Yaml {
                     extension: "yaml",
                 },
             ],
+            // New ▸ GitHub Workflow (S24).
+            new_items: vec![oxide_workbench::language::NewItem {
+                title: "GitHub Workflow",
+                icon_for: "ci.yml",
+                hint: "Workflow name",
+                kinds: Vec::new(),
+                create: tooling::ci::new_workflow,
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["yaml", "yml"],
                 extensions: vec!["yaml", "yml"],
@@ -126,13 +140,15 @@ impl Language for Yaml {
     }
 }
 
+const INJECTIONS: &str = include_str!("../queries/injections.scm");
+
 fn grammar() -> Result<oxide_syntax::Grammar, String> {
-    Ok(
-        oxide_syntax::Grammar::new("YAML", tree_sitter_yaml::LANGUAGE.into(), HIGHLIGHTS)?
-            .with_scopes(&["block_mapping_pair", "block_sequence_item"])
-            .with_folds(&[], &["comment"])
-            .with_symbols(&[("block_mapping_pair", "")]),
-    )
+    oxide_syntax::Grammar::new("YAML", tree_sitter_yaml::LANGUAGE.into(), HIGHLIGHTS)?
+        .with_scopes(&["block_mapping_pair", "block_sequence_item"])
+        .with_folds(&[], &["comment"])
+        .with_symbols(&[("block_mapping_pair", "")])
+        // Shell in CI files' commands (S24).
+        .with_injections(INJECTIONS)
 }
 
 #[cfg(test)]

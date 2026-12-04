@@ -8078,6 +8078,7 @@ dependencies = [
 name = "oxide-lang-yaml"
 version = "0.1.0"
 dependencies = [
+ "oxide-net",
  "oxide-syntax",
  "oxide-workbench",
  "serde_json",
