@@ -329,12 +329,18 @@ In a JavaScript file, **Open Page in Browser** ({{action:javascript.openInBrowse
 
 ## New JavaScript and TypeScript projects
 
-{{action:ide.newProject}} offers two templates:
+{{action:ide.newProject}} offers these templates:
 
 | Template | What it creates |
 |---|---|
 | **TypeScript ▸ Application** | `package.json` (an ES module with `start`, `build` and `test` scripts, and TypeScript and `@types/node` as dev dependencies), a `tsconfig.json`, `src/index.ts` and a `.gitignore`. Node 23.6 or later runs `src/index.ts` as it is |
 | **JavaScript ▸ Application** | `package.json` (an ES module with `start` and `test` scripts), `src/index.js` and a `.gitignore` |
+| **TypeScript ▸ Express Server** | An Express 5 server in `src/server.ts` that answers on port 3000 (`npm start`, or `npm run dev` to restart on changes), with Express's and Node's types |
+| **TypeScript ▸ React App (Vite)** | React 19 on Vite: `index.html`, `src/main.tsx`, `src/App.tsx`, a `vite.config.ts`; `npm run dev` serves it, `npm run build` builds it |
+| **TypeScript ▸ Vue App (Vite)** | Vue 3 on Vite with a single-file component, `src/App.vue` |
+| **TypeScript ▸ Svelte App (Vite)** | Svelte 5 on Vite, `src/App.svelte` |
+| **TypeScript ▸ Library** | An npm package that `tsc` builds into `dist/` with its type declarations, its `exports` set, and a `node:test` test |
+| **JavaScript ▸ Static Web Page** | `index.html`, `style.css` and `script.js`, with no build |
 
 The package name comes from the folder's name. The templates only write files: nothing is installed, so run your package manager's install to fetch the dependencies.
 

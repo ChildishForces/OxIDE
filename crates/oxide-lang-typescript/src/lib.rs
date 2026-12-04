@@ -35,6 +35,7 @@ mod runnables;
 mod server;
 mod signature;
 pub mod templates;
+mod templates_more;
 
 use server::{native_server, project_program};
 
@@ -418,7 +419,10 @@ impl Language for TypeScript {
                 block: Some(("/*", "*/")),
                 line_wrap: None,
             }],
-            project_templates: templates::all(),
+            project_templates: templates::all()
+                .into_iter()
+                .chain(templates_more::all())
+                .collect(),
             // The package manager that fetches servers and agents (D-408).
             settings: std::iter::once(packages::setting())
                 .chain(inlay::settings())
