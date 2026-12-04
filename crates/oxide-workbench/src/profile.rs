@@ -147,6 +147,9 @@ pub struct Contributions {
     /// How the project builds (D-614): Build ▸ Build Project (⌘F9), from
     /// the settings (a profile chosen in them).
     pub build: Option<ProjectBuild>,
+    /// The project's libraries (S25: a package's dependencies), for the
+    /// Project view's External Libraries: each one's name and folder.
+    pub libraries: Option<Libraries>,
     /// Commands Run Anything offers and runs (D-618).
     pub run_anything: Vec<RunAnything>,
     /// The configuration running the tests in a file or folder (D-621),
@@ -473,6 +476,9 @@ pub type TestsIn = fn(&[std::path::PathBuf]) -> Option<RunRequest>;
 
 /// How a project builds (see [`Contributions::build`]).
 pub type ProjectBuild = Rc<dyn Fn(&Settings) -> Option<crate::builds::BuildCommand>>;
+
+/// See [`Contributions::libraries`].
+pub type Libraries = Rc<dyn Fn(&Settings) -> Vec<(String, PathBuf)>>;
 
 /// A tool's commands in Run Anything (D-618): what it suggests for what's
 /// typed, and the configuration that runs a command line starting with

@@ -885,6 +885,20 @@ impl FileTree {
         id
     }
 
+    /// A folder mounted unread (S25: a library under External
+    /// Libraries): its contents read when it's expanded.
+    pub fn mount_unloaded(
+        &mut self,
+        name: &str,
+        dir: &Path,
+        under: Option<u32>,
+        rules: &ScanRules,
+    ) -> u32 {
+        let id = self.mount(name, dir, under, false, rules);
+        self.nodes[id as usize].unloaded = true;
+        id
+    }
+
     /// The top nodes of mounted folders (those at the root's level).
     pub fn mount_tops(&self) -> impl Iterator<Item = u32> + '_ {
         self.mounts

@@ -12949,6 +12949,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why:** the roadmap's item: IntelliJ's CSS refactorings beyond the server's actions.
 - **Verified:** unit tests (introduced in CSS with and without `:root`, a taken name, SCSS after `@use` with `!important` kept, LESS; inlined back to where it began; nothing offered on a selector; rulesets found, nested and in `@media`).
 
+### D-1028 · S25: External Libraries in the Project view; JavaScript's libraries (L875)
+
+- **What:** a profile's `Contributions::libraries` (a function of the settings giving names and folders) fills a new **External Libraries** node after Scratches and Consoles in the Project view, each library mounted unloaded (`FileTree::mount_unloaded`: read when expanded) and the node rebuilt when the active profiles' libraries change (`libraries_gen` in the scratches key). TypeScript's profile lists **Node.js Core** (`@types/node`), each installed dependency, dev and peer dependency as `name@version`, and folders from **Languages & Frameworks ▸ JavaScript ▸ Libraries** (`javascript.libraries.folders`), less any named in `javascript.libraries.hidden`. Rust's gives none for now.
+- **Why:** the roadmap's item; IntelliJ's External Libraries node and JavaScript Libraries page. The language server already resolves `node_modules`, so the node is for browsing and reading libraries' sources, not for analysis.
+- **Not done:** downloading `@types` packages and library scopes (IntelliJ's "global libraries" for files without a package.json); Cargo's crates under External Libraries is Rust's own item.
+- **Verified:** unit test (dependencies with versions, Node.js Core, missing packages skipped, hidden names, extra folders); a snapshot of a scratch Node project shows External Libraries with Node.js Core and `express@5.1.0`, which expands to its files.
+- **Revisit:** when Rust's dependencies join (the platform node is ready for them).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

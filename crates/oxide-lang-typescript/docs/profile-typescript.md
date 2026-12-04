@@ -209,6 +209,10 @@ JavaScript and TypeScript files get the editor's [imports added for you](doc:com
 
 Whether an import is `import` or `require(…)` follows the file: TypeScript writes the kind the file already uses.
 
+## JavaScript libraries
+
+The Project view's [External Libraries](doc:project-view#external-libraries) lists what the project's code can use: **Node.js Core** (Node's own modules, from the project's `@types/node`), and each package named in `package.json`'s dependencies, dev dependencies and peer dependencies that's installed in `node_modules`, with its version (`express@5.1.0`). **Settings ▸ Languages & Frameworks ▸ JavaScript ▸ Libraries** adds folders of your own (a library kept outside the project, one per line) and hides any listed library by name.
+
 ## Postfix templates
 
 After an expression and a dot (see [Postfix completion](doc:completion#postfix-completion)): `.if`, `.else` (`if (!expr)`), `.not`, `.null`, `.notnull`, `.undefined`, `.return`, `.log`, `.throw`, `.const`, `.let`, `.var`, `.for` and `.forof` (`for (const item of expr)`), `.forin`, `.fori` (`for (let i = 0; i < expr; i++)`), `.while`, `.await`, `.par`, `.arg`, `.typeof`, `.instanceof`, `.spread`, and in TypeScript `.as` and `.cast`.

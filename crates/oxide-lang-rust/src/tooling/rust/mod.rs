@@ -426,6 +426,7 @@ impl LanguageProfile for RustProfile {
                 profile_choice(root.to_path_buf()),
                 features::target_choice(features_view),
             ],
+            libraries: None,
             // Build ▸ Build Project (D-614): the workspace, all targets.
             build: Some({
                 let root = root.to_path_buf();

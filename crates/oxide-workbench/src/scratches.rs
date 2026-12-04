@@ -29,6 +29,8 @@ pub const NEW_SCRATCH: Action = Action::new("ide.newScratchFile");
 
 /// The Project view's node, and the folder in it.
 pub const TOP: &str = "Scratches and Consoles";
+/// The Project view's node of the project's libraries (S25).
+pub const LIBRARIES: &str = "External Libraries";
 pub const SCRATCHES: &str = "Scratches";
 
 /// Plain text, always offered.
@@ -169,7 +171,9 @@ pub struct Scratches {
     pub generation: u64,
     /// What the Project view's mount was made for: the generation, the
     /// project tree's, and the scope shown.
-    pub mounted_for: Option<(u64, u64, Option<String>)>,
+    pub mounted_for: Option<(u64, u64, Option<String>, u64)>,
+    /// Bumped when the profiles' libraries may have changed (S25).
+    pub libraries_gen: u64,
     /// New Scratch File's popup: its rows' titles and extensions.
     pub popup: Option<(crate::list_popup::ListPopup, Vec<(String, String)>)>,
     /// Extensions used lately, newest first.
@@ -291,6 +295,7 @@ impl crate::Workbench {
             self.scratches.generation,
             self.pv.generation,
             self.pv.scope_view.clone(),
+            self.scratches.libraries_gen,
         );
         if self.scratches.mounted_for.as_ref() == Some(&key) {
             return;
@@ -300,10 +305,30 @@ impl crate::Workbench {
             return;
         }
         let rules = self.folders.rules();
+        // The project's libraries (S25), read now (the project's tree or
+        // its profiles changed).
+        let libraries: Vec<(String, PathBuf)> = self
+            .library_sources
+            .iter()
+            .flat_map(|f| f(&self.settings))
+            .filter(|(_, p)| p.is_dir())
+            .collect();
         for v in self.project_trees(tree) {
             if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
                 let mut new = t.tree.pruned(&|_, _| false);
                 mount(&mut new, &dir, &rules);
+                if let Some((_, first)) = libraries.first() {
+                    let top = new.mount(
+                        LIBRARIES,
+                        first.parent().unwrap_or(first),
+                        None,
+                        false,
+                        &rules,
+                    );
+                    for (name, path) in &libraries {
+                        new.mount_unloaded(name, path, Some(top), &rules);
+                    }
+                }
                 t.set_mount_icon(Some(oxide_ui::icons::scratches().clone()));
                 t.set_tree(new);
                 let f = tree.frame(v);

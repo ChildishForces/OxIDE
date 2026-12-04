@@ -192,6 +192,10 @@ A scratch file is a file of any language kept outside your projects, for notes, 
 
 Scratches are kept in OxIDE's data folder (`~/Library/Application Support/OxIDE/scratches` on macOS), shared by every project, and the Project view shows them after the project under **Scratches and Consoles ▸ Scratches**. Open, rename, move, copy and delete them as any file; New ▸ Directory there groups them. The Scratches folder itself can't be renamed or deleted.
 
+## External Libraries
+
+A language whose project uses libraries from outside its folders lists them after the project under **External Libraries**, a folder each with its name and version: open, search and read their files as any other, and they load only when you expand them. The language's settings page says which it lists and lets you add folders of your own.
+
 ## Finding the file you're editing
 
 Click **Select Opened File** in the header to reveal the active editor's file in the tree, or turn on **Options ▸ Behavior ▸ Always Select Opened File** to have the tree follow the editor. See also [breadcrumbs](doc:navigation#breadcrumbs), which show the file's path in the status bar.

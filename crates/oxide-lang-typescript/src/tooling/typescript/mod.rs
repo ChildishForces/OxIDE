@@ -12,6 +12,7 @@
 
 pub mod compile;
 pub mod install;
+pub mod libraries;
 pub mod prettier;
 pub mod service;
 
@@ -87,6 +88,11 @@ impl LanguageProfile for TypeScriptProfile {
                 Some(std::rc::Rc::new(move |_: &Settings| compile::build(&root)))
             },
             problem_tabs: vec![compile::problems_tab()],
+            // External Libraries (S25).
+            libraries: {
+                let root = root.to_path_buf();
+                Some(std::rc::Rc::new(move |s: &Settings| libraries::libraries(&root, s)))
+            },
             new_items: vec![oxide_workbench::language::NewItem {
                 title: "tsconfig.json",
                 icon_for: "tsconfig.json",
@@ -123,6 +129,7 @@ impl LanguageProfile for TypeScriptProfile {
             .into_iter()
             .chain(service::settings())
             .chain(compile::settings(service::PAGE))
+            .chain(libraries::settings())
             .collect(),
             server_config: vec![
                 ServerConfig {

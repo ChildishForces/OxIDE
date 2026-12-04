@@ -2447,6 +2447,8 @@ pub struct Workbench {
     /// Languages' code fragments, and those open (S25).
     fragment_finders: Vec<language::FragmentContribution>,
     fragment_links: Vec<fragments::Link>,
+    /// The profiles' libraries (S25), for External Libraries.
+    library_sources: Vec<profile::Libraries>,
     /// Postfix completion as completion sources (S25), after profiles'.
     postfix_sources: Vec<profile::CompletionSource>,
     /// Tools languages download (S25), and the diagrams' generation seen.
@@ -4927,6 +4929,7 @@ impl Workbench {
             fragment_finders: Vec::new(),
             fragment_links: Vec::new(),
             postfix_sources: Vec::new(),
+            library_sources: Vec::new(),
             tools: Default::default(),
             diagrams_seen: 0,
             file_actions: Vec::new(),

@@ -250,6 +250,12 @@ impl Workbench {
             .iter()
             .filter_map(|p| p.contributions.build.clone())
             .collect();
+        // Libraries for the Project view (S25), read again from them.
+        self.library_sources = parts
+            .iter()
+            .filter_map(|p| p.contributions.libraries.clone())
+            .collect();
+        self.scratches.libraries_gen += 1;
         self.run_anything = parts
             .iter()
             .flat_map(|p| p.contributions.run_anything.iter().cloned())
