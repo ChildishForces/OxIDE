@@ -122,9 +122,46 @@ pub fn commit(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommitOptions {
     pub amend: bool,
+    /// With `amend`, the commit to amend (S24), when not `HEAD`: the
+    /// changes committed, then folded into it with the message.
+    pub amend_target: Option<String>,
     pub signoff: bool,
     pub author: Option<String>,
     pub no_verify: bool,
+}
+
+impl CommitOptions {
+    /// The older commit to amend, if it's that and not `HEAD`.
+    pub fn older_target(&self, root: &Path) -> Option<String> {
+        let t = self.amend_target.as_ref().filter(|_| self.amend)?;
+        let head = git(root, &["rev-parse", "HEAD"]).ok()?;
+        let t = git(root, &["rev-parse", "--verify", "-q", t]).ok()?;
+        (t.trim() != head.trim()).then(|| t.trim().to_string())
+    }
+
+    /// `commit`'s arguments for amending: `--amend` for `HEAD`; for an
+    /// older commit, a commit of its own (allowed empty: only the
+    /// message may change), folded in after.
+    pub fn amend_args(&self, older: &Option<String>) -> &'static [&'static str] {
+        match (self.amend, older) {
+            (true, None) => &["--amend"],
+            (true, Some(_)) => &["--allow-empty"],
+            _ => &[],
+        }
+    }
+}
+
+/// After committing for an older commit's amend: that commit folded in.
+pub fn finish_amend(
+    root: &Path,
+    older: &Option<String>,
+    message: &str,
+    out: String,
+) -> Result<String, String> {
+    match older {
+        Some(t) => crate::rewrite::fold_head_into(root, t, message).map(|_| out),
+        None => Ok(out),
+    }
 }
 
 /// `commit` with every option.
@@ -135,6 +172,7 @@ pub fn commit_with(
     o: &CommitOptions,
 ) -> Result<String, String> {
     let (amend, signoff) = (o.amend, o.signoff);
+    let older = o.older_target(root);
     if paths.is_empty() && !amend {
         return Err("No files selected to commit".into());
     }
@@ -161,9 +199,7 @@ pub fn commit_with(
         }
     }
     let mut args = vec!["commit", "-m", message];
-    if amend {
-        args.push("--amend");
-    }
+    args.extend(o.amend_args(&older));
     if signoff {
         args.push("--signoff");
     }
@@ -178,7 +214,8 @@ pub fn commit_with(
         args.push("--");
         args.extend(rels.iter().map(String::as_str));
     }
-    git(root, &args)
+    let out = git(root, &args)?;
+    finish_amend(root, &older, message, out)
 }
 
 /// `git` with an index of its own (`GIT_INDEX_FILE`), `input` on stdin.
@@ -233,6 +270,7 @@ pub fn commit_parts(
     if whole.is_empty() && parts.is_empty() && !o.amend {
         return Err("No files selected to commit".into());
     }
+    let older = o.older_target(root);
     let git_dir = git(root, &["rev-parse", "--git-dir"])?;
     let git_dir = {
         let d = PathBuf::from(git_dir.trim());
@@ -271,9 +309,7 @@ pub fn commit_parts(
             )?;
         }
         let mut args = vec!["commit", "-m", message];
-        if o.amend {
-            args.push("--amend");
-        }
+        args.extend(o.amend_args(&older));
         if o.signoff {
             args.push("--signoff");
         }
@@ -296,7 +332,7 @@ pub fn commit_parts(
         Ok(out)
     })();
     let _ = std::fs::remove_file(&index);
-    result
+    result.and_then(|out| finish_amend(root, &older, message, out))
 }
 
 /// Whether `path` is executable (its index mode).
@@ -703,6 +739,53 @@ pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::C
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Amend an older commit (S24): the change and the message go into
+    /// it; the commit after it stays, on top.
+    #[test]
+    fn amends_an_older_commit() {
+        let dir = std::env::temp_dir().join(format!("oxide-amend-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "t"]);
+        g(&["config", "user.email", "t@e"]);
+        std::fs::write(dir.join("x"), "1\n").unwrap();
+        g(&["add", "x"]);
+        g(&["commit", "-q", "-m", "first"]);
+        let first = g(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("y"), "1\n").unwrap();
+        g(&["add", "y"]);
+        g(&["commit", "-q", "-m", "second"]);
+        // Something else changed, not committed: kept (autostash).
+        std::fs::write(dir.join("y"), "2\n").unwrap();
+        std::fs::write(dir.join("x"), "2\n").unwrap();
+        let o = CommitOptions {
+            amend: true,
+            amend_target: Some(first.clone()),
+            ..Default::default()
+        };
+        assert_eq!(o.older_target(&dir).as_deref(), Some(first.trim()));
+        commit_with(&dir, &[dir.join("x")], "first, amended", &o).unwrap();
+        assert_eq!(g(&["log", "--format=%s"]), "second\nfirst, amended");
+        assert_eq!(g(&["show", "HEAD~1:x"]), "2");
+        assert_eq!(g(&["show", "HEAD:y"]), "1");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("y")).unwrap(),
+            "2\n",
+            "left as it was"
+        );
+        // HEAD as the target: an ordinary amend.
+        let head = g(&["rev-parse", "HEAD"]);
+        let o = CommitOptions {
+            amend: true,
+            amend_target: Some(head),
+            ..Default::default()
+        };
+        assert_eq!(o.older_target(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Text in messages (any case), a hash's start, a branch, a user, a
     /// path, and since when, each as git finds them in the whole history.

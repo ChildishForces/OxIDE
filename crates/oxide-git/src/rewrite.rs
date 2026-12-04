@@ -411,6 +411,23 @@ pub fn reword(root: &Path, id: &str, message: &str) -> Result<String, String> {
     rewrite(root, base.as_deref(), &steps)
 }
 
+/// Amend an older commit (S24): `HEAD` (just committed for it) folded
+/// into `target`, whose message becomes `message`; the commits between
+/// kept, after it.
+pub fn fold_head_into(root: &Path, target: &str, message: &str) -> Result<String, String> {
+    let head = git(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let base = parent(root, target);
+    let all = commits_since(root, base.as_deref())?;
+    let mut steps = Vec::new();
+    for c in all.iter().filter(|c| **c != head) {
+        steps.push(Step::Pick(c.clone()));
+        if c == target {
+            steps.push(Step::Squash(head.clone(), Some(message.to_string())));
+        }
+    }
+    rewrite(root, base.as_deref(), &steps)
+}
+
 /// Squash Commits: `ids` (each on the branch, in any order) into the
 /// oldest of them, with `message`; the others between stay where they
 /// are, after it.

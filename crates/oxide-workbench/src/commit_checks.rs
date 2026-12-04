@@ -46,6 +46,8 @@ pub struct CommitRequest {
     pub files: Vec<PathBuf>,
     pub message: String,
     pub amend: bool,
+    /// With `amend`, an earlier commit to amend instead of the last (S24).
+    pub amend_target: Option<String>,
     pub push: bool,
     /// Files only partly ticked (D-653), and what's left out of each.
     pub parts: Vec<(PathBuf, crate::partial::Selection)>,
@@ -931,7 +933,8 @@ impl Workbench {
         } else {
             "Commit"
         };
-        let options = self.commit_options_now(req.amend);
+        let mut options = self.commit_options_now(req.amend);
+        options.amend_target = req.amend_target.clone();
         // Commit and Push (D-650): the commit, then the Push dialog as
         // the settings say (or the push).
         if req.push {

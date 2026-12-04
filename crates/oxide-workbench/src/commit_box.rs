@@ -869,6 +869,7 @@ impl Workbench {
             signoff: self.settings.bool("git.signoff"),
             author: self.commit_author.clone(),
             no_verify: self.commit_hooks && !self.settings.bool("git.run_hooks"),
+            amend_target: None,
         }
     }
 

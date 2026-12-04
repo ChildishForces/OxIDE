@@ -168,9 +168,11 @@ The message box wraps long lines to fit, and shows a line at the body's right ma
 
 Press {{keys:editor.showIntentionActions}} on a marked line for its fixes: **Add blank line**, **Wrap line**, or **Reformat commit message**, which applies every check's fix at once. {{keys:editor.reformatCode}} in the message box reformats it the same way. **Wrap when typing reaches right margin** moves the word you're typing onto a new line once the line passes the body's margin.
 
-### Amending the last commit
+### Amending a commit
 
 Tick **Amend** to change the last commit instead of making a new one. If the message is empty when you tick it, the last commit's message is filled in for you to edit.
+
+Beside **Amend**, choose which commit: **Last commit**, or one of the branch's ten latest (merges aren't offered). Choosing one fills in its message. Committing then puts your changes and the message into that commit, and the commits after it are replayed on top, as a rebase does: any other changes you have are set aside and put back, and if a later commit conflicts, the rebase stops for you to resolve or abort, as any rebase does. Amending a commit you've already pushed changes history others may have; push it with **Force Push**.
 
 ### The staging area
 

@@ -12,7 +12,7 @@ use oxide_editor::EditorView;
 use oxide_git::{FileStatus, StatusKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, IconBar, Panel, Toggle, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{Button, IconBar, Panel, PopUpButton, Toggle, scroll_view, ui_style};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
@@ -30,6 +30,8 @@ pub enum Request {
     Diff(PathBuf),
     Refresh,
     Amend(bool),
+    /// The commit to amend chosen (S24): its row.
+    AmendTarget(usize),
     /// Create Git Repository… (no repository yet; D-158).
     Init,
     /// Commit Message History (⌃M, D-651).
@@ -1291,6 +1293,8 @@ struct Ids {
     list: WidgetId,
     message: WidgetId,
     amend: WidgetId,
+    /// Which commit Amend amends (S24), shown while it's ticked.
+    amend_target: WidgetId,
     /// The checks row (D-652), above the buttons.
     checks: WidgetId,
     /// The Commit button ("Commit All" with nothing staged, D-655).
@@ -1326,6 +1330,8 @@ pub struct Commit {
     show_ignored: Rc<std::cell::Cell<bool>>,
     /// The changelists (D-669), shared with the list.
     pub lists: SharedLists,
+    /// The commits Amend can amend (S24), newest first: id and message.
+    amend_targets: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl Commit {
@@ -1335,6 +1341,7 @@ impl Commit {
             ids: Rc::default(),
             show_ignored: Rc::default(),
             lists: Rc::default(),
+            amend_targets: Rc::default(),
         }
     }
 
@@ -1633,6 +1640,16 @@ impl Commit {
                     Toggle::new("Amend", false)
                         .on_change(move |_, on| r.borrow_mut().push(Request::Amend(on))),
                 );
+                // Which commit (S24): the last, or an earlier one.
+                let r = requests.clone();
+                let amend_target = tree.add_child(
+                    options_row,
+                    PopUpButton::new(vec!["Last commit".into()], 0)
+                        .small()
+                        .flat()
+                        .on_change(move |_, i| r.borrow_mut().push(Request::AmendTarget(i))),
+                );
+                tree.set_hidden(amend_target, true);
                 tree.add_child(
                     options_row,
                     Panel::new(Style {
@@ -1720,6 +1737,7 @@ impl Commit {
                     list,
                     message,
                     amend,
+                    amend_target,
                     checks,
                     commit_button,
                     toolbar,
@@ -1999,6 +2017,58 @@ impl Commit {
             .unwrap_or_default()
     }
 
+    /// The commits Amend can amend (S24): shown in its chooser (the last
+    /// selected) while it's ticked, hidden while it isn't.
+    pub fn set_amend_targets(
+        &self,
+        tree: &mut WidgetTree,
+        on: bool,
+        commits: Vec<(String, String)>,
+    ) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let labels: Vec<String> = commits
+            .iter()
+            .enumerate()
+            .map(|(i, (id, msg))| {
+                let subject = msg.lines().next().unwrap_or("");
+                let short = &id[..id.len().min(7)];
+                if i == 0 {
+                    format!("Last commit: {subject}")
+                } else {
+                    format!("{short} {subject}")
+                }
+            })
+            .collect();
+        *self.amend_targets.borrow_mut() = commits;
+        if let Some(b) = tree.get_mut::<PopUpButton>(ids.amend_target) {
+            if !labels.is_empty() {
+                b.set_options(labels);
+            }
+            b.set_selected(0);
+        }
+        let hide = !on || self.amend_targets.borrow().len() < 2;
+        if tree.is_hidden(ids.amend_target) != hide {
+            tree.set_hidden(ids.amend_target, hide);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Amend's commit at row `i`: its id and message.
+    pub fn amend_target_at(&self, i: usize) -> Option<(String, String)> {
+        self.amend_targets.borrow().get(i).cloned()
+    }
+
+    /// The commit chosen to amend, if not the last (S24).
+    pub fn amend_target(&self, tree: &mut WidgetTree) -> Option<String> {
+        let ids = (*self.ids.borrow())?;
+        let i = tree
+            .get_mut_quiet::<PopUpButton>(ids.amend_target)?
+            .selected();
+        (i > 0).then(|| self.amend_targets.borrow().get(i).map(|t| t.0.clone()))?
+    }
+
     /// Replace the message (amend fills in the last commit's; a commit
     /// clears it).
     pub fn set_message(&self, tree: &mut WidgetTree, text: &str) {
@@ -2020,6 +2090,10 @@ impl Commit {
         };
         if let Some(t) = tree.get_mut::<Toggle>(ids.amend) {
             t.set_on(false);
+        }
+        if !tree.is_hidden(ids.amend_target) {
+            tree.set_hidden(ids.amend_target, true);
+            tree.set_needs_layout();
         }
     }
 }

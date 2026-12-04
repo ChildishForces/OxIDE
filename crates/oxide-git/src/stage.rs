@@ -167,13 +167,12 @@ pub fn commit_staged(
     o: &CommitOptions,
     all: bool,
 ) -> Result<String, String> {
+    let older = o.older_target(root);
     let mut args = vec!["commit", "-m", message];
     if all {
         args.push("-a");
     }
-    if o.amend {
-        args.push("--amend");
-    }
+    args.extend(o.amend_args(&older));
     if o.signoff {
         args.push("--signoff");
     }
@@ -184,7 +183,8 @@ pub fn commit_staged(
     if o.no_verify {
         args.push("--no-verify");
     }
-    git(root, &args)
+    let out = git(root, &args)?;
+    crate::cli::finish_amend(root, &older, message, out)
 }
 
 #[cfg(test)]

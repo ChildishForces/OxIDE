@@ -26142,6 +26142,7 @@ impl Workbench {
                                 files: vec![path.clone()],
                                 message,
                                 amend,
+                                amend_target: None,
                                 push: false,
                                 parts: vec![(path, only)],
                                 stage: None,
@@ -26569,16 +26570,31 @@ impl Workbench {
                         .commit
                         .commit_input(tree)
                         .is_some_and(|(_, m, _)| m.trim().is_empty());
-                    if on
-                        && empty
-                        && let Some(last) = self
-                            .git
+                    // The commits it can amend (S24): the branch's latest.
+                    let recent: Vec<(String, String)> = if on {
+                        self.git
                             .repo
                             .as_ref()
-                            .and_then(|r| r.log(1, false).ok())
-                            .and_then(|l| l.into_iter().next())
+                            .and_then(|r| r.log(AMEND_CHOICES, false).ok())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|c| c.parents.len() <= 1)
+                            .map(|c| (c.id, c.message))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if on
+                        && empty
+                        && let Some((_, message)) = recent.first()
                     {
-                        self.commit.set_message(tree, &last.message);
+                        self.commit.set_message(tree, message);
+                    }
+                    self.commit.set_amend_targets(tree, on, recent);
+                }
+                commit::Request::AmendTarget(i) => {
+                    if let Some((_, message)) = self.commit.amend_target_at(i) {
+                        self.commit.set_message(tree, &message);
                     }
                 }
                 commit::Request::CheckLink(i) => self.check_links.push(i),
@@ -26617,6 +26633,8 @@ impl Workbench {
                     let Some((files, message, amend)) = self.commit.commit_input(tree) else {
                         continue;
                     };
+                    // An earlier commit to amend (S24).
+                    let amend_target = self.commit.amend_target(tree);
                     // The staging area's (D-655): what's staged.
                     if self.staging_on() {
                         let staged = self.staged_files();
@@ -26636,6 +26654,7 @@ impl Workbench {
                                 files: staged,
                                 message,
                                 amend,
+                                amend_target,
                                 push,
                                 parts: Vec::new(),
                                 stage: Some(all),
@@ -26668,6 +26687,7 @@ impl Workbench {
                             files,
                             message,
                             amend,
+                            amend_target,
                             push,
                             parts,
                             stage: None,
@@ -35907,6 +35927,9 @@ struct CtxActions {
     problem_options: Vec<(String, u32, String, Vec<intentions::Command>)>,
 }
 
+/// How many of the branch's commits Amend offers (S24).
+const AMEND_CHOICES: usize = 10;
+
 /// A failed line's quick fix (D-631): the test's ▶, and for Debug where
 /// to stop first.
 #[derive(Clone)]
@@ -37019,6 +37042,7 @@ pub(crate) mod tests {
             files: vec![a.clone()],
             message: "two".into(),
             amend: false,
+            amend_target: None,
             push: false,
             parts: Vec::new(),
             stage: None,
@@ -37122,6 +37146,7 @@ pub(crate) mod tests {
             files: vec![a.clone()],
             message: "two".into(),
             amend: false,
+            amend_target: None,
             push: false,
             parts: Vec::new(),
             stage: None,
@@ -37188,6 +37213,7 @@ pub(crate) mod tests {
                 files: vec![a.clone()],
                 message: "three".into(),
                 amend: false,
+                amend_target: None,
                 push: false,
                 parts: Vec::new(),
                 stage: None,
@@ -37243,6 +37269,7 @@ pub(crate) mod tests {
             files: vec![a.clone()],
             message: "four".into(),
             amend: false,
+            amend_target: None,
             push: false,
             parts: Vec::new(),
             stage: None,
@@ -38382,6 +38409,7 @@ pub(crate) mod tests {
                 files: vec![a.clone(), l.clone()],
                 message: "Both".into(),
                 amend: false,
+                amend_target: None,
                 push: false,
                 parts: Vec::new(),
                 stage: None,
@@ -38429,6 +38457,7 @@ pub(crate) mod tests {
                 files: staged,
                 message: "Staged".into(),
                 amend: false,
+                amend_target: None,
                 push: false,
                 parts: Vec::new(),
                 stage: Some(false),
@@ -39663,6 +39692,50 @@ pub(crate) mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Amend's commit chosen (S24): Amend ticked lists the branch's
+    /// latest commits (the last first, its message filled in); choosing
+    /// an earlier one fills in its message, and the commit goes to it.
+    #[test]
+    fn amend_chooses_its_commit() {
+        let dir = std::env::temp_dir().join(format!("oxide-amend-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "t"]);
+        g(&["config", "user.email", "t@e"]);
+        std::fs::write(dir.join("x"), "1\n").unwrap();
+        g(&["add", "x"]);
+        g(&["commit", "-q", "-m", "first"]);
+        let first = g(&["rev-parse", "HEAD"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.show_tool_window(&mut tree, &Action::new("toolwindow.commit"), true);
+        wb.commit
+            .push_request_for_tests(commit::Request::Amend(true));
+        wb.run_commit(&mut tree);
+        let (_, message, _) = wb.commit.commit_input(&mut tree).unwrap();
+        assert_eq!(message.trim(), "second");
+        assert_eq!(wb.commit.amend_target(&mut tree), None, "the last");
+        assert_eq!(
+            wb.commit.amend_target_at(1).map(|t| t.0),
+            Some(first.clone())
+        );
+        wb.commit
+            .push_request_for_tests(commit::Request::AmendTarget(1));
+        wb.run_commit(&mut tree);
+        let (_, message, _) = wb.commit.commit_input(&mut tree).unwrap();
+        assert_eq!(message.trim(), "first");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
