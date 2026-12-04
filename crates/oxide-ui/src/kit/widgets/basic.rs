@@ -226,6 +226,11 @@ impl Panel {
         self
     }
 
+    /// A new background (S25: a preview's from custom CSS), or none.
+    pub fn set_background(&mut self, c: Option<Paint>) {
+        self.background = c;
+    }
+
     pub fn border(mut self, width: f32, c: impl Into<Paint>) -> Self {
         self.border = Some((width, c.into()));
         self

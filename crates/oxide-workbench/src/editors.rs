@@ -58,6 +58,8 @@ impl PreviewMode {
 /// and the mode asked for (the view menu) and shown.
 pub struct Preview {
     split: WidgetId,
+    /// The preview's side (its background).
+    pane: WidgetId,
     /// The view menu's holder, and how far from the right it sits (clear
     /// of the editor's minimap and scrollbar when the editor is alone).
     menu: WidgetId,
@@ -526,6 +528,12 @@ pub struct EditorArea {
     /// Extensions whose editors have a language's toolbar (D-832), and
     /// where every group's toolbars' clicks go.
     pub toolbar_exts: Rc<Vec<&'static str>>,
+    /// Previews' look and layout (S25), for those opened from now.
+    preview_look: Option<(
+        oxide_ui::kit::widgets::DocLook,
+        oxide_ui::kit::widgets::Axis,
+        Option<oxide_render::Color>,
+    )>,
     pub toolbar_clicks: crate::editor_toolbar::ToolbarClicks,
     /// Links clicked in previews (D-672).
     preview_links: PreviewLinks,
@@ -756,6 +764,7 @@ fn previewed(
     );
     let preview = Preview {
         split,
+        pane,
         menu,
         menu_right: 18.0,
         asked,
@@ -764,6 +773,36 @@ fn previewed(
         content,
     };
     (editor, host, preview)
+}
+
+/// A preview's look and layout (S25): its split turned, a document's
+/// text drawn so, its background.
+fn apply_look(
+    tree: &mut WidgetTree,
+    p: &Preview,
+    look: Option<&(
+        oxide_ui::kit::widgets::DocLook,
+        oxide_ui::kit::widgets::Axis,
+        Option<oxide_render::Color>,
+    )>,
+) {
+    let Some((doc, axis, background)) = look else {
+        return;
+    };
+    oxide_ui::kit::widgets::set_split_axis(tree, p.split, *axis);
+    if let PreviewContent::Markup { view, .. } = &p.content {
+        if let Some(d) = tree.get_mut::<oxide_ui::kit::widgets::DocPopup>(*view) {
+            d.set_look(doc.clone());
+        }
+        if let Some(panel) = tree.get_mut_quiet::<Panel>(p.pane) {
+            panel.set_background(Some(match background {
+                Some(c) => theme::Paint::Fixed(*c),
+                None => theme::BG.into(),
+            }));
+        }
+        let f = tree.frame(p.pane);
+        tree.invalidate(f);
+    }
 }
 
 /// Show `to` instead of `from`: the editor alone hides the preview; the
@@ -878,6 +917,7 @@ impl EditorArea {
             icons: Rc::default(),
             previews: Rc::default(),
             toolbar_exts: Rc::default(),
+            preview_look: None,
             toolbar_clicks: Rc::default(),
             preview_links: Rc::default(),
             tables: Rc::default(),
@@ -1079,6 +1119,7 @@ impl EditorArea {
         let (editor, host, preview, toolbar) = match kind {
             Some(kind) => {
                 let (editor, host, preview) = previewed(tree, self.deck, view, kind);
+                apply_look(tree, &preview, self.preview_look.as_ref());
                 (editor, Some(host), Some(preview), None)
             }
             // The language's toolbar at the top of the editor's frame
@@ -1523,6 +1564,22 @@ impl EditorArea {
                 && let PreviewContent::Markup { version, .. } = &mut p.content
             {
                 *version = None;
+            }
+        }
+    }
+
+    /// Every preview's look and layout (S25), and those opened later.
+    pub fn set_preview_look(
+        &mut self,
+        tree: &mut WidgetTree,
+        look: &oxide_ui::kit::widgets::DocLook,
+        axis: oxide_ui::kit::widgets::Axis,
+        background: Option<oxide_render::Color>,
+    ) {
+        self.preview_look = Some((look.clone(), axis, background));
+        for d in &self.docs {
+            if let Some(p) = &d.preview {
+                apply_look(tree, p, self.preview_look.as_ref());
             }
         }
     }

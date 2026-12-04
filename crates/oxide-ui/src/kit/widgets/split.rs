@@ -720,6 +720,36 @@ pub fn in_sized_pane(tree: &mut WidgetTree, split: WidgetId, widget: WidgetId) -
     })
 }
 
+/// Turn a split (S25: a preview beside or below its editor): side by side
+/// becomes one above the other, or back.
+pub fn set_split_axis(tree: &mut WidgetTree, split: WidgetId, axis: Axis) {
+    if tree
+        .get_mut_quiet::<SplitContainer>(split)
+        .is_none_or(|c| c.axis == axis)
+    {
+        return;
+    }
+    if let Some(c) = tree.get_mut_quiet::<SplitContainer>(split) {
+        c.axis = axis;
+    }
+    for child in tree.children(split).to_vec() {
+        if let Some(p) = tree.get_mut_quiet::<SizedPane>(child) {
+            p.axis = axis;
+            for inner in tree.children(child).to_vec() {
+                if let Some(c) = tree.get_mut_quiet::<PaneContent>(inner) {
+                    c.axis = axis;
+                }
+            }
+        } else if let Some(p) = tree.get_mut_quiet::<FlexPane>(child) {
+            p.axis = axis;
+        } else if let Some(d) = tree.get_mut_quiet::<Divider>(child) {
+            d.axis = axis;
+        }
+    }
+    tree.set_needs_layout();
+    tree.invalidate_all();
+}
+
 /// A split's axis (a saved layout, S23).
 pub fn split_axis(tree: &mut WidgetTree, split: WidgetId) -> Option<Axis> {
     Some(tree.get_mut_quiet::<SplitContainer>(split)?.axis)

@@ -44,7 +44,7 @@ pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::{Dialog, DialogContent};
 pub use doc_popup::{
-    CodeStyler, DiagramRenderer, DocImage, DocPopup, DocRow, DocRowKind, ImageLoader,
+    CodeStyler, DiagramRenderer, DocImage, DocLook, DocPopup, DocRow, DocRowKind, ImageLoader,
     ImagesArrived, render_rows,
 };
 pub use expansion::{Expansion, ExpansionView};
@@ -77,7 +77,7 @@ pub use slider::Slider;
 pub use split::{
     Axis, Side, SplitOptions, in_sized_pane, is_flex_visible, is_leading_visible, is_pane_visible,
     is_sliding, pane_size, set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible,
-    set_split_gap, sized_trailing, split, split_axis, split_contents, split_view,
+    set_split_axis, set_split_gap, sized_trailing, split, split_axis, split_contents, split_view,
 };
 pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
 pub use table::{CellRef, MemoryTable, SharedModel, TableModel, TableSpot, TableView};

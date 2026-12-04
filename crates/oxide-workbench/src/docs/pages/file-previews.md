@@ -17,6 +17,14 @@ The preview renders headings at sizes by level, lists and task lists, emphasis a
 
 Links in the preview open: web pages in your browser, other files in the editor, and a link to a heading in the same document scrolls the preview there. A language may keep its preview scrolled level with the editor; its page in the Languages group says so.
 
+## The preview's layout and look
+
+Settings ▸ Editor ▸ Previews sets how rendered previews (documents and diagrams) look, in every tab:
+
+- **Preview layout**: **Beside the editor** (the default) or **Below the editor**. Open tabs turn at once.
+- **Preview font size**: points added to the preview's text, which **Increase Preview Font Size**, **Decrease Preview Font Size** and **Reset Preview Font Size** (in {{action:ide.findAction}}) change too.
+- **Custom CSS file** and **Custom CSS rules**: a style sheet, from the project's folder or a full path, then rules of your own after it. OxIDE draws previews itself rather than in a browser, so it takes only what it can draw from them: in a `body` rule, `font-size` (`px`, `pt` or `em`), `font-family` (the first family named), `color` and `background`; in a `code` or `pre` rule, `font-family` and `font-size`. Everything else in the style sheet is left out.
+
 ## Choosing what the tab shows
 
 A menu at the top right of the tab chooses the view:

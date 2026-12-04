@@ -145,6 +145,7 @@ mod partial;
 mod paste_checks;
 pub mod plugins_page;
 mod pr_review;
+mod preview_look;
 mod preview_panel;
 mod problems;
 pub mod processes;
@@ -3979,6 +3980,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (UNSTAGE_LINES, "Unstage Lines"),
         (COMPARE_THREE, "Compare HEAD, Staged and Local Versions"),
         (fragments::EDIT, "Edit Code Fragment"),
+        (preview_look::INCREASE, "Increase Preview Font Size"),
+        (preview_look::DECREASE, "Decrease Preview Font Size"),
+        (preview_look::RESET, "Reset Preview Font Size"),
         (diff_settings::SETTINGS_POPUP, "Diff Settings"),
         (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
         (gpg::CONFIGURE, "Configure GPG Key…"),
@@ -6300,6 +6304,8 @@ impl Workbench {
             self.proxy_applied = Some(key);
         }
         oxide_editor::set_safe_write(self.settings.bool(settings::SAFE_WRITE));
+        // Previews' layout and look (S25).
+        self.apply_preview_look(tree);
         // The Editor Tabs settings (S23), in every group.
         let tabs = self.tab_options();
         self.editors.set_tab_options(tree, tabs);
@@ -34427,6 +34433,7 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if self.preview_font_action(tree, action) {
         } else if *action == fragments::EDIT {
             if let Some(editor) = self.editors.active().map(|d| d.editor) {
                 self.edit_fragment(tree, editor);

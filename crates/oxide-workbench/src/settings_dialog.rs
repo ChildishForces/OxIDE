@@ -2849,7 +2849,8 @@ mod tests {
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
         // The Terminal's page has a font and mentions the editor (D-453);
         // General changes the editor's font size by gestures (D-589);
-        // Appearance has the UI font (D-591).
+        // Appearance has the UI font (D-591); Previews their font size,
+        // beside or below the editor (S25).
         assert_eq!(
             shape(&rows),
             [
@@ -2858,6 +2859,7 @@ mod tests {
                 "v Editor",
                 "  Font",
                 "  General",
+                "  Previews",
                 "v Tools",
                 "  Terminal"
             ]

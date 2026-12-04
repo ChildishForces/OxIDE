@@ -12865,6 +12865,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (the text made whole, keys by theme, the download's size); the jar itself (fetched to a scratch folder, its SHA-256 matching the pinned one, `Main-Class` as run) drawing a sequence diagram, its dark version and a broken one's picture with Java 17 (`OXIDE_TEST_PLANTUML`); snapshots: a fresh state folder asking "Download PlantUML 1.2026.10?" with the preview waiting, and with PlantUML in a scratch state folder's downloads, the diagram drawn in the preview.
 - **Not verified:** the download through the dialog (the jar was placed by hand for the snapshot), Windows and Linux Java lookup.
 
+### D-1016 · S25: previews' layout, font size and custom CSS (L846)
+
+- **What (IntelliJ's Markdown preview settings, for every rendered preview):** Settings ▸ Editor ▸ Previews: **Preview layout** (beside or below the editor; open tabs turn at once: `split::set_split_axis`), **Preview font size** (with Increase, Decrease and Reset Preview Font Size), **Custom CSS file** and **Custom CSS rules** (`preview_look::from_css`: comments dropped, rules split; `body`/`html`/`:root`'s `font-size` in px, pt or em, first `font-family`, `color` and `background`; `code`/`pre`'s `font-family` and `font-size`). `DocPopup::set_look` (`DocLook`: size, families, colour; prose runs recoloured at layout, so links and code keep theirs) and `Panel::set_background` for the page; kept in each editor group for previews opened later; applied whenever settings change.
+- **Why:** the roadmap's item. A browser would take any CSS; OxIDE's renderer takes what it draws, and the docs say which properties.
+- **Verified:** a unit test (a style sheet with a comment, body and code rules, a heading's colour ignored; `rgb()`); a snapshot with the layout below, font size +2 and CSS (Georgia, a text colour, a background, code's size): the preview below the editor, in the family, colour and background asked.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

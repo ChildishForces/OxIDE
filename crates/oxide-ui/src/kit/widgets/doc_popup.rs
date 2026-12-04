@@ -1816,6 +1816,8 @@ pub struct DocPopup {
     hover_bar: Option<usize>,
     /// Loads the images a document names (D-672).
     images: Option<ImageLoader>,
+    /// Its own look (S25: a preview's font size and CSS).
+    look: DocLook,
     /// Where each block starts in the Markdown (bytes), and where each
     /// was laid out (content y, top and bottom): for keeping a preview
     /// level with its source (D-673).
@@ -1920,6 +1922,19 @@ pub fn show_with(
 /// the UI's (S19: Settings ▸ Editor ▸ General ▸ Documentation font size).
 static FONT_DELTA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// A document's own look (S25: the preview's settings and custom CSS):
+/// text a size up or down, its families, its colour.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocLook {
+    /// Points added to the text's size (and code's).
+    pub size: f32,
+    pub family: Option<String>,
+    pub mono: Option<String>,
+    /// Points added to code's size on top.
+    pub mono_size: f32,
+    pub color: Option<Color>,
+}
+
 /// Set the popups' text size step (popups shown from then on).
 pub fn set_font_delta(points: i32) {
     FONT_DELTA.store(points.clamp(-4, 12), std::sync::atomic::Ordering::Relaxed);
@@ -1960,6 +1975,7 @@ impl DocPopup {
             unfolded: Default::default(),
             hover_bar: None,
             images: None,
+            look: DocLook::default(),
             sources: Vec::new(),
             block_y: Vec::new(),
         }
@@ -2045,6 +2061,22 @@ impl DocPopup {
     /// next [`set_markdown`](Self::set_markdown).
     pub fn set_diagrams(&mut self, diagrams: Option<DiagramRenderer>) {
         self.diagrams = diagrams;
+    }
+
+    /// Draw with `look` (S25); laid out again if it changed.
+    pub fn set_look(&mut self, look: DocLook) {
+        if self.look == look {
+            return;
+        }
+        self.look = look;
+        self.laid.clear();
+        self.prepared.clear();
+        self.sizes.clear();
+        self.laid_scale = 0.0;
+    }
+
+    pub fn look(&self) -> &DocLook {
+        &self.look
     }
 
     /// Show the images the Markdown names, loaded by `images` (D-672),
@@ -2251,7 +2283,16 @@ impl DocPopup {
             self.sizes.clear();
         }
         let mut prepared = std::mem::take(&mut self.prepared);
-        let prose = ui_style(theme::UI_FONT_SIZE + font_delta());
+        // A document's own look (S25: the preview's font size and CSS).
+        let look = self.look.clone();
+        let prose_color = look.color.unwrap_or_else(|| theme::POPUP_PROSE.get());
+        let with_family = |mut st: TextStyle| {
+            if let Some(f) = &look.family {
+                st.family = f.clone().into();
+            }
+            st
+        };
+        let prose = with_family(ui_style(theme::UI_FONT_SIZE + font_delta() + look.size));
         // Headings: a size up in popups and chat; by level in a document.
         let headings: [TextStyle; 6] = std::array::from_fn(|i| {
             let up = if self.document {
@@ -2259,11 +2300,16 @@ impl DocPopup {
             } else {
                 1.0
             };
-            ui_style(theme::UI_FONT_SIZE + up + font_delta())
+            with_family(ui_style(
+                theme::UI_FONT_SIZE + up + font_delta() + look.size,
+            ))
         });
         let mono = TextStyle {
-            family: theme::MONO_FONT.into(),
-            size: theme::UI_FONT_SIZE - 0.5 + font_delta(),
+            family: look
+                .mono
+                .clone()
+                .map_or_else(|| theme::MONO_FONT.into(), Into::into),
+            size: theme::UI_FONT_SIZE - 0.5 + font_delta() + look.size + look.mono_size,
             line_height: 1.35,
             cell_grid: false,
             weight: 400.0,
@@ -2300,8 +2346,27 @@ impl DocPopup {
                     // wrap doesn't hold at (D-286).
                     let slot = &mut prepared[i];
                     if !matches!(slot, Some(Prepared::Text(_))) {
+                        // CSS's colour (S25) in place of the theme's prose.
+                        let recolored: Vec<(Range<usize>, SpanStyle)>;
+                        let spans = match look.color {
+                            Some(c) => {
+                                let prose = theme::POPUP_PROSE.get();
+                                recolored = spans
+                                    .iter()
+                                    .map(|(r, st)| {
+                                        let mut st = *st;
+                                        if st.color == prose {
+                                            st.color = c;
+                                        }
+                                        (r.clone(), st)
+                                    })
+                                    .collect();
+                                &recolored
+                            }
+                            None => spans,
+                        };
                         *slot = Some(Prepared::Text(Box::new((
-                            text.prepare_block(t, spans, theme::POPUP_PROSE.get(), style, scale),
+                            text.prepare_block(t, spans, prose_color, style, scale),
                             None,
                         ))));
                     }
@@ -2311,15 +2376,8 @@ impl DocPopup {
                     let (block, last) = &mut **p;
                     // A list's text hangs beside its bullet, every row of
                     // it; paragraphs after an item's first line up too.
-                    let bullet = (!marker.is_empty() && check.is_none()).then(|| {
-                        Rc::new(text.shape_line(
-                            marker,
-                            &[],
-                            theme::POPUP_PROSE.get(),
-                            style,
-                            scale,
-                        ))
-                    });
+                    let bullet = (!marker.is_empty() && check.is_none())
+                        .then(|| Rc::new(text.shape_line(marker, &[], prose_color, style, scale)));
                     // Numbers are measured as zeros and right-aligned, so
                     // "1." and "2." items' text lines up (as browsers do).
                     let numbered = marker.starts_with(|c: char| c.is_ascii_digit());
@@ -2328,7 +2386,7 @@ impl DocPopup {
                             .chars()
                             .map(|c| if c.is_ascii_digit() { '0' } else { c })
                             .collect();
-                        text.shape_line(&zeros, &[], theme::POPUP_PROSE.get(), style, scale)
+                        text.shape_line(&zeros, &[], prose_color, style, scale)
                             .width
                             / scale
                     } else if check.is_some() {
@@ -2473,13 +2531,7 @@ impl DocPopup {
                                 _ => {
                                     let label = if it.alt.is_empty() { &it.src } else { &it.alt };
                                     let lw = text
-                                        .shape_line(
-                                            label,
-                                            &[],
-                                            theme::POPUP_PROSE.get(),
-                                            &prose,
-                                            scale,
-                                        )
+                                        .shape_line(label, &[], prose_color, &prose, scale)
                                         .width
                                         / scale;
                                     (lw + 16.0 + 4.0 + 12.0, prose_h + 8.0)
@@ -2545,7 +2597,7 @@ impl DocPopup {
                                             text.prepare_block_breaking_words(
                                                 &c.text,
                                                 &c.spans,
-                                                theme::POPUP_PROSE.get(),
+                                                prose_color,
                                                 &prose,
                                                 scale,
                                             )
