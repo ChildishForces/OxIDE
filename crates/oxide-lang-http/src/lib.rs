@@ -24,6 +24,11 @@ use oxide_workbench::language::{
 pub mod client;
 pub mod editor;
 pub mod endpoints;
+pub mod headers;
+pub mod live_templates;
+pub mod move_requests;
+pub mod openapi;
+pub mod reformat;
 pub mod run;
 pub mod scripts;
 pub mod server;
@@ -108,6 +113,9 @@ impl Language for Http {
             gutter_links: vec![editor::links()],
             // Endpoints' requests (D-914).
             endpoint_actions: crate::endpoints::actions(),
+            // OpenAPI specifications' paths, as endpoints (S26).
+            endpoints: vec![openapi::contribution()],
+            live_templates: vec![live_templates::contribution()],
             editor_toolbars: vec![editor::toolbars()],
             pastes: vec![editor::pastes()],
             commands: vec![editor::commands()],

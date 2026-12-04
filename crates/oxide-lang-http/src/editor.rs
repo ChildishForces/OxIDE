@@ -37,6 +37,7 @@ pub const COPY_AS_CURL: Action = Action::new("http.copyAsCurl");
 pub const FROM_CURL: Action = Action::new("http.convertFromCurl");
 pub const ADD_REQUEST: Action = Action::new("http.addRequest");
 pub const FORGET_TOKENS: Action = Action::new("http.forgetOAuthTokens");
+pub const MOVE_REQUESTS: Action = Action::new("http.moveRequests");
 
 /// "No Environment", the choice of none.
 pub const NO_ENV: &str = "No Environment";
@@ -452,6 +453,24 @@ pub fn commands() -> CommandsContribution {
                 run: CommandRun::Choice(template_titles, add_template),
                 applies: None,
                 menu: oxide_workbench::language::CommandMenu::None,
+            },
+            EditorCommand {
+                action: MOVE_REQUESTS,
+                title: "Move HTTP Requests…",
+                keys: None,
+                icon: None,
+                toolbar: None,
+                insert: false,
+                run: CommandRun::FormFiles(
+                    "Move HTTP Requests",
+                    crate::move_requests::fields,
+                    crate::move_requests::run,
+                ),
+                applies: Some(|cx| {
+                    !crate::move_requests::chosen(&parse(cx.text), cx.text, &cx.selection)
+                        .is_empty()
+                }),
+                menu: oxide_workbench::language::CommandMenu::Refactor,
             },
             EditorCommand {
                 action: FORGET_TOKENS,

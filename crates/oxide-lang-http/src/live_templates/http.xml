@@ -1,0 +1,53 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  The HTTP Client's live templates (S26): IntelliJ's abbreviations and
+  what they make, written for OxIDE.
+-->
+<templateSet group="HTTP Request">
+    <template name="gtr" description="GET request" toReformat="false"
+              value="GET http://$HOST$/$PATH$&#10;Accept: application/json&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/item&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+    <template name="gtrp" description="GET request with query parameters" toReformat="false"
+              value="GET http://$HOST$/$PATH$?$PARAM$=$VALUE$&#10;Accept: application/json&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/item&quot;" alwaysStopAt="true"/>
+        <variable name="PARAM" expression="" defaultValue="&quot;id&quot;" alwaysStopAt="true"/>
+        <variable name="VALUE" expression="" defaultValue="&quot;99&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+    <template name="ptr" description="POST request with a JSON body" toReformat="false"
+              value="POST http://$HOST$/$PATH$&#10;Content-Type: application/json&#10;&#10;{&#10;  &quot;$KEY$&quot;: &quot;$VALUE$&quot;&#10;}&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/item&quot;" alwaysStopAt="true"/>
+        <variable name="KEY" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true"/>
+        <variable name="VALUE" expression="" defaultValue="&quot;value&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+    <template name="ptrp" description="POST request with form parameters" toReformat="false"
+              value="POST http://$HOST$/$PATH$&#10;Content-Type: application/x-www-form-urlencoded&#10;&#10;$PARAM$=$VALUE$&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/item&quot;" alwaysStopAt="true"/>
+        <variable name="PARAM" expression="" defaultValue="&quot;id&quot;" alwaysStopAt="true"/>
+        <variable name="VALUE" expression="" defaultValue="&quot;99&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+    <template name="mptr" description="POST request with a multipart body" toReformat="false"
+              value="POST http://$HOST$/$PATH$&#10;Content-Type: multipart/form-data; boundary=WebAppBoundary&#10;&#10;--WebAppBoundary&#10;Content-Disposition: form-data; name=&quot;$FIELD$&quot;&#10;Content-Type: text/plain&#10;&#10;$VALUE$&#10;--WebAppBoundary--&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/item&quot;" alwaysStopAt="true"/>
+        <variable name="FIELD" expression="" defaultValue="&quot;field-name&quot;" alwaysStopAt="true"/>
+        <variable name="VALUE" expression="" defaultValue="&quot;field-value&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+    <template name="fptr" description="POST request with a file upload" toReformat="false"
+              value="POST http://$HOST$/$PATH$&#10;Content-Type: multipart/form-data; boundary=WebAppBoundary&#10;&#10;--WebAppBoundary&#10;Content-Disposition: form-data; name=&quot;$FIELD$&quot;; filename=&quot;$FILE$&quot;&#10;&#10;&lt; ./$FILE$&#10;--WebAppBoundary--&#10;&#10;###&#10;$END$">
+        <variable name="HOST" expression="" defaultValue="&quot;localhost:8080&quot;" alwaysStopAt="true"/>
+        <variable name="PATH" expression="" defaultValue="&quot;api/upload&quot;" alwaysStopAt="true"/>
+        <variable name="FIELD" expression="" defaultValue="&quot;file&quot;" alwaysStopAt="true"/>
+        <variable name="FILE" expression="" defaultValue="&quot;data.json&quot;" alwaysStopAt="true"/>
+        <context><option name="HTTP_REQUEST" value="true"/></context>
+    </template>
+</templateSet>

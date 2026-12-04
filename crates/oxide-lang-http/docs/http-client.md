@@ -34,7 +34,12 @@ Content-Type: application/json
 - Comment tags before the request change how it's sent: `# @no-redirect` (show the 3xx itself), `# @no-log` (keep it out of the history), `# @timeout 5 s`, `# @connection-timeout 2 s`, `# @no-auto-encoding` (send the URL as written).
 - {{action:http.addRequest}} (the toolbar's **Add Request**) adds one of IntelliJ's templates: GET, POST with JSON, text or form bodies, multipart, with authorization.
 
-Completion offers methods at the start of a request, header names, common `Content-Type` and `Accept` values, and variables inside double braces. Hovering a variable shows its value in each environment; Go to Declaration goes to its `@name =` line or its entry in the environment file.
+Completion offers methods at the start of a request, header names, common `Content-Type` and `Accept` values, and variables inside double braces. Hovering a header's name shows what it's for, with a link to MDN's page (completion shows the same beside each name); hovering a variable shows its value in each environment; Go to Declaration goes to its `@name =` line or its entry in the environment file.
+
+- **Reformat Code** ({{action:editor.reformatCode}}) tidies a request file: `@name = value`, one space between a request's method, URL and version, headers as `Name: value`, a blank line before each `###`, JSON bodies indented two spaces (keys keep their order, and `{{=variables}}` used as values stay as they are), and no trailing spaces outside bodies.
+- **Live templates:** type an abbreviation and press Tab: `gtr` (a GET request), `gtrp` (GET with query parameters), `ptr` (POST with a JSON body), `ptrp` (POST with form parameters), `mptr` (a multipart POST), `fptr` (a file upload). They're in **Settings ▸ Editor ▸ Live Templates ▸ HTTP Request**, where you can change them or add your own.
+- **Methods:** any word in capitals is a method, so WebDAV's `PROPFIND` or a server's own methods are sent as written.
+- **Move HTTP Requests…** (Refactor menu, {{action:refactoring.refactorThis}}) moves the request at the caret, or those the selection touches, to another request file (new, or added at its end), copying the in-place variables they use when that file doesn't define them.
 
 ## Running requests
 
@@ -155,7 +160,7 @@ A token is acquired when a request first needs it and kept, for the project and 
 
 ## Endpoints
 
-When a language finds the project's web endpoints (Rust's Axum routes, for example; they're listed in the [Endpoints](doc:tool-windows#endpoints) tool window):
+When a language finds the project's web endpoints (Rust's Axum routes, for example; they're listed in the [Endpoints](doc:tool-windows#endpoints) tool window), and for the project's **OpenAPI specifications** (files named `openapi.yaml`, `swagger.json`, `*.openapi.yml` and the like, OpenAPI 3 or Swagger 2: their paths, operations, query parameters and server address, under **OpenAPI** in the Endpoints window, Go to Declaration going to the path in the specification):
 
 - **Completion** of a request's URL offers the endpoints' paths, this request's method's first. With nothing before the path yet, the address the app listens on is added (`http://localhost:3000/todos`); after a host or `{{=host}}` only the path. After `?`, the handler's query parameters that aren't in the URL yet.
 - **Go to Declaration** ({{action:editor.gotoDeclaration}}) on a request's URL goes to its endpoint's handler: `/todos/42` matches `/todos/{id}`.

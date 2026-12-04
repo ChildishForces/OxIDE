@@ -31,44 +31,6 @@ const METHODS: &[&str] = &[
     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
 ];
 
-/// Header names offered (IntelliJ's common ones).
-const HEADERS: &[&str] = &[
-    "Accept",
-    "Accept-Charset",
-    "Accept-Encoding",
-    "Accept-Language",
-    "Authorization",
-    "Cache-Control",
-    "Connection",
-    "Content-Disposition",
-    "Content-Encoding",
-    "Content-Length",
-    "Content-Type",
-    "Cookie",
-    "Date",
-    "ETag",
-    "Expect",
-    "Forwarded",
-    "From",
-    "Host",
-    "If-Match",
-    "If-Modified-Since",
-    "If-None-Match",
-    "If-Range",
-    "If-Unmodified-Since",
-    "Keep-Alive",
-    "Origin",
-    "Pragma",
-    "Range",
-    "Referer",
-    "TE",
-    "Upgrade",
-    "User-Agent",
-    "Via",
-    "Warning",
-    "X-Requested-With",
-];
-
 /// Values offered for `Content-Type` and `Accept`.
 const MIME: &[&str] = &[
     "application/json",
@@ -128,6 +90,7 @@ impl Server {
                         "textDocumentSync": { "openClose": true, "change": 2 },
                         "completionProvider": { "triggerCharacters": ["{", "$", ".", ":", " "] },
                         "hoverProvider": true,
+                        "documentFormattingProvider": true,
                         "definitionProvider": true,
                         "semanticTokensProvider": {
                             "legend": { "tokenTypes": TOKEN_TYPES, "tokenModifiers": [] },
@@ -173,6 +136,16 @@ impl Server {
                 let (path, text, at) = self.at(p)?;
                 self.definition(&path, &text, at).unwrap_or(Value::Null)
             }
+            "textDocument/formatting" => {
+                let path = uri(&p["textDocument"])?;
+                let text = self.open.get(&path)?.clone();
+                let new = crate::reformat::reformat(&text);
+                if new == text {
+                    json!([])
+                } else {
+                    json!([{ "range": range_json(&text, 0..text.len()), "newText": new }])
+                }
+            }
             "textDocument/semanticTokens/full" => {
                 let (_, text, _) = self.at(p)?;
                 json!({ "data": tokens(&text) })
@@ -208,12 +181,28 @@ impl Server {
             Some(e) => envs.vars(Some(&e)),
             None => {
                 let mut all: Vec<(String, String)> = Vec::new();
+                // OAuth 2.0's configurations: every environment's, as
+                // one `Security` (JSON, for completion's ids).
+                let mut auth = serde_json::Map::new();
                 for n in envs.names() {
                     for (k, v) in envs.vars(Some(&n)) {
+                        if k == "Security" {
+                            if let Ok(Value::Object(a)) = serde_json::from_str::<Value>(&v)
+                                .map(|v| v.get("Auth").cloned().unwrap_or(Value::Null))
+                            {
+                                for (id, c) in a {
+                                    auth.entry(id).or_insert(c);
+                                }
+                            }
+                            continue;
+                        }
                         if !all.iter().any(|(a, _)| *a == k) {
                             all.push((k, format!("{v} ({n})")));
                         }
                     }
+                }
+                if !auth.is_empty() {
+                    all.push(("Security".into(), json!({ "Auth": auth }).to_string()));
                 }
                 all
             }
@@ -320,12 +309,14 @@ impl Server {
             return Vec::new();
         }
         match before.split_once(':') {
-            None => HEADERS
+            None => crate::headers::HEADERS
                 .iter()
-                .map(|h| {
+                .map(|(h, _)| {
                     json!({
                         "label": h,
                         "kind": 10,
+                        "documentation": crate::headers::markdown(h)
+                            .map(|m| json!({ "kind": "markdown", "value": m })),
                         "textEdit": { "range": range_json(text, word_start..at), "newText": format!("{h}: ") },
                     })
                 })
@@ -367,8 +358,36 @@ impl Server {
         None
     }
 
+    /// A header's name under `at`, in a request's headers: its
+    /// documentation.
+    fn header_hover(text: &str, at: usize) -> Option<Value> {
+        let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let le = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        let line = &text[ls..le];
+        let colon = line.find(':')?;
+        let name = line[..colon].trim();
+        let start = ls + line.find(name)?;
+        if name.is_empty() || at < start || at > start + name.len() || name.contains(' ') {
+            return None;
+        }
+        let row = text[..at].matches('\n').count();
+        let r = parse(text)
+            .requests
+            .into_iter()
+            .find(|r| r.start_line <= row && row < r.end_line)?;
+        if row <= r.method_line || !r.headers.iter().any(|(k, _)| k == name) {
+            return None;
+        }
+        Some(json!({
+            "contents": { "kind": "markdown", "value": crate::headers::markdown(name)? },
+            "range": range_json(text, start..start + name.len()),
+        }))
+    }
+
     fn hover(&self, path: &Path, text: &str, at: usize) -> Option<Value> {
-        let (name, range) = Self::variable_around(text, at)?;
+        let Some((name, range)) = Self::variable_around(text, at) else {
+            return Self::header_hover(text, at);
+        };
         let file = parse(text);
         let (envs, _) = self.env_vars(path);
         let chosen = crate::editor::chosen_env_for(path)
@@ -376,6 +395,11 @@ impl Server {
         let mut lines = Vec::new();
         if let Some(v) = file.vars.iter().find(|v| v.name == name) {
             lines.push(format!("**{name}** = `{}` (in-place variable)", v.value));
+        } else if let Some((id_token, id)) = crate::client::oauth::reference(&name) {
+            let what = if id_token { "ID token" } else { "access token" };
+            lines.push(format!(
+                "**{name}**: the OAuth 2.0 {what} of `{id}`, from the environment's `Security.Auth`, acquired when a request first needs it"
+            ));
         } else if name.starts_with('$') {
             let d = DYNAMIC
                 .iter()
@@ -882,6 +906,59 @@ mod tests {
                 (6, 3, 6, "responseReference"),
             ]
         );
+    }
+
+    /// A header's documentation on hover and in completion, Reformat
+    /// Code, and `$auth.token` offered from the environment.
+    #[test]
+    fn header_docs_formatting_and_auth_completion() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-http-server-docs-{}",
+            format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("http-client.env.json"),
+            r#"{"dev": {"Security": {"Auth": {"api": {"Token URL": "t", "Grant Type": "Client Credentials"}}}}}"#,
+        )
+        .unwrap();
+        let path = dir.join("a.http");
+        let mut s = Server::default();
+        s.handle("initialize", &json!({ "rootUri": path_to_uri(&dir) }));
+        let text = "GET   http://x/a\nAccept:application/json\nAuthorization: Bearer {{$a}}\n";
+        let doc = open(&mut s, &path, text);
+        let h = s
+            .handle(
+                "textDocument/hover",
+                &json!({ "textDocument": doc, "position": at(text, "Accept", 2) }),
+            )
+            .unwrap();
+        let shown = h["contents"]["value"].as_str().unwrap();
+        assert!(
+            shown.contains("**Accept**") && shown.contains("developer.mozilla.org"),
+            "{shown}"
+        );
+        let c = s
+            .handle(
+                "textDocument/completion",
+                &json!({ "textDocument": doc, "position": at(text, "{{$a", 4) }),
+            )
+            .unwrap();
+        let vars = labels(&c);
+        assert!(
+            vars.contains(&"$auth.token(\"api\")".to_string()),
+            "{vars:?}"
+        );
+        assert!(!vars.contains(&"Security".to_string()), "{vars:?}");
+        let f = s
+            .handle("textDocument/formatting", &json!({ "textDocument": doc }))
+            .unwrap();
+        assert_eq!(
+            f[0]["newText"],
+            "GET http://x/a\nAccept: application/json\nAuthorization: Bearer {{$a}}\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
