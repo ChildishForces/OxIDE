@@ -89,7 +89,7 @@ pub const REGISTRY_PAGE: &str = "Tools/AI Agents/Agent Registry";
 /// Settings ▸ Tools ▸ External Tools (D-818), built by the workbench.
 pub const EXTERNAL_TOOLS_PAGE: &str = "Tools/External Tools";
 /// The pages the workbench builds through [`PageEvent::ShowCustom`].
-pub const CUSTOM_PAGES: [&str; 9] = [
+pub const CUSTOM_PAGES: [&str; 10] = [
     SCOPES_PAGE,
     FILE_COLORS_PAGE,
     MCP_SERVER_PAGE,
@@ -99,6 +99,7 @@ pub const CUSTOM_PAGES: [&str; 9] = [
     crate::intentions_page::PAGE,
     crate::copyright::PAGE,
     crate::languages_page::PAGE,
+    crate::issue_links::PAGE,
 ];
 /// Settings ▸ Editor ▸ Inspections (D-710), built by the workbench.
 pub const INSPECTIONS_PAGE: &str = crate::inspections::PAGE;

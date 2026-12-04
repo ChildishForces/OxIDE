@@ -109,6 +109,8 @@ mod intention_keys;
 mod intentions;
 mod intentions_page;
 pub mod intentions_query;
+mod issue_links;
+mod issue_links_page;
 pub mod keymap_page;
 pub mod language;
 mod languages_page;
@@ -2602,6 +2604,9 @@ pub struct Workbench {
     log_user_asked: bool,
     preview_next: Option<WidgetId>,
     log_preview: Option<WidgetId>,
+    /// What issue navigation's links were made from (S24): the settings'
+    /// version and the GitHub repository.
+    linker_seen: Option<(u64, Option<String>)>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -4946,6 +4951,7 @@ impl Workbench {
             log_user_asked: false,
             preview_next: None,
             log_preview: None,
+            linker_seen: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -27817,11 +27823,15 @@ impl Workbench {
             .get_mut_quiet::<EditorView>(editor)
             .map(|e| e.annotation_rect(line))
             .unwrap_or_default();
+        // Issue ids and addresses as links (S24).
+        let md = self.git_log.linker.borrow().1.markdown(&md);
         let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(&md, None);
         let popup = oxide_ui::kit::widgets::doc_popup::show_with(
             tree,
             doc,
-            None,
+            Some(std::rc::Rc::new(|url: &str| {
+                oxide_ui::open_url(url);
+            })),
             anchor,
             oxide_ui::kit::Placement::Below,
         );
@@ -35889,6 +35899,7 @@ impl WindowDelegate for Workbench {
         self.run_gpg_dialog(tree);
         self.run_diff_settings(tree);
         self.run_log_options(tree);
+        self.sync_issue_links(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -41091,8 +41102,9 @@ pub(crate) mod tests {
         // (Git replaces the file while it reverts: missing for a moment,
         // which the wait below reads as not yet.)
         let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap_or_default();
+        // Up to 30 s: rebases are slow while the whole suite runs.
         let pump = |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn() -> bool| {
-            for _ in 0..400 {
+            for _ in 0..1500 {
                 wb.run_git(tree);
                 wb.run_history_dialog(tree);
                 if until() {
@@ -41122,7 +41134,9 @@ pub(crate) mod tests {
             oxide_git::cli::git(&dir, &["show", "--name-only", "--format=", "HEAD"])
                 .unwrap_or_default()
         };
-        pump(&mut wb, &mut tree, &|| shown() == "b.txt");
+        // Until the rebase has finished, not just amended the commit.
+        let rebasing = || dir.join(".git/rebase-merge").exists();
+        pump(&mut wb, &mut tree, &|| shown() == "b.txt" && !rebasing());
         assert_eq!(read("a.txt"), "a\n");
         // Extract (S24): a commit's a.txt change split into a commit of
         // its own right after it, with the message given.

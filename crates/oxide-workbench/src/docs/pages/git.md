@@ -217,6 +217,12 @@ A file with both staged and unstaged changes is in both groups.
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).
 
+## Issue links in commit messages
+
+Issue ids in commit messages can link to your tracker. In Settings ▸ Version Control ▸ Issue Navigation, add a rule: the **Issue ID**, a regular expression (`[A-Z]+-\d+`), and the **Issue link**, where `$0` is the whole id and `$1`, `$2`… its groups (`https://tracker.example.com/browse/$0`). **Add Jira Pattern** and **Add YouTrack Pattern** start rules for those trackers; put your own site in their links. Type a message under **Try it on a commit message** to see what it would link. The rules are the project's.
+
+In the Git window's commit details and the annotations' commit popups, matching ids show as links: click one to open it in your browser. Web addresses are always links, and when the project has a GitHub remote, `#123` links to that issue or pull request.
+
 ## Signing commits
 
 To sign this repository's commits with a GPG key, open Settings ▸ Version Control ▸ Git and click **Configure GPG Key…** under Commit. Tick **Sign commits with GPG key** and choose one of your GnuPG secret keys: OK sets `commit.gpgsign` and `user.signingkey` in the repository's config, so every commit Git makes there is signed (Git asks GnuPG, which may ask for the key's passphrase). Untick it to stop signing. With no keys, the dialog says how to make one.

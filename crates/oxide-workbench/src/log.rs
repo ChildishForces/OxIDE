@@ -247,6 +247,42 @@ pub struct Look {
 /// The hash column's width.
 const HASH_W: f32 = 80.0;
 
+/// Issue navigation's links (S24), with a version bumped when the rules
+/// change: the commit details' messages link by them.
+pub type Linker = Rc<RefCell<(u64, crate::issue_links::Linker)>>;
+
+/// A message's spans: the subject bold, links in the link colour and
+/// underlined, the rest `fg`.
+fn message_spans(
+    len: usize,
+    subject: usize,
+    links: &[(std::ops::Range<usize>, String)],
+    fg: Color,
+) -> Vec<(std::ops::Range<usize>, SpanStyle)> {
+    let mut cuts: Vec<usize> = vec![0, subject.min(len), len];
+    for (r, _) in links {
+        cuts.push(r.start.min(len));
+        cuts.push(r.end.min(len));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter(|w| w[0] < w[1])
+        .map(|w| {
+            let link = links.iter().any(|(r, _)| r.start <= w[0] && w[1] <= r.end);
+            (
+                w[0]..w[1],
+                SpanStyle {
+                    color: if link { theme::LINK.get() } else { fg },
+                    bold: w[1] <= subject,
+                    underline: link,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
 const ROW: f32 = 22.0;
 const LANE: f32 = 12.0;
 /// The first lane's centre from the log's left: clear of the selection's
@@ -1358,6 +1394,12 @@ pub struct Details {
     signature: Option<String>,
     /// A line about what the changes show (S24: a merge's).
     note: Option<String>,
+    /// Issue navigation (S24): the rules, the version the message was
+    /// linked with, its links, and where its block was drawn.
+    linker: Option<Linker>,
+    linked: u64,
+    links: Vec<(std::ops::Range<usize>, String)>,
+    origin: (f32, f32),
     /// The message wrapped (mono) and the author's line, for a width and
     /// scale (D-433).
     message: Option<(f32, f32, ShapedLine, ShapedLine)>,
@@ -1374,6 +1416,10 @@ impl Details {
             many: Vec::new(),
             signature: None,
             note: None,
+            linker: None,
+            linked: 0,
+            links: Vec::new(),
+            origin: (0.0, 0.0),
             message: None,
         }
     }
@@ -1404,6 +1450,12 @@ impl Details {
     ) -> Option<&(f32, f32, ShapedLine, ShapedLine)> {
         let c = self.commit.as_ref()?;
         let width = (width - 2.0 * MESSAGE_PAD).max(40.0);
+        // The rules changed (S24): linked again.
+        let version = self.linker.as_ref().map_or(0, |l| l.borrow().0);
+        if version != self.linked {
+            self.linked = version;
+            self.message = None;
+        }
         if self
             .message
             .as_ref()
@@ -1431,19 +1483,14 @@ impl Details {
                 ligatures: true,
             };
             let fg = theme::UI_TEXT.get();
+            // Issue ids and addresses as links (S24).
+            self.links = match &self.linker {
+                Some(l) if self.many.len() <= 1 => l.borrow().1.links(body),
+                _ => Vec::new(),
+            };
             let block = text.shape_block(
                 body,
-                &[
-                    (
-                        0..subject,
-                        SpanStyle {
-                            color: fg,
-                            bold: true,
-                            ..Default::default()
-                        },
-                    ),
-                    (subject..body.len(), fg.into()),
-                ],
+                &message_spans(body.len(), subject, &self.links, fg),
                 fg,
                 &mono,
                 scale,
@@ -1479,7 +1526,54 @@ impl Details {
     }
 }
 
+impl Details {
+    /// The link under `pos` (S24), if the message shows one there.
+    fn link_at(&self, pos: (f32, f32), scale: f32) -> Option<&str> {
+        let (_, _, block, _) = self.message.as_ref()?;
+        let (x, y) = (
+            (pos.0 - self.origin.0) * scale,
+            (pos.1 - self.origin.1) * scale,
+        );
+        if x < 0.0 || y < 0.0 || y >= block.height || x > block.width {
+            return None;
+        }
+        let byte = block.byte_at(x, y);
+        self.links
+            .iter()
+            .find(|(r, _)| r.start <= byte && byte < r.end)
+            .map(|(_, u)| u.as_str())
+    }
+}
+
 impl Widget for Details {
+    /// A click on a link opens it (S24); over one, the pointing hand.
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if self.part != Part::Message || self.links.is_empty() {
+            return false;
+        }
+        match event {
+            Event::MouseDown { pos, .. } => match self.link_at(*pos, cx.scale()) {
+                Some(url) => {
+                    oxide_ui::open_url(url);
+                    true
+                }
+                None => false,
+            },
+            Event::MouseMoved { pos, .. } => {
+                let over = self.link_at(*pos, cx.scale()).is_some();
+                if let Some(w) = cx.window() {
+                    w.set_cursor(if over {
+                        winit::window::CursorIcon::Pointer
+                    } else {
+                        winit::window::CursorIcon::Default
+                    });
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.message = None;
@@ -1555,6 +1649,7 @@ impl Widget for Details {
         if let Some((_, _, block, meta)) = shaped {
             let x = b.x + MESSAGE_PAD;
             let y = ((b.y + MESSAGE_PAD) * s).round() / s;
+            self.origin = (x, y);
             cx.text.paint_line(cx.scene, &block, (x, y));
             let y = ((y + block.height / s + MESSAGE_PAD) * s).round() / s;
             cx.text.paint_line(cx.scene, &meta, (x, y));
@@ -1941,6 +2036,7 @@ fn details_pane(
     icon_for: &IconFor,
     changes: &Rc<RefCell<Changes>>,
     requests: &Requests,
+    linker: &Linker,
 ) -> DetailIds {
     let fill = |grow: f32| Style {
         flex_direction: FlexDirection::Column,
@@ -2026,7 +2122,9 @@ fn details_pane(
     changes.borrow_mut().root = root.to_path_buf();
     let message_col = tree.add(Panel::new(fill(1.0)));
     let (_, doc) = scroll_view(tree, message_col, Style::default());
-    let message = tree.add_child(doc, Details::new(Part::Message));
+    let mut details = Details::new(Part::Message);
+    details.linker = Some(linker.clone());
+    let message = tree.add_child(doc, details);
     oxide_ui::kit::widgets::split(
         tree,
         right,
@@ -2201,6 +2299,8 @@ pub struct Log {
     signed: Signed,
     /// The View Options (S24), for every commit list.
     pub look: Look,
+    /// Issue navigation (S24), for every commit's details.
+    pub linker: Linker,
     icon_for: RefCell<Option<IconFor>>,
 }
 
@@ -2259,6 +2359,7 @@ impl Log {
             github: Rc::default(),
             signed: Rc::default(),
             look: Look::default(),
+            linker: Rc::default(),
             icon_for: RefCell::default(),
         }
     }
@@ -2271,6 +2372,7 @@ impl Log {
         let github = self.github.clone();
         let signed = self.signed.clone();
         let look = self.look.clone();
+        let linker = self.linker.clone();
         let (filter, dirty, choices) = (
             self.filter.clone(),
             self.filter_dirty.clone(),
@@ -2560,7 +2662,7 @@ impl Log {
                     ),
                 );
                 // The details: the commit's changes, its message below.
-                let details = details_pane(tree, &root, &icon_for, &changes, &requests);
+                let details = details_pane(tree, &root, &icon_for, &changes, &requests, &linker);
                 let right = details.right;
                 let inner = tree.add(Panel::new(row_style.clone()));
                 let details_split = oxide_ui::kit::widgets::split(
@@ -2981,6 +3083,23 @@ impl Log {
         self.requests.borrow_mut().push(r);
     }
 
+    /// The commits' details drawn again (S24: issue navigation changed).
+    pub fn redraw_details(&self, tree: &mut WidgetTree) {
+        let mut panes: Vec<WidgetId> = self
+            .histories
+            .borrow()
+            .iter()
+            .map(|h| h.details.message)
+            .collect();
+        panes.extend(self.ids.borrow().map(|i| i.message));
+        for p in panes {
+            if tree.get_mut::<Details>(p).is_some() {
+                let f = tree.frame(p);
+                tree.invalidate(f);
+            }
+        }
+    }
+
     /// The commit lists drawn again (S24: View Options changed).
     pub fn redraw_lists(&self, tree: &mut WidgetTree) {
         let mut views: Vec<WidgetId> = self.histories.borrow().iter().map(|h| h.view).collect();
@@ -3308,7 +3427,7 @@ impl Log {
             root: root.clone(),
             icon_for: None,
         }));
-        let details = details_pane(tree, &root, &icon_for, &changes, &requests);
+        let details = details_pane(tree, &root, &icon_for, &changes, &requests, &self.linker);
         oxide_ui::kit::widgets::split(
             tree,
             page,

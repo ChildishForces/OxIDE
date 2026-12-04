@@ -1194,6 +1194,8 @@ pub(crate) enum CustomPage {
     Copyright(crate::copyright_page::CopyrightPage),
     /// Editor ▸ Natural Languages (S23).
     Languages(crate::languages_page::LanguagesPage),
+    /// Version Control ▸ Issue Navigation (S24).
+    IssueLinks(crate::issue_links_page::IssueLinksPage),
 }
 
 impl crate::Workbench {
@@ -1243,6 +1245,9 @@ impl crate::Workbench {
                     self.waker.clone(),
                 ))
             }
+            crate::issue_links::PAGE => CustomPage::IssueLinks(
+                crate::issue_links_page::IssueLinksPage::build(t, parent, draft.0),
+            ),
             crate::copyright::PAGE => CustomPage::Copyright(
                 crate::copyright_page::CopyrightPage::build(t, parent, draft.0),
             ),
@@ -1280,6 +1285,7 @@ impl crate::Workbench {
             CustomPage::Servers(p) => p.sync(t),
             CustomPage::Intentions(p) => p.sync(t),
             CustomPage::Languages(p) => p.sync(t),
+            CustomPage::IssueLinks(p) => p.sync(t),
             CustomPage::Copyright(p) => {
                 p.set_scope(t, scope);
                 p.sync(t)

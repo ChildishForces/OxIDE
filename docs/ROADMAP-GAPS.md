@@ -841,7 +841,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Log view options and settings (§4, L725, large; D-1000): Only Show Details and Show/Hide Branches toggles; fixed columns, no compact refs/tag names/author vs commit time/column choice/diff preview/merged changes option/log indexing
 - [x] Annotate options (§4, L729, medium; D-1001): No View, Ignore Whitespaces, Detect Movements, timestamp or date-format options for blame
 - [x] Extract Selected Changes to Separate Commit (§4, L763, medium; D-1002): Not found (Drop Selected Changes exists, but no split)
-- [ ] Issue navigation patterns (§4, L766, medium): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
+- [x] Issue navigation patterns (§4, L766, medium; D-1003): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
 - [ ] Share Project on GitHub (§4, L770, medium): No create-repository-and-push action found
 - [ ] Create Gist (§4, L775, medium): Not found (the token requests the `gist` scope, but nothing uses it)
 - [ ] GitHub Actions authoring (§4, L776, large): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates

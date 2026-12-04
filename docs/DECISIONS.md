@@ -12777,6 +12777,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why:** the roadmap's split gap; IntelliJ puts the extracted changes right after the original, as here.
 - **Verified:** an `oxide_git` test (a two-file commit split with a commit after it: the subjects, each commit's files, an empty message refused); the workbench's selected-changes test extended (the dialog answered; the new commit holds a.txt, the original b.txt).
 
+### D-1003 · S24: issue navigation (L766)
+
+- **What (IntelliJ's):** Settings ▸ Version Control ▸ Issue Navigation (`issue_links_page.rs`, a custom page): the project's rules in a list, the selected one's Issue ID (a regular expression) and Issue link (`$0`, `$1`… expanded by `regex`'s `Captures::expand`) beside it, Add, Remove, **Add Jira Pattern** and **Add YouTrack Pattern** (IntelliJ's presets, the site a placeholder to edit), and a line to try a message on (its links listed, bad patterns named). Stored per project as a list setting, each `pattern<TAB>link` (`vcs.issue_navigation`). `issue_links::Linker` finds links: the rules in order, then web addresses, then `#123` when the project has a GitHub remote; overlapping matches go to the earliest, a tie to the earlier rule. The Git window's commit details draw them in the link colour, underlined (`message_spans`), open the one clicked (`ShapedLine::byte_at`) and show the pointing hand over them; the annotations' commit popups get them as Markdown links. The linker is rebuilt when the settings or the GitHub repository change (keyed by both), and the details reshaped.
+- **Not done:** IntelliJ also links ids in the commit message editor while typing; OxIDE's commit message is an editor without link spans (its spell check and inspections draw there), so it's left for when the editor gets clickable spans.
+- **Verified:** unit tests (rules, addresses and `#7` with a bad pattern skipped and `a#8` not linked; Markdown; the page adding, editing, trying and removing rules); a snapshot of a commit's details with the address drawn as a link, and a click on it opening exactly that address (`OXIDE_OPEN_URLS_TO`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

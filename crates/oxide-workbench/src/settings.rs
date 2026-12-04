@@ -2780,6 +2780,7 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::merge_review::settings())
         .chain(crate::log_options::settings())
         .chain(crate::annotate_options::settings())
+        .chain(crate::issue_links::settings())
         // Grammar (S23).
         .chain(crate::spell::grammar::settings())
         .collect()
