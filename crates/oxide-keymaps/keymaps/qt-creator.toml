@@ -65,6 +65,7 @@ name = "Qt Creator (macOS)"
 "editor.toggleSoftWrap" = ["ctrl+e, ctrl+w"]
 "editor.unsplit" = ["ctrl+e, 0"]
 "file.saveAll" = ["shift+cmd+s"]
+"git.add" = ["ctrl+g, ctrl+a"]
 "git.annotate" = ["ctrl+g, ctrl+b"]
 "git.commit" = ["ctrl+g, ctrl+c"]
 "git.showHistory" = ["ctrl+g, ctrl+l"]

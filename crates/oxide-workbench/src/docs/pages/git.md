@@ -69,6 +69,12 @@ Each file has its icon, its name in its status colour and its folder. Tick or un
 
 The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **Show Ignored Files** (the eye): while it's on, a third group, **Ignored Files**, lists the files and folders Git ignores (a folder ignored whole shows once). They have no checkbox, since they're never committed or rolled back; double-click one to open it. The window remembers the setting.
 
+## Adding files to Git
+
+**Git ▸ Add** ({{action:git.add}}) puts files in Git's index, so they become changes to commit: the files and folders selected in the Project view (when it has the focus), else the open file. A file Git ignores is added only after OxIDE asks (**Add Ignored Files**: **Add** forces it in, as `git add -f`).
+
+When you make a file in the project (the Project view's **New**, a language's new items, or a copy pasted there), OxIDE asks whether to add it to Git, as IntelliJ does: **Add** or **Cancel**, with **Don't ask again** to remember the answer. **Settings ▸ Version Control ▸ Confirmation ▸ When files are created** sets it for good: **Ask**, **Add silently** or **Do not add**. Ignored files are never asked about.
+
 ## Ignoring files
 
 Right-click an unversioned file or folder in the Project view and choose **Git**:

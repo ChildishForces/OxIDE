@@ -827,7 +827,7 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** the medium and large Low gaps of §4 that S19 found still open (D-918), in the order they're listed unless a later one is wanted sooner. Each is re-checked against the code first.
 
-- [ ] Add to VCS / ask when files are created (§4, L640, medium): Project view ▸ Git ▸ Add exists for unversioned files (D-881, git.md "Ignoring files"); missing: a global Git ▸ Add action with Ctrl+Alt+A, the prompt on new files, the Ask/Add silently/Do not add setting, and force-adding ignored files
+- [x] Add to VCS / ask when files are created (§4, L640, medium; D-991): Project view ▸ Git ▸ Add exists for unversioned files (D-881, git.md "Ignoring files"); missing: a global Git ▸ Add action with Ctrl+Alt+A, the prompt on new files, the Ask/Add silently/Do not add setting, and force-adding ignored files
 - [ ] Update a recent project from the Home screen (§4, L659, medium): Recent-project rows have no Version Control popup (update, branches, worktree)
 - [ ] New Worktree from the Home screen (§4, L702, medium; moved from S19, D-928): a branch's menu has New Worktree… (D-928); the Welcome screen has no Git to offer it from (goes with L659 below)
 - [ ] Amend an older commit (choose which) (§4, L668, medium): Amend targets the last commit only (git.md:160); Fixup… from the log is a workaround, but there's no choice of target commit in Amend

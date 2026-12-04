@@ -12706,6 +12706,12 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Stylesheets** (`oxide-lang-css/src/emmet.rs`, CSS, SCSS, LESS): ~80 property abbreviations; values as numbers (px by default; `p` %, `e` em, `r` rem, `x` ex; unitless properties; negatives; several joined by `-`), each property's keywords (`d:f`/`df`, `pos:a`, `jc:sb`…), colours (`#3` → `#333`), `a` → `auto`, `!` → `!important`; only when the line before the caret is the abbreviation (a declaration's start).
 - **Not done:** Emmet's preview popup as you type, Next/Previous Edit Point actions, Balance and Remove Tag, Update Image Size, and its filters (`|c` comments, BEM); the stylesheet table is Emmet's common subset, not all of its snippets.
 
+### D-991 · S24: Add to Git, and new files (L640)
+
+- **What (IntelliJ's Add to VCS):** **Git ▸ Add** (`git.add`, ⌥⌘A as IntelliJ's macOS keymap; `ChangesView.AddUnversioned` for the other keymaps) on the Project view's selection when it has the focus, else the open file; those already in Git are left out. Ignored files (the file or a folder it's in shows as ignored in the status) only after **Add Ignored Files** is confirmed, then `git add -f`; the Project view's Git ▸ Add now offers them too. New files (New ▸ File, a language's New items) are added, asked about (**Add File(s) to Git**: Add / Cancel, **Don't ask again** making the answer the setting) or left, as **When files are created** says (`git.add_new_files`: Ask, Add silently, Do not add; per project; Settings ▸ Version Control ▸ Confirmation), ignored ones never asked about.
+Files copied into the project (the Project view's Paste, Copy As) are asked about too.
+- **Not covered:** files written by an agent or another tool aren't asked about (IntelliJ asks only about files it makes itself, as here).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

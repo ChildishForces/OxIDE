@@ -81,6 +81,7 @@ mod find_in_files;
 pub mod folders;
 mod gear;
 mod git;
+mod git_add;
 mod git_branches;
 mod git_console;
 mod git_op_dialog;
@@ -1009,6 +1010,8 @@ enum ListName {
 /// What a Git file menu row does (D-660).
 #[derive(Clone, Debug, PartialEq)]
 enum GitFileAct {
+    /// Add, ignored files after asking (S24).
+    AddAsking(Vec<PathBuf>),
     /// What a commit changed in the file.
     Diff {
         commit: String,
@@ -2567,6 +2570,8 @@ pub struct Workbench {
     /// Languages' abbreviations (S23: Emmet), and Surround with Emmet's
     /// dialog for an editor.
     abbreviations: Vec<language::AbbreviationContribution>,
+    /// Git ▸ Add's questions (S24): new files, ignored files.
+    git_asking: Option<git_add::Asking>,
     emmet_dialog: Option<(history_dialogs::TextDialog, WidgetId)>,
     ctx_actions: Option<CtxActions>,
     native_found: (
@@ -3679,6 +3684,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+alt+shift+u", diagrams::SHOW_DIAGRAM, "Show Diagram…"),
         // IntelliJ's Load Changes (S22).
         ("cmd+shift+i", reload::LOAD_CHANGES, "Load Changes"),
+        // IntelliJ's Add to VCS (S24).
+        ("alt+cmd+a", git_add::ADD, "Add"),
         // IntelliJ's Recent Changes (S23).
         (
             "alt+shift+c",
@@ -4886,6 +4893,7 @@ impl Workbench {
             intention_finders: Vec::new(),
             intention_catalogue: Vec::new(),
             abbreviations: Vec::new(),
+            git_asking: None,
             emmet_dialog: None,
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
@@ -8164,12 +8172,14 @@ impl Workbench {
             // Add, Add to .gitignore ▸ and Add to .git/info/exclude for
             // unversioned files and folders (S15), as IntelliJ's.
             if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                // Ignored ones too (S24): added after asking.
                 let unversioned = |p: &Path| {
                     p.is_dir()
                         || matches!(
                             self.git.status.get(p),
                             Some(oxide_git::StatusKind::Untracked)
                         )
+                        || self.git_ignored(p)
                 };
                 let picked: Vec<PathBuf> =
                     files.iter().filter(|p| unversioned(p)).cloned().collect();
@@ -8178,7 +8188,7 @@ impl Workbench {
                     let files_only: Vec<PathBuf> =
                         picked.iter().filter(|p| p.is_file()).cloned().collect();
                     if !files_only.is_empty() {
-                        acts.push(CtxAct::GitFile(GitFileAct::Add(files_only)));
+                        acts.push(CtxAct::GitFile(GitFileAct::AddAsking(files_only)));
                         rows.push(MenuRow::new("Add", acts.len() - 1).into());
                     }
                     let mut ignores = Vec::new();
@@ -9052,6 +9062,8 @@ impl Workbench {
                     Ok(()) => {
                         // The project's copyright notice (S23).
                         self.copyright_new_file(&path);
+                        // Into Git, as the setting says (S24).
+                        self.git_files_created(tree, vec![path.clone()]);
                         if let Err(e) = self.open(tree, &path) {
                             self.notice = Some(format!("Can't open {name}: {e}"));
                         } else if let Some(d) = self.editors.active() {
@@ -9074,6 +9086,7 @@ impl Workbench {
                         for f in &files {
                             self.copyright_new_file(f);
                         }
+                        self.git_files_created(tree, files.clone());
                         if let Some(first) = files.first() {
                             if let Err(e) = self.open(tree, first) {
                                 self.notice = Some(format!("Can't open {name}: {e}"));
@@ -9106,8 +9119,10 @@ impl Workbench {
                     self.notice = Some(format!("{name} already exists"));
                     return;
                 }
-                if let Err(e) = copy_recursively(&from, &to) {
-                    self.notice = Some(format!("Can't copy: {e}"));
+                match copy_recursively(&from, &to) {
+                    Err(e) => self.notice = Some(format!("Can't copy: {e}")),
+                    // Into Git, as the setting says (S24).
+                    Ok(()) => self.git_files_created(tree, vec![to]),
                 }
             }
             FilePrompt::RenameSession(id) => self.agents.rename(&id, name),
@@ -9161,6 +9176,7 @@ impl Workbench {
             self.file_prompt_for = Some(FilePrompt::CopyAs(one.clone(), dir.to_path_buf()));
             return;
         }
+        let mut made = Vec::new();
         for p in from {
             let Some(n) = name(&p) else { continue };
             let to = if dir.join(&n).exists() {
@@ -9168,10 +9184,13 @@ impl Workbench {
             } else {
                 dir.join(&n)
             };
-            if let Err(e) = copy_recursively(&p, &to) {
-                self.notice = Some(format!("Can't copy {n}: {e}"));
+            match copy_recursively(&p, &to) {
+                Err(e) => self.notice = Some(format!("Can't copy {n}: {e}")),
+                Ok(()) => made.push(to),
             }
         }
+        // Into Git, as the setting says (S24).
+        self.git_files_created(tree, made);
     }
 
     /// Move files or folders, (from, to) (D-248): Rename, Paste after Cut,
@@ -22491,6 +22510,8 @@ impl Workbench {
                         "Git",
                         vec![
                             MenuItem::Action(GIT_COMMIT),
+                            // Add (S24), IntelliJ's ⌥⌘A.
+                            MenuItem::Action(git_add::ADD),
                             MenuItem::Action(GIT_SHOW_DIFF),
                             MenuItem::Action(GIT_SHOW_HISTORY),
                             MenuItem::Action(GIT_SHOW_HISTORY_SELECTION),
@@ -28974,6 +28995,7 @@ impl Workbench {
             GitFileAct::History(path) => self.show_history(tree, path, None),
             GitFileAct::ChooseRevision(path) => self.compare_with_revision(path),
             GitFileAct::ChooseRef(path) => self.compare_with_branch(tree, path),
+            GitFileAct::AddAsking(paths) => self.git_add(tree, paths),
             GitFileAct::Add(paths) => {
                 // Each file in its own root (S16).
                 let mut by_root: Vec<(PathBuf, Vec<String>)> = Vec::new();
@@ -33063,6 +33085,10 @@ impl Workbench {
             self.ask_label(tree);
             return true;
         }
+        if *action == git_add::ADD {
+            self.git_add_action(tree);
+            return true;
+        }
         if *action == abbreviations::SURROUND {
             self.ask_surround_with_emmet(tree);
             return true;
@@ -35586,6 +35612,7 @@ impl WindowDelegate for Workbench {
         self.run_folder_history(tree);
         self.run_recent_changes(tree);
         self.run_surround_with_emmet(tree);
+        self.run_git_add(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
@@ -39304,6 +39331,80 @@ pub(crate) mod tests {
         pump(&mut wb, &mut tree, &|d| d.remotes_for_tests().is_empty());
         assert!(oxide_git::remotes::list(&dir).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Adding to Git (S24): a new file asked about, "Don't ask again"
+    /// making the answer the setting; an ignored file added only once
+    /// confirmed, with `-f`.
+    #[test]
+    fn new_and_ignored_files_added_to_git() {
+        let dir = std::env::temp_dir().join(format!("oxide-git-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+        std::fs::write(dir.join("x.log"), "l\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let staged = |want: &str| {
+            for _ in 0..400 {
+                if git(&["diff", "--cached", "--name-only"])
+                    .lines()
+                    .any(|l| l == want)
+                {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        // A new file: asked; Add, and don't ask again.
+        wb.git_files_created(&mut tree, vec![dir.join("new.txt")]);
+        assert!(wb.git_asking.is_some());
+        wb.answer_git_add_for_tests(0, true);
+        wb.run_git_add(&mut tree);
+        assert!(wb.git_asking.is_none());
+        assert_eq!(wb.settings.text(git_add::NEW_FILES_KEY), "silently");
+        let mut ok = false;
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            if git(&["diff", "--cached", "--name-only"])
+                .lines()
+                .any(|l| l == "new.txt")
+            {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ok, "new.txt added");
+        // An ignored file: confirmed first, then forced.
+        wb.git
+            .status
+            .insert(dir.join("x.log"), oxide_git::StatusKind::Ignored);
+        wb.git_add(&mut tree, vec![dir.join("x.log")]);
+        assert!(matches!(
+            wb.git_asking,
+            Some(git_add::Asking::Ignored { .. })
+        ));
+        wb.answer_git_add_for_tests(0, false);
+        wb.run_git_add(&mut tree);
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            if staged("x.log") {
+                break;
+            }
+        }
+        assert!(staged("x.log"), "x.log added with -f");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Git ▸ Add to .gitignore, Add to .git/info/exclude and Add (S15)
