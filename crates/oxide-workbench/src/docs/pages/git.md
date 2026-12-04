@@ -65,9 +65,15 @@ The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the 
 - **Changes**: modified, added and deleted files Git already tracks, ticked by default;
 - **Unversioned Files**: new files Git doesn't track yet, not ticked.
 
-Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff.
+Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff, or, if **Double-click on a file** (Settings ▸ Version Control ▸ Commit) says so, to open its source.
 
-The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **Show Ignored Files** (the eye): while it's on, a third group, **Ignored Files**, lists the files and folders Git ignores (a folder ignored whole shows once). They have no checkbox, since they're never committed or rolled back; double-click one to open it. The window remembers the setting.
+The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **View Options** (the eye), a menu of:
+
+- **Group By** ▸ **Directory**, **Module** and **Repository**: the files sit under their folders, the modules they belong to (the nearest folder a project file marks) or their repositories (when the project has several), as a tree you can fold; ticking a node ticks everything under it;
+- **Show Ignored Files**: while it's on, a third group, **Ignored Files**, lists the files and folders Git ignores (a folder ignored whole shows once). They have no checkbox, since they're never committed or rolled back; double-click one to open it;
+- **Show Commit Controls**: off hides the message, the options and the commit buttons below the list, leaving only the changes.
+
+The window remembers each choice (they're also in Settings ▸ Version Control ▸ Commit). There, **Show local changes as a tab of the Git window** moves the list and its controls into a **Local Changes** tab at the front of the Git window, in place of the Commit tool window.
 
 ## Adding files to Git
 

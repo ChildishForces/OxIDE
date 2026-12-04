@@ -47,6 +47,7 @@ mod commit;
 mod commit_box;
 mod commit_checks;
 mod commit_message;
+mod commit_view;
 mod commit_warnings;
 mod completion;
 pub mod components;
@@ -2576,6 +2577,13 @@ pub struct Workbench {
     /// A commit's warning shown (S24), and its commit warned about.
     commit_warning: Option<commit_warnings::Warned>,
     commit_warned: bool,
+    /// The Commit window's View Options menu (S24), and what its view was
+    /// last set from.
+    commit_view_menu: Option<commit_view::ViewMenu>,
+    commit_view_seen: Option<(u64, u64)>,
+    /// Local Changes as a Git-window tab (S24): where the Commit window's
+    /// content came from, while it's there.
+    local_changes_home: Option<WidgetId>,
     emmet_dialog: Option<(history_dialogs::TextDialog, WidgetId)>,
     ctx_actions: Option<CtxActions>,
     native_found: (
@@ -4900,6 +4908,9 @@ impl Workbench {
             git_asking: None,
             commit_warning: None,
             commit_warned: false,
+            commit_view_menu: None,
+            commit_view_seen: None,
+            local_changes_home: None,
             emmet_dialog: None,
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
@@ -11626,6 +11637,9 @@ impl Workbench {
         } else if *action == services_window::action() {
             // Services (D-896): while a profile provides some.
             self.service_window.any()
+        } else if action.as_str() == "toolwindow.commit" {
+            // Not while its changes are the Git window's (S24).
+            self.local_changes_home.is_none()
         } else if action.as_str() == "toolwindow.endpoints" {
             // Endpoints (D-914): once some are found.
             self.endpoints_window.any()
@@ -26480,6 +26494,7 @@ impl Workbench {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
                 commit::Request::ShowIgnored(on) => self.set_show_ignored(tree, on),
+                commit::Request::ViewOptions => self.show_commit_view_options(tree),
                 commit::Request::ResolveConflicts => self.open_conflicts(),
                 commit::Request::AbortOperation => {
                     let op = self
@@ -35640,6 +35655,8 @@ impl WindowDelegate for Workbench {
         self.run_surround_with_emmet(tree);
         self.run_git_add(tree);
         self.run_commit_warnings(tree);
+        self.run_commit_view_menu(tree);
+        self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
@@ -38386,7 +38403,7 @@ pub(crate) mod tests {
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(
             wb.commit.repos_for_tests(&mut tree),
-            [(name.clone(), 1), ("lib".to_string(), 1)]
+            [("lib".to_string(), 1), (name.clone(), 1)]
         );
         wb.settings.set(
             "vcs.group_by_repository",
@@ -39700,6 +39717,102 @@ pub(crate) mod tests {
             "fixup! add a"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Commit window's View Options (S24): Group By ▸ Directory and
+    /// ▸ Module nest the files; Show Commit Controls hides the message and
+    /// buttons.
+    #[test]
+    fn commit_view_options_group_and_hide() {
+        let dir = std::env::temp_dir().join(format!("oxide-commit-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app/src")).unwrap();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("app/project.build"), "").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.show_tool_window(&mut tree, &Action::new("toolwindow.commit"), true);
+        wb.project_reload = Some(profile::ProjectReload {
+            names: vec!["project.build"],
+            title: "Load",
+            action: Action::new("x.load"),
+        });
+        let files = ["app/src/a.rs", "app/src/b.rs", "docs/c.md"];
+        let st: Vec<oxide_git::FileStatus> = files
+            .iter()
+            .map(|f| oxide_git::FileStatus {
+                path: dir.join(f),
+                kind: oxide_git::StatusKind::Modified,
+            })
+            .collect();
+        for f in &st {
+            wb.git.status.insert(f.path.clone(), f.kind);
+        }
+        wb.git.status_generation += 1;
+        wb.commit.set_status(&mut tree, &st);
+        wb.commit.set_repository(&mut tree, true);
+        wb.sync_commit_view(&mut tree);
+        assert!(wb.commit.nodes_for_tests(&mut tree).is_empty());
+        // By directory: a node per folder.
+        wb.choose_commit_view(&mut tree, 0);
+        assert_eq!(
+            wb.commit.nodes_for_tests(&mut tree),
+            [("app/src".to_string(), 2), ("docs".to_string(), 1)]
+        );
+        // And by module: app, then its folder.
+        wb.choose_commit_view(&mut tree, 1);
+        assert_eq!(
+            wb.commit.nodes_for_tests(&mut tree),
+            [
+                ("app".to_string(), 2),
+                ("src".to_string(), 2),
+                ("docs".to_string(), 1)
+            ]
+        );
+        // Commit controls hidden.
+        assert!(wb.commit.controls_shown_for_tests(&tree));
+        wb.choose_commit_view(&mut tree, 4);
+        assert!(!wb.commit.controls_shown_for_tests(&tree));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local Changes as a Git-window tab (S24): the Commit window's
+    /// content moves there and the Commit window goes; back when off.
+    #[test]
+    fn local_changes_as_a_git_window_tab() {
+        let (mut tree, mut wb, _dir) = bench();
+        let commit = Action::new("toolwindow.commit");
+        let content = wb.commit.content().expect("built");
+        let home = tree.parent(content).unwrap();
+        assert!(wb.tool_window_available(&commit));
+        wb.settings.set(
+            commit_view::LOCAL_TAB_KEY,
+            Some(serde_json::Value::from(true)),
+            settings::Scope::Global,
+        );
+        wb.sync_commit_view(&mut tree);
+        assert!(!wb.tool_window_available(&commit));
+        assert_ne!(tree.parent(content), Some(home));
+        assert_eq!(
+            wb.git_log.open_pages_for_tests()[0],
+            log::Page::LocalChanges
+        );
+        wb.settings
+            .set(commit_view::LOCAL_TAB_KEY, None, settings::Scope::Global);
+        wb.sync_commit_view(&mut tree);
+        assert!(wb.tool_window_available(&commit));
+        assert_eq!(tree.parent(content), Some(home));
+        assert!(
+            !wb.git_log
+                .open_pages_for_tests()
+                .contains(&log::Page::LocalChanges)
+        );
     }
 
     /// Commit warnings (S24): CRLF files (Fix and Commit sets

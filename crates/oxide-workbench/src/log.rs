@@ -1412,6 +1412,8 @@ pub fn changes_tree(
 /// Log, the Console (the git commands run) and the Worktrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// The Commit window's changes, when shown here (S24).
+    LocalChanges,
     Log,
     Console,
     Worktrees,
@@ -1422,6 +1424,7 @@ pub enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Page::LocalChanges => "Local Changes",
             Page::Log => "Log",
             Page::Console => "Console",
             Page::Worktrees => "Worktrees",
@@ -1435,7 +1438,16 @@ impl Page {
             Page::Log => 0,
             Page::Console => 1,
             Page::Worktrees => 2,
+            Page::LocalChanges => 3,
             Page::History(_) => usize::MAX,
+        }
+    }
+
+    /// Where its tab goes: Local Changes first, as IntelliJ's.
+    fn order(self) -> usize {
+        match self {
+            Page::LocalChanges => 0,
+            p => p.index().saturating_add(1),
         }
     }
 }
@@ -1480,7 +1492,7 @@ struct Ids {
     branch_line: WidgetId,
     /// What holds the pages, and each page (by `Page::index`).
     deck: WidgetId,
-    pages: [WidgetId; 3],
+    pages: [WidgetId; 4],
     empty: WidgetId,
     /// The branches pane: its tree, and the split it's the sized side of.
     branch_tree: WidgetId,
@@ -2212,6 +2224,20 @@ impl Log {
                 tree.append(deck, worktrees_page);
                 tree.set_hidden(worktrees_page, true);
 
+                // ── Local Changes (S24): the Commit window's, moved in.
+                let local_page = tree.add_child(
+                    deck,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                tree.set_hidden(local_page, true);
                 *ids.borrow_mut() = Some(Ids {
                     view,
                     filters: filter_buttons.try_into().expect("a button for each filter"),
@@ -2221,7 +2247,7 @@ impl Log {
                     message: details.message,
                     branch_line,
                     deck,
-                    pages: [log_page, console_page, worktrees_page],
+                    pages: [log_page, console_page, worktrees_page, local_page],
                     empty,
                     branch_tree,
                     branch_split,
@@ -2754,13 +2780,41 @@ impl Log {
         }
     }
 
+    /// The open tabs (tests).
+    #[cfg(test)]
+    pub fn open_pages_for_tests(&self) -> Vec<Page> {
+        self.tabs.borrow().0.clone()
+    }
+
+    /// Local Changes as a tab (S24): its page to hold the Commit window's
+    /// changes, while it's on.
+    pub fn set_local_changes(&self, on: bool) -> Option<WidgetId> {
+        {
+            let mut t = self.tabs.borrow_mut();
+            let has = t.0.contains(&Page::LocalChanges);
+            if on && !has {
+                t.0.insert(0, Page::LocalChanges);
+            } else if !on && has {
+                t.0.retain(|p| *p != Page::LocalChanges);
+                if t.1 == Page::LocalChanges {
+                    t.1 = Page::Log;
+                }
+            }
+        }
+        self.tabs_dirty.set(true);
+        self.ids
+            .borrow()
+            .as_ref()
+            .map(|i| i.pages[Page::LocalChanges.index()])
+    }
+
     /// Show a page, its tab opened again if it was closed (Show Git
     /// Console, Show Worktrees).
     pub fn show_page(&self, page: Page) {
         let mut t = self.tabs.borrow_mut();
         if !t.0.contains(&page) {
             t.0.push(page);
-            t.0.sort_by_key(|p| p.index());
+            t.0.sort_by_key(|p| p.order());
         }
         t.1 = page;
         self.tabs_dirty.set(true);
@@ -2816,7 +2870,7 @@ impl Log {
                             .map_or_else(|| p.title().to_string(), |h| h.title.clone()),
                         _ => p.title().into(),
                     },
-                    fixed: *p == Page::Log,
+                    fixed: *p == Page::Log || *p == Page::LocalChanges,
                     ..Default::default()
                 })
                 .collect();
@@ -2828,7 +2882,13 @@ impl Log {
             .iter()
             .map(|h| (Page::History(h.id), h.page))
             .collect();
-        let fixed = [Page::Log, Page::Console, Page::Worktrees].map(|p| (p, ids.pages[p.index()]));
+        let fixed = [
+            Page::Log,
+            Page::Console,
+            Page::Worktrees,
+            Page::LocalChanges,
+        ]
+        .map(|p| (p, ids.pages[p.index()]));
         for (p, page) in fixed.into_iter().chain(histories) {
             if tree.is_hidden(page) != (p != shown) {
                 tree.set_hidden(page, p != shown);

@@ -12727,6 +12727,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (IntelliJ's):** before a commit's checks (`commit_warnings.rs`, from `start_commit`), one dialog at a time: **Line Separators Warning** when files to commit contain CRLF (files up to 4 MB, binary ones skipped) and `core.autocrlf` isn't `true` or `input`: **Fix and Commit** (sets it for the repository: `input`, `true` on Windows), **Commit As Is**, **Cancel**; **Commit in Detached HEAD** (HEAD isn't a `ref:`) or **Commit During Rebase** (`rebase-merge` or `rebase-apply` in the Git folder): Commit / Cancel. The repository's state read from its files, no process; `core.autocrlf` with one `git config`. Settings (on, Version Control ▸ Git ▸ Commit): `git.warn_crlf`, `git.warn_detached`.
 - **Verified:** `commit_warnings_crlf_and_detached` on a real repository (its own `core.autocrlf false`): both warnings in order, Fix setting `input`, the file committed with LF.
 
+### D-995 · S24: the Commit window's View Options, double-click and Local Changes tab (L673)
+
+- **What (IntelliJ's):** the Commit window's eye is now **View Options** (`commit_view.rs`): **Group By** ▸ Directory, Module, Repository (a foldable tree of nodes, `Row::Node`; a node's box ticks everything under it; a module is the nearest folder holding one of the profiles' project files, `project_reload` names), **Show Ignored Files**, **Show Commit Controls** (hides the message, options and buttons). Settings (Version Control ▸ Commit ▸ Changes): `vcs.group_by_directory`, `vcs.group_by_module`, `vcs.group_by_repository`, `vcs.commit_controls`, `vcs.commit_double_click` (Show Diff / Open source), `vcs.local_changes_tab`. The last moves the window's content into a fixed **Local Changes** tab at the front of the Git window (the tree's detach/append), and the Commit tool window is unavailable meanwhile, as IntelliJ's "Use non-modal commit interface" off.
+- **Why:** the roadmap's remaining Commit window options; grouping by repository (D-891) became one of the Group By choices rather than a fixed behaviour.
+- **Revisit:** when changelists (S9) arrive, Group By gains them; the view is re-synced by settings version and status generation, never per frame otherwise.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

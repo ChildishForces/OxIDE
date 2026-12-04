@@ -60,8 +60,11 @@ pub enum Request {
     /// Abort for the operation that stopped.
     ResolveConflicts,
     AbortOperation,
-    /// An ignored file opened (it has no diff).
+    /// An ignored file opened (it has no diff); any file, with
+    /// double-click set to Show Source (S24).
     Open(PathBuf),
+    /// The toolbar's View Options (S24): its menu.
+    ViewOptions,
 }
 
 /// Changelists (D-669), IntelliJ's: named groups of local changes; new
@@ -210,9 +213,9 @@ const STAGE_IGNORED: usize = 4;
 enum Row {
     /// A group: 0 Changes, 1 Unversioned Files.
     Group(usize),
-    /// A repository's files in a group (S16, Group By ▸ Repository):
-    /// the group, and the repository's place in `repos`.
-    Repo(usize, usize),
+    /// A node of a group's files (Group By ▸ Repository, S16; Module and
+    /// Directory, S24): the group, and its place in `nodes`.
+    Node(usize, usize),
     /// An entry, by index.
     File(usize),
 }
@@ -248,8 +251,34 @@ pub struct ChangesList {
     /// Several Git roots, grouped by repository (S16): the roots, each
     /// group's files under a node per repository. Empty: no such nodes.
     repos: Vec<PathBuf>,
-    /// The repository nodes closed: their group and root.
-    repo_closed: std::collections::HashSet<(usize, PathBuf)>,
+    /// The nodes closed: their group and key.
+    closed: std::collections::HashSet<(usize, String)>,
+    /// Group By ▸ Directory and ▸ Module (S24): directories, and the
+    /// module roots (empty: off).
+    by_dir: bool,
+    modules: Vec<PathBuf>,
+    /// The nodes as built, and each row's depth.
+    nodes: Vec<NodeInfo>,
+    depths: Vec<usize>,
+    /// Double-click and Enter open the file, not its diff (S24).
+    open_source: bool,
+}
+
+/// A node of a group's files (S24): what it is, its key (for being
+/// closed), its label, and its files (entries, all under it).
+#[derive(Clone, Debug)]
+struct NodeInfo {
+    kind: NodeKind,
+    key: String,
+    label: String,
+    files: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeKind {
+    Repo,
+    Module,
+    Dir,
 }
 
 fn is_conflicted(s: &FileStatus) -> bool {
@@ -288,7 +317,12 @@ impl ChangesList {
             operation: None,
             links: Vec::new(),
             repos: Vec::new(),
-            repo_closed: Default::default(),
+            closed: Default::default(),
+            by_dir: false,
+            modules: Vec::new(),
+            nodes: Vec::new(),
+            depths: Vec::new(),
+            open_source: false,
         };
         l.rebuild_rows();
         l
@@ -354,7 +388,7 @@ impl ChangesList {
     /// conflict is resolved, not committed).
     fn row_conflicted(&self, row: usize) -> bool {
         match self.rows.get(row) {
-            Some(Row::Group(g) | Row::Repo(g, _)) => *g == self.conflicts_group(),
+            Some(Row::Group(g) | Row::Node(g, _)) => *g == self.conflicts_group(),
             Some(Row::File(i)) => self.entries[*i].group == self.conflicts_group(),
             None => false,
         }
@@ -374,7 +408,7 @@ impl ChangesList {
     /// Stage button, nothing to roll back.
     fn row_ignored(&self, row: usize) -> bool {
         match self.rows.get(row) {
-            Some(Row::Group(g) | Row::Repo(g, _)) => *g == self.ignored_group(),
+            Some(Row::Group(g) | Row::Node(g, _)) => *g == self.ignored_group(),
             Some(Row::File(i)) => is_ignored(&self.entries[*i].status),
             None => false,
         }
@@ -530,22 +564,124 @@ impl ChangesList {
         true
     }
 
-    /// A repository node's files: those of group `g` in root `r`.
-    fn repo_entries(&self, g: usize, r: usize) -> impl Iterator<Item = &Entry> {
-        self.entries
+    /// A node's files.
+    fn node_entries(&self, n: usize) -> impl Iterator<Item = &Entry> {
+        self.nodes
+            .get(n)
+            .map(|nd| nd.files.as_slice())
+            .unwrap_or_default()
             .iter()
-            .filter(move |e| e.group == g && self.repo_of(&e.status.path) == r)
+            .map(move |&i| &self.entries[i])
     }
 
-    /// Whether a repository node is open.
-    fn repo_open(&self, g: usize, r: usize) -> bool {
-        self.repos
-            .get(r)
-            .is_some_and(|root| !self.repo_closed.contains(&(g, root.clone())))
+    /// Whether a node is open.
+    fn node_open(&self, g: usize, n: usize) -> bool {
+        self.nodes
+            .get(n)
+            .is_some_and(|nd| !self.closed.contains(&(g, nd.key.clone())))
+    }
+
+    /// Group By ▸ Directory and ▸ Module (S24). Whether anything changed.
+    fn set_grouping(&mut self, by_dir: bool, modules: Vec<PathBuf>) -> bool {
+        if self.by_dir == by_dir && self.modules == modules {
+            return false;
+        }
+        self.by_dir = by_dir;
+        self.modules = modules;
+        self.rebuild_rows();
+        true
+    }
+
+    /// The module `path` is in (S24): the deepest module root holding it.
+    fn module_of(&self, path: &Path) -> Option<&PathBuf> {
+        self.modules
+            .iter()
+            .filter(|m| path.starts_with(m))
+            .max_by_key(|m| m.components().count())
+    }
+
+    /// A file's nodes, outermost first: its repository, its module, its
+    /// folder (each as key, label, kind, the base its path shows from).
+    fn levels(&self, path: &Path) -> Vec<(String, String, NodeKind, PathBuf)> {
+        let mut out = Vec::new();
+        let name = |p: &Path| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        let mut base = self.root.clone();
+        if !self.repos.is_empty() {
+            let r = &self.repos[self.repo_of(path)];
+            out.push((r.display().to_string(), name(r), NodeKind::Repo, r.clone()));
+            base = r.clone();
+        }
+        if let Some(m) = self.module_of(path) {
+            out.push((
+                format!("m:{}", m.display()),
+                name(m),
+                NodeKind::Module,
+                m.clone(),
+            ));
+            base = m.clone();
+        }
+        if self.by_dir
+            && let Some(dir) = path.parent()
+            && let Ok(rel) = dir.strip_prefix(&base)
+            && !rel.as_os_str().is_empty()
+        {
+            out.push((
+                format!("d:{}", dir.display()),
+                rel.display().to_string(),
+                NodeKind::Dir,
+                dir.to_path_buf(),
+            ));
+        }
+        out
+    }
+
+    /// Group `g`'s `members` at `depth`, their nodes from `level` on.
+    fn build(
+        &mut self,
+        g: usize,
+        members: &[usize],
+        level: usize,
+        depth: usize,
+        rows: &mut Vec<(Row, usize)>,
+    ) {
+        let mut loose = Vec::new();
+        let mut nodes: Vec<(String, String, NodeKind, PathBuf, Vec<usize>)> = Vec::new();
+        for &i in members {
+            let lv = self.levels(&self.entries[i].status.path);
+            match lv.into_iter().nth(level) {
+                Some((key, label, kind, base)) => match nodes.iter_mut().find(|n| n.0 == key) {
+                    Some(n) => n.4.push(i),
+                    None => nodes.push((key, label, kind, base, vec![i])),
+                },
+                None => loose.push(i),
+            }
+        }
+        nodes.sort_by(|a, b| a.1.cmp(&b.1));
+        for (key, label, kind, base, files) in nodes {
+            let n = self.nodes.len();
+            let _ = base;
+            self.nodes.push(NodeInfo {
+                kind,
+                key,
+                label,
+                files: files.clone(),
+            });
+            rows.push((Row::Node(g, n), depth));
+            if self.node_open(g, n) {
+                self.build(g, &files, level + 1, depth + 1, rows);
+            }
+        }
+        rows.extend(loose.into_iter().map(|i| (Row::File(i), depth)));
     }
 
     fn rebuild_rows(&mut self) {
-        let mut rows = Vec::new();
+        let mut rows: Vec<(Row, usize)> = Vec::new();
+        self.nodes.clear();
         let lists = self.lists.borrow().names.len();
         let groups = if self.staging { 5 } else { lists + 3 };
         if self.expanded.len() < groups {
@@ -563,38 +699,22 @@ impl ChangesList {
             if members.is_empty() && (g >= lists || self.staging) {
                 continue;
             }
-            rows.push(Row::Group(g));
+            rows.push((Row::Group(g), 0));
             if !self.expanded[g] {
                 continue;
             }
-            if self.repos.is_empty() {
-                rows.extend(members.into_iter().map(Row::File));
-                continue;
-            }
-            // A node per repository with files here (S16).
-            for r in 0..self.repos.len() {
-                let mine: Vec<usize> = members
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.repo_of(&self.entries[i].status.path) == r)
-                    .collect();
-                if mine.is_empty() {
-                    continue;
-                }
-                rows.push(Row::Repo(g, r));
-                if self.repo_open(g, r) {
-                    rows.extend(mine.into_iter().map(Row::File));
-                }
-            }
+            // Its nodes (S16, S24): repository, module, folder.
+            self.build(g, &members, 0, 1, &mut rows);
         }
-        self.rows = rows;
+        self.depths = rows.iter().map(|r| r.1).collect();
+        self.rows = rows.into_iter().map(|r| r.0).collect();
         self.shaped = vec![None; self.rows.len()];
     }
 
     fn selected_path(&self) -> Option<PathBuf> {
         match self.rows.get(self.selected?)? {
             Row::File(i) => Some(self.entries[*i].status.path.clone()),
-            Row::Group(_) | Row::Repo(..) => None,
+            Row::Group(_) | Row::Node(..) => None,
         }
     }
 
@@ -613,8 +733,8 @@ impl ChangesList {
                     .collect(),
                 *g == STAGED,
             ),
-            Some(Row::Repo(g, r)) => (
-                self.repo_entries(*g, *r)
+            Some(Row::Node(g, n)) => (
+                self.node_entries(*n)
                     .map(|e| e.status.path.clone())
                     .collect(),
                 *g == STAGED,
@@ -641,7 +761,7 @@ impl ChangesList {
         }
         let unmerged = matches!(
             self.rows.get(row),
-            Some(Row::Group(UNMERGED) | Row::Repo(UNMERGED, _))
+            Some(Row::Group(UNMERGED) | Row::Node(UNMERGED, _))
         ) || matches!(self.rows.get(row), Some(Row::File(i)) if self.entries[*i].group == UNMERGED);
         if unmerged || self.row_ignored(row) {
             return;
@@ -687,9 +807,9 @@ impl ChangesList {
     }
 
     /// A repository node's files, ticked whole, and partly (S16).
-    fn repo_ticks(&self, g: usize, r: usize) -> (usize, usize, bool) {
+    fn node_ticks(&self, node: usize) -> (usize, usize, bool) {
         let (mut n, mut on, mut partly) = (0, 0, false);
-        for e in self.repo_entries(g, r) {
+        for e in self.node_entries(node) {
             n += 1;
             on += usize::from(e.checked && !e.partial);
             partly |= e.checked && e.partial;
@@ -737,24 +857,14 @@ impl ChangesList {
                     }
                 }
             }
-            Some(Row::Repo(g, r)) => {
-                let (n, on, _) = self.repo_ticks(g, r);
+            Some(Row::Node(_, node)) => {
+                let (n, on, _) = self.node_ticks(node);
                 let to = on < n;
-                let roots = self.repos.clone();
-                let repo_of = |p: &Path| {
-                    roots
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, root)| p.starts_with(root))
-                        .max_by_key(|(_, root)| root.components().count())
-                        .map_or(0, |(i, _)| i)
-                };
-                for e in &mut self.entries {
-                    if e.group == g && repo_of(&e.status.path) == r {
-                        e.checked = to;
-                        if std::mem::take(&mut e.partial) {
-                            included.push(e.status.path.clone());
-                        }
+                for i in self.nodes[node].files.clone() {
+                    let e = &mut self.entries[i];
+                    e.checked = to;
+                    if std::mem::take(&mut e.partial) {
+                        included.push(e.status.path.clone());
                     }
                 }
             }
@@ -829,14 +939,11 @@ impl ChangesList {
                     theme::UI_TEXT.get(),
                 )
             }
-            Row::Repo(g, r) => {
-                let root = &self.repos[r];
-                let name = root
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let n = self.repo_entries(g, r).count();
+            Row::Node(_, node) => {
+                let nd = &self.nodes[node];
+                let n = nd.files.len();
                 (
-                    name,
+                    nd.label.clone(),
                     format!("{n} file{}", if n == 1 { "" } else { "s" }),
                     theme::UI_TEXT.get(),
                 )
@@ -847,16 +954,16 @@ impl ChangesList {
                     .path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                // Under a repository's node (S16), from its root.
-                let base = if self.repos.is_empty() {
-                    &self.root
-                } else {
-                    &self.repos[self.repo_of(&s.path)]
-                };
+                // Under a node (S16, S24), from its folder; under a
+                // folder's node, nothing (the node says it).
+                let base = self
+                    .levels(&s.path)
+                    .last()
+                    .map_or_else(|| self.root.clone(), |l| l.3.clone());
                 let dir = s
                     .path
                     .parent()
-                    .and_then(|p| p.strip_prefix(base).ok())
+                    .and_then(|p| p.strip_prefix(&base).ok())
                     .map_or_else(String::new, |p| p.display().to_string());
                 (name, dir, crate::git::status_color(s.kind).get())
             }
@@ -869,12 +976,7 @@ impl ChangesList {
     }
 
     fn indent(&self, row: usize) -> f32 {
-        match self.rows[row] {
-            Row::Group(_) => 8.0,
-            Row::Repo(..) => 28.0,
-            Row::File(_) if !self.repos.is_empty() => 48.0,
-            Row::File(_) => 28.0,
-        }
+        8.0 + 20.0 * self.depths.get(row).copied().unwrap_or(1) as f32
     }
 }
 
@@ -931,7 +1033,7 @@ impl Widget for ChangesList {
             let mut x = b.x + self.indent(row);
             let open = match self.rows[row] {
                 Row::Group(g) => Some(self.expanded[g]),
-                Row::Repo(g, r) => Some(self.repo_open(g, r)),
+                Row::Node(g, n) => Some(self.node_open(g, n)),
                 Row::File(_) => None,
             };
             if let Some(open) = open {
@@ -962,15 +1064,15 @@ impl Widget for ChangesList {
                     let (n, on, partly) = self.group_ticks(g);
                     (n > 0 && on == n, partly || (on > 0 && on < n))
                 }
-                Row::Repo(g, r) => {
-                    let (n, on, partly) = self.repo_ticks(g, r);
+                Row::Node(_, node) => {
+                    let (n, on, partly) = self.node_ticks(node);
                     (n > 0 && on == n, partly || (on > 0 && on < n))
                 }
             };
             if self.staging {
                 // No checkbox: the row's Stage (+) or Unstage (−).
                 let unmerged = match self.rows[row] {
-                    Row::Group(g) | Row::Repo(g, _) => g == UNMERGED,
+                    Row::Group(g) | Row::Node(g, _) => g == UNMERGED,
                     Row::File(i) => self.entries[i].group == UNMERGED,
                 };
                 if (self.hover == Some(row) || Some(row) == self.selected)
@@ -1034,14 +1136,14 @@ impl Widget for ChangesList {
                     .paint_icon(cx.scene, &icon, (x, y + (ROW - ICON) / 2.0), ICON, 1.0);
                 x += ICON + 6.0;
             }
-            if let Row::Repo(..) = self.rows[row] {
-                cx.text.paint_icon(
-                    cx.scene,
-                    oxide_ui::icons::folder(),
-                    (x, y + (ROW - ICON) / 2.0),
-                    ICON,
-                    1.0,
-                );
+            if let Row::Node(_, node) = self.rows[row] {
+                let icon = if self.nodes[node].kind == NodeKind::Module {
+                    oxide_ui::icons::module()
+                } else {
+                    oxide_ui::icons::folder()
+                };
+                cx.text
+                    .paint_icon(cx.scene, icon, (x, y + (ROW - ICON) / 2.0), ICON, 1.0);
                 x += ICON + 6.0;
             }
             let line = match &self.shaped[row] {
@@ -1131,7 +1233,7 @@ impl Widget for ChangesList {
                             (g < lists).then_some(g),
                         )
                     }
-                    Some(Row::Group(g) | Row::Repo(g, _)) => {
+                    Some(Row::Group(g) | Row::Node(g, _)) => {
                         (self.row_files(row.unwrap_or(0)).0, (g < lists).then_some(g))
                     }
                     None => (Vec::new(), None),
@@ -1178,7 +1280,7 @@ impl Widget for ChangesList {
                 }
                 let x = b.x
                     + self.indent(row)
-                    + if matches!(self.rows[row], Row::Group(_) | Row::Repo(..)) {
+                    + if matches!(self.rows[row], Row::Group(_) | Row::Node(..)) {
                         16.0
                     } else {
                         0.0
@@ -1189,12 +1291,12 @@ impl Widget for ChangesList {
                     self.expanded[g] = !self.expanded[g];
                     self.rebuild_rows();
                     cx.set_needs_layout();
-                } else if let Row::Repo(g, r) = self.rows[row]
+                } else if let Row::Node(g, n) = self.rows[row]
                     && pos.0 < x
                 {
-                    let key = (g, self.repos[r].clone());
-                    if !self.repo_closed.remove(&key) {
-                        self.repo_closed.insert(key);
+                    let key = (g, self.nodes[n].key.clone());
+                    if !self.closed.remove(&key) {
+                        self.closed.insert(key);
                     }
                     self.rebuild_rows();
                     cx.set_needs_layout();
@@ -1205,13 +1307,15 @@ impl Widget for ChangesList {
                 {
                     let e = &self.entries[i];
                     let p = e.status.path.clone();
-                    self.requests.borrow_mut().push(if is_ignored(&e.status) {
-                        Request::Open(p)
-                    } else if self.staging {
-                        Request::StageDiff(p, e.group == STAGED)
-                    } else {
-                        Request::Diff(p)
-                    });
+                    self.requests
+                        .borrow_mut()
+                        .push(if is_ignored(&e.status) || self.open_source {
+                            Request::Open(p)
+                        } else if self.staging {
+                            Request::StageDiff(p, e.group == STAGED)
+                        } else {
+                            Request::Diff(p)
+                        });
                 }
                 cx.set_needs_display();
                 true
@@ -1256,13 +1360,15 @@ impl Widget for ChangesList {
             {
                 let e = &self.entries[*i];
                 let p = e.status.path.clone();
-                self.requests.borrow_mut().push(if is_ignored(&e.status) {
-                    Request::Open(p)
-                } else if self.staging {
-                    Request::StageDiff(p, e.group == STAGED)
-                } else {
-                    Request::Diff(p)
-                });
+                self.requests
+                    .borrow_mut()
+                    .push(if is_ignored(&e.status) || self.open_source {
+                        Request::Open(p)
+                    } else if self.staging {
+                        Request::StageDiff(p, e.group == STAGED)
+                    } else {
+                        Request::Diff(p)
+                    });
             }
             return true;
         }
@@ -1290,6 +1396,8 @@ impl Widget for ChangesList {
 /// The window's widgets, once built.
 #[derive(Clone, Copy)]
 struct Ids {
+    /// The window's content (moved to the Git window's Local Changes, S24).
+    root: WidgetId,
     list: WidgetId,
     message: WidgetId,
     amend: WidgetId,
@@ -1551,7 +1659,7 @@ impl Commit {
                     (Request::Refresh, "Refresh"),
                     (Request::Rollback, "Rollback"),
                     (Request::Diff(PathBuf::new()), "Show Diff"),
-                    (Request::ShowIgnored(true), "Show Ignored Files"),
+                    (Request::ShowIgnored(true), "View Options"),
                 ];
                 let icons = [
                     oxide_ui::icons::refresh(),
@@ -1571,8 +1679,11 @@ impl Commit {
                 )
                 .groups(&[3, 1])
                 .on_click(move |_, i| match reqs.get(i) {
+                    // View Options (S24): Group By, Show Ignored Files,
+                    // Show Commit Controls.
                     Some(Request::ShowIgnored(_)) => {
-                        rb.borrow_mut().push(Request::ShowIgnored(!shown.get()));
+                        let _ = shown.get();
+                        rb.borrow_mut().push(Request::ViewOptions);
                     }
                     Some(r) => rb.borrow_mut().push(r.clone()),
                     None => {}
@@ -1734,6 +1845,7 @@ impl Commit {
                 }
                 let commit_button = commit_button.expect("the Commit button");
                 *ids.borrow_mut() = Some(Ids {
+                    root: col,
                     list,
                     message,
                     amend,
@@ -1851,7 +1963,7 @@ impl Commit {
                     l.label(l.rows.iter().position(|x| x == r)?).0,
                     l.group_state(*g).0,
                 )),
-                Row::File(_) | Row::Repo(..) => None,
+                Row::File(_) | Row::Node(..) => None,
             })
             .collect()
     }
@@ -1867,7 +1979,9 @@ impl Commit {
         };
         (0..l.rows.len())
             .filter_map(|i| match l.rows[i] {
-                Row::Repo(g, r) => Some((l.label(i).0, l.repo_entries(g, r).count())),
+                Row::Node(_, n) if l.nodes[n].kind == NodeKind::Repo => {
+                    Some((l.label(i).0, l.nodes[n].files.len()))
+                }
                 _ => None,
             })
             .collect()
@@ -2015,6 +2129,82 @@ impl Commit {
         tree.get_mut_quiet::<ChangesList>(ids.list)
             .map(|l| l.for_rollback())
             .unwrap_or_default()
+    }
+
+    /// The View Options (S24): Group By ▸ Directory and ▸ Module (the
+    /// module roots; empty: off), double-click opening the source, and
+    /// the commit controls (message, Amend, buttons) shown or not.
+    pub fn set_view(
+        &self,
+        tree: &mut WidgetTree,
+        by_dir: bool,
+        modules: Vec<PathBuf>,
+        open_source: bool,
+        controls: bool,
+    ) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(l) = tree.get_mut_quiet::<ChangesList>(ids.list) {
+            l.open_source = open_source;
+        }
+        if tree
+            .get_mut_quiet::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_grouping(by_dir, modules))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+        // Without a repository its parts stay hidden.
+        let bottom = ids.parts[2];
+        if !tree.is_hidden(ids.parts[0]) && tree.is_hidden(bottom) == controls {
+            tree.set_hidden(bottom, !controls);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// The window's content (S24: moved between the Commit window and the
+    /// Git window's Local Changes).
+    pub fn content(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|i| i.root)
+    }
+
+    /// Where View Options' menu goes: under its button.
+    pub fn view_options_at(&self, tree: &mut WidgetTree) -> (f32, f32) {
+        let Some(ids) = *self.ids.borrow() else {
+            return (0.0, 0.0);
+        };
+        let r = tree
+            .get_mut_quiet::<IconBar>(ids.toolbar)
+            .map(|b| b.button_rect(SHOW_IGNORED))
+            .unwrap_or_default();
+        (r.x, r.y + r.h)
+    }
+
+    /// Whether the commit controls show (tests).
+    #[cfg(test)]
+    pub fn controls_shown_for_tests(&self, tree: &WidgetTree) -> bool {
+        self.ids
+            .borrow()
+            .is_some_and(|ids| !tree.is_hidden(ids.parts[2]))
+    }
+
+    /// The node rows shown (tests): label and files.
+    #[cfg(test)]
+    pub fn nodes_for_tests(&self, tree: &mut WidgetTree) -> Vec<(String, usize)> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        let Some(l) = tree.get_mut_quiet::<ChangesList>(ids.list) else {
+            return Vec::new();
+        };
+        (0..l.rows.len())
+            .filter_map(|i| match l.rows[i] {
+                Row::Node(_, n) => Some((l.label(i).0, l.nodes[n].files.len())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The commits Amend can amend (S24): shown in its chooser (the last

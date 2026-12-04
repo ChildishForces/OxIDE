@@ -2771,6 +2771,8 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::copyright::settings())
         // Adding new files to Git (S24).
         .chain(crate::git_add::settings())
+        // The Commit window's view (S24).
+        .chain(crate::commit_view::settings())
         // Commit warnings (S24).
         .chain(crate::commit_warnings::settings())
         // Grammar (S23).
