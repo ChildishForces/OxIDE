@@ -106,6 +106,7 @@ mod history_dialogs;
 mod history_window;
 mod hover;
 mod ide_tools;
+mod ide_tools_debug;
 mod import_dialog;
 mod inspect;
 mod inspect_code;

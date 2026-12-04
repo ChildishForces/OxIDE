@@ -47,7 +47,11 @@ output and exit code (the user may be asked first). `search_text`, `search_regex
 (unsaved editor text included; Local History keeps what they were; paths outside the project \
 are refused); `get_all_open_file_paths` and \
 `open_file_in_editor` show what the user is looking at; `get_repositories` and `git_status` \
-give version control's state. Lines and columns are 1-based.";
+give version control's state. The debugger's tools: `xdebug_add_breakpoint`, \
+`xdebug_remove_breakpoint` and `xdebug_list_breakpoints` manage breakpoints; \
+`xdebug_start_debug_session` debugs a run configuration and waits for it to stop; \
+`xdebug_get_state` gives the stack and variables, `xdebug_evaluate` evaluates an expression in a \
+frame, and `xdebug_control` resumes, pauses, steps or stops. Lines and columns are 1-based.";
 
 fn file_arg(what: &str) -> Value {
     json!({ "type": "string", "description": what })
@@ -313,6 +317,9 @@ pub fn tools() -> Vec<Value> {
             true,
         ),
     ]
+    .into_iter()
+    .chain(crate::ide_tools_debug::tools())
+    .collect()
 }
 
 /// How a run's (or command's) output is cut to `max` lines.
@@ -967,6 +974,8 @@ pub fn find_word(text: &str, name: &str, line: Option<usize>) -> Option<(usize, 
 
 /// What a tool call is waiting for.
 pub(crate) enum Wait {
+    /// The debugger's (S26).
+    Debug(Box<crate::ide_tools_debug::DebugWait>),
     /// Files' servers, then their problems.
     Problems {
         call: ToolCall,
@@ -1318,6 +1327,9 @@ impl Workbench {
             )
         };
         let now = Instant::now();
+        if call.name.starts_with("xdebug_") {
+            return self.debug_tool(tree, call);
+        }
         match call.name.as_str() {
             "get_file_problems" | "lint_files" => {
                 let paths: Vec<String> = if call.name == "lint_files" {
@@ -2279,8 +2291,13 @@ impl Workbench {
                     let dir = self.run_folder(d)?;
                     rows.push(("In the folder".into(), dir.display().to_string()));
                 }
+                let verb = if call.name == "xdebug_start_debug_session" {
+                    "debug"
+                } else {
+                    "run"
+                };
                 Ok((
-                    format!("{who} wants to run the configuration \u{2018}{name}\u{2019}:"),
+                    format!("{who} wants to {verb} the configuration \u{2018}{name}\u{2019}:"),
                     rows,
                 ))
             }
@@ -2291,7 +2308,7 @@ impl Workbench {
     /// confirmation; brave mode skips it). Everything that would run is
     /// shown, every character visible, in a box that wraps and scrolls;
     /// Return is Cancel (D-700).
-    fn ask_to_run(&mut self, tree: &mut WidgetTree, call: ToolCall) {
+    pub(crate) fn ask_to_run(&mut self, tree: &mut WidgetTree, call: ToolCall) {
         let (first, rows) = match self.run_consent(tree, &call) {
             Ok(x) => x,
             Err(e) => return self.tool_fail(&call, e),
@@ -2308,6 +2325,9 @@ impl Workbench {
     /// Run what was asked (confirmed, or in brave mode): a command in the
     /// Terminal, a configuration, or the build.
     fn run_confirmed(&mut self, tree: &mut WidgetTree, call: ToolCall) {
+        if call.name == "xdebug_start_debug_session" {
+            return self.debug_confirmed(tree, call);
+        }
         let a = call.arguments.clone();
         let lines = num(&a, "maxLinesCount").unwrap_or(1000).clamp(1, 100_000) as usize;
         let limit = Duration::from_millis(
@@ -2479,6 +2499,7 @@ impl Workbench {
     /// One wait moved on: `None` once answered.
     fn step_wait(&mut self, tree: &mut WidgetTree, w: Wait) -> Option<Wait> {
         match w {
+            Wait::Debug(d) => self.step_debug_wait(*d).map(|d| Wait::Debug(Box::new(d))),
             Wait::Problems {
                 call,
                 files,

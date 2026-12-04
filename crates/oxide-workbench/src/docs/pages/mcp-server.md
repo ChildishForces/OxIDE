@@ -26,6 +26,10 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 | `list_directory_tree`, `search_file`, `search_text`, `search_regex` | The project's files as a tree, and searches through Find in Files' index, including text you haven't saved. |
 | `read_file`, `create_new_file`, `replace_text_in_file`, `apply_patch` | Reading and changing files as the editor has them. Every change goes through your open editors, and [Local History](doc:local-history) keeps what each file was. `apply_patch` checks the whole patch first: if any part doesn't fit, nothing is changed. It deletes only files (never a folder), to the Trash. |
 | `get_repositories`, `git_status` | The project's repository, its branch and remotes, and the files changed. |
+| `xdebug_list_breakpoints`, `xdebug_add_breakpoint`, `xdebug_remove_breakpoint` | The [breakpoints](doc:debugger) in the editor's gutter: listed, added on a line (with a condition, or a message to log instead of stopping) and removed. |
+| `xdebug_start_debug_session` | Debugs a run configuration and waits until the program stops at a breakpoint or ends, answering with where it stopped. You're asked first, as for a run. |
+| `xdebug_get_state` | The session's state: running or stopped and why, the stopped thread's stack, and the selected frame's variables (another frame's when it's named). |
+| `xdebug_evaluate`, `xdebug_control` | Evaluate an expression in the stopped program's frame, as Evaluate Expression does; resume, pause, step over, into or out, or stop, waiting until it stops again. Everything shows in the Debug window as it happens. |
 
 ### Choosing the tools clients see
 
@@ -43,7 +47,7 @@ Long calls (a build, a run, a server still starting) answer when they're done or
 
 ### Running things: brave mode
 
-Before an agent runs a command in the Terminal or a run configuration, or builds the project, OxIDE asks **Run on the Agent's Behalf?** It shows everything that would run: the whole command, or the configuration's command line with any arguments, environment variables and folder the agent changed for this run. Every character is shown as it is: a run of spaces as **⟨N spaces⟩**, a tab as **⇥**, a line break as **⏎**, and control or invisible characters by their code (**⟨U+…⟩**), so nothing can be hidden off to the side. Long text wraps and scrolls. **Run** runs it; **Cancel**, which Return presses, doesn't.
+Before an agent runs a command in the Terminal or a run configuration, debugs one, or builds the project, OxIDE asks **Run on the Agent's Behalf?** It shows everything that would run: the whole command, or the configuration's command line with any arguments, environment variables and folder the agent changed for this run. Every character is shown as it is: a run of spaces as **⟨N spaces⟩**, a tab as **⇥**, a line break as **⏎**, and control or invisible characters by their code (**⟨U+…⟩**), so nothing can be hidden off to the side. Long text wraps and scrolls. **Run** runs it; **Cancel**, which Return presses, doesn't.
 
 After an agent writes a build file (a build script, the project's manifest, the build tool's settings), the next problems check that saves files asks too, because checking runs the build. **Don't Check** gives the problems found without it.
 

@@ -13003,6 +13003,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (base58 both ways and known addresses, keypair addresses, Sync Keys rewriting `declare_id!` and `Anchor.toml` with its comments kept, completion, all five inspections, the run configuration's command lines and detection, RPC calls against a fake node, cluster lookups and Explorer links, the task's model and Deploy's run request); a snapshot of a scratch Anchor project: the profile active beside Rust's, the mismatch warning on the program ID, and the window with the wallet, programs and explorer (the balance says why the local validator couldn't be reached).
 - **Not verified:** a real cluster, deploy or Surfpool (none installed or running; no network calls from tests).
 
+### D-1034 · S26: the debugger's tools for agents (L1009)
+
+- **What:** `oxide-workbench`'s `ide_tools_debug.rs`, seven MCP tools named as IntelliJ's family is (`xdebug_*`): `xdebug_list_breakpoints`, `xdebug_add_breakpoint` (a condition or a log message), `xdebug_remove_breakpoint`, `xdebug_start_debug_session` (a run configuration debugged, asked first unless brave mode, held in Safe Mode; waits for a stop or the end), `xdebug_get_state` (phase and reason, the thread, the stack with files and lines, the frame's variables; another frame selected first), `xdebug_evaluate` (in a frame; held in Safe Mode, since it runs code), `xdebug_control` (resume, pause, step over/into/out, stop; waits for the next stop). They act through the Debug window's own requests and breakpoints, so the user sees each step there. A new `Wait::Debug`; `Session::eval_answers` counts Evaluate's answers for the wait; the MCP server's instructions and docs table name them.
+- **Why:** the roadmap's item. Through the window's requests rather than a second DAP path: one debugger state, nothing an agent does is hidden.
+- **Verified:** a test against the fake adapter (a session's state text running and stopped: reason, stack, variables; Evaluate's answer counted); the tools' list. The MCP plumbing is the other tools' (tested there).
+- **Not verified:** an agent driving a real debug session (no agent run from the tests).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

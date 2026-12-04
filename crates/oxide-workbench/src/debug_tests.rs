@@ -1427,3 +1427,32 @@ fn breakpoints_wait_log_and_go_and_steps_are_forced() {
     assert_eq!(log, ["`lift", "stepIn", "`restore"]);
     d.stop();
 }
+
+/// The agents' debugger tools (S26) read a stopped session as text (the
+/// stack, the frame's variables) and wait on Evaluate's answers.
+#[test]
+fn agents_read_a_stopped_session() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("App", &a);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "App"));
+    let t = crate::ide_tools_debug::state_text(d.session().unwrap(), Path::new("/tmp/app"));
+    assert!(t.starts_with("Session ‘App’: running"), "{t}");
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| {
+        d.session()
+            .is_some_and(|s| s.phase == Phase::Stopped && s.vars.iter().any(|r| r.var.name == "x"))
+    });
+    let t = crate::ide_tools_debug::state_text(d.session().unwrap(), Path::new("/tmp/app"));
+    assert!(t.contains("Session ‘App’: stopped (breakpoint)"), "{t}");
+    assert!(t.contains("#1 app::main at main.rs:3"), "{t}");
+    assert!(t.contains("x = 1"), "{t}");
+    let before = d.eval_count();
+    d.act(Request::Evaluate("x + 1".into()));
+    poll_until(&mut d, |d| d.eval_count() != before);
+    assert_eq!(d.eval_count(), before + 1);
+    assert_eq!(d.session().unwrap().eval[0].var.value, "1");
+    d.stop_all();
+}

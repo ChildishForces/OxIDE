@@ -65,6 +65,8 @@ pub(crate) fn held_tool(name: &str) -> bool {
         "build_project"
             | "execute_run_configuration"
             | "execute_terminal_command"
+            | "xdebug_start_debug_session"
+            | "xdebug_evaluate"
             | "get_project_modules"
             | "get_project_dependencies"
             | "get_file_problems"

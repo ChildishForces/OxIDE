@@ -1158,6 +1158,9 @@ pub struct Session {
     pub watch_count: usize,
     /// Evaluate Expression's result, and a hovered expression's value.
     pub eval: Vec<VarRow>,
+    /// Evaluate's answers so far (S26: an agent's evaluate waits for the
+    /// next).
+    pub eval_answers: u64,
     pub hover: Vec<VarRow>,
     /// The Inspect windows' trees (S14), by number.
     pub inspect: HashMap<u32, Vec<VarRow>>,
@@ -1331,6 +1334,7 @@ impl Session {
             vars: Vec::new(),
             watch_count: 0,
             eval: Vec::new(),
+            eval_answers: 0,
             hover: Vec::new(),
             inspect: HashMap::new(),
             repl: String::new(),
@@ -2003,6 +2007,7 @@ fn poll_session(
                                 .map(|r| r.var.name.clone())
                                 .unwrap_or_default();
                             s.eval = vec![err(name)];
+                            s.eval_answers += 1;
                             s.changed = true;
                             continue;
                         }
@@ -2365,6 +2370,7 @@ fn poll_session(
                             .map(|r| r.var.name.clone())
                             .unwrap_or_default();
                         s.eval = vec![VarRow::top(v)];
+                        s.eval_answers += 1;
                         s.changed = true;
                     }
                     Pending::Hover(expr) => {
@@ -4916,6 +4922,11 @@ impl Debug {
     }
 
     /// The session shown (the toolbar's, the keys').
+    /// The current session's Evaluate answers so far (S26).
+    pub fn eval_count(&self) -> u64 {
+        self.session().map_or(0, |s| s.eval_answers)
+    }
+
     pub fn session(&self) -> Option<&Session> {
         self.sessions.get(self.current)
     }
