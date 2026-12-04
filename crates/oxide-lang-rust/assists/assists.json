@@ -1,0 +1,1016 @@
+[
+ {
+  "id": "add_braces",
+  "description": "Adds braces to closure bodies, match arm expressions and assignment bodies.",
+  "before": "fn foo(n: i32) -> i32 {\n    match n {\n        1 => n + 1,\n        _ => 0\n    }\n}",
+  "after": "fn foo(n: i32) -> i32 {\n    match n {\n        1 => {\n            n + 1\n        },\n        _ => 0\n    }\n}"
+ },
+ {
+  "id": "add_explicit_method_call_deref",
+  "description": "Insert explicit method call reference and dereferences.",
+  "before": "struct Foo;\nimpl Foo { fn foo(&self) {} }\nfn test() {\n    Foo.foo();\n}",
+  "after": "struct Foo;\nimpl Foo { fn foo(&self) {} }\nfn test() {\n    (&Foo).foo();\n}"
+ },
+ {
+  "id": "add_explicit_enum_discriminant",
+  "description": "Adds explicit discriminant to all enum variants.",
+  "before": "enum TheEnum {\n    Foo,\n    Bar,\n    Baz = 42,\n    Quux,\n}",
+  "after": "enum TheEnum {\n    Foo = 0,\n    Bar = 1,\n    Baz = 42,\n    Quux = 43,\n}"
+ },
+ {
+  "id": "add_explicit_type",
+  "description": "Specify type for a let binding.",
+  "before": "fn main() {\n    let x = 92;\n}",
+  "after": "fn main() {\n    let x: i32 = 92;\n}"
+ },
+ {
+  "id": "add_label_to_loop",
+  "description": "Adds a label to a loop.",
+  "before": "fn main() {\n    loop {\n        break;\n        continue;\n    }\n}",
+  "after": "fn main() {\n    ${0:'l}: loop {\n        break ${0:'l};\n        continue ${0:'l};\n    }\n}"
+ },
+ {
+  "id": "add_lifetime_to_type",
+  "description": "Adds a new lifetime to a struct, enum or union.",
+  "before": "struct Point {\n    x: &u32,\n    y: u32,\n}",
+  "after": "struct Point<'a> {\n    x: &'a u32,\n    y: u32,\n}"
+ },
+ {
+  "id": "add_impl_missing_members",
+  "description": "Adds scaffold for required impl members.",
+  "before": "trait Trait<T> {\n    type X;\n    fn foo(&self) -> T;\n    fn bar(&self) {}\n}\n\nimpl Trait<u32> for () {\n\n}",
+  "after": "trait Trait<T> {\n    type X;\n    fn foo(&self) -> T;\n    fn bar(&self) {}\n}\n\nimpl Trait<u32> for () {\n    type X;\n\n    fn foo(&self) -> u32 {\n        todo!()\n    }\n}"
+ },
+ {
+  "id": "add_impl_default_members",
+  "description": "Adds scaffold for overriding default impl members.",
+  "before": "trait Trait {\n    type X;\n    fn foo(&self);\n    fn bar(&self) {}\n}\n\nimpl Trait for () {\n    type X = ();\n    fn foo(&self) {}\n}",
+  "after": "trait Trait {\n    type X;\n    fn foo(&self);\n    fn bar(&self) {}\n}\n\nimpl Trait for () {\n    type X = ();\n    fn foo(&self) {}\n\n    fn bar(&self) {}\n}"
+ },
+ {
+  "id": "add_missing_match_arms",
+  "description": "Adds missing clauses to a `match` expression.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        \n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } => ${1:todo!()},\n        Action::Stop => ${2:todo!()},\n    }\n}"
+ },
+ {
+  "id": "add_return_type",
+  "description": "Adds the return type to a function or closure inferred from its tail expression if it doesn't have a return\ntype specified. This assists is useable in a functions or closures tail expression or return type position.",
+  "before": "fn foo() { 42i32 }",
+  "after": "fn foo() -> i32 { 42i32 }"
+ },
+ {
+  "id": "add_turbo_fish",
+  "description": "Adds `::<_>` to a call of a generic method or function.",
+  "before": "fn make<T>() -> T { todo!() }\nfn main() {\n    let x = make();\n}",
+  "after": "fn make<T>() -> T { todo!() }\nfn main() {\n    let x = make::<${0:_}>();\n}"
+ },
+ {
+  "id": "apply_demorgan",
+  "description": "Apply [De Morgan's law](https://en.wikipedia.org/wiki/De_Morgan%27s_laws).\nThis transforms expressions of the form `!l || !r` into `!(l && r)`.\nThis also works with `&&`. This assist can only be applied with the cursor\non either `||` or `&&`.",
+  "before": "fn main() {\n    if x != 4 || y < 3.14 {}\n}",
+  "after": "fn main() {\n    if !(x == 4 && y >= 3.14) {}\n}"
+ },
+ {
+  "id": "apply_demorgan_iterator",
+  "description": "Apply [De Morgan's law](https://en.wikipedia.org/wiki/De_Morgan%27s_laws) to\n`Iterator::all` and `Iterator::any`.\n\nThis transforms expressions of the form `!iter.any(|x| predicate(x))` into\n`iter.all(|x| !predicate(x))` and vice versa. This also works the other way for\n`Iterator::all` into `Iterator::any`.",
+  "before": "# //- minicore: iterator\nfn main() {\n    let arr = [1, 2, 3];\n    if !arr.into_iter().any(|num| num == 4) {\n        println!(\"foo\");\n    }\n}",
+  "after": "fn main() {\n    let arr = [1, 2, 3];\n    if arr.into_iter().all(|num| num != 4) {\n        println!(\"foo\");\n    }\n}"
+ },
+ {
+  "id": "auto_import",
+  "description": "If the name is unresolved, provides all possible imports for it.",
+  "before": "fn main() {\n    let map = HashMap::new();\n}\n# pub mod std { pub mod collections { pub struct HashMap { } } }",
+  "after": "use std::collections::HashMap;\n\nfn main() {\n    let map = HashMap::new();\n}\n# pub mod std { pub mod collections { pub struct HashMap { } } }"
+ },
+ {
+  "id": "bind_unused_param",
+  "description": "Binds unused function parameter to an underscore.",
+  "before": "fn some_function(x: i32) {}",
+  "after": "fn some_function(x: i32) {\n    let _ = x;\n}"
+ },
+ {
+  "id": "change_visibility",
+  "description": "Adds or changes existing visibility specifier.",
+  "before": "fn frobnicate() {}",
+  "after": "pub(crate) fn frobnicate() {}"
+ },
+ {
+  "id": "convert_if_to_bool_then",
+  "description": "Converts an if expression into a corresponding `bool::then` call.",
+  "before": "# //- minicore: option\nfn main() {\n    if cond {\n        Some(val)\n    } else {\n        None\n    }\n}",
+  "after": "fn main() {\n    cond.then(|| val)\n}"
+ },
+ {
+  "id": "convert_bool_then_to_if",
+  "description": "Converts a `bool::then` method call to an equivalent if expression.",
+  "before": "# //- minicore: bool_impl\nfn main() {\n    (0 == 0).then(|| val)\n}",
+  "after": "fn main() {\n    if 0 == 0 {\n        Some(val)\n    } else {\n        None\n    }\n}"
+ },
+ {
+  "id": "convert_bool_to_enum",
+  "description": "This converts boolean local variables, fields, constants, and statics into a new\nenum with two variants `Bool::True` and `Bool::False`, as well as replacing\nall assignments with the variants and replacing all usages with `== Bool::True` or\n`== Bool::False`.",
+  "before": "fn main() {\n    let bool = true;\n\n    if bool {\n        println!(\"foo\");\n    }\n}",
+  "after": "#[derive(PartialEq, Eq)]\nenum Bool { True, False }\n\nfn main() {\n    let bool = Bool::True;\n\n    if bool == Bool::True {\n        println!(\"foo\");\n    }\n}"
+ },
+ {
+  "id": "convert_char_literal",
+  "description": "Converts character literals between different representations. Currently supports normal character -> ASCII / Unicode escape.",
+  "before": "const _: char = 'a';",
+  "after": "const _: char = '\\x61';"
+ },
+ {
+  "id": "convert_closure_to_fn",
+  "description": "This converts a closure to a freestanding function, changing all captures to parameters.",
+  "before": "# //- minicore: copy, fn\n# struct String;\n# impl String {\n#     fn new() -> Self {}\n#     fn push_str(&mut self, s: &str) {}\n# }\nfn main() {\n    let mut s = String::new();\n    let closure = |a| s.push_str(a);\n    closure(\"abc\");\n}",
+  "after": "# struct String;\n# impl String {\n#     fn new() -> Self {}\n#     fn push_str(&mut self, s: &str) {}\n# }\nfn main() {\n    let mut s = String::new();\n    fn closure(a: &str, s: &mut String) {\n        s.push_str(a)\n    }\n    closure(\"abc\", &mut s);\n}"
+ },
+ {
+  "id": "line_to_block",
+  "description": "Converts comments between block and single-line form.",
+  "before": "   // Multi-line\n   // comment",
+  "after": "  /*\n  Multi-line\n  comment\n  */"
+ },
+ {
+  "id": "comment_to_doc",
+  "description": "Converts comments to documentation.",
+  "before": "// Wow what a nice module\n// I sure hope this shows up when I hover over it",
+  "after": "//! Wow what a nice module\n//! I sure hope this shows up when I hover over it"
+ },
+ {
+  "id": "convert_for_loop_to_while_let",
+  "description": "Converts a for loop into a while let on the Iterator.",
+  "before": "fn main() {\n    let x = vec![1, 2, 3];\n    for v in x {\n        let y = v * 2;\n    };\n}",
+  "after": "fn main() {\n    let x = vec![1, 2, 3];\n    let mut iter = x.into_iter();\n    while let Some(v) = iter.next() {\n        let y = v * 2;\n    };\n}"
+ },
+ {
+  "id": "convert_from_to_tryfrom",
+  "description": "Converts a From impl to a TryFrom impl, wrapping returns in `Ok`.",
+  "before": "# //- minicore: from\nimpl From<usize> for Thing {\n    fn from(val: usize) -> Self {\n        Thing {\n            b: val.to_string(),\n            a: val\n        }\n    }\n}",
+  "after": "impl TryFrom<usize> for Thing {\n    type Error = ${0:()};\n\n    fn try_from(val: usize) -> Result<Self, Self::Error> {\n        Ok(Thing {\n            b: val.to_string(),\n            a: val\n        })\n    }\n}"
+ },
+ {
+  "id": "convert_integer_literal",
+  "description": "Converts the base of integer literals to other bases.",
+  "before": "const _: i32 = 10;",
+  "after": "const _: i32 = 0b1010;"
+ },
+ {
+  "id": "convert_into_to_from",
+  "description": "Converts an Into impl to an equivalent From impl.",
+  "before": "# //- minicore: from\nimpl Into<Thing> for usize {\n    fn into(self) -> Thing {\n        Thing {\n            b: self.to_string(),\n            a: self\n        }\n    }\n}",
+  "after": "impl From<usize> for Thing {\n    fn from(val: usize) -> Self {\n        Thing {\n            b: val.to_string(),\n            a: val\n        }\n    }\n}"
+ },
+ {
+  "id": "convert_iter_for_each_to_for",
+  "description": "Converts an Iterator::for_each function into a for loop.",
+  "before": "# //- minicore: iterators\n# use core::iter;\nfn main() {\n    let iter = iter::repeat((9, 2));\n    iter.for_each(|(x, y)| {\n        println!(\"x: {}, y: {}\", x, y);\n    });\n}",
+  "after": "# use core::iter;\nfn main() {\n    let iter = iter::repeat((9, 2));\n    for (x, y) in iter {\n        println!(\"x: {}, y: {}\", x, y);\n    }\n}"
+ },
+ {
+  "id": "convert_for_loop_with_for_each",
+  "description": "Converts a for loop into a for_each loop on the Iterator.",
+  "before": "fn main() {\n    let x = vec![1, 2, 3];\n    for v in x {\n        let y = v * 2;\n    }\n}",
+  "after": "fn main() {\n    let x = vec![1, 2, 3];\n    x.into_iter().for_each(|v| {\n        let y = v * 2;\n    });\n}"
+ },
+ {
+  "id": "convert_let_else_to_match",
+  "description": "Converts let-else statement to let statement and match expression.",
+  "before": "fn main() {\n    let Ok(mut x) = f() else { return };\n}",
+  "after": "fn main() {\n    let mut x = match f() {\n        Ok(x) => x,\n        _ => return,\n    };\n}"
+ },
+ {
+  "id": "convert_match_to_let_else",
+  "description": "Converts let statement with match initializer to let-else statement.",
+  "before": "# //- minicore: option\nfn foo(opt: Option<()>) {\n    let val = match opt {\n        Some(it) => it,\n        None => return,\n    };\n}",
+  "after": "fn foo(opt: Option<()>) {\n    let Some(val) = opt else { return };\n}"
+ },
+ {
+  "id": "convert_named_struct_to_tuple_struct",
+  "description": "Converts struct with named fields to tuple struct, and analogously for enum variants with named\nfields.",
+  "before": "struct Point { x: f32, y: f32 }\n\nimpl Point {\n    pub fn new(x: f32, y: f32) -> Self {\n        Point { x, y }\n    }\n\n    pub fn x(&self) -> f32 {\n        self.x\n    }\n\n    pub fn y(&self) -> f32 {\n        self.y\n    }\n}",
+  "after": "struct Point(f32, f32);\n\nimpl Point {\n    pub fn new(x: f32, y: f32) -> Self {\n        Point(x, y)\n    }\n\n    pub fn x(&self) -> f32 {\n        self.0\n    }\n\n    pub fn y(&self) -> f32 {\n        self.1\n    }\n}"
+ },
+ {
+  "id": "convert_nested_function_to_closure",
+  "description": "Converts a function that is defined within the body of another function into a closure.",
+  "before": "fn main() {\n    fn foo(label: &str, number: u64) {\n        println!(\"{}: {}\", label, number);\n    }\n\n    foo(\"Bar\", 100);\n}",
+  "after": "fn main() {\n    let foo = |label: &str, number: u64| {\n        println!(\"{}: {}\", label, number);\n    };\n\n    foo(\"Bar\", 100);\n}"
+ },
+ {
+  "id": "convert_range_for_to_while",
+  "description": "Convert for each range into while loop.",
+  "before": "fn foo() {\n    for i in 3..7 {\n        foo(i);\n    }\n}",
+  "after": "fn foo() {\n    let mut i = 3;\n    while i < 7 {\n        foo(i);\n        i += 1;\n    }\n}"
+ },
+ {
+  "id": "convert_to_guarded_return",
+  "description": "Replace a large conditional with a guarded return.",
+  "before": "fn main() {\n    if cond {\n        foo();\n        bar();\n    }\n}",
+  "after": "fn main() {\n    if !cond {\n        return;\n    }\n    foo();\n    bar();\n}"
+ },
+ {
+  "id": "convert_tuple_return_type_to_struct",
+  "description": "This converts the return type of a function from a tuple type\ninto a tuple struct and updates the body accordingly.",
+  "before": "fn bar() {\n    let (a, b, c) = foo();\n}\n\nfn foo() -> (u32, u32, u32) {\n    (1, 2, 3)\n}",
+  "after": "fn bar() {\n    let FooResult(a, b, c) = foo();\n}\n\nstruct FooResult(u32, u32, u32);\n\nfn foo() -> FooResult {\n    FooResult(1, 2, 3)\n}"
+ },
+ {
+  "id": "convert_tuple_struct_to_named_struct",
+  "description": "Converts tuple struct to struct with named fields, and analogously for tuple enum variants.",
+  "before": "struct Point(f32, f32);\n\nimpl Point {\n    pub fn new(x: f32, y: f32) -> Self {\n        Point(x, y)\n    }\n\n    pub fn x(&self) -> f32 {\n        self.0\n    }\n\n    pub fn y(&self) -> f32 {\n        self.1\n    }\n}",
+  "after": "struct Point { field1: f32, field2: f32 }\n\nimpl Point {\n    pub fn new(x: f32, y: f32) -> Self {\n        Point { field1: x, field2: y }\n    }\n\n    pub fn x(&self) -> f32 {\n        self.field1\n    }\n\n    pub fn y(&self) -> f32 {\n        self.field2\n    }\n}"
+ },
+ {
+  "id": "convert_two_arm_bool_match_to_matches_macro",
+  "description": "Convert 2-arm match that evaluates to a boolean into the equivalent matches! invocation.",
+  "before": "fn main() {\n    match scrutinee {\n        Some(val) if val.cond() => true,\n        _ => false,\n    }\n}",
+  "after": "fn main() {\n    matches!(scrutinee, Some(val) if val.cond())\n}"
+ },
+ {
+  "id": "convert_while_to_loop",
+  "description": "Replace a while with a loop.",
+  "before": "fn main() {\n    while cond {\n        foo();\n    }\n}",
+  "after": "fn main() {\n    loop {\n        if !cond {\n            break;\n        }\n        foo();\n    }\n}"
+ },
+ {
+  "id": "destructure_struct_binding",
+  "description": "Destructures a struct binding in place.",
+  "before": "struct Foo {\n    bar: i32,\n    baz: i32,\n}\nfn main() {\n    let foo = Foo { bar: 1, baz: 2 };\n    let bar2 = foo.bar;\n    let baz2 = &foo.baz;\n}",
+  "after": "struct Foo {\n    bar: i32,\n    baz: i32,\n}\nfn main() {\n    let Foo { bar, baz } = Foo { bar: 1, baz: 2 };\n    let bar2 = bar;\n    let baz2 = &baz;\n}"
+ },
+ {
+  "id": "destructure_tuple_binding",
+  "description": "Destructures a tuple binding in place.",
+  "before": "fn main() {\n    let t = (1,2);\n    let v = t.0;\n}",
+  "after": "fn main() {\n    let (_0, _1) = (1,2);\n    let v = _0;\n}"
+ },
+ {
+  "id": "destructure_tuple_binding_in_sub_pattern",
+  "description": "Destructures tuple items in sub-pattern (after `@`).",
+  "before": "fn main() {\n    let t = (1,2);\n    let v = t.0;\n}",
+  "after": "fn main() {\n    let t @ (_0, _1) = (1,2);\n    let v = _0;\n}"
+ },
+ {
+  "id": "desugar_doc_comment",
+  "description": "Desugars doc-comments to the attribute form.",
+  "before": "/// Multi-line\n/// comment",
+  "after": "#[doc = r\"Multi-line\ncomment\"]"
+ },
+ {
+  "id": "desugar_try_expr_match",
+  "description": "Replaces a `try` expression with a `match` expression.",
+  "before": "# //- minicore: try, option\nfn handle() {\n    let pat = Some(true)?;\n}",
+  "after": "fn handle() {\n    let pat = match Some(true) {\n        Some(it) => it,\n        None => return None,\n    };\n}"
+ },
+ {
+  "id": "desugar_try_expr_let_else",
+  "description": "Replaces a `try` expression with a `let else` statement.",
+  "before": "# //- minicore: try, option\nfn handle() {\n    let pat = Some(true)?;\n}",
+  "after": "fn handle() {\n    let Some(pat) = Some(true) else {\n        return None;\n    };\n}"
+ },
+ {
+  "id": "expand_glob_import",
+  "description": "Expands glob imports.",
+  "before": "mod foo {\n    pub struct Bar;\n    pub struct Baz;\n}\n\nuse foo::*;\n\nfn qux(bar: Bar, baz: Baz) {}",
+  "after": "mod foo {\n    pub struct Bar;\n    pub struct Baz;\n}\n\nuse foo::{Bar, Baz};\n\nfn qux(bar: Bar, baz: Baz) {}"
+ },
+ {
+  "id": "expand_glob_reexport",
+  "description": "Expands non-private glob imports.",
+  "before": "mod foo {\n    pub struct Bar;\n    pub struct Baz;\n}\n\npub use foo::*;",
+  "after": "mod foo {\n    pub struct Bar;\n    pub struct Baz;\n}\n\npub use foo::{Bar, Baz};"
+ },
+ {
+  "id": "expand_record_rest_pattern",
+  "description": "Fills fields by replacing rest pattern in record patterns.",
+  "before": "struct Bar { y: Y, z: Z }\n\nfn foo(bar: Bar) {\n    let Bar { .. } = bar;\n}",
+  "after": "struct Bar { y: Y, z: Z }\n\nfn foo(bar: Bar) {\n    let Bar { y, z } = bar;\n}"
+ },
+ {
+  "id": "expand_tuple_struct_rest_pattern",
+  "description": "Fills fields by replacing rest pattern in tuple struct patterns.",
+  "before": "struct Bar(Y, Z);\n\nfn foo(bar: Bar) {\n    let Bar(..) = bar;\n}",
+  "after": "struct Bar(Y, Z);\n\nfn foo(bar: Bar) {\n    let Bar(_0, _1) = bar;\n}"
+ },
+ {
+  "id": "expand_tuple_rest_pattern",
+  "description": "Fills fields by replacing rest pattern in tuple patterns.",
+  "before": "fn foo(bar: (char, i32, i32)) {\n    let (ch, ..) = bar;\n}",
+  "after": "fn foo(bar: (char, i32, i32)) {\n    let (ch, _1, _2) = bar;\n}"
+ },
+ {
+  "id": "expand_slice_rest_pattern",
+  "description": "Fills fields by replacing rest pattern in slice patterns.",
+  "before": "fn foo(bar: [i32; 3]) {\n    let [first, ..] = bar;\n}",
+  "after": "fn foo(bar: [i32; 3]) {\n    let [first, _1, _2] = bar;\n}"
+ },
+ {
+  "id": "extract_expressions_from_format_string",
+  "description": "Move an expression out of a format string.",
+  "before": "# //- minicore: fmt\nfn main() {\n    print!(\"{var} {x + 1}\");\n}",
+  "after": "fn main() {\n    print!(\"{var} {}\", x + 1);\n}"
+ },
+ {
+  "id": "extract_function",
+  "description": "Extracts selected statements and comments into new function.",
+  "before": "fn main() {\n    let n = 1;\n    let m = n + 2;\n    // calculate\n    let k = m + n;\n    let g = 3;\n}",
+  "after": "fn main() {\n    let n = 1;\n    fun_name(n);\n    let g = 3;\n}\n\nfn fun_name(n: i32) {\n    let m = n + 2;\n    // calculate\n    let k = m + n;\n}"
+ },
+ {
+  "id": "extract_module",
+  "description": "Extracts a selected region as separate module. All the references, visibility and imports are\nresolved.",
+  "before": "fn foo(name: i32) -> i32 {\n    name + 1\n}\n\nfn bar(name: i32) -> i32 {\n    name + 2\n}",
+  "after": "mod modname {\n    pub(crate) fn foo(name: i32) -> i32 {\n        name + 1\n    }\n}\n\nfn bar(name: i32) -> i32 {\n    name + 2\n}"
+ },
+ {
+  "id": "extract_struct_from_enum_variant",
+  "description": "Extracts a struct from enum variant.",
+  "before": "enum A { One(u32, u32) }",
+  "after": "struct One(u32, u32);\n\nenum A { One(One) }"
+ },
+ {
+  "id": "extract_type_alias",
+  "description": "Extracts the selected type as a type alias.",
+  "before": "struct S {\n    field: (u8, u8, u8),\n}",
+  "after": "type Type = (u8, u8, u8);\n\nstruct S {\n    field: Type,\n}"
+ },
+ {
+  "id": "extract_variable",
+  "description": "Extracts subexpression into a variable.",
+  "before": "fn main() {\n    (1 + 2) * 4;\n}",
+  "after": "fn main() {\n    let var_name = 1 + 2;\n    var_name * 4;\n}"
+ },
+ {
+  "id": "extract_constant",
+  "description": "Extracts subexpression into a constant.",
+  "before": "fn main() {\n    (1 + 2) * 4;\n}",
+  "after": "fn main() {\n    const VAR_NAME: i32 = 1 + 2;\n    VAR_NAME * 4;\n}"
+ },
+ {
+  "id": "extract_static",
+  "description": "Extracts subexpression into a static.",
+  "before": "fn main() {\n    (1 + 2) * 4;\n}",
+  "after": "fn main() {\n    static VAR_NAME: i32 = 1 + 2;\n    VAR_NAME * 4;\n}"
+ },
+ {
+  "id": "fix_visibility",
+  "description": "Note that there is some duplication between this and the no_such_field diagnostic.\n\nMakes inaccessible item public.",
+  "before": "mod m {\n    fn frobnicate() {}\n}\nfn main() {\n    m::frobnicate();\n}",
+  "after": "mod m {\n    pub(crate) fn frobnicate() {}\n}\nfn main() {\n    m::frobnicate();\n}"
+ },
+ {
+  "id": "flip_binexpr",
+  "description": "Flips operands of a binary expression.",
+  "before": "fn main() {\n    let _ = 90 + 2;\n}",
+  "after": "fn main() {\n    let _ = 2 + 90;\n}"
+ },
+ {
+  "id": "flip_range_expr",
+  "description": "Flips operands of a range expression.",
+  "before": "fn main() {\n    let _ = 90..2;\n}",
+  "after": "fn main() {\n    let _ = 2..90;\n}"
+ },
+ {
+  "id": "flip_comma",
+  "description": "Flips two comma-separated items.",
+  "before": "fn main() {\n    ((1, 2), (3, 4));\n}",
+  "after": "fn main() {\n    ((3, 4), (1, 2));\n}"
+ },
+ {
+  "id": "flip_or_pattern",
+  "description": "Flips two patterns in an or-pattern.",
+  "before": "fn foo() {\n    let (a | b) = 1;\n}",
+  "after": "fn foo() {\n    let (b | a) = 1;\n}"
+ },
+ {
+  "id": "flip_trait_bound",
+  "description": "Flips two trait bounds.",
+  "before": "fn foo<T: Clone + Copy>() { }",
+  "after": "fn foo<T: Copy + Clone>() { }"
+ },
+ {
+  "id": "generate_blanket_trait_impl",
+  "description": "Generate blanket trait implementation.",
+  "before": "trait Foo<T: Send>: ToOwned\nwhere\n    Self::Owned: Default,\n{\n    fn foo(&self) -> T;\n\n    fn print_foo(&self) {\n        println!(\"{}\", self.foo());\n    }\n}",
+  "after": "trait Foo<T: Send>: ToOwned\nwhere\n    Self::Owned: Default,\n{\n    fn foo(&self) -> T;\n\n    fn print_foo(&self) {\n        println!(\"{}\", self.foo());\n    }\n}\n\nimpl<T: Send, T1: ToOwned + ?Sized> Foo<T> for T1\nwhere\n    Self::Owned: Default,\n{\n    fn foo(&self) -> T {\n        todo!()\n    }\n}"
+ },
+ {
+  "id": "generate_constant",
+  "description": "Generate a named constant.",
+  "before": "struct S { i: usize }\nimpl S { pub fn new(n: usize) {} }\nfn main() {\n    let v = S::new(CAPACITY);\n}",
+  "after": "struct S { i: usize }\nimpl S { pub fn new(n: usize) {} }\nfn main() {\n    const CAPACITY: usize = ;\n    let v = S::new(CAPACITY);\n}"
+ },
+ {
+  "id": "generate_default_from_enum_variant",
+  "description": "Adds a Default impl for an enum using a variant.",
+  "before": "enum Version {\n Undefined,\n Minor,\n Major,\n}",
+  "after": "enum Version {\n Undefined,\n Minor,\n Major,\n}\n\nimpl Default for Version {\n    fn default() -> Self {\n        Self::Minor\n    }\n}"
+ },
+ {
+  "id": "generate_default_from_new",
+  "description": "Generates default implementation from new method.",
+  "before": "# //- minicore: default\nstruct Example { _inner: () }\n\nimpl Example {\n    pub fn new() -> Self {\n        Self { _inner: () }\n    }\n}",
+  "after": "struct Example { _inner: () }\n\nimpl Example {\n    pub fn new() -> Self {\n        Self { _inner: () }\n    }\n}\n\nimpl Default for Example {\n    fn default() -> Self {\n        Self::new()\n    }\n}"
+ },
+ {
+  "id": "generate_delegate_methods",
+  "description": "Generate delegate methods.",
+  "before": "struct Age(u8);\nimpl Age {\n    fn age(&self) -> u8 {\n        self.0\n    }\n}\n\nstruct Person {\n    age: Age,\n}",
+  "after": "struct Age(u8);\nimpl Age {\n    fn age(&self) -> u8 {\n        self.0\n    }\n}\n\nstruct Person {\n    age: Age,\n}\n\nimpl Person {\n    fn age(&self) -> u8 {\n        self.age.age()\n    }\n}"
+ },
+ {
+  "id": "generate_delegate_trait",
+  "description": "Generate delegate trait implementation for `StructField`s.",
+  "before": "trait SomeTrait {\n    type T;\n    fn fn_(arg: u32) -> u32;\n    fn method_(&mut self) -> bool;\n}\nstruct A;\nimpl SomeTrait for A {\n    type T = u32;\n\n    fn fn_(arg: u32) -> u32 {\n        42\n    }\n\n    fn method_(&mut self) -> bool {\n        false\n    }\n}\nstruct B {\n    a: A,\n}",
+  "after": "trait SomeTrait {\n    type T;\n    fn fn_(arg: u32) -> u32;\n    fn method_(&mut self) -> bool;\n}\nstruct A;\nimpl SomeTrait for A {\n    type T = u32;\n\n    fn fn_(arg: u32) -> u32 {\n        42\n    }\n\n    fn method_(&mut self) -> bool {\n        false\n    }\n}\nstruct B {\n    a: A,\n}\n\nimpl SomeTrait for B {\n    type T = <A as SomeTrait>::T;\n\n    fn fn_(arg: u32) -> u32 {\n        <A as SomeTrait>::fn_(arg)\n    }\n\n    fn method_(&mut self) -> bool {\n        <A as SomeTrait>::method_(&mut self.a)\n    }\n}"
+ },
+ {
+  "id": "generate_deref",
+  "description": "Generate `Deref` impl using the given struct field.",
+  "before": "# //- minicore: deref, deref_mut\nstruct A;\nstruct B {\n   a: A\n}",
+  "after": "struct A;\nstruct B {\n   a: A\n}\n\nimpl core::ops::Deref for B {\n    type Target = A;\n\n    fn deref(&self) -> &Self::Target {\n        &self.a\n    }\n}"
+ },
+ {
+  "id": "generate_derive",
+  "description": "Adds a new `#[derive()]` clause to a struct or enum.",
+  "before": "struct Point {\n    x: u32,\n    y: u32,\n}",
+  "after": "#[derive()]\nstruct Point {\n    x: u32,\n    y: u32,\n}"
+ },
+ {
+  "id": "generate_documentation_template",
+  "description": "Adds a documentation template above a function definition / declaration.",
+  "before": "pub struct S;\nimpl S {\n    pub unsafe fn set_len(&mut self, len: usize) -> Result<(), std::io::Error> {\n        /* ... */\n    }\n}",
+  "after": "pub struct S;\nimpl S {\n    /// Sets the length of this [`S`].\n    ///\n    /// # Errors\n    ///\n    /// This function will return an error if .\n    ///\n    /// # Safety\n    ///\n    /// .\n    pub unsafe fn set_len(&mut self, len: usize) -> Result<(), std::io::Error> {\n        /* ... */\n    }\n}"
+ },
+ {
+  "id": "generate_doc_example",
+  "description": "Generates a rustdoc example when editing an item's documentation.",
+  "before": "/// Adds two numbers.\npub fn add(a: i32, b: i32) -> i32 { a + b }",
+  "after": "/// Adds two numbers.\n///\n/// # Examples\n///\n/// ```\n/// use ra_test_fixture::add;\n///\n/// assert_eq!(add(a, b), );\n/// ```\npub fn add(a: i32, b: i32) -> i32 { a + b }"
+ },
+ {
+  "id": "generate_enum_is_method",
+  "description": "Generate an `is_` method for this enum variant.",
+  "before": "enum Version {\n Undefined,\n Minor,\n Major,\n}",
+  "after": "enum Version {\n Undefined,\n Minor,\n Major,\n}\n\nimpl Version {\n    /// Returns `true` if the version is [`Minor`].\n    ///\n    /// [`Minor`]: Version::Minor\n    #[must_use]\n    fn is_minor(&self) -> bool {\n        matches!(self, Self::Minor)\n    }\n}"
+ },
+ {
+  "id": "generate_enum_try_into_method",
+  "description": "Generate a `try_into_` method for this enum variant.",
+  "before": "enum Value {\n Number(i32),\n Text(String),\n}",
+  "after": "enum Value {\n Number(i32),\n Text(String),\n}\n\nimpl Value {\n    fn try_into_text(self) -> Result<String, Self> {\n        if let Self::Text(v) = self {\n            Ok(v)\n        } else {\n            Err(self)\n        }\n    }\n}"
+ },
+ {
+  "id": "generate_enum_as_method",
+  "description": "Generate an `as_` method for this enum variant.",
+  "before": "enum Value {\n Number(i32),\n Text(String),\n}",
+  "after": "enum Value {\n Number(i32),\n Text(String),\n}\n\nimpl Value {\n    fn as_text(&self) -> Option<&String> {\n        if let Self::Text(v) = self {\n            Some(v)\n        } else {\n            None\n        }\n    }\n}"
+ },
+ {
+  "id": "generate_enum_variant",
+  "description": "Adds a variant to an enum.",
+  "before": "enum Countries {\n    Ghana,\n}\n\nfn main() {\n    let country = Countries::Lesotho;\n}",
+  "after": "enum Countries {\n    Ghana,\n    Lesotho,\n}\n\nfn main() {\n    let country = Countries::Lesotho;\n}"
+ },
+ {
+  "id": "generate_fn_type_alias_named",
+  "description": "Generate a type alias for the function with named parameters.",
+  "before": "unsafe fn foo(n: i32) -> i32 { 42i32 }",
+  "after": "type ${0:FooFn} = unsafe fn(n: i32) -> i32;\n\nunsafe fn foo(n: i32) -> i32 { 42i32 }"
+ },
+ {
+  "id": "generate_fn_type_alias_unnamed",
+  "description": "Generate a type alias for the function with unnamed parameters.",
+  "before": "unsafe fn foo(n: i32) -> i32 { 42i32 }",
+  "after": "type ${0:FooFn} = unsafe fn(i32) -> i32;\n\nunsafe fn foo(n: i32) -> i32 { 42i32 }"
+ },
+ {
+  "id": "generate_from_impl_for_enum",
+  "description": "Adds a From impl for this enum variant with one tuple field.",
+  "before": "enum A { One(u32) }",
+  "after": "enum A { One(u32) }\n\nimpl From<u32> for A {\n    fn from(v: u32) -> Self {\n        Self::One(v)\n    }\n}"
+ },
+ {
+  "id": "generate_function",
+  "description": "Adds a stub function with a signature matching the function under the cursor.",
+  "before": "struct Baz;\nfn baz() -> Baz { Baz }\nfn foo() {\n    bar(\"\", baz());\n}\n",
+  "after": "struct Baz;\nfn baz() -> Baz { Baz }\nfn foo() {\n    bar(\"\", baz());\n}\n\nfn bar(arg: &'static str, baz: Baz) ${0:-> _} {\n    todo!()\n}\n"
+ },
+ {
+  "id": "generate_setter",
+  "description": "Generate a setter method.",
+  "before": "struct Person {\n    name: String,\n}",
+  "after": "struct Person {\n    name: String,\n}\n\nimpl Person {\n    fn set_name(&mut self, name: String) {\n        self.name = name;\n    }\n}"
+ },
+ {
+  "id": "generate_getter",
+  "description": "Generate a getter method.",
+  "before": "# //- minicore: as_ref, deref\n# pub struct String;\n# impl AsRef<str> for String {\n#     fn as_ref(&self) -> &str {\n#         \"\"\n#     }\n# }\n#\n# impl core::ops::Deref for String {\n#     type Target = str;\n#     fn deref(&self) -> &Self::Target {\n#         \"\"\n#     }\n# }\n#\nstruct Person {\n    name: String,\n}",
+  "after": "# pub struct String;\n# impl AsRef<str> for String {\n#     fn as_ref(&self) -> &str {\n#         \"\"\n#     }\n# }\n#\n# impl core::ops::Deref for String {\n#     type Target = str;\n#     fn deref(&self) -> &Self::Target {\n#         \"\"\n#     }\n# }\n#\nstruct Person {\n    name: String,\n}\n\nimpl Person {\n    fn name(&self) -> &str {\n        &self.name\n    }\n}"
+ },
+ {
+  "id": "generate_getter_mut",
+  "description": "Generate a mut getter method.",
+  "before": "struct Person {\n    name: String,\n}",
+  "after": "struct Person {\n    name: String,\n}\n\nimpl Person {\n    fn name_mut(&mut self) -> &mut String {\n        &mut self.name\n    }\n}"
+ },
+ {
+  "id": "generate_impl",
+  "description": "Adds a new inherent impl for a type.",
+  "before": "struct Ctx<T: Clone> {\n    data: T,\n}",
+  "after": "struct Ctx<T: Clone> {\n    data: T,\n}\n\nimpl<T: Clone> Ctx<T> {}"
+ },
+ {
+  "id": "generate_trait_impl",
+  "description": "Adds a new trait impl for a type.",
+  "before": "struct Ctx<T: Clone> {\n    data: T,\n}",
+  "after": "struct Ctx<T: Clone> {\n    data: T,\n}\n\nimpl<T: Clone> ${1:_} for Ctx<T> {}"
+ },
+ {
+  "id": "generate_impl_trait",
+  "description": "Adds this trait impl for a type.",
+  "before": "trait Foo {\n    fn foo(&self) -> i32;\n}",
+  "after": "trait Foo {\n    fn foo(&self) -> i32;\n}\n\nimpl Foo for ${1:_} {\n    fn foo(&self) -> i32 {\n        todo!()\n    }\n}"
+ },
+ {
+  "id": "generate_is_empty_from_len",
+  "description": "Generates is_empty implementation from the len method.",
+  "before": "struct MyStruct { data: Vec<String> }\n\nimpl MyStruct {\n    #[must_use]\n    pub fn len(&self) -> usize {\n        self.data.len()\n    }\n}",
+  "after": "struct MyStruct { data: Vec<String> }\n\nimpl MyStruct {\n    #[must_use]\n    pub fn len(&self) -> usize {\n        self.data.len()\n    }\n\n    #[must_use]\n    pub fn is_empty(&self) -> bool {\n        self.len() == 0\n    }\n}"
+ },
+ {
+  "id": "generate_mut_trait_impl",
+  "description": "Adds a IndexMut impl from the `Index` trait.",
+  "before": "# //- minicore: index\npub enum Axis { X = 0, Y = 1, Z = 2 }\n\nimpl<T> core::ops::Index<Axis> for [T; 3] {\n    type Output = T;\n\n    fn index(&self, index: Axis) -> &Self::Output {\n        &self[index as usize]\n    }\n}",
+  "after": "pub enum Axis { X = 0, Y = 1, Z = 2 }\n\nimpl<T> core::ops::IndexMut<Axis> for [T; 3] {\n    fn index_mut(&mut self, index: Axis) -> &mut Self::Output {\n        &mut self[index as usize]\n    }\n}\n\nimpl<T> core::ops::Index<Axis> for [T; 3] {\n    type Output = T;\n\n    fn index(&self, index: Axis) -> &Self::Output {\n        &self[index as usize]\n    }\n}"
+ },
+ {
+  "id": "generate_new",
+  "description": "Adds a `fn new` for a type.",
+  "before": "struct Ctx<T: Clone> {\n     data: T,\n}",
+  "after": "struct Ctx<T: Clone> {\n     data: T,\n}\n\nimpl<T: Clone> Ctx<T> {\n    fn new(data: T) -> Self {\n        Self { data }\n    }\n}"
+ },
+ {
+  "id": "generate_single_field_struct_from",
+  "description": "Implement From for a single field structure, ignore trivial types.",
+  "before": "# //- minicore: from, phantom_data\nuse core::marker::PhantomData;\nstruct Foo<T> {\n    id: i32,\n    _phantom_data: PhantomData<T>,\n}",
+  "after": "use core::marker::PhantomData;\nstruct Foo<T> {\n    id: i32,\n    _phantom_data: PhantomData<T>,\n}\n\nimpl<T> From<i32> for Foo<T> {\n    fn from(id: i32) -> Self {\n        Self { id, _phantom_data: PhantomData }\n    }\n}"
+ },
+ {
+  "id": "generate_trait_from_impl",
+  "description": "Generate trait for an already defined inherent impl and convert impl to a trait impl.",
+  "before": "struct Foo<const N: usize>([i32; N]);\n\nmacro_rules! const_maker {\n    ($t:ty, $v:tt) => {\n        const CONST: $t = $v;\n    };\n}\n\nimpl<const N: usize> Foo<N> {\n    // Used as an associated constant.\n    const CONST_ASSOC: usize = N * 4;\n\n    fn create() -> Option<()> {\n        Some(())\n    }\n\n    const_maker! {i32, 7}\n}",
+  "after": "struct Foo<const N: usize>([i32; N]);\n\nmacro_rules! const_maker {\n    ($t:ty, $v:tt) => {\n        const CONST: $t = $v;\n    };\n}\n\ntrait ${0:Create}<const N: usize> {\n    // Used as an associated constant.\n    const CONST_ASSOC: usize = N * 4;\n\n    fn create() -> Option<()>;\n\n    const_maker! {i32, 7}\n}\n\nimpl<const N: usize> ${0:Create}<N> for Foo<N> {\n    // Used as an associated constant.\n    const CONST_ASSOC: usize = N * 4;\n\n    fn create() -> Option<()> {\n        Some(())\n    }\n\n    const_maker! {i32, 7}\n}"
+ },
+ {
+  "id": "inline_into_callers",
+  "description": "Inline a function or method body into all of its callers where possible, creating a `let` statement per parameter\nunless the parameter can be inlined. The parameter will be inlined either if it the supplied argument is a simple local\nor if the parameter is only accessed inside the function body once.\nIf all calls can be inlined the function will be removed.",
+  "before": "fn print(_: &str) {}\nfn foo(word: &str) {\n    if !word.is_empty() {\n        print(word);\n    }\n}\nfn bar() {\n    foo(\"안녕하세요\");\n    foo(\"여러분\");\n}",
+  "after": "fn print(_: &str) {}\n\nfn bar() {\n    {\n        let word: &str = \"안녕하세요\";\n        if !word.is_empty() {\n            print(word);\n        }\n    };\n    {\n        let word: &str = \"여러분\";\n        if !word.is_empty() {\n            print(word);\n        }\n    };\n}"
+ },
+ {
+  "id": "inline_call",
+  "description": "Inlines a function or method body creating a `let` statement per parameter unless the parameter\ncan be inlined. The parameter will be inlined either if it the supplied argument is a simple local\nor if the parameter is only accessed inside the function body once.",
+  "before": "# //- minicore: option\nfn foo(name: Option<&str>) {\n    let name = name.unwrap();\n}",
+  "after": "fn foo(name: Option<&str>) {\n    let name = match name {\n            Some(val) => val,\n            None => panic!(\"called `Option::unwrap()` on a `None` value\"),\n        };\n}"
+ },
+ {
+  "id": "inline_const_as_literal",
+  "description": "Evaluate and inline const variable as literal.",
+  "before": "const STRING: &str = \"Hello, World!\";\n\nfn something() -> &'static str {\n    STRING\n}",
+  "after": "const STRING: &str = \"Hello, World!\";\n\nfn something() -> &'static str {\n    \"Hello, World!\"\n}"
+ },
+ {
+  "id": "inline_local_variable",
+  "description": "Inlines a local variable.",
+  "before": "fn main() {\n    let x = 1 + 2;\n    x * 4;\n}",
+  "after": "fn main() {\n    (1 + 2) * 4;\n}"
+ },
+ {
+  "id": "inline_macro",
+  "description": "Takes a macro and inlines it one step.",
+  "before": "macro_rules! num {\n    (+$($t:tt)+) => (1 + num!($($t )+));\n    (-$($t:tt)+) => (-1 + num!($($t )+));\n    (+) => (1);\n    (-) => (-1);\n}\n\nfn main() {\n    let number = num!(+ + + - + +);\n    println!(\"{number}\");\n}",
+  "after": "macro_rules! num {\n    (+$($t:tt)+) => (1 + num!($($t )+));\n    (-$($t:tt)+) => (-1 + num!($($t )+));\n    (+) => (1);\n    (-) => (-1);\n}\n\nfn main() {\n    let number = 1+num!(+ + - + +);\n    println!(\"{number}\");\n}"
+ },
+ {
+  "id": "inline_type_alias_uses",
+  "description": "Inline a type alias into all of its uses where possible.",
+  "before": "type A = i32;\nfn id(x: A) -> A {\n    x\n};\nfn foo() {\n    let _: A = 3;\n}",
+  "after": "\nfn id(x: i32) -> i32 {\n    x\n};\nfn foo() {\n    let _: i32 = 3;\n}"
+ },
+ {
+  "id": "inline_type_alias",
+  "description": "Replace a type alias with its concrete type.",
+  "before": "type A<T = u32> = Vec<T>;\n\nfn main() {\n    let a: A;\n}",
+  "after": "type A<T = u32> = Vec<T>;\n\nfn main() {\n    let a: Vec<u32>;\n}"
+ },
+ {
+  "id": "into_to_qualified_from",
+  "description": "Convert an `into` method call to a fully qualified `from` call.",
+  "before": "//- minicore: from\nstruct B;\nimpl From<i32> for B {\n    fn from(a: i32) -> Self {\n       B\n    }\n}\n\nfn main() -> () {\n    let a = 3;\n    let b: B = a.into();\n}",
+  "after": "struct B;\nimpl From<i32> for B {\n    fn from(a: i32) -> Self {\n       B\n    }\n}\n\nfn main() -> () {\n    let a = 3;\n    let b: B = B::from(a);\n}"
+ },
+ {
+  "id": "introduce_named_lifetime",
+  "description": "Change an anonymous lifetime to a named lifetime.",
+  "before": "impl Cursor<'_> {\n    fn node(self) -> &SyntaxNode {\n        match self {\n            Cursor::Replace(node) | Cursor::Before(node) => node,\n        }\n    }\n}",
+  "after": "impl<'a> Cursor<'a> {\n    fn node(self) -> &SyntaxNode {\n        match self {\n            Cursor::Replace(node) | Cursor::Before(node) => node,\n        }\n    }\n}"
+ },
+ {
+  "id": "introduce_named_type_parameter",
+  "description": "Replaces `impl Trait` function argument with the named generic.",
+  "before": "fn foo(bar: impl Bar) {}",
+  "after": "fn foo<B: Bar>(bar: B) {}"
+ },
+ {
+  "id": "invert_if",
+  "description": "This transforms if expressions of the form `if !x {A} else {B}` into `if x {B} else {A}`\nThis also works with `!=`. This assist can only be applied with the cursor on `if`.",
+  "before": "fn main() {\n    if !y { A } else { B }\n}",
+  "after": "fn main() {\n    if y { B } else { A }\n}"
+ },
+ {
+  "id": "merge_imports",
+  "description": "Merges neighbor imports with a common prefix.",
+  "before": "use std::fmt::Formatter;\nuse std::io;",
+  "after": "use std::{fmt::Formatter, io};"
+ },
+ {
+  "id": "merge_match_arms",
+  "description": "Merges the current match arm with the following if their bodies are identical.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move(..) => foo(),\n        Action::Stop => foo(),\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move(..) | Action::Stop => foo(),\n    }\n}"
+ },
+ {
+  "id": "merge_nested_if",
+  "description": "This transforms if expressions of the form `if x { if y {A} }` into `if x && y {A}`\nThis assist can only be applied with the cursor on `if`.",
+  "before": "fn main() {\n   if x == 3 { if y == 4 { 1 } }\n}",
+  "after": "fn main() {\n   if x == 3 && y == 4 { 1 }\n}"
+ },
+ {
+  "id": "move_bounds_to_where_clause",
+  "description": "Moves inline type bounds to a where clause.",
+  "before": "fn apply<T, U, F: FnOnce(T) -> U>(f: F, x: T) -> U {\n    f(x)\n}",
+  "after": "fn apply<T, U, F>(f: F, x: T) -> U where F: FnOnce(T) -> U {\n    f(x)\n}"
+ },
+ {
+  "id": "move_const_to_impl",
+  "description": "Move a local constant item in a method to impl's associated constant. All the references will be\nqualified with `Self::`.",
+  "before": "struct S;\nimpl S {\n    fn foo() -> usize {\n        /// The answer.\n        const C: usize = 42;\n\n        C * C\n    }\n}",
+  "after": "struct S;\nimpl S {\n    /// The answer.\n    const C: usize = 42;\n\n    fn foo() -> usize {\n        Self::C * Self::C\n    }\n}"
+ },
+ {
+  "id": "move_from_mod_rs",
+  "description": "Moves xxx/mod.rs to xxx.rs.",
+  "before": "//- /main.rs\nmod a;\n//- /a/mod.rs\nfn t() {}",
+  "after": "fn t() {}"
+ },
+ {
+  "id": "move_guard_to_arm_body",
+  "description": "Moves match guard into match arm body.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } if distance > 10 => foo(),\n        _ => (),\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } => if distance > 10 {\n            foo()\n        },\n        _ => (),\n    }\n}"
+ },
+ {
+  "id": "move_arm_cond_to_match_guard",
+  "description": "Moves if expression from match arm body into a guard.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } => if distance > 10 { foo() },\n        _ => (),\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } if distance > 10 => foo(),\n        _ => (),\n    }\n}"
+ },
+ {
+  "id": "move_module_to_file",
+  "description": "Moves inline module's contents to a separate file.",
+  "before": "mod foo {\n    fn t() {}\n}",
+  "after": "mod foo;"
+ },
+ {
+  "id": "move_to_mod_rs",
+  "description": "Moves xxx.rs to xxx/mod.rs.",
+  "before": "//- /main.rs\nmod a;\n//- /a.rs\nfn t() {}",
+  "after": "fn t() {}"
+ },
+ {
+  "id": "normalize_import",
+  "description": "Normalizes an import.",
+  "before": "use std::{io, {fmt::Formatter}};",
+  "after": "use std::{fmt::Formatter, io};"
+ },
+ {
+  "id": "reformat_number_literal",
+  "description": "Adds or removes separators from integer literal.",
+  "before": "const _: i32 = 1012345;",
+  "after": "const _: i32 = 1_012_345;"
+ },
+ {
+  "id": "promote_local_to_const",
+  "description": "Promotes a local variable to a const item changing its name to a `SCREAMING_SNAKE_CASE` variant\nif the local uses no non-const expressions.",
+  "before": "fn main() {\n    let foo = true;\n\n    if foo {\n        println!(\"It's true\");\n    } else {\n        println!(\"It's false\");\n    }\n}",
+  "after": "fn main() {\n    const FOO: bool = true;\n\n    if FOO {\n        println!(\"It's true\");\n    } else {\n        println!(\"It's false\");\n    }\n}"
+ },
+ {
+  "id": "pull_assignment_up",
+  "description": "Extracts variable assignment to outside an if or match statement.",
+  "before": "fn main() {\n    let mut foo = 6;\n\n    if true {\n        foo = 5;\n    } else {\n        foo = 4;\n    }\n}",
+  "after": "fn main() {\n    let mut foo = 6;\n\n    foo = if true {\n        5\n    } else {\n        4\n    };\n}"
+ },
+ {
+  "id": "qualify_method_call",
+  "description": "Replaces the method call with a qualified function call.",
+  "before": "struct Foo;\nimpl Foo {\n    fn foo(&self) {}\n}\nfn main() {\n    let foo = Foo;\n    foo.foo();\n}",
+  "after": "struct Foo;\nimpl Foo {\n    fn foo(&self) {}\n}\nfn main() {\n    let foo = Foo;\n    Foo::foo(&foo);\n}"
+ },
+ {
+  "id": "qualify_path",
+  "description": "If the name is unresolved, provides all possible qualified paths for it.",
+  "before": "fn main() {\n    let map = HashMap::new();\n}\n# pub mod std { pub mod collections { pub struct HashMap { } } }",
+  "after": "fn main() {\n    let map = std::collections::HashMap::new();\n}\n# pub mod std { pub mod collections { pub struct HashMap { } } }"
+ },
+ {
+  "id": "make_raw_string",
+  "description": "Adds `r#` to a plain string literal.",
+  "before": "fn main() {\n    \"Hello, World!\";\n}",
+  "after": "fn main() {\n    r#\"Hello, World!\"#;\n}"
+ },
+ {
+  "id": "make_usual_string",
+  "description": "Turns a raw string into a plain string.",
+  "before": "fn main() {\n    r#\"Hello, \"World!\"\"#;\n}",
+  "after": "fn main() {\n    \"Hello, \\\"World!\\\"\";\n}"
+ },
+ {
+  "id": "add_hash",
+  "description": "Adds a hash to a raw string literal.",
+  "before": "fn main() {\n    r#\"Hello, World!\"#;\n}",
+  "after": "fn main() {\n    r##\"Hello, World!\"##;\n}"
+ },
+ {
+  "id": "remove_hash",
+  "description": "Removes a hash from a raw string literal.",
+  "before": "fn main() {\n    r#\"Hello, World!\"#;\n}",
+  "after": "fn main() {\n    r\"Hello, World!\";\n}"
+ },
+ {
+  "id": "remove_dbg",
+  "description": "Removes `dbg!()` macro call.",
+  "before": "fn main() {\n    let x = dbg!(42 * dbg!(4 + 2));\n}",
+  "after": "fn main() {\n    let x = 42 * (4 + 2);\n}"
+ },
+ {
+  "id": "remove_else_branches",
+  "description": "Removes the `else` keyword and else branches.",
+  "before": "fn main() {\n    if true {\n        let _ = 2;\n    } else {\n        unreachable!();\n    }\n}",
+  "after": "fn main() {\n    if true {\n        let _ = 2;\n    }\n}"
+ },
+ {
+  "id": "remove_mut",
+  "description": "Removes the `mut` keyword.",
+  "before": "impl Walrus {\n    fn feed(&mut self, amount: u32) {}\n}",
+  "after": "impl Walrus {\n    fn feed(&self, amount: u32) {}\n}"
+ },
+ {
+  "id": "remove_parentheses",
+  "description": "Removes redundant parentheses.",
+  "before": "fn main() {\n    _ = (2) + 2;\n}",
+  "after": "fn main() {\n    _ = 2 + 2;\n}"
+ },
+ {
+  "id": "remove_underscore_from_used_variables",
+  "description": "Removes underscore from used variables.",
+  "before": "fn main() {\n    let mut _foo = 1;\n    _foo = 2;\n}",
+  "after": "fn main() {\n    let mut foo = 1;\n    foo = 2;\n}"
+ },
+ {
+  "id": "remove_unused_imports",
+  "description": "Removes any use statements in the current selection that are unused.",
+  "before": "struct X();\nmod foo {\n    use super::X;\n}",
+  "after": "struct X();\nmod foo {\n}"
+ },
+ {
+  "id": "remove_unused_param",
+  "description": "Removes unused function parameter.",
+  "before": "fn frobnicate(x: i32) {}\n\nfn main() {\n    frobnicate(92);\n}",
+  "after": "fn frobnicate() {}\n\nfn main() {\n    frobnicate();\n}"
+ },
+ {
+  "id": "reorder_fields",
+  "description": "Reorder the fields of record literals and record patterns in the same order as in\nthe definition.",
+  "before": "struct Foo {foo: i32, bar: i32};\nconst test: Foo = Foo {bar: 0, foo: 1}",
+  "after": "struct Foo {foo: i32, bar: i32};\nconst test: Foo = Foo {foo: 1, bar: 0}"
+ },
+ {
+  "id": "reorder_impl_items",
+  "description": "Reorder the items of an `impl Trait`. The items will be ordered\nin the same order as in the trait definition.",
+  "before": "trait Foo {\n    type A;\n    const B: u8;\n    fn c();\n}\n\nstruct Bar;\nimpl Foo for Bar {\n    const B: u8 = 17;\n    fn c() {}\n    type A = String;\n}",
+  "after": "trait Foo {\n    type A;\n    const B: u8;\n    fn c();\n}\n\nstruct Bar;\nimpl Foo for Bar {\n    type A = String;\n    const B: u8 = 17;\n    fn c() {}\n}"
+ },
+ {
+  "id": "replace_arith_with_checked",
+  "description": "Replaces arithmetic on integers with the `checked_*` equivalent.",
+  "before": "fn main() {\n  let x = 1 + 2;\n}",
+  "after": "fn main() {\n  let x = 1.checked_add(2);\n}"
+ },
+ {
+  "id": "replace_arith_with_saturating",
+  "description": "Replaces arithmetic on integers with the `saturating_*` equivalent.",
+  "before": "fn main() {\n  let x = 1 + 2;\n}",
+  "after": "fn main() {\n  let x = 1.saturating_add(2);\n}"
+ },
+ {
+  "id": "replace_arith_with_strict",
+  "description": "Replaces arithmetic on integers with the `strict_*` equivalent.",
+  "before": "fn main() {\n  let x = 1 + 2;\n}",
+  "after": "fn main() {\n  let x = 1.strict_add(2);\n}"
+ },
+ {
+  "id": "replace_arith_with_wrapping",
+  "description": "Replaces arithmetic on integers with the `wrapping_*` equivalent.",
+  "before": "fn main() {\n  let x = 1 + 2;\n}",
+  "after": "fn main() {\n  let x = 1.wrapping_add(2);\n}"
+ },
+ {
+  "id": "replace_derive_with_manual_impl",
+  "description": "Converts a `derive` impl into a manual one.",
+  "before": "# //- minicore: derive\n# trait Debug { fn fmt(&self, f: &mut Formatter) -> Result<()>; }\n#[derive(Debug, Display)]\nstruct S;",
+  "after": "# trait Debug { fn fmt(&self, f: &mut Formatter) -> Result<()>; }\n#[derive(Display)]\nstruct S;\n\nimpl Debug for S {\n    fn fmt(&self, f: &mut Formatter) -> Result<()> {\n        f.debug_struct(\"S\").finish()\n    }\n}"
+ },
+ {
+  "id": "replace_if_let_with_match",
+  "description": "Replaces a `if let` expression with a `match` expression.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    if let Action::Move { distance } = action {\n        foo(distance)\n    } else {\n        bar()\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } => foo(distance),\n        _ => bar(),\n    }\n}"
+ },
+ {
+  "id": "replace_match_with_if_let",
+  "description": "Replaces a binary `match` with a wildcard pattern with an `if let` expression.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move { distance } => foo(distance),\n        _ => bar(),\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    if let Action::Move { distance } = action {\n        foo(distance)\n    } else {\n        bar()\n    }\n}"
+ },
+ {
+  "id": "replace_is_some_with_if_let_some",
+  "description": "Replace `if x.is_some()` with `if let Some(_tmp) = x` or `if x.is_ok()` with `if let Ok(_tmp) = x`.",
+  "before": "fn main() {\n    let x = Some(1);\n    if x.is_some() {}\n}",
+  "after": "fn main() {\n    let x = Some(1);\n    if let Some(${0:x1}) = x {}\n}"
+ },
+ {
+  "id": "replace_let_with_if_let",
+  "description": "Replaces `let` with an `if let`.",
+  "before": "# enum Option<T> { Some(T), None }\n\nfn main(action: Action) {\n    let x = compute();\n}\n\nfn compute() -> Option<i32> { None }",
+  "after": "# enum Option<T> { Some(T), None }\n\nfn main(action: Action) {\n    if let Some(x) = compute() {\n    }\n}\n\nfn compute() -> Option<i32> { None }"
+ },
+ {
+  "id": "replace_with_lazy_method",
+  "description": "Replace `unwrap_or` with `unwrap_or_else` and `ok_or` with `ok_or_else`.",
+  "before": "# //- minicore:option, fn\nfn foo() {\n    let a = Some(1);\n    a.unwrap_or(2);\n}",
+  "after": "fn foo() {\n    let a = Some(1);\n    a.unwrap_or_else(|| 2);\n}"
+ },
+ {
+  "id": "replace_with_eager_method",
+  "description": "Replace `unwrap_or_else` with `unwrap_or` and `ok_or_else` with `ok_or`.",
+  "before": "# //- minicore:option, fn\nfn foo() {\n    let a = Some(1);\n    a.unwrap_or_else(|| 2);\n}",
+  "after": "fn foo() {\n    let a = Some(1);\n    a.unwrap_or(2);\n}"
+ },
+ {
+  "id": "replace_named_generic_with_impl",
+  "description": "Replaces named generic with an `impl Trait` in function argument.",
+  "before": "fn new<P: AsRef<Path>>(location: P) -> Self {}",
+  "after": "fn new(location: impl AsRef<Path>) -> Self {}"
+ },
+ {
+  "id": "replace_qualified_name_with_use",
+  "description": "Adds a use statement for a given fully-qualified name.",
+  "before": "# mod std { pub mod collections { pub struct HashMap<T, U>(T, U); } }\nfn process(map: std::collections::HashMap<String, String>) {}",
+  "after": "use std::collections::HashMap;\n\n# mod std { pub mod collections { pub struct HashMap<T, U>(T, U); } }\nfn process(map: HashMap<String, String>) {}"
+ },
+ {
+  "id": "replace_string_with_char",
+  "description": "Replace string literal with char literal.",
+  "before": "fn main() {\n    find(\"{\");\n}",
+  "after": "fn main() {\n    find('{');\n}"
+ },
+ {
+  "id": "replace_char_with_string",
+  "description": "Replace a char literal with a string literal.",
+  "before": "fn main() {\n    find('{');\n}",
+  "after": "fn main() {\n    find(\"{\");\n}"
+ },
+ {
+  "id": "replace_turbofish_with_explicit_type",
+  "description": "Converts `::<_>` to an explicit type assignment.",
+  "before": "fn make<T>() -> T { ) }\nfn main() {\n    let a = make::<i32>();\n}",
+  "after": "fn make<T>() -> T { ) }\nfn main() {\n    let a: i32 = make();\n}"
+ },
+ {
+  "id": "sort_items",
+  "description": "Sorts item members alphabetically: fields, enum variants and methods.",
+  "before": "struct Foo { second: u32, first: String }",
+  "after": "struct Foo { first: String, second: u32 }"
+ },
+ {
+  "id": "split_import",
+  "description": "Wraps the tail of import into braces.",
+  "before": "use std::collections::HashMap;",
+  "after": "use std::{collections::HashMap};"
+ },
+ {
+  "id": "sugar_impl_future_into_async",
+  "description": "Rewrites asynchronous function from `-> impl Future` into `async fn`.\nThis action does not touch the function body and therefore `async { 0 }`\nblock does not transform to just `0`.",
+  "before": "# //- minicore: future\npub fn foo() -> impl core::future::Future<Output = usize> {\n    async { 0 }\n}",
+  "after": "pub async fn foo() -> usize {\n    async { 0 }\n}"
+ },
+ {
+  "id": "desugar_async_into_impl_future",
+  "description": "Rewrites asynchronous function from `async fn` into `-> impl Future`.\nThis action does not touch the function body and therefore `0`\nblock does not transform to `async { 0 }`.",
+  "before": "# //- minicore: future\npub async fn foo() -> usize {\n    0\n}",
+  "after": "pub fn foo() -> impl core::future::Future<Output = usize> {\n    0\n}"
+ },
+ {
+  "id": "toggle_ignore",
+  "description": "Adds `#[ignore]` attribute to the test.",
+  "before": "#[test]\nfn arithmetics {\n    assert_eq!(2 + 2, 5);\n}",
+  "after": "#[test]\n#[ignore]\nfn arithmetics {\n    assert_eq!(2 + 2, 5);\n}"
+ },
+ {
+  "id": "toggle_macro_delimiter",
+  "description": "Change macro delimiters in the order of `( -> { -> [ -> (`.",
+  "before": "macro_rules! sth {\n    () => {};\n}\n\nsth!( );",
+  "after": "macro_rules! sth {\n    () => {};\n}\n\nsth!{ }"
+ },
+ {
+  "id": "unmerge_imports",
+  "description": "Extracts a use item from a use list into a standalone use list.",
+  "before": "use std::fmt::{Debug, Display};",
+  "after": "use std::fmt::{Debug};\nuse std::fmt::Display;"
+ },
+ {
+  "id": "unmerge_match_arm",
+  "description": "Splits the current match with a `|` pattern into two arms with identical bodies.",
+  "before": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move(..) | Action::Stop => foo(),\n    }\n}",
+  "after": "enum Action { Move { distance: u32 }, Stop }\n\nfn handle(action: Action) {\n    match action {\n        Action::Move(..) => foo(),\n        Action::Stop => foo(),\n    }\n}"
+ },
+ {
+  "id": "unnecessary_async",
+  "description": "Removes the `async` mark from functions which have no `.await` in their body.\nLooks for calls to the functions and removes the `.await` on the call site.",
+  "before": "pub async fn foo() {}\npub async fn bar() { foo().await }",
+  "after": "pub fn foo() {}\npub async fn bar() { foo() }"
+ },
+ {
+  "id": "unqualify_method_call",
+  "description": "Transforms universal function call syntax into a method call.",
+  "before": "fn main() {\n    std::ops::Add::add(1, 2);\n}\n# mod std { pub mod ops { pub trait Add { fn add(self, _: Self) {} } impl Add for i32 {} } }",
+  "after": "use std::ops::Add;\n\nfn main() {\n    1.add(2);\n}\n# mod std { pub mod ops { pub trait Add { fn add(self, _: Self) {} } impl Add for i32 {} } }"
+ },
+ {
+  "id": "unwrap_branch",
+  "description": "This assist removes if...else, for, while and loop control statements to just keep the body.",
+  "before": "fn foo() {\n    if true {\n        println!(\"foo\");\n    }\n}",
+  "after": "fn foo() {\n    println!(\"foo\");\n}"
+ },
+ {
+  "id": "unwrap_block",
+  "description": "This assist removes braces and unwrap single expressions block.",
+  "before": "fn foo() {\n    match () {\n        _ => {\n            bar()\n        }\n    }\n}",
+  "after": "fn foo() {\n    match () {\n        _ => bar(),\n    }\n}"
+ },
+ {
+  "id": "unwrap_option_return_type",
+  "description": "Unwrap the function's return type.",
+  "before": "# //- minicore: option\nfn foo() -> Option<i32> { Some(42i32) }",
+  "after": "fn foo() -> i32 { 42i32 }"
+ },
+ {
+  "id": "unwrap_result_return_type",
+  "description": "Unwrap the function's return type.",
+  "before": "# //- minicore: result\nfn foo() -> Result<i32> { Ok(42i32) }",
+  "after": "fn foo() -> i32 { 42i32 }"
+ },
+ {
+  "id": "unwrap_tuple",
+  "description": "Unwrap the tuple to different variables.",
+  "before": "# //- minicore: result\nfn main() {\n    let (foo, bar) = (\"Foo\", \"Bar\");\n}",
+  "after": "fn main() {\n    let foo = \"Foo\";\n    let bar = \"Bar\";\n}"
+ },
+ {
+  "id": "unwrap_type_to_generic_arg",
+  "description": "This assist unwraps a type into its generic type argument.",
+  "before": "fn foo() -> Option<i32> {\n    todo!()\n}",
+  "after": "fn foo() -> i32 {\n    todo!()\n}"
+ },
+ {
+  "id": "wrap_return_type_in_option",
+  "description": "Wrap the function's return type into Option.",
+  "before": "# //- minicore: option\nfn foo() -> i32 { 42i32 }",
+  "after": "fn foo() -> Option<i32> { Some(42i32) }"
+ },
+ {
+  "id": "wrap_return_type_in_result",
+  "description": "Wrap the function's return type into Result.",
+  "before": "# //- minicore: result\nfn foo() -> i32 { 42i32 }",
+  "after": "fn foo() -> Result<i32, ${0:_}> { Ok(42i32) }"
+ },
+ {
+  "id": "wrap_unwrap_cfg_attr",
+  "description": "Wraps an attribute to a cfg_attr attribute or unwraps a cfg_attr attribute to the inner attributes.",
+  "before": "#[derive(Debug)]\nstruct S {\n   field: i32\n}",
+  "after": "#[cfg_attr(${0:cfg}, derive(Debug))]\nstruct S {\n   field: i32\n}"
+ }
+]

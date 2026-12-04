@@ -97,6 +97,7 @@ pub mod inspections;
 mod inspections_page;
 mod intention_keys;
 mod intentions;
+mod intentions_page;
 pub mod intentions_query;
 pub mod keymap_page;
 pub mod language;
@@ -2555,6 +2556,9 @@ pub struct Workbench {
     /// Languages' own intentions (D-505), and the ⌥Enter request being
     /// answered by the server and by them (D-506).
     intention_finders: Vec<language::IntentionContribution>,
+    /// The languages' intentions, described (S23: Settings ▸ Editor ▸
+    /// Intentions).
+    intention_catalogue: Vec<language::IntentionInfo>,
     ctx_actions: Option<CtxActions>,
     native_found: (
         std::sync::mpsc::Sender<NativeFound>,
@@ -4846,6 +4850,7 @@ impl Workbench {
             pending_actions: None,
             pending_refactor: None,
             intention_finders: Vec::new(),
+            intention_catalogue: Vec::new(),
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
             rename: rename::Rename::default(),
@@ -12193,6 +12198,18 @@ impl Workbench {
             let mut native = c.hints;
             native.extend(c.native.unwrap_or_default());
             let mut server = c.server.unwrap_or_default();
+            // Those turned off (S23, Settings ▸ Editor ▸ Intentions); not
+            // fixes.
+            let off = intentions_page::disabled(&self.settings);
+            let lang = self.intention_language(c.editor);
+            native.retain(|i| !off.contains(&intentions_page::key(&lang, i.id)));
+            server.retain(|a| {
+                intentions::is_fix(a)
+                    || !off.contains(&intentions_page::key(
+                        &lang,
+                        &language::disabled_key_of_server(a),
+                    ))
+            });
             // A refactoring's own (D-597).
             if let Some(r) = c.only {
                 server.retain(|a| r.keeps(a));
@@ -12227,11 +12244,29 @@ impl Workbench {
                     intentions::Entry::Native(_) => Vec::new(),
                 })
                 .collect();
-            // Every intention's Assign Shortcut… (S23), last on its
-            // submenu.
+            // Every intention's Disable and Assign Shortcut… (S23), last
+            // on its submenu; fixes can't be turned off.
             for (e, opts) in entries.iter().zip(options.iter_mut()) {
                 if matches!(e, intentions::Entry::Command(_)) {
                     continue;
+                }
+                let lang = self.intention_language(c.editor);
+                let key = match e {
+                    intentions::Entry::Native(i) => Some(intentions_page::key(&lang, i.id)),
+                    intentions::Entry::Server(a) if !intentions::is_fix(a) => Some(
+                        intentions_page::key(&lang, &language::disabled_key_of_server(a)),
+                    ),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    opts.push(intentions::Command {
+                        title: format!("Disable '{}'", e.title()),
+                        icon: None,
+                        preview: String::new(),
+                        tag: self.ctx_commands.len(),
+                    });
+                    self.ctx_commands
+                        .push(CtxCommand::DisableIntention(key, e.title().to_string()));
                 }
                 opts.push(intentions::Command {
                     title: "Assign Shortcut…".into(),
@@ -12712,6 +12747,21 @@ impl Workbench {
     /// Languages' own ⌥Enter intentions (D-505).
     pub fn set_intentions(&mut self, finders: Vec<language::IntentionContribution>) {
         self.intention_finders = finders;
+    }
+
+    /// The name of `editor`'s file's language, as the Intentions page
+    /// groups by (S23).
+    fn intention_language(&self, editor: WidgetId) -> String {
+        self.path_of(editor)
+            .and_then(|p| language::code_style_of(&p))
+            .and_then(|page| page.rsplit('/').next())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// The languages' intentions, described (S23).
+    pub fn set_intention_catalogue(&mut self, catalogue: Vec<language::IntentionInfo>) {
+        self.intention_catalogue = catalogue;
     }
 
     /// ⌥Enter asked of the server (`asked`) and of the file's language's
@@ -16091,6 +16141,15 @@ impl Workbench {
             }
             Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
             Some(CtxCommand::AssignShortcut(title)) => self.assign_intention_shortcut(tree, &title),
+            Some(CtxCommand::DisableIntention(key, title)) => {
+                let mut off = intentions_page::disabled(&self.settings);
+                off.insert(key);
+                intentions_page::set_disabled(&mut self.settings, &off);
+                self.save_settings();
+                self.notice = Some(format!(
+                    "'{title}' is off: Settings ▸ Editor ▸ Intentions turns it on again"
+                ));
+            }
             Some(CtxCommand::ConfigureLiveTemplates) => {
                 self.settings_dialog.show(tree, &self.settings, true);
                 self.settings_dialog
@@ -35431,6 +35490,8 @@ enum CtxCommand {
     Inspection(inspect::InspectionCommand),
     /// A row's Assign Shortcut… (S23): its title.
     AssignShortcut(String),
+    /// A row's Disable (S23): what turns it off, and its title.
+    DisableIntention(String, String),
 }
 
 /// What a breakpoint's ⌥⏎ row does (S22).

@@ -1188,6 +1188,8 @@ pub(crate) enum CustomPage {
     Server(Box<ServerPage>),
     Servers(ServersPage),
     Registry(Box<crate::agent_registry::RegistryPage>),
+    /// Editor ▸ Intentions (S23).
+    Intentions(crate::intentions_page::IntentionsPage),
 }
 
 impl crate::Workbench {
@@ -1227,6 +1229,15 @@ impl crate::Workbench {
             crate::settings_dialog::AGENT_MCP_PAGE => {
                 CustomPage::Servers(ServersPage::build(t, parent, draft))
             }
+            crate::intentions_page::PAGE => {
+                CustomPage::Intentions(crate::intentions_page::IntentionsPage::build(
+                    t,
+                    parent,
+                    draft.0,
+                    self.intention_catalogue.clone(),
+                    Some(self.syntax.code_styler()),
+                ))
+            }
             crate::settings_dialog::REGISTRY_PAGE => CustomPage::Registry(Box::new(
                 crate::agent_registry::RegistryPage::build(t, parent, draft, &self.registry),
             )),
@@ -1249,6 +1260,7 @@ impl crate::Workbench {
                 }
             }
             CustomPage::Servers(p) => p.sync(t),
+            CustomPage::Intentions(p) => p.sync(t),
             CustomPage::Registry(p) => {
                 let wake = self.waker.clone();
                 let installed = p.sync(t, &mut self.registry, move || {

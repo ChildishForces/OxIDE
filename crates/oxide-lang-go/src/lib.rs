@@ -157,6 +157,7 @@ impl Language for Go {
             // OxIDE's own ⌥Enter intentions; gopls's browsers and commands
             // kept out of the list (D-504, D-511).
             intentions: intentions(),
+            intention_catalogue: intention_catalogue(),
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Go File",
@@ -663,3 +664,21 @@ mod intention_tests {
         );
     }
 }
+
+/// Its own intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+/// the engine's its query allows, then its own (id, title, description).
+fn intention_catalogue() -> Vec<oxide_workbench::language::IntentionInfo> {
+    let mut all = oxide_workbench::intentions_query::catalogue(INTENTIONS);
+    all.extend(OWN_INTENTIONS.iter().map(|(id, title, description)| {
+        oxide_workbench::language::IntentionInfo {
+            id: (*id).into(),
+            title: (*title).into(),
+            description: (*description).into(),
+            ..Default::default()
+        }
+    }));
+    all
+}
+
+/// Its own intentions (S23): id, title, what it does.
+const OWN_INTENTIONS: &[(&str, &str, &str)] = &[];

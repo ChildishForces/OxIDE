@@ -274,6 +274,8 @@ impl Language for Rust {
             // rust-analyzer's assists are its ⌥Enter intentions (D-504);
             // OxIDE's Surround With and Unwrap (D-512).
             intentions: intentions(),
+            // rust-analyzer's assists, described (S23).
+            intention_catalogue: assist_catalogue(),
             // Its lints and rust-analyzer's diagnostics as inspections (D-710).
             inspections: vec![inspections::contribution()],
             // rust-analyzer's declaration goes from an impl's item to the
@@ -1790,4 +1792,34 @@ mod lifetime_tests {
         assert_eq!(at("a + 1", 0), None);
         assert_eq!(at("f(", 0), None);
     }
+}
+
+/// Rust's intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+/// rust-analyzer's assists (its ⌥Enter intentions, D-504), each with its
+/// description and example, from `assists/assists.json` (generated from
+/// rust-analyzer's sources by `assists/generate.py`; rust-analyzer's
+/// text, MIT OR Apache-2.0, `assists/LICENSE-rust-analyzer`). Titles come
+/// from the ids (`add_explicit_type`: "Add explicit type").
+fn assist_catalogue() -> Vec<oxide_workbench::language::IntentionInfo> {
+    let all: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../assists/assists.json")).unwrap_or_default();
+    all.iter()
+        .filter_map(|a| {
+            let id = a["id"].as_str()?;
+            let words = id.replace('_', " ");
+            let mut title = words.clone();
+            if let Some(f) = words.chars().next() {
+                title = f.to_uppercase().collect::<String>() + &words[f.len_utf8()..];
+            }
+            let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+            Some(oxide_workbench::language::IntentionInfo {
+                id: id.to_string(),
+                title,
+                description: text("description"),
+                before: text("before"),
+                after: text("after"),
+                ..Default::default()
+            })
+        })
+        .collect()
 }

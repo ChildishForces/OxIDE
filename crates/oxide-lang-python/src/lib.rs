@@ -64,6 +64,7 @@ impl Language for Python {
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap and add
             // import (pyright offers none, D-504, D-510).
             intentions: vec![intentions()],
+            intention_catalogue: intention_catalogue(),
             // The gutter's implements / implemented markers (D-499).
             hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
@@ -964,3 +965,87 @@ mod intention_tests {
         );
     }
 }
+
+/// Its own intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+/// the engine's its query allows, then its own (id, title, description).
+fn intention_catalogue() -> Vec<oxide_workbench::language::IntentionInfo> {
+    let mut all = oxide_workbench::intentions_query::catalogue(INTENTIONS);
+    all.extend(OWN_INTENTIONS.iter().map(|(id, title, description)| {
+        oxide_workbench::language::IntentionInfo {
+            id: (*id).into(),
+            title: (*title).into(),
+            description: (*description).into(),
+            ..Default::default()
+        }
+    }));
+    all
+}
+
+/// Its own intentions (S23): id, title, what it does.
+const OWN_INTENTIONS: &[(&str, &str, &str)] = &[
+    (
+        "to-fstring",
+        "Convert to f-string",
+        "A string formatted with '%' or str.format() becomes an f-string with the values in place.",
+    ),
+    (
+        "to-triple-quotes",
+        "Convert to triple-quoted string",
+        "A string literal becomes a triple-quoted one, keeping its prefix and escapes.",
+    ),
+    (
+        "dict-literal-to-call",
+        "Convert dict literal to dict constructor",
+        "A dict literal with string keys becomes a dict(...) call with keyword arguments.",
+    ),
+    (
+        "dict-call-to-literal",
+        "Convert dict constructor to dict literal",
+        "A dict(...) call with keyword arguments becomes a dict literal.",
+    ),
+    (
+        "def-to-lambda",
+        "Convert function to lambda",
+        "A function that only returns an expression becomes a lambda assigned to its name.",
+    ),
+    (
+        "lambda-to-def",
+        "Convert lambda to function",
+        "A lambda assigned to a name becomes a function definition returning its expression.",
+    ),
+    (
+        "import-to-from",
+        "Convert 'import module' to 'from module import'",
+        "An 'import module' statement becomes 'from module import' the names used, and their uses lose the module's prefix.",
+    ),
+    (
+        "from-to-import",
+        "Convert 'from module import' to 'import module'",
+        "A 'from module import' statement becomes 'import module', and the names' uses gain the module's prefix.",
+    ),
+    (
+        "docstring-stub",
+        "Insert documentation string stub",
+        "Adds a docstring to a function, with a line for each parameter and the return value.",
+    ),
+    (
+        "remove-parens",
+        "Remove redundant parentheses",
+        "Removes parentheses that change nothing: around a condition, a return value or a whole expression.",
+    ),
+    (
+        "static-to-function",
+        "Convert static method to function",
+        "A static method becomes a module-level function, and its calls follow.",
+    ),
+    (
+        "function-to-static",
+        "Move function to class as static method",
+        "A module-level function becomes a static method of a class in the file, and its calls follow.",
+    ),
+    (
+        "import",
+        "Import a name",
+        "A name that isn't imported: adds the import for the module that defines it, found in the project.",
+    ),
+];

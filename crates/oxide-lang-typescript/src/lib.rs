@@ -320,6 +320,7 @@ impl Language for TypeScript {
             // The gutter's implements / implemented markers (D-492).
             hierarchy: hierarchy(),
             // OxIDE's own ⌥Enter intentions (D-505).
+            intention_catalogue: intention_catalogue(),
             intentions: {
                 // Fix Doc Comment (S19).
                 let mut all = intentions();
@@ -1610,3 +1611,177 @@ mod intention_tests {
         );
     }
 }
+
+/// Its own intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+/// the engine's its query allows, then its own (id, title, description).
+fn intention_catalogue() -> Vec<oxide_workbench::language::IntentionInfo> {
+    let mut all = oxide_workbench::intentions_query::catalogue(INTENTIONS);
+    all.extend(OWN_INTENTIONS.iter().map(|(id, title, description)| {
+        oxide_workbench::language::IntentionInfo {
+            id: (*id).into(),
+            title: (*title).into(),
+            description: (*description).into(),
+            ..Default::default()
+        }
+    }));
+    all
+}
+
+/// Its own intentions (S23): id, title, what it does.
+const OWN_INTENTIONS: &[(&str, &str, &str)] = &[
+    (
+        "to-function",
+        "Convert to function declaration",
+        "An arrow function or function expression assigned to a constant becomes a function declaration.",
+    ),
+    (
+        "to-arrow",
+        "Convert to arrow function",
+        "A function expression or declaration that doesn't use 'this' or 'arguments' becomes an arrow function.",
+    ),
+    (
+        "to-template",
+        "Replace with template string",
+        "A string concatenation becomes a template string with the values in place.",
+    ),
+    (
+        "template-to-concat",
+        "Replace with string concatenation",
+        "A template string becomes a concatenation of strings and values.",
+    ),
+    (
+        "split-declaration",
+        "Split into separate declarations",
+        "A declaration of several variables becomes one declaration each.",
+    ),
+    (
+        "split-assignment",
+        "Split into declaration and assignment",
+        "A declaration with an initializer becomes a declaration and an assignment.",
+    ),
+    (
+        "join-assignment",
+        "Join declaration and assignment",
+        "A declaration followed by an assignment to it becomes one declaration with an initializer.",
+    ),
+    (
+        "foreach-to-for-of",
+        "Replace 'forEach' with 'for…of'",
+        "An array's forEach call with a function becomes a for…of loop.",
+    ),
+    (
+        "for-of-to-foreach",
+        "Replace 'for…of' with 'forEach'",
+        "A for…of loop becomes a forEach call with an arrow function.",
+    ),
+    (
+        "indexed-for-to-for-of",
+        "Replace indexed 'for' with 'for…of'",
+        "A for loop over an array's indices that only reads its elements becomes a for…of loop.",
+    ),
+    (
+        "expand-shorthand",
+        "Expand shorthand property",
+        "A shorthand property '{ a }' becomes '{ a: a }'.",
+    ),
+    (
+        "use-shorthand",
+        "Use shorthand property",
+        "A property whose value is a variable of the same name becomes shorthand.",
+    ),
+    (
+        "arrow-add-braces",
+        "Add braces to arrow function",
+        "An arrow function's expression body becomes a block returning it.",
+    ),
+    (
+        "arrow-remove-braces",
+        "Remove braces from arrow function",
+        "An arrow function whose block only returns an expression gets that expression as its body.",
+    ),
+    (
+        "add-braces",
+        "Add braces to statement",
+        "An 'if', 'else', 'for' or 'while' with a single statement gets braces around it.",
+    ),
+    (
+        "remove-braces",
+        "Remove braces from statement",
+        "An 'if', 'else', 'for' or 'while' whose block holds one statement loses its braces.",
+    ),
+    (
+        "var-to-let",
+        "Convert 'var' to 'let' or 'const'",
+        "A 'var' declaration becomes 'const' if it's never assigned again, else 'let'.",
+    ),
+    (
+        "if-to-switch",
+        "Replace 'if' with 'switch'",
+        "A chain of 'if … else if' comparing one value with constants becomes a 'switch'.",
+    ),
+    (
+        "switch-to-if",
+        "Replace 'switch' with 'if'",
+        "A 'switch' becomes a chain of 'if … else if'.",
+    ),
+    (
+        "optional-chain",
+        "Convert to optional chain expression",
+        "Checks such as 'a && a.b && a.b.c' become 'a?.b?.c'.",
+    ),
+    (
+        "to-nullish",
+        "Replace with '??'",
+        "'a !== null && a !== undefined ? a : b' and similar checks become 'a ?? b'.",
+    ),
+    (
+        "require-to-import",
+        "Convert require to import",
+        "A 'const x = require(\"m\")' becomes an import declaration.",
+    ),
+    (
+        "jsx-wrap-braces",
+        "Wrap attribute value in braces",
+        "A JSX attribute's string value becomes an expression in braces.",
+    ),
+    (
+        "jsx-remove-braces",
+        "Remove braces from attribute value",
+        "A JSX attribute whose value is a string in braces becomes the string.",
+    ),
+    (
+        "wrap-fragment",
+        "Wrap in fragment",
+        "Several JSX elements side by side get wrapped in a fragment.",
+    ),
+    (
+        "to-async",
+        "Convert to async function",
+        "A function using promise chains ('.then') becomes an async function with 'await'.",
+    ),
+    (
+        "extract-interface",
+        "Extract interface",
+        "A class's public members become an interface the class implements.",
+    ),
+    (
+        "extract-superclass",
+        "Extract superclass",
+        "Members of a class move up into a new class it extends.",
+    ),
+    (
+        "pull-members-up",
+        "Pull members up",
+        "A member of a class moves up into the class it extends.",
+    ),
+    (
+        "introduce-field",
+        "Introduce field",
+        "A constructor parameter or a local's value becomes a field of the class.",
+    ),
+    (
+        "jsdoc-fix",
+        "Fix doc comment",
+        "A JSDoc comment gets a @param for each parameter, in order, and drops those for parameters that are gone.",
+    ),
+];

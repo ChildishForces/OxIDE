@@ -42,6 +42,12 @@ Press → on a row (or click its chevron) for its submenu, and choose **Assign S
 
 An intention is known by its title, so one whose title names what's at the caret (an import of a particular name, say) only matches where the title is the same.
 
+### Turning intentions off
+
+**Settings ▸ Editor ▸ Intentions** lists the intentions each language describes: OxIDE's own and, where its language server says which of its actions is which, the server's, grouped by language. Select one to read what it does, with an example of code before and after where its language gives one. Untick it to leave it out of the context actions list; a language's checkbox turns all of its intentions off or on, and the search field finds intentions by name, language or what they do. Turning one off for one language leaves the same intention on in others.
+
+From the list itself, a row's submenu has **Disable '…'**: it turns that intention off for the file's language at once, and the status bar says where to turn it on again. A server's action that its language doesn't describe is turned off by its title (so only actions with exactly that title go), and the page lists those under **Turned off from ⌥⏎**, to turn on again. Quick fixes can't be turned off here: they belong to the problems they fix (see [Inspections](doc:inspections)).
+
 ## Surround With and Unwrap/Remove
 
 {{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say). After the language's choices come the [live templates](doc:live-templates#surround-with-live-template) that surround code, then **Configure Live Templates…**.

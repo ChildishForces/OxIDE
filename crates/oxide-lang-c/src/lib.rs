@@ -99,6 +99,7 @@ impl Language for CFamily {
             )],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-511).
             intentions: intentions(),
+            intention_catalogue: intention_catalogue(),
             // The gutter's implements / implemented markers, for C++ (C
             // has no classes; D-498).
             hierarchy: vec![hierarchy()],
@@ -512,3 +513,25 @@ mod intention_tests {
         }
     }
 }
+
+/// Its own intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+/// the engine's its query allows, then its own (id, title, description).
+fn intention_catalogue() -> Vec<oxide_workbench::language::IntentionInfo> {
+    let mut all = oxide_workbench::intentions_query::catalogue(INTENTIONS);
+    all.extend(OWN_INTENTIONS.iter().map(|(id, title, description)| {
+        oxide_workbench::language::IntentionInfo {
+            id: (*id).into(),
+            title: (*title).into(),
+            description: (*description).into(),
+            ..Default::default()
+        }
+    }));
+    all
+}
+
+/// Its own intentions (S23): id, title, what it does.
+const OWN_INTENTIONS: &[(&str, &str, &str)] = &[(
+    "add-include",
+    "Add #include",
+    "A name the file uses that a standard header declares: adds that header's #include.",
+)];

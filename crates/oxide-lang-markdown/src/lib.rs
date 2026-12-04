@@ -171,6 +171,12 @@ impl Language for Markdown {
             // The toolbar's styles and keys, the Insert popup, table
             // actions (D-675 to D-677).
             commands: vec![commands::contribution(EXTENSIONS.to_vec())],
+            intention_catalogue: vec![oxide_workbench::language::IntentionInfo {
+                id: "md-toc-omit".into(),
+                title: "Omit heading from table of contents".into(),
+                description: "Marks a heading so a generated table of contents leaves it out, or includes it again.".into(),
+                ..Default::default()
+            }],
             intentions: vec![oxide_workbench::language::IntentionContribution {
                 extensions: EXTENSIONS.to_vec(),
                 find: std::sync::Arc::new(commands::table_intentions),

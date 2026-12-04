@@ -42,6 +42,65 @@ use streaming_iterator::StreamingIterator;
 
 use crate::language::{FindIntentions, Intention, IntentionSyntax};
 
+/// The engine's intentions (S23, Settings ▸ Editor ▸ Intentions) that a
+/// language's query `query` makes possible: the `if` ones with `@if`, the
+/// conditional expression's with `@ternary`, the operator's with
+/// `@binary`.
+pub fn catalogue(query: &str) -> Vec<crate::language::IntentionInfo> {
+    let info = |id: &str, title: &str, description: &str| crate::language::IntentionInfo {
+        id: id.into(),
+        title: title.into(),
+        description: description.into(),
+        ..Default::default()
+    };
+    let has = |c: &str| query.contains(&format!("@{c}"));
+    let mut out = Vec::new();
+    if has("if") {
+        out.push(info(
+            "invert-if",
+            "Invert 'if' condition",
+            "With the caret in an 'if' that has an 'else' block: negates the condition and swaps the two blocks, so the code does the same thing.",
+        ));
+        out.push(info(
+            "merge-ifs",
+            "Merge nested 'if's",
+            "An 'if' whose block holds only another 'if', neither with an 'else', becomes one 'if' with both conditions joined by 'and'.",
+        ));
+        if has("ternary") {
+            out.push(info(
+                "if-to-ternary",
+                "Replace 'if else' with '?:'",
+                "An 'if' whose branches each assign the same target, or each return, becomes one assignment or return of a conditional expression.",
+            ));
+        }
+    }
+    if has("ternary") {
+        out.push(info(
+            "invert-ternary",
+            "Invert conditional expression",
+            "Negates a conditional expression's condition and swaps its two branches.",
+        ));
+        out.push(info(
+            "ternary-to-if",
+            "Replace '?:' with 'if else'",
+            "A conditional expression that's returned or assigned becomes an 'if' statement returning or assigning each branch.",
+        ));
+    }
+    if has("binary") {
+        out.push(info(
+            "flip-binary",
+            "Flip binary operator",
+            "With the caret on a comparison or logical operator: swaps its operands, turning the operator round ('<' becomes '>'), when neither operand has a side effect.",
+        ));
+        out.push(info(
+            "de-morgan",
+            "Apply De Morgan's law",
+            "With the caret on '&&' or '||': rewrites the expression by De Morgan's law, '!a || !b' for '!(a && b)', simplifying negations as it goes.",
+        ));
+    }
+    out
+}
+
 const CAPTURES: &[&str] = &[
     "if",
     "if.condition",

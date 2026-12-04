@@ -107,7 +107,7 @@ pub struct Intentions {
     pub preview_off: bool,
 }
 
-fn is_fix(a: &CodeAction) -> bool {
+pub(crate) fn is_fix(a: &CodeAction) -> bool {
     a.kind.as_deref().is_some_and(|k| k.starts_with("quickfix"))
 }
 

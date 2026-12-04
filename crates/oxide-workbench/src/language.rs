@@ -181,6 +181,9 @@ pub struct LanguageContributions {
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
     pub intentions: Vec<IntentionContribution>,
+    /// Its intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
+    /// OxIDE's own and its server's, each described.
+    pub intention_catalogue: Vec<IntentionInfo>,
     /// Its inspections (D-710): the catalogue, how its server's problems
     /// map to them, suppressing them, and passes OxIDE runs itself.
     pub inspections: Vec<crate::inspections::InspectionContribution>,
@@ -752,6 +755,36 @@ pub struct Intention {
     /// Where the caret goes, as a byte offset in the text after the edits
     /// (a Surround With template's condition); `None`: where it was.
     pub caret: Option<usize>,
+}
+
+/// An intention as Settings ▸ Editor ▸ Intentions lists it (S23): its id
+/// (a native intention's [`Intention::id`], or the id a server gives its
+/// action, [`server_intention_id`]), its title, what it does, an example
+/// (before and after; either may be empty), and its language (filled in
+/// as the languages' contributions are gathered).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IntentionInfo {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub before: String,
+    pub after: String,
+    pub language: String,
+}
+
+/// The id a server gives one of its actions, when it gives one: the
+/// `data.id` it sends with an action to resolve, up to its first colon
+/// (`add_explicit_type:RefactorRewrite:0`).
+pub fn server_intention_id(raw: &serde_json::Value) -> Option<String> {
+    let id = raw.get("data")?.get("id")?.as_str()?;
+    let id = id.split(':').next().unwrap_or(id);
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// What turns an action off in `intentions.disabled` (S23): its own id,
+/// or for a server's action without one, `title:` and its title.
+pub fn disabled_key_of_server(a: &oxide_lsp::CodeAction) -> String {
+    server_intention_id(&a.raw).unwrap_or_else(|| format!("title:{}", a.title))
 }
 
 /// A Surround With template (D-507): what goes before and after the lines
@@ -2452,6 +2485,11 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.inlays.extend(c.inlays);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
+        all.intention_catalogue
+            .extend(c.intention_catalogue.into_iter().map(|mut i| {
+                i.language = l.name().to_string();
+                i
+            }));
         all.inspections.extend(c.inspections);
         all.dictionary.extend(c.dictionary);
         all.symbol_icons.extend(c.symbol_icons);
@@ -2579,6 +2617,28 @@ pub fn run_markers(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A server's action's id (S23), when it gives one: what turns it off.
+    #[test]
+    fn server_actions_are_known_by_their_id_or_title() {
+        let with = serde_json::json!({ "title": "Add explicit type", "data": { "id": "add_explicit_type:RefactorRewrite:0" } });
+        assert_eq!(
+            server_intention_id(&with).as_deref(),
+            Some("add_explicit_type")
+        );
+        let a = oxide_lsp::CodeAction {
+            title: "Import `x`".into(),
+            kind: None,
+            preferred: false,
+            disabled: None,
+            edit: None,
+            raw: serde_json::json!({ "title": "Import `x`" }),
+            server: 0,
+        };
+        assert_eq!(disabled_key_of_server(&a), "title:Import `x`");
+    }
+
     /// Statement styles by extension (D-587); none for other files.
     #[test]
     fn statements_by_language() {
@@ -2676,8 +2736,6 @@ mod tests {
         assert!(name_matches(".env*", ".env"));
         assert_eq!(typed_name("main.rs"), "main.rs");
     }
-
-    use super::*;
 
     /// A language's Code Style page (S23): three settings on its page,
     /// its files found by extension; registered once.
