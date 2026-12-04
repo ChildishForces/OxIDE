@@ -53,6 +53,18 @@ pub fn all() -> Vec<ProjectTemplate> {
         ),
         template(
             "TypeScript",
+            "Next.js App",
+            "Next.js 15 with the App Router: app/layout.tsx and app/page.tsx; npm run dev serves it.",
+            next,
+        ),
+        template(
+            "TypeScript",
+            "Angular App",
+            "Angular 20 with a standalone component: npm start serves it (ng serve).",
+            angular,
+        ),
+        template(
+            "TypeScript",
             "Library",
             "An npm package built by tsc into dist/, with its type declarations and node:test tests.",
             library,
@@ -206,6 +218,73 @@ fn svelte(name: &str) -> Vec<(String, String)> {
             "<script lang=\"ts\">\n  let count = $state(0);\n</script>\n\n<main>\n  <h1>Hello, world!</h1>\n  <button onclick={() => count++}>Clicked {count} times</button>\n</main>\n".into(),
         ),
         (".gitignore".into(), "node_modules/\ndist/\n".into()),
+    ]
+}
+
+fn next(name: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "package.json".into(),
+            json_package(
+                name,
+                "    \"dev\": \"next dev\",\n    \"build\": \"next build\",\n    \"start\": \"next start\"",
+                "    \"next\": \"^15.4.0\",\n    \"react\": \"^19.1.0\",\n    \"react-dom\": \"^19.1.0\"",
+                "    \"@types/node\": \"^24.0.0\",\n    \"@types/react\": \"^19.1.0\",\n    \"@types/react-dom\": \"^19.1.0\",\n    \"typescript\": \"^5.9.0\"",
+            ),
+        ),
+        (
+            "tsconfig.json".into(),
+            "{\n  \"compilerOptions\": {\n    \"target\": \"es2022\",\n    \"lib\": [\"dom\", \"dom.iterable\", \"esnext\"],\n    \"module\": \"esnext\",\n    \"moduleResolution\": \"bundler\",\n    \"jsx\": \"preserve\",\n    \"strict\": true,\n    \"noEmit\": true,\n    \"incremental\": true,\n    \"isolatedModules\": true,\n    \"resolveJsonModule\": true,\n    \"skipLibCheck\": true,\n    \"plugins\": [{ \"name\": \"next\" }]\n  },\n  \"include\": [\"next-env.d.ts\", \"**/*.ts\", \"**/*.tsx\", \".next/types/**/*.ts\"],\n  \"exclude\": [\"node_modules\"]\n}\n".into(),
+        ),
+        (
+            "next.config.ts".into(),
+            "import type { NextConfig } from \"next\";\n\nconst config: NextConfig = {};\n\nexport default config;\n".into(),
+        ),
+        (
+            "app/layout.tsx".into(),
+            format!("export const metadata = {{ title: \"{name}\" }};\n\nexport default function RootLayout({{ children }}: {{ children: React.ReactNode }}) {{\n  return (\n    <html lang=\"en\">\n      <body>{{children}}</body>\n    </html>\n  );\n}}\n"),
+        ),
+        (
+            "app/page.tsx".into(),
+            "export default function Home() {\n  return (\n    <main>\n      <h1>Hello, world!</h1>\n    </main>\n  );\n}\n".into(),
+        ),
+        (".gitignore".into(), "node_modules/\n.next/\nnext-env.d.ts\n".into()),
+    ]
+}
+
+fn angular(name: &str) -> Vec<(String, String)> {
+    let pkg = package_name(name);
+    vec![
+        (
+            "package.json".into(),
+            json_package(
+                name,
+                "    \"start\": \"ng serve\",\n    \"build\": \"ng build\"",
+                "    \"@angular/common\": \"^20.0.0\",\n    \"@angular/compiler\": \"^20.0.0\",\n    \"@angular/core\": \"^20.0.0\",\n    \"@angular/platform-browser\": \"^20.0.0\",\n    \"rxjs\": \"^7.8.0\",\n    \"tslib\": \"^2.8.0\"",
+                "    \"@angular/build\": \"^20.0.0\",\n    \"@angular/cli\": \"^20.0.0\",\n    \"@angular/compiler-cli\": \"^20.0.0\",\n    \"typescript\": \"~5.8.0\"",
+            ),
+        ),
+        (
+            "angular.json".into(),
+            format!("{{\n  \"$schema\": \"./node_modules/@angular/cli/lib/config/schema.json\",\n  \"version\": 1,\n  \"newProjectRoot\": \"projects\",\n  \"projects\": {{\n    \"{pkg}\": {{\n      \"projectType\": \"application\",\n      \"root\": \"\",\n      \"sourceRoot\": \"src\",\n      \"architect\": {{\n        \"build\": {{\n          \"builder\": \"@angular/build:application\",\n          \"options\": {{\n            \"browser\": \"src/main.ts\",\n            \"index\": \"src/index.html\",\n            \"tsConfig\": \"tsconfig.json\"\n          }}\n        }},\n        \"serve\": {{\n          \"builder\": \"@angular/build:dev-server\",\n          \"options\": {{ \"buildTarget\": \"{pkg}:build\" }}\n        }}\n      }}\n    }}\n  }}\n}}\n"),
+        ),
+        (
+            "tsconfig.json".into(),
+            "{\n  \"compilerOptions\": {\n    \"target\": \"es2022\",\n    \"module\": \"preserve\",\n    \"strict\": true,\n    \"experimentalDecorators\": true,\n    \"skipLibCheck\": true,\n    \"isolatedModules\": true\n  },\n  \"files\": [\"src/main.ts\"]\n}\n".into(),
+        ),
+        (
+            "src/index.html".into(),
+            format!("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>{name}</title>\n  <base href=\"/\">\n</head>\n<body>\n  <app-root></app-root>\n</body>\n</html>\n"),
+        ),
+        (
+            "src/main.ts".into(),
+            "import { bootstrapApplication } from \"@angular/platform-browser\";\nimport { App } from \"./app/app\";\n\nbootstrapApplication(App).catch((err) => console.error(err));\n".into(),
+        ),
+        (
+            "src/app/app.ts".into(),
+            "import { Component, signal } from \"@angular/core\";\n\n@Component({\n  selector: \"app-root\",\n  template: `\n    <h1>Hello, world!</h1>\n    <button (click)=\"count.set(count() + 1)\">Clicked {{ count() }} times</button>\n  `,\n})\nexport class App {\n  count = signal(0);\n}\n".into(),
+        ),
+        (".gitignore".into(), "node_modules/\ndist/\n.angular/\n".into()),
     ]
 }
 

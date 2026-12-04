@@ -12918,9 +12918,8 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 
 ### D-1023 · S25: more New Project templates for JavaScript and TypeScript (L878)
 
-- **What:** New Project's TypeScript ▸ **Express Server** (Express 5, `src/server.ts` run by Node's type stripping, `--watch` for dev), **React App (Vite)** (React 19, Vite 7), **Vue App (Vite)** (Vue 3, `vue-tsc`), **Svelte App (Vite)** (Svelte 5 runes), **Library** (`tsc` to `dist/` with declarations and `exports`, a `node:test` test), and JavaScript ▸ **Static Web Page** (HTML, CSS and a script) (`templates_more.rs`). Files only, as the others (D-376): nothing runs.
+- **What:** New Project's TypeScript ▸ **Express Server** (Express 5, `src/server.ts` run by Node's type stripping, `--watch` for dev), **React App (Vite)** (React 19, Vite 7), **Vue App (Vite)** (Vue 3, `vue-tsc`), **Svelte App (Vite)** (Svelte 5 runes), **Next.js App** (Next 15, the App Router), **Angular App** (Angular 20, a standalone component with a signal, `@angular/build`), **Library** (`tsc` to `dist/` with declarations and `exports`, a `node:test` test), and JavaScript ▸ **Static Web Page** (HTML, CSS and a script) (`templates_more.rs`). Files only, as the others (D-376): nothing runs.
 - **Why:** the roadmap's item; WebStorm's New Project lists these kinds (it runs their generators; OxIDE writes the files a generator would, so no tool runs at New Project).
-- **Not done:** Angular and Next.js (their files are many and change with each release; their own generators are the reliable way).
 - **Verified:** a unit test: every template's files made, its JSON parsing. Not verified: installing and building each (that would fetch from npm).
 
 ## Open Phase 0 items
