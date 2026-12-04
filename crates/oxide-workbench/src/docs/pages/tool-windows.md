@@ -46,7 +46,7 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 
 Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
 
-Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it, Endpoints while a language finds web endpoints in the project.
+Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it, Endpoints while a language finds web endpoints in the project, Hierarchy once you've asked for a call hierarchy.
 
 ## Services
 

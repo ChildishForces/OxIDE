@@ -284,6 +284,9 @@ fn message_spans(
 }
 
 const ROW: f32 = 22.0;
+/// The height of the log's filter row and of "Branch or tag" beside it
+/// (their fields centred alike, so they line up).
+const FILTER_ROW: f32 = 34.0;
 const LANE: f32 = 12.0;
 /// The first lane's centre from the log's left: clear of the selection's
 /// rounded edge (inset 4 px), as RustRover's (D-436).
@@ -2478,15 +2481,23 @@ impl Log {
                 let rest = tree.add_child(log_page, Panel::new(row_style.clone()));
                 // The branches: "Branch or tag", then the tree.
                 let branches_col = tree.add(Panel::new(fill(1.0)));
+                // As tall as the log's filters beside it, the field
+                // centred the same way, so the two fields line up.
                 let field = tree.add_child(
                     branches_col,
                     Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
                         flex_shrink: 0.0,
+                        justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::auto(),
+                            height: Dimension::length(FILTER_ROW),
+                        },
                         padding: oxide_ui::kit::taffy::Rect {
                             left: LengthPercentage::length(6.0),
                             right: LengthPercentage::length(6.0),
-                            top: LengthPercentage::length(2.0),
-                            bottom: LengthPercentage::length(4.0),
+                            top: LengthPercentage::length(0.0),
+                            bottom: LengthPercentage::length(2.0),
                         },
                         ..Default::default()
                     }),
@@ -2520,11 +2531,15 @@ impl Log {
                             width: LengthPercentage::length(4.0),
                             height: LengthPercentage::length(0.0),
                         },
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::auto(),
+                            height: Dimension::length(FILTER_ROW),
+                        },
                         padding: oxide_ui::kit::taffy::Rect {
                             left: LengthPercentage::length(6.0),
                             right: LengthPercentage::length(4.0),
-                            top: LengthPercentage::length(2.0),
-                            bottom: LengthPercentage::length(4.0),
+                            top: LengthPercentage::length(0.0),
+                            bottom: LengthPercentage::length(2.0),
                         },
                         ..Default::default()
                     }),

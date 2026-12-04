@@ -36,6 +36,10 @@ const BUTTON_DATA: usize = 0;
 const BUTTON_HIDE: usize = 1;
 const BUTTON_EXPAND: usize = 2;
 const BUTTON_COLLAPSE: usize = 3;
+/// The empty state's links: Run with Coverage and the help page (Show
+/// Coverage Data is `BUTTON_DATA`'s).
+const LINK_RUN: usize = 100;
+const LINK_HELP: usize = 101;
 
 /// A file's coverage: each line's hits and branches (how many, how many
 /// taken), and its functions (how many, how many run).
@@ -246,6 +250,11 @@ pub struct Coverage {
     dirty: bool,
     /// The workbench should show Show Coverage Data's list.
     pub show_data_wanted: bool,
+    /// The empty state's links clicked: Run with Coverage, the help page.
+    pub run_wanted: bool,
+    pub help_wanted: bool,
+    /// How to get coverage, over the window while none is shown.
+    empty: Rc<Cell<Option<WidgetId>>>,
 }
 
 impl Coverage {
@@ -262,6 +271,7 @@ impl Coverage {
     pub fn tool_window(&self) -> ToolWindow {
         let (view_cell, clicks, targets) =
             (self.view.clone(), self.clicks.clone(), self.targets.clone());
+        let empty_cell = self.empty.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: ID.into(),
@@ -346,9 +356,17 @@ impl Coverage {
                     }),
                 );
                 view_cell.set(Some(tree.add_child(host, view)));
+                let hints = empty_state(tree, &clicks);
+                empty_cell.set(Some(crate::empty_state(tree, host, hints)));
                 row
             }),
         }
+    }
+
+    /// The empty state, once built.
+    #[cfg(test)]
+    pub fn empty_state(&self) -> Option<WidgetId> {
+        self.empty.get()
     }
 
     // ── Suites ──────────────────────────────────────────────────────────
@@ -586,6 +604,8 @@ impl Coverage {
             match c {
                 BUTTON_DATA => self.show_data_wanted = true,
                 BUTTON_HIDE => self.hide(root),
+                LINK_RUN => self.run_wanted = true,
+                LINK_HELP => self.help_wanted = true,
                 BUTTON_EXPAND | BUTTON_COLLAPSE => {
                     if let Some(view) = self.view.get()
                         && let Some(v) = tree.get_mut::<TreeView>(view)
@@ -599,6 +619,13 @@ impl Coverage {
                     }
                 }
                 _ => {}
+            }
+        }
+        // How to get coverage while none is shown.
+        if let Some(e) = self.empty.get() {
+            let none = !self.showing();
+            if tree.is_hidden(e) == none {
+                tree.set_hidden(e, !none);
             }
         }
         let Some(view) = self.view.get() else { return };
@@ -788,6 +815,70 @@ fn empty_tree() -> FileTree {
         }],
         mounts: Vec::new(),
     }
+}
+
+/// The window's empty state, as the Run window's (D-452): how to get
+/// coverage, with links to Run with Coverage, Show Coverage Data and the
+/// help page.
+fn empty_state(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<usize>>>) -> WidgetId {
+    use oxide_ui::kit::taffy::{AlignItems, LengthPercentage};
+    use oxide_ui::kit::widgets::{Label, Link};
+    let muted = oxide_ui::theme::UI_TEXT_SECONDARY;
+    let column = tree.add(Panel::new(Style {
+        flex_direction: FlexDirection::Column,
+        gap: Size {
+            width: LengthPercentage::length(0.0),
+            height: LengthPercentage::length(7.0),
+        },
+        ..Default::default()
+    }));
+    let row = |tree: &mut WidgetTree| {
+        tree.add_child(
+            column,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                ..Default::default()
+            }),
+        )
+    };
+    let link = |tree: &mut WidgetTree, parent: WidgetId, text: &str, click: usize| {
+        let c = clicks.clone();
+        tree.add_child(
+            parent,
+            Link::new(text).on_click(move |_| c.borrow_mut().push(click)),
+        )
+    };
+    tree.add_child(
+        column,
+        Label::new("No coverage data. To see some, do one of the following:").color(muted),
+    );
+    let run = row(tree);
+    tree.add_child(run, Label::new("— ").color(muted));
+    link(tree, run, "Run with Coverage", LINK_RUN);
+    tree.add_child(
+        run,
+        Label::new(" the selected configuration, or choose it from a ▶ in the gutter").color(muted),
+    );
+    let data = row(tree);
+    tree.add_child(
+        data,
+        Label::new("— Show a suite kept earlier: ").color(muted),
+    );
+    link(tree, data, "Show Coverage Data…", BUTTON_DATA);
+    tree.add_child(data, Label::new(" (⌥⌘F6)").color(muted));
+    let help = row(tree);
+    if let Some(p) = tree.get_mut_quiet::<Panel>(help) {
+        p.style.margin.top = LengthPercentageAuto::length(16.0);
+    }
+    let c = clicks.clone();
+    tree.add_child(
+        help,
+        Link::new("Code coverage")
+            .icon(oxide_ui::icons::help())
+            .on_click(move |_| c.borrow_mut().push(LINK_HELP)),
+    );
+    column
 }
 
 #[cfg(test)]

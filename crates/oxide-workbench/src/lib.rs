@@ -1197,11 +1197,10 @@ pub(crate) enum CtxAct {
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
     /// A preset's new session (S26), by its index; save the shown
-    /// session's setup as one; Ask Agent…; a recent session opened.
+    /// session's setup as one; Ask Agent….
     AgentPreset(usize),
     AgentSavePreset,
     AgentAsk,
-    AgentOpenSession(String),
     /// A session in an agent's terminal interface (S26), by its index;
     /// a terminal session's changes since it started (Local History).
     AgentTerminal(usize),
@@ -3295,8 +3294,6 @@ pub struct Workbench {
     gear: WidgetId,
     /// Configure Format's form (S26): the file and its language's format.
     table_format: Option<(editor_commands::FormDialog, PathBuf, language::TableFormat)>,
-    /// The main toolbar's Agents button (S26).
-    agents_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     gear_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     /// The title bar's branch (D-257), and where it was clicked.
@@ -4240,9 +4237,6 @@ impl Workbench {
         // The gear, at the title bar's right end (D-327).
         let gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
         let gear = tree.add_child(title_row, gear::Gear::new(gear_clicked.clone()));
-        // The Agents button, left of the gear (S26).
-        let agents_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
-        tree.add_child(title_row, gear::Gear::agents(agents_clicked.clone()));
         // The navigation bar at the top (S21), under the title bar; its
         // crumbs work as the status bar's do.
         let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
@@ -5345,7 +5339,6 @@ impl Workbench {
             run_widget,
             gear,
             gear_clicked,
-            agents_clicked,
             table_format: None,
             gear_menu: None,
             branch_widget,
@@ -5439,8 +5432,18 @@ impl Workbench {
         // The chat's `@` lookup finds files as Go to File does (D-287).
         let matcher = wb.search.file_matcher();
         wb.agents.set_file_matcher(Rc::new(matcher));
-        // No agent yet: no Agents button (until `set_agents` gives one).
-        wb.sync_available(tree, &agents::action());
+        // Windows with nothing to show yet start without a stripe button:
+        // no agent yet, no Agent Sessions (until `set_agents` gives one);
+        // no function yet, no Hierarchy (D-596; its button showed and did
+        // nothing).
+        let all: Vec<Action> = wb
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.0.clone()))
+            .collect();
+        for action in &all {
+            wb.sync_available(tree, action);
+        }
         wb
     }
 
@@ -9255,11 +9258,6 @@ impl Workbench {
             }
             CtxAct::AgentPreset(i) => {
                 for e in self.agents.new_session_with_preset(tree, i) {
-                    self.agent_effect(tree, e);
-                }
-            }
-            CtxAct::AgentOpenSession(id) => {
-                for e in self.agents.open_session(tree, &id) {
                     self.agent_effect(tree, e);
                 }
             }
@@ -14247,6 +14245,13 @@ impl Workbench {
         if std::mem::take(&mut self.coverage.show_data_wanted) {
             self.show_coverage_data(tree);
         }
+        // The empty state's links.
+        if std::mem::take(&mut self.coverage.run_wanted) {
+            self.perform_action_without_cx(tree, &coverage::RUN_WITH_COVERAGE);
+        }
+        if std::mem::take(&mut self.coverage.help_wanted) {
+            self.show_docs(tree, Some("coverage"));
+        }
         if let Some(choice) = self.coverage_menu.chosen(tree) {
             let shift = self.coverage_menu.chosen_with_shift();
             self.coverage_chosen(tree, choice, shift);
@@ -17510,7 +17515,7 @@ impl Workbench {
                 page,
                 oxide_ui::kit::widgets::ListItems::Text,
             )
-            .help("Saved setups for new sessions, one a line: Name: agent=my-agent; mode=plan; model=opus; effort=high (the mode's and options' ids, as the agent names them). Save Session as Preset… in the Agents button's menu adds one from a session.")
+            .help("Saved setups for new sessions, one a line: Name: agent=my-agent; mode=plan; model=opus; effort=high (the mode's and options' ids, as the agent names them). Save Session as Preset… in Agent Sessions' New Session ▾ adds one from a session.")
             .section("Presets"),
         );
         defs.push(
@@ -17819,7 +17824,7 @@ impl Workbench {
                 }
             }
             agents::Effect::AgentMenu { agents: _, at } => {
-                self.show_agents_menu(tree, *at, false);
+                self.show_agents_menu(tree, *at);
             }
             agents::Effect::AssetsMenu { chat, at, items } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
@@ -28483,9 +28488,12 @@ impl Workbench {
         self.file_prompt_for = Some(FilePrompt::AskAgent);
     }
 
-    /// The Agents button's menu (S26): New Session with each agent, the
-    /// presets, recent sessions, Ask Agent…, Save Session as Preset….
-    fn show_agents_menu(&mut self, tree: &mut WidgetTree, at: (f32, f32), recent: bool) {
+    /// New Session ▾'s menu in Agent Sessions (S26): New Session with each
+    /// agent and in each agent's terminal, the presets, Ask Agent…, Save
+    /// Session as Preset…, Configure Agents…. (The title bar's Agents
+    /// button showed it too, with recent sessions, until D-1038: the
+    /// window lists the sessions.)
+    fn show_agents_menu(&mut self, tree: &mut WidgetTree, at: (f32, f32)) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
         let mut acts = Vec::new();
         let mut entries: Vec<MenuEntry> = Vec::new();
@@ -28527,16 +28535,6 @@ impl Workbench {
                 entries.push(MenuRow::new(format!("New Session: {p}"), acts.len() - 1).into());
             }
         }
-        if recent {
-            let sessions = self.agents.recent_sessions(5);
-            if !sessions.is_empty() {
-                entries.push(MenuEntry::Separator);
-                for (id, title) in sessions {
-                    acts.push(CtxAct::AgentOpenSession(id));
-                    entries.push(MenuRow::new(title, acts.len() - 1).into());
-                }
-            }
-        }
         entries.push(MenuEntry::Separator);
         acts.push(CtxAct::AgentAsk);
         entries.push(MenuRow::new("Ask Agent…", acts.len() - 1).into());
@@ -28552,9 +28550,6 @@ impl Workbench {
     }
 
     fn run_gear(&mut self, tree: &mut WidgetTree) {
-        if let Some(r) = self.agents_clicked.take() {
-            self.show_agents_menu(tree, (r.x + r.w - 260.0, r.y + r.h + 4.0), true);
-        }
         let open = self
             .gear_menu
             .as_ref()
@@ -45365,6 +45360,10 @@ pub(crate) mod tests {
         let (mut tree, mut wb, dir) = bench();
         let action = CallHierarchy::action();
         assert!(!wb.tool_window_available(&action));
+        // Its stripe button isn't shown until then (D-1038: it showed,
+        // and did nothing).
+        let (a, w) = wb.find_tool_window(&action).unwrap();
+        assert!(tree.is_hidden(wb.areas[a].windows[w].2));
         let item = |name: &str, line: u32| {
             let r = json!({ "start": { "line": line, "character": 3 }, "end": { "line": line, "character": 4 } });
             let uri = oxide_lsp::path_to_uri(&dir.join("a.rs"));
@@ -48744,6 +48743,41 @@ pub(crate) mod tests {
         );
         wb.run.sync_empty(&mut tree);
         assert!(tree.is_hidden(empty), "a run about to start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Coverage window's empty state (D-1038): how to get coverage,
+    /// shown while no suite is, its links reaching the workbench.
+    #[test]
+    fn coverage_shows_how_to_get_some_until_a_suite_is_shown() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_coverage(&mut tree);
+        let empty = wb.coverage.empty_state().unwrap();
+        assert!(!tree.is_hidden(empty), "no coverage shown");
+        wb.coverage.shown = vec![0];
+        wb.run_coverage(&mut tree);
+        assert!(tree.is_hidden(empty), "a suite shown");
+        wb.coverage.shown.clear();
+        wb.run_coverage(&mut tree);
+        assert!(!tree.is_hidden(empty), "hidden again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Agent Sessions' list isn't taken for a Project view (D-1038): it
+    /// was rooted at the project's folder, so Scratches and Consoles was
+    /// mounted in it among the sessions.
+    #[test]
+    fn agent_sessions_list_is_not_a_project_tree() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_agents(&mut tree);
+        wb.sync_scratches(&mut tree);
+        let list = wb.agents.panel_list().unwrap();
+        assert!(!wb.project_trees(&mut tree).contains(&list));
+        let v = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(list)
+            .unwrap();
+        assert!(v.tree.mounts.is_empty(), "nothing mounted in it");
+        assert_eq!(v.tree.nodes.len(), 1, "the project's row alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

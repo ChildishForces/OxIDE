@@ -259,7 +259,9 @@ impl Widget for RunWidget {
             inset: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentageAuto::auto(),
                 // Left of the gear (D-327).
-                right: LengthPercentageAuto::length(crate::gear::run_widget_right()),
+                right: LengthPercentageAuto::length(
+                    crate::gear::right() + crate::gear::size() + crate::gear::GAP,
+                ),
                 top: LengthPercentageAuto::length(0.0),
                 bottom: LengthPercentageAuto::length(0.0),
             },

@@ -29,6 +29,8 @@ Rest the mouse on a bar to see how many times its line ran. Lines with no bar ha
 
 **Coverage** lists the project's folders and files that the coverage covers, each with the share of its lines that ran and of its functions that were called, added up for each folder and for the project. Double-click a file (or press Enter) to open it at its first line that didn't run. The toolbar on its left has **Show Coverage Data…**, **Hide Coverage**, **Expand All** and **Collapse All**.
 
+While no coverage is shown, the window says how to get some: links to **Run with Coverage** and **Show Coverage Data…**, and to this page.
+
 ## Suites
 
 Every run with coverage is kept as a suite with the project (until you delete it), newest first. {{action:coverage.showData}} (**Show Coverage Data…**, in the Run menu and the Coverage window's toolbar) lists them:

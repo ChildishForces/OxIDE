@@ -13040,6 +13040,15 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **`ROADMAP.md`** (new, at the root) has every item `docs/ROADMAP-GAPS.md` still had open (95: S17 Remote development, S18 Dev Containers, S20 Updates, settings sync, L1 AI in the editor, P5a Database tools, P5b Plugin marketplace), with how to work an item, plus the parts S25 and S26 left out (D-1014 to D-1036's notes, 10 items). A script checked every open line was carried over. `docs/ROADMAP-GAPS.md` is removed; how each stage's gaps were closed stays in this log and git's history. CLAUDE.md now points at ROADMAP.md and states the naming.
 - **Older entries** keep their text: mentions of `ROADMAP-GAPS.md` there describe what was.
 
+### D-1038 · Fixes: one place for agents (the title bar's Agents button removed, user), Agent Sessions' list, the Git log's fields, Coverage's empty state, Hierarchy's button
+
+- **Agents in one place (Chris: "combine those, favouring Agent Sessions"):** the title bar's Agents button (D-1035) is removed; the run widget is back beside the gear. Its menu was already Agent Sessions' **New Session ▾** (agents, terminal sessions, presets, Ask Agent…, Save Session as Preset…, Configure Agents…), less the five recent sessions, which the window lists anyway (`recent_sessions` and its menu row removed). Supersedes D-1035's Agents button. Ask Agent stays an action (`agents.ask`).
+- **Agent Sessions' list looked wrong:** its `FileTree` was rooted at the project's folder, and the workbench takes any tree rooted there for a Project view (`project_trees`, and the checks like it): Scratches and Consoles was mounted in it among the sessions. Its root is now empty (its rows are named and opened by node, never by path).
+- **The Git log's "Branch or tag"** sat 1.5 px above "Text or hash" beside it: the filter row is as tall as its menus and centres its field, the branches' row wasn't. Both rows are now `FILTER_ROW` (34 px) tall with their content centred.
+- **Coverage's empty state:** while no suite is shown, the window says how to get coverage (as Run's, D-452): links to Run with Coverage, Show Coverage Data… and the Code coverage page.
+- **Hierarchy's stripe button did nothing:** the window is unavailable until it has a function (D-596), but only Agents' availability was synced when the workbench was built, so its button showed and its click was refused. Every tool window's availability is now synced then.
+- **Verified:** unit tests (Coverage's empty state shown and hidden with a suite; Agent Sessions' list not a project tree and without mounts; Hierarchy's button hidden at the start); snapshots of the Agent Sessions window and its menu, the title bar, the Git log and the Coverage window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

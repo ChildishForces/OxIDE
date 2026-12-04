@@ -1572,19 +1572,15 @@ impl Agents {
             .collect()
     }
 
+    /// Agent Sessions' list of sessions, once built.
+    #[cfg(test)]
+    pub fn panel_list(&self) -> Option<WidgetId> {
+        self.panel.borrow().map(|(_, list)| list)
+    }
+
     /// Whether a chat is open (to save a preset from).
     pub fn has_chat(&self) -> bool {
         !self.chats.is_empty()
-    }
-
-    /// The most recent sessions (S26: the toolbar's menu): id and title.
-    pub fn recent_sessions(&self, n: usize) -> Vec<(String, String)> {
-        let mut r: Vec<&Record> = self.records.iter().collect();
-        r.sort_by_key(|r| std::cmp::Reverse(r.updated));
-        r.into_iter()
-            .take(n)
-            .map(|r| (r.id.clone(), r.title.clone()))
-            .collect()
     }
 
     /// New Session with the first agent that can start, on the next poll.
@@ -5088,8 +5084,11 @@ impl Agents {
         }
         self.panel_rows = rows;
         if let Some(v) = tree.get_mut::<TreeView>(list) {
+            // Not rooted at the project's folder: the workbench takes a
+            // tree rooted there for a Project view (and mounts Scratches
+            // and Consoles in it). Its rows are named and opened by node.
             v.set_tree(FileTree {
-                root: self.root.clone(),
+                root: PathBuf::new(),
                 nodes,
                 mounts: Vec::new(),
             });

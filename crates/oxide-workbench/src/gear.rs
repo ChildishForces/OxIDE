@@ -45,19 +45,7 @@ pub fn right() -> f32 {
     rail().0
 }
 
-/// Between the Agents button and the gear (S26).
-pub const AGENTS_GAP: f32 = 4.0;
-
-/// The run widget's right edge from the title bar's: left of the Agents
-/// button and the gear.
-pub fn run_widget_right() -> f32 {
-    right() + 2.0 * size() + AGENTS_GAP + GAP
-}
-
 pub struct Gear {
-    /// The Agents button (S26, the main toolbar's agent widget) rather
-    /// than the gear: left of the gear, its icon the agents'.
-    agents: bool,
     hover: bool,
     pressed: bool,
     /// Its menu is open: it looks hovered.
@@ -68,28 +56,10 @@ pub struct Gear {
 impl Gear {
     pub fn new(clicked: Rc<Cell<Option<Rect>>>) -> Self {
         Self {
-            agents: false,
             hover: false,
             pressed: false,
             open: false,
             clicked,
-        }
-    }
-
-    /// The Agents button (S26): New Session, presets, recent sessions,
-    /// Ask Agent.
-    pub fn agents(clicked: Rc<Cell<Option<Rect>>>) -> Self {
-        Self {
-            agents: true,
-            ..Self::new(clicked)
-        }
-    }
-
-    fn title(&self) -> &'static str {
-        if self.agents {
-            "Agents"
-        } else {
-            "IDE and Project Settings"
         }
     }
 }
@@ -101,11 +71,7 @@ impl Widget for Gear {
             position: Position::Absolute,
             inset: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentageAuto::auto(),
-                right: LengthPercentageAuto::length(if self.agents {
-                    right() + s + AGENTS_GAP
-                } else {
-                    right()
-                }),
+                right: LengthPercentageAuto::length(right()),
                 top: LengthPercentageAuto::auto(),
                 bottom: LengthPercentageAuto::auto(),
             },
@@ -119,7 +85,7 @@ impl Widget for Gear {
     }
 
     fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
-        Some(self.title().into())
+        Some("IDE and Project Settings".into())
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -142,11 +108,7 @@ impl Widget for Gear {
         // OpenIDEA's `--fg-secondary`: a little under the icons' grey.
         cx.text.paint_icon(
             cx.scene,
-            if self.agents {
-                oxide_ui::icons::tool_window_agents()
-            } else {
-                oxide_ui::icons::general_settings()
-            },
+            oxide_ui::icons::general_settings(),
             (x, y),
             icon,
             if self.hover || self.open { 1.0 } else { 0.8 },
@@ -181,7 +143,7 @@ impl Widget for Gear {
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Button);
-        cx.node.set_label(self.title());
+        cx.node.set_label("IDE and Project Settings");
         cx.node.set_has_popup(accesskit::HasPopup::Menu);
     }
 
