@@ -3417,6 +3417,9 @@ pub struct Workbench {
     /// keymap's overrides), to build them again when it changes.
     docs_built: Option<(usize, usize, serde_json::Value)>,
     doc_pages_version: usize,
+    /// What `{{oxide}}` says in the docs, when not this binary's path
+    /// (`oxide docs export`: the installed app's, D-1044).
+    docs_exe: Option<String>,
     /// Built again while the window was open: it shows them next frame.
     docs_fresh: bool,
     /// Alert sounds for events (D-377).
@@ -5401,6 +5404,7 @@ impl Workbench {
             doc_actions: Vec::new(),
             docs_built: None,
             doc_pages_version: 0,
+            docs_exe: None,
             docs_fresh: false,
             sounds: Default::default(),
             extensions: Default::default(),
@@ -10505,6 +10509,17 @@ impl Workbench {
                     });
                     self.batch_inspect_scope = Some(scope);
                 }
+                // `oxide docs export FILE` (D-1044): the documentation
+                // as this window builds it (a fresh data folder's: the
+                // default keys), written as JSON for the website.
+                "docs" if files.len() == 1 => {
+                    self.docs_exe = Some(batch::DOCS_EXE.into());
+                    self.docs_built = None;
+                    self.batch = Some(batch::Batch::Docs {
+                        output: files[0].clone(),
+                        frames: 0,
+                    });
+                }
                 cmd => {
                     self.notice = Some(format!("oxide {cmd}: {} files given", files.len()));
                     if let Some(token) = wait {
@@ -10598,6 +10613,40 @@ impl Workbench {
                     }
                     Err(e) => {
                         eprintln!("oxide inspect: can't write {}: {e}", output.display());
+                        self.end_batch(2);
+                    }
+                }
+            }
+            batch::Batch::Docs { output, frames } => {
+                // Built (by `keymap`, each frame the actions change):
+                // a few frames more, so every tool window's action is in.
+                if self.docs_built.is_none() {
+                    return;
+                }
+                *frames += 1;
+                if *frames < batch::DOCS_SETTLE_FRAMES {
+                    return;
+                }
+                let output = output.clone();
+                if !self.docs.unknown.is_empty() {
+                    for (page, what) in &self.docs.unknown {
+                        eprintln!("oxide docs export: {page}: no action for {{{{{what}}}}}");
+                    }
+                    self.end_batch(1);
+                    return;
+                }
+                let text = serde_json::to_string_pretty(&self.docs.to_json()).unwrap_or_default();
+                match std::fs::write(&output, text) {
+                    Ok(()) => {
+                        println!(
+                            "{} page(s) written to {}",
+                            self.docs.pages.len(),
+                            output.display()
+                        );
+                        self.end_batch(0);
+                    }
+                    Err(e) => {
+                        eprintln!("oxide docs export: can't write {}: {e}", output.display());
                         self.end_batch(2);
                     }
                 }
@@ -37349,7 +37398,8 @@ impl Workbench {
     fn build_docs(&mut self, keymap: &Keymap, registry: &ActionRegistry) {
         let mut table = docs::ActionTable::new(keymap, registry);
         table.add_missing(&self.doc_actions);
-        let built = docs::assemble(self.doc_pages.clone(), &table, self.settings.defs());
+        let exe = self.docs_exe.clone().unwrap_or_else(docs::exe);
+        let built = docs::assemble_with(self.doc_pages.clone(), &table, self.settings.defs(), exe);
         for (page, what) in &built.unknown {
             eprintln!("docs: {page}: no action for {{{{{what}}}}}");
         }
@@ -48138,6 +48188,66 @@ pub(crate) mod tests {
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
         let back = batch::results_from_json(&dir, &v).unwrap();
         assert_eq!(back.items.len(), problems.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `oxide docs export` (D-1044): the docs as built with the keys in
+    /// effect, `{{oxide}}` the installed app's, written as JSON that
+    /// reads back.
+    #[test]
+    fn command_line_docs_export_writes_json() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_doc_pages(
+            vec![docs::DocPage::new(
+                "setup",
+                "Agents",
+                10,
+                "Setup",
+                "Running the server.",
+                "Run `{{oxide}} mcp`; find actions with {{action:ide.findAction}}.",
+            )],
+            Vec::new(),
+        );
+        let mut km = Keymap::default_macos();
+        let mut reg = ActionRegistry::standard();
+        install_builtin(&mut km, &mut reg);
+        // The app's tool windows (not made in this bench), as it
+        // registers them.
+        wb.keymap(&mut km, &reg);
+        for (_, what) in wb.docs().unknown.clone() {
+            let id = what.split_once(':').map_or(what.as_str(), |(_, id)| id);
+            reg.register_owned(Action(id.to_string().into()), id.to_string());
+        }
+        let out = dir.join("docs.json");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["docs".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..20 {
+            wb.run_cli_commands(&mut tree);
+            wb.keymap(&mut km, &reg);
+            wb.run_batch(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+        }
+        assert_eq!(wb.batch_exit, Some(0));
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let back = docs::Docs::from_json(&v).unwrap();
+        let page = &back.pages[back.find("setup").unwrap()];
+        assert!(
+            page.body
+                .contains(&format!("Run `{} mcp`", batch::DOCS_EXE)),
+            "{}",
+            page.body
+        );
+        assert!(
+            page.body.contains("**Find Action…** (`⇧⌘A`)"),
+            "{}",
+            page.body
+        );
+        assert!(back.find("reference-actions").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

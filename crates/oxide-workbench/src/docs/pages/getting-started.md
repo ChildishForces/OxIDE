@@ -87,6 +87,7 @@ oxide inspect ~/code/my-service /tmp/results -d src
 
 - **`oxide format [-r] [-m MASKS] PATH…`** reformats each file as Code ▸ Reformat Code does (its language server or formatter, the project's settings and `.editorconfig`) and saves it. A folder needs `-r`; `-m` takes the file name patterns to include, separated by commas. Each file's outcome is printed, and the exit status is 1 if any couldn't be formatted.
 - **`oxide inspect PROJECT OUTPUT [-d FOLDER]`** runs Inspect Code with the project's default inspection profile, over the project or a folder in it, waiting for its language servers, and writes the problems to `OUTPUT/inspections.json` (each with its file, line, column, level, inspection and message). **Code ▸ View Offline Inspection Results…** opens such a file in the Problems window.
+- **`oxide docs export FILE`** writes this documentation to `FILE` as JSON: every page, as a fresh install shows it (the default shortcuts, no plugins). Each page has its id, title, group, order, summary and Markdown.
 
 ## The welcome screen
 

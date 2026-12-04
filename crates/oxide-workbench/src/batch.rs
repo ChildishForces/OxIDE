@@ -9,6 +9,10 @@
 //!   project (or a folder in it) with its default inspection profile, the
 //!   problems written to `OUTPUT/inspections.json`, a summary printed.
 //!   Code ▸ View Offline Inspection Results… reads the file back.
+//! - **`oxide docs export FILE`** (D-1044): the documentation as the
+//!   Documentation window shows it on a fresh install (the default keys,
+//!   no plugins), its placeholders filled, written as JSON
+//!   ([`crate::docs::Docs::to_json`]) for OxIDE's website.
 //!
 //! The app runs the project's window headless and hands it the command;
 //! [`Batch`] drives it here, through the IDE's own tools, then ends the
@@ -32,7 +36,19 @@ pub enum Batch {
         output: PathBuf,
         started: bool,
     },
+    Docs {
+        output: PathBuf,
+        /// Frames since the docs were first built.
+        frames: u32,
+    },
 }
+
+/// What `{{oxide}}` says in exported docs: the installed app's binary.
+pub const DOCS_EXE: &str = "/Applications/OxIDE.app/Contents/MacOS/oxide";
+
+/// Frames `oxide docs export` waits after the docs are first built, for
+/// actions registered later (tool windows', profiles').
+pub const DOCS_SETTLE_FRAMES: u32 = 3;
 
 /// `format`'s arguments: the files to reformat.
 pub fn format_files(args: &[String]) -> Result<Vec<PathBuf>, String> {

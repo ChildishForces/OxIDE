@@ -208,17 +208,22 @@ pub fn assemble(
     actions: &ActionTable,
     settings: &[crate::settings::SettingDef],
 ) -> Docs {
+    assemble_with(contributed, actions, settings, exe())
+}
+
+/// [`assemble`] with `exe` for `{{oxide}}` (`oxide docs export`: the
+/// installed app's, not this binary's).
+pub fn assemble_with(
+    contributed: Vec<DocPage>,
+    actions: &ActionTable,
+    settings: &[crate::settings::SettingDef],
+    exe: String,
+) -> Docs {
     let mut pages = platform_pages();
     pages.extend(contributed);
     pages.push(reference::actions(actions));
     pages.push(reference::settings(settings));
-    Docs::build(
-        pages,
-        &Context {
-            actions,
-            exe: exe(),
-        },
-    )
+    Docs::build(pages, &Context { actions, exe })
 }
 
 /// The running `oxide`'s path, for agents' setup (`{{oxide}}`).

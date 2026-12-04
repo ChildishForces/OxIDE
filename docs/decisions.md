@@ -13078,6 +13078,16 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** the rects (each piece's and the layer's) go through `zoom::rect_to_os` first, so a layer is placed and scaled as the rest of the UI is (a preview at 125% is 125% as big, as its pane is). `KitWindow` places the layers again when the zoom changes even if their rects in UI units didn't.
 - **Verified:** a unit test of the conversion (place and size scaled alike, a centred rect stays centred). **Not verified:** a live iPhone or macOS preview at a zoom other than 100% (native layers don't show in headless snapshots); Chris's check.
 
+### D-1044 · `oxide docs export`: the documentation as JSON, for the website
+
+- **What:** Chris asked for a website to download OxIDE and read its documentation (`~/Development/oxide-site`, made with ossido). The site shows the same pages the Documentation window does, so it needs them resolved: placeholders filled with keys, the generated references (actions, settings, languages, run types) made. `oxide docs export FILE` writes them as `Docs::to_json`.
+- **How:** a batch command beside `format` and `inspect` (S21): the project window run headless on an empty project, with a data folder of its own (`OXIDE_STATE_DIR` in a temporary folder; `OXIDE_PLUGIN_PATH` cleared). So it's exactly a fresh install's set: IntelliJ's macOS default keys, every tool window's and profile's action with its real title, no plugins.
+- **Why not the IDE's own `<data>/docs.json`:** it has the user's own shortcuts and plugins, and `{{oxide}}` as the path of the binary that wrote it. Nor `oxide mcp`'s headless fallback: it doesn't build the workbench, so tool windows' actions (`toolwindow.*`) aren't registered and their placeholders would be bare ids.
+- **`{{oxide}}`** is the installed app's binary, `/Applications/OxIDE.app/Contents/MacOS/oxide` (`batch::DOCS_EXE`), where the alpha's README says to put it.
+- **Fails** (exit status 1, the placeholders printed) if any placeholder names no action, so the site never publishes a bare id.
+- **Measured:** 66 pages, 0.9 MB of JSON, 2.2 s wall (release build); no paths of the machine's in it.
+- **Verified:** a workbench test (the export's `{{oxide}}` and keys, the JSON read back); the real command on the release build.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

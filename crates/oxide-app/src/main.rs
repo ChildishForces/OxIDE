@@ -370,6 +370,11 @@ fn main() {
     if let Some(cmd) = all.get(1).filter(|a| *a == "format" || *a == "inspect") {
         std::process::exit(run_batch(cmd, &all[2..]));
     }
+    // `oxide docs export FILE` (D-1044): the documentation as a fresh
+    // install shows it, as JSON, for the website.
+    if all.get(1).is_some_and(|a| a == "docs") {
+        std::process::exit(run_batch("docs", &all[2..]));
+    }
     // `oxide http` (S26): request files run without a window, as
     // IntelliJ's HTTP Client CLI runs them.
     if all.get(1).is_some_and(|a| a == "http") {
@@ -562,6 +567,28 @@ fn run_batch(cmd: &str, rest: &[String]) -> i32 {
         } else {
             first.parent().map(PathBuf::from).unwrap_or(cwd.clone())
         };
+    } else if cmd == "docs" {
+        let (Some("export"), Some(output), None) =
+            (rest.first().map(String::as_str), rest.get(1), rest.get(2))
+        else {
+            eprintln!("usage: oxide docs export FILE");
+            return 2;
+        };
+        command.push(abs(output));
+        // A fresh install's: a data folder of its own (no settings, so the
+        // default keys; no plugins) and an empty project.
+        let scratch = std::env::temp_dir().join(format!("oxide-docs-{}", std::process::id()));
+        let state = scratch.join("state");
+        root = scratch.join("project");
+        if let Err(e) = std::fs::create_dir_all(&state).and(std::fs::create_dir_all(&root)) {
+            eprintln!("oxide docs export: {e}");
+            return 2;
+        }
+        // SAFETY: before any thread starts.
+        unsafe {
+            std::env::set_var("OXIDE_STATE_DIR", &state);
+            std::env::remove_var("OXIDE_PLUGIN_PATH");
+        }
     } else {
         let (Some(project), Some(output)) = (rest.first(), rest.get(1)) else {
             eprintln!("usage: oxide inspect PROJECT OUTPUT [-d FOLDER]");
