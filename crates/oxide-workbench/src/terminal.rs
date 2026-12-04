@@ -3544,6 +3544,12 @@ mod tests {
             .session
             .write(b"echo oxide-closed\r".to_vec());
         assert!(holds("history-2-bash", "echo oxide-closed"));
+        // Each shell back at its prompt (its hooks done) before it's hung
+        // up on, as after any command: a hang-up mid-hook can skip bash
+        // 3.2's save of the shared file.
+        let prompts = |n: usize| move |s: &str| s.matches('$').count() >= n;
+        assert!(wait_text(&mut tree, first, prompts(2)));
+        assert!(wait_text(&mut tree, second, prompts(2)));
         assert!(
             !std::fs::read_to_string(file("history-1-bash"))
                 .unwrap()
@@ -3553,6 +3559,18 @@ mod tests {
         let mut out = Outcome::default();
         t.close_tab(&mut tree, second, &mut out);
         assert!(!file("history-2-bash").exists());
+        // Its shell saves to the shared file as it hangs up. Waited for:
+        // bash appends there and then truncates the file by rewriting it,
+        // so two shells hanging up at the same moment can lose one's line
+        // (bash's own race, any terminal's), which a loaded machine makes
+        // likely when the other tab goes straight after.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && !std::fs::read_to_string(dir.join("shared_history"))
+                .is_ok_and(|t| t.contains("oxide-closed"))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
         let kept = t.to_json(&mut tree);
         assert_eq!(kept["sessions"][0]["history"], "history-1-bash");
         assert_eq!(kept["sessions"].as_array().unwrap().len(), 1);
@@ -3579,9 +3597,17 @@ mod tests {
         let v = tree2.get_mut_quiet::<TerminalView>(view).unwrap();
         v.session.write(b"\x1b[A".to_vec());
         v.session.write(b"\r".to_vec());
-        assert!(wait_text(&mut tree2, view, |s| s
-            .lines()
-            .any(|l| l.trim() == "oxide-kept")));
+        assert!(
+            wait_text(&mut tree2, view, |s| s
+                .lines()
+                .any(|l| l.trim() == "oxide-kept")),
+            "{:?}",
+            tree2
+                .get_mut_quiet::<TerminalView>(view)
+                .unwrap()
+                .session
+                .text()
+        );
         // The shell's own file has every tab's commands (saved as each
         // shell hangs up).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

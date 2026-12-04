@@ -38274,7 +38274,11 @@ pub(crate) mod tests {
         for _ in 0..400 {
             wb.run_git(&mut tree);
             wb.run_checks(&mut tree);
-            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "partly" {
+            // The commit, then the real index set to what was committed
+            // (`commit_parts` resets it after): both done.
+            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "partly"
+                && oxide_git::cli::git(&dir, &["status", "--porcelain"]).unwrap() == "M a.txt"
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -38328,7 +38332,11 @@ pub(crate) mod tests {
         for _ in 0..400 {
             wb.run_git(&mut tree);
             wb.run_checks(&mut tree);
-            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "Add seven" {
+            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "Add seven"
+                && oxide_git::cli::git(&dir, &["status", "--porcelain"])
+                    .unwrap()
+                    .is_empty()
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));

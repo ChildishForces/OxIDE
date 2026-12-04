@@ -296,7 +296,9 @@ mod tests {
 
     #[test]
     fn broken_links() {
-        let dir = std::env::temp_dir().join(format!("oxide-agents-{}", std::process::id()));
+        // Its own folder: another test of this process uses
+        // `oxide-agents-<pid>` and removes it.
+        let dir = std::env::temp_dir().join(format!("oxide-agent-links-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::write(dir.join("docs/style.md"), "x").unwrap();
         let text = "See [style](docs/style.md#tabs), [gone](docs/gone.md), [web](https://x.y), [top](#a).\n```\n[code](not/checked.md)\n```\n";
