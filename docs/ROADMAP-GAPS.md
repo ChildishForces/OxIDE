@@ -866,14 +866,14 @@ Low gaps placed here by S19 (D-918):
 - [x] PlantUML diagrams (§5, L844, medium; D-1015): Mermaid is drawn (D-384, oxide-lang-mermaid); no PlantUML anywhere (D-672 lists it as a Low gap); needs a choice of renderer (Java jar or a server)
 - [x] Preview layout and styling (§5, L846, medium; D-1016): The editor/preview split is horizontal only (oxide-workbench/src/editors.rs:658), with no layout setting, preview font size actions or custom CSS
 - [x] Export and import (§5, L848, large; D-1017): No HTML/PDF/DOCX export or Pandoc import (no pandoc or export code in crates)
-- [ ] XML coding assistance (§5, L852, large): Still tree-sitter only (highlighting, folding, symbols; oxide-lang-xml/src/lib.rs:7 "No language server and no tooling"); no schema completion, validation, formatting or unwrap/remove tag
-- [ ] Import unbound namespaces (§5, L853, medium): No namespace quick fix anywhere
-- [ ] Full validation against XSD/DTD (§5, L854, large): No XSD/DTD validation (xsd is only an extension in lib.rs:19)
-- [ ] Schema and DTD references (§5, L855, medium): No fetch/map/ignore quick fixes for schemaLocation or DOCTYPE
-- [ ] Generate DTD from XML; convert DTD to XSD or RELAX NG (§5, L856, medium): Nothing
-- [ ] Generate an instance document from an XSD, and an XSD from an instance (§5, L857, medium): Nothing
-- [ ] XPath (§5, L858, large): No Evaluate/Find by XPath or Show Unique XPath (XPath exists only inside HTTP client scripts, sxd-xpath in oxide-lang-http/scripts)
-- [ ] XSLT (§5, L859, large): `.xsl`/`.xslt` open as plain XML (lib.rs:21); no checks, navigation or XSLT run configuration
+- [x] XML coding assistance (§5, L852, large; D-1018): Still tree-sitter only (highlighting, folding, symbols; oxide-lang-xml/src/lib.rs:7 "No language server and no tooling"); no schema completion, validation, formatting or unwrap/remove tag
+- [x] Import unbound namespaces (§5, L853, medium; D-1018): No namespace quick fix anywhere
+- [x] Full validation against XSD/DTD (§5, L854, large; D-1018): No XSD/DTD validation (xsd is only an extension in lib.rs:19)
+- [x] Schema and DTD references (§5, L855, medium; D-1018): No fetch/map/ignore quick fixes for schemaLocation or DOCTYPE
+- [x] Generate DTD from XML; convert DTD to XSD or RELAX NG (§5, L856, medium; D-1019): Nothing
+- [x] Generate an instance document from an XSD, and an XSD from an instance (§5, L857, medium; D-1019): Nothing
+- [x] XPath (§5, L858, large; D-1019): No Evaluate/Find by XPath or Show Unique XPath (XPath exists only inside HTTP client scripts, sxd-xpath in oxide-lang-http/scripts)
+- [x] XSLT (§5, L859, large; D-1019): `.xsl`/`.xslt` open as plain XML (lib.rs:21); no checks, navigation or XSLT run configuration
 - [ ] Debugging in Chrome (§5, L868, medium): Attach to a running Node now exists (D-877, typescript lib.rs:366 DebugAttach "Node.js"); still no browser (Chrome) targets, URL-to-folder mappings, workers/extensions or Reload in Browser
 - [ ] Interactive debugger console (REPL) (§5, L869, medium): TypeScript's "Debugger Console" evaluates with history and Tab completion (D-873, typescript lib.rs:362); no object previews/trees in it, console.group trees, severity filters, %c styling or source links per log line
 - [ ] Coverage for JS, TS and CSS (§5, L871, medium): The platform's LCOV coverage (D-878: Run with Coverage, gutter, Coverage window) exists, but JS/TS configurations set `coverage: None` (run.rs:259/351/784) and docs say coverage isn't supported; Chrome/CSS coverage also absent

@@ -7,10 +7,20 @@ publish.workspace = true
 license.workspace = true
 
 # XML (ADR 0006, D-370): its grammar, highlighting, folding, outline and
-# comments. No language server, no profile.
+# comments; OxIDE's own XML server in process (S25: schemas, XSD and DTD,
+# completion and validation, XPath, XSLT).
 [dependencies]
 oxide-workbench.workspace = true
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 # Its tree-sitter grammar; C, MIT (D-072).
 tree-sitter-xml = "0.7"
+oxide-lsp.workspace = true
+oxide-ui.workspace = true
+oxide-net.workspace = true
+serde_json = "1"
+# Schemas' patterns (S25).
+regex = "1"
+# XPath (S25), as the HTTP client's scripts use it.
+sxd-document = "0.3"
+sxd-xpath = "0.4"

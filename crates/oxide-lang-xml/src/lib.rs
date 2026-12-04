@@ -4,14 +4,31 @@
 //! sticky headers, elements as symbols (breadcrumbs, Structure; each
 //! labelled by its start tag), and `<!-- -->` comments. Many formats are
 //! XML underneath (SVG, XSLT, XSD, property lists, interface files), so
-//! their extensions open as XML. No language server and no tooling, so no
-//! profile.
+//! their extensions open as XML. OxIDE's own XML server, in process
+//! (S25, `server`): well-formedness, XSD and DTD validation and
+//! completion, schema resources, namespaces, Reformat Code, XSLT's
+//! templates and variables; the XML actions (`actions`: XPath, the
+//! generators). No tooling, so no profile.
 
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions,
 };
 
+pub mod actions;
+pub mod check;
+pub mod dom;
+pub mod format;
+pub mod generate;
+pub mod resources;
+mod run;
+pub mod schema;
+pub mod server;
+pub mod xslt;
+
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+
+/// The schemas mapped to local files (Schemas and DTDs).
+const RESOURCES: &str = "xml.resources";
 
 /// Extensions that open as XML.
 const EXTENSIONS: &[&str] = &[
@@ -51,7 +68,57 @@ impl Language for Xml {
     }
 
     fn contributions(&self) -> LanguageContributions {
+        oxide_lsp::register_in_process(server::COMMAND, server::serve);
         LanguageContributions {
+            language_servers: vec![oxide_workbench::language::LanguageServer {
+                language_id: "xml",
+                extensions: EXTENSIONS.to_vec(),
+                command: server::COMMAND.into(),
+                args: Vec::new(),
+                npx_package: None,
+                document_languages: vec![("xsl", "xsl"), ("xslt", "xsl")],
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                init_options: Some(serde_json::json!({ "xml": { "resources": "" } })),
+                settings: serde_json::json!({ "xml": { "resources": "" } }),
+                on_start: None,
+                runtime_download: None,
+                watch_files: false,
+                download: None,
+                env: Vec::new(),
+                reports_status: false,
+                root_for: oxide_workbench::language::repository_root,
+                semantic_capture: oxide_workbench::language::standard_semantic_capture,
+                consent: None,
+                companion: None,
+                settings_for: None,
+                library_symbols: None,
+                wanted: None,
+            }],
+            settings: vec![oxide_workbench::settings::SettingDef::list(
+                RESOURCES,
+                "External schemas and DTDs",
+                "Languages & Frameworks/Schemas and DTDs",
+                oxide_ui::kit::widgets::ListItems::Text,
+            )
+            .help("Addresses (a schema's or DTD's URI, as documents name it) read from a local file instead: one a row, `uri = path`.")],
+            docs: vec![oxide_workbench::docs::page("lang-xml", include_str!("../docs/xml.md"))],
+            // The XSLT run configuration (S25).
+            config_types: vec![run::xslt_type()],
+            // XPath and the XML actions (S25).
+            commands: vec![actions::commands(EXTENSIONS.to_vec())],
+            server_config: vec![oxide_workbench::language::ServerConfig {
+                language: "xml",
+                apply: |settings, server| {
+                    let lines = settings.list(RESOURCES).join("\n");
+                    let v = serde_json::json!({ "xml": { "resources": lines } });
+                    server.settings = v.clone();
+                    server.init_options = Some(v);
+                },
+            }],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 EXTENSIONS.to_vec(),
