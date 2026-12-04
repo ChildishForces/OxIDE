@@ -27,6 +27,9 @@ pub struct Entry {
     /// Its folder as shown: `~/…` under home.
     pub shown: String,
     pub exists: bool,
+    /// Its Git branch (S24), read from its `HEAD`; a detached `HEAD`'s
+    /// short hash.
+    pub branch: Option<String>,
 }
 
 impl Entry {
@@ -37,11 +40,13 @@ impl Entry {
         );
         let shown = tilde(&path);
         let exists = path.is_dir();
+        let branch = if exists { git_branch(&path) } else { None };
         Self {
             path,
             name,
             shown,
             exists,
+            branch,
         }
     }
 
@@ -51,6 +56,70 @@ impl Entry {
             || self.name.to_lowercase().contains(query)
             || self.shown.to_lowercase().contains(query)
     }
+}
+
+/// The Git folder of the repository at `dir`: `.git`, or where a
+/// worktree's `.git` file points.
+pub fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let to = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let p = PathBuf::from(to);
+    Some(if p.is_absolute() { p } else { dir.join(p) })
+}
+
+/// The branch checked out at `dir` (S24), from its `HEAD` file alone (no
+/// process): the branch's name, or a detached `HEAD`'s short hash.
+pub fn git_branch(dir: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir(dir)?.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(b) => Some(b.to_string()),
+        None => (head.len() >= 7).then(|| head[..7].to_string()),
+    }
+}
+
+/// The repository's local branches (S24), from its refs and
+/// `packed-refs` (no process); a worktree's from its common folder.
+pub fn git_branches(dir: &Path) -> Vec<String> {
+    let Some(g) = git_dir(dir) else {
+        return Vec::new();
+    };
+    let common = std::fs::read_to_string(g.join("commondir"))
+        .ok()
+        .map(|c| {
+            let p = PathBuf::from(c.trim());
+            if p.is_absolute() { p } else { g.join(p) }
+        })
+        .unwrap_or(g);
+    let mut out = Vec::new();
+    let heads = common.join("refs/heads");
+    let mut stack = vec![heads.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(&heads) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    if let Ok(packed) = std::fs::read_to_string(common.join("packed-refs")) {
+        for l in packed.lines() {
+            if let Some((_, r)) = l.split_once(' ')
+                && let Some(b) = r.strip_prefix("refs/heads/")
+            {
+                out.push(b.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `path` with the home folder as `~`.
@@ -107,12 +176,31 @@ pub struct RowMenu {
     path: PathBuf,
     overlay: WidgetId,
     chosen: Rc<Cell<Option<usize>>>,
+    /// Its repository's branches, by row (100 on), if it's one.
+    branches: Vec<String>,
+}
+
+/// The menu's Git rows' ids.
+const UPDATE: usize = 4;
+const NEW_BRANCH: usize = 5;
+const NEW_WORKTREE: usize = 6;
+const BRANCH: usize = 100;
+
+/// A recent project's Git action (S24).
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitAsk {
+    Update,
+    Checkout(String),
+    NewBranch,
+    NewWorktree,
 }
 
 /// What's left to the menu's owner once a choice is made.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowChoice {
     Open(PathBuf),
+    /// A Git action on its repository (S24).
+    Git(PathBuf, GitAsk),
     /// Forgotten (`state::forget`): take it out of the list.
     Removed(PathBuf),
     /// Done here (revealed, copied).
@@ -122,25 +210,68 @@ pub enum RowChoice {
 impl RowMenu {
     /// Show `path`'s menu at `at` (window px).
     pub fn show(tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) -> Self {
+        Self::show_with(tree, path, at, false)
+    }
+
+    /// The Home screen's: with its repository's Git rows (S24).
+    pub fn show_git(tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) -> Self {
+        Self::show_with(tree, path, at, true)
+    }
+
+    fn show_with(tree: &mut WidgetTree, path: PathBuf, at: (f32, f32), git: bool) -> Self {
         let reveal = if cfg!(target_os = "macos") {
             "Show in Finder"
         } else {
             "Show in Files"
         };
         let exists = path.is_dir();
-        let entries = vec![
+        let mut entries = vec![
             MenuEntry::Item(MenuRow::new("Open", 0).enabled(exists)),
             MenuEntry::Item(MenuRow::new(reveal, 1).enabled(exists)),
             MenuEntry::Item(MenuRow::new("Copy Path", 2)),
-            MenuEntry::Separator,
-            MenuEntry::Item(MenuRow::new("Remove from Recent Projects", 3)),
         ];
+        // Its repository's (S24): Update, its branches, a new one, a new
+        // worktree.
+        let current = if exists && git {
+            git_branch(&path)
+        } else {
+            None
+        };
+        let branches = if current.is_some() {
+            git_branches(&path)
+        } else {
+            Vec::new()
+        };
+        if let Some(current) = &current {
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::Item(MenuRow::new("Update Project", UPDATE)));
+            let rows: Vec<MenuEntry> = branches
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let mut r = MenuRow::new(b.clone(), BRANCH + i);
+                    if b == current {
+                        r = r.enabled(false);
+                    }
+                    MenuEntry::Item(r)
+                })
+                .collect();
+            entries.push(MenuRow::submenu("Branches", rows).into());
+            entries.push(MenuEntry::Item(MenuRow::new("New Branch…", NEW_BRANCH)));
+            entries.push(MenuEntry::Item(MenuRow::new("New Worktree…", NEW_WORKTREE)));
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Item(MenuRow::new(
+            "Remove from Recent Projects",
+            3,
+        )));
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let overlay = ContextMenu::show(tree, entries, at, chosen.clone());
         Self {
             path,
             overlay,
             chosen,
+            branches,
         }
     }
 
@@ -162,6 +293,13 @@ impl RowMenu {
                 let _ = crate::state::forget(&path);
                 RowChoice::Removed(path)
             }
+            UPDATE => RowChoice::Git(path, GitAsk::Update),
+            NEW_BRANCH => RowChoice::Git(path, GitAsk::NewBranch),
+            NEW_WORKTREE => RowChoice::Git(path, GitAsk::NewWorktree),
+            i if i >= BRANCH => match self.branches.get(i - BRANCH) {
+                Some(b) => RowChoice::Git(path, GitAsk::Checkout(b.clone())),
+                None => RowChoice::Done,
+            },
             _ => RowChoice::Done,
         })
     }
@@ -231,6 +369,14 @@ impl RecentList {
     }
 
     /// Take `path` out of the list.
+    /// `path`'s branch read again (S24: after a checkout), and shown.
+    pub fn refresh_branch(&mut self, path: &Path) {
+        for e in self.all.iter_mut().filter(|e| e.path == path) {
+            e.branch = git_branch(path);
+        }
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
     pub fn remove(&mut self, path: &Path) {
         self.all.retain(|e| e.path != path);
         self.refilter();
@@ -448,7 +594,11 @@ impl Widget for RecentList {
                 };
                 let name = cx.text.shape_line(&e.name, &[], name_colour, &title, s);
                 let folder = if e.exists {
-                    e.shown.clone()
+                    // Its branch (S24), after its folder.
+                    match &e.branch {
+                        Some(b) => format!("{}  ·  {b}", e.shown),
+                        None => e.shown.clone(),
+                    }
                 } else {
                     format!("Not found · {}", e.shown)
                 };
@@ -624,6 +774,7 @@ mod tests {
             name: Path::new(p).file_name().unwrap().to_string_lossy().into(),
             shown: p.into(),
             exists: true,
+            branch: None,
         };
         let mut l = RecentList::new(
             vec![e("/w/oxide"), e("/w/axum"), e("/other/tool")],
@@ -645,5 +796,68 @@ mod tests {
             l.requests.borrow().as_slice(),
             &[RowRequest::Open(PathBuf::from("/other/tool"))]
         );
+    }
+
+    /// A recent project's branch and branches (S24), from its files; its
+    /// menu's Git rows on the Home screen only.
+    #[test]
+    fn branches_read_and_offered() {
+        let dir = std::env::temp_dir().join(format!("oxide-welcome-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |d: &Path, args: &[&str]| oxide_git::cli::git(d, args).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(
+            &dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "a",
+            ],
+        );
+        git(&dir, &["branch", "feature/x"]);
+        git(&dir, &["pack-refs", "--all"]);
+        git(&dir, &["branch", "later"]);
+        assert_eq!(git_branch(&dir).as_deref(), Some("main"));
+        assert_eq!(git_branches(&dir), ["feature/x", "later", "main"]);
+        // A worktree: its own HEAD, the repository's branches.
+        let wt = dir.with_extension("wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        git(
+            &dir,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "later"],
+        );
+        assert_eq!(git_branch(&wt).as_deref(), Some("later"));
+        assert_eq!(git_branches(&wt).len(), 3);
+        assert_eq!(Entry::new(dir.clone()).branch.as_deref(), Some("main"));
+        // The menu: Checkout a branch, New Worktree….
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        tree.set_root(root);
+        let m = RowMenu::show_git(&mut tree, dir.clone(), (0.0, 0.0));
+        m.chosen.set(Some(BRANCH));
+        assert_eq!(
+            m.take(),
+            Some(RowChoice::Git(
+                dir.clone(),
+                GitAsk::Checkout("feature/x".into())
+            ))
+        );
+        m.chosen.set(Some(NEW_WORKTREE));
+        assert_eq!(
+            m.take(),
+            Some(RowChoice::Git(dir.clone(), GitAsk::NewWorktree))
+        );
+        // The title bar's popup: none.
+        let plain = RowMenu::show(&mut tree, dir.clone(), (0.0, 0.0));
+        assert!(plain.branches.is_empty());
+        let _ = std::fs::remove_dir_all(&wt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

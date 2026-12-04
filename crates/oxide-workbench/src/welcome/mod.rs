@@ -61,7 +61,18 @@ pub struct Welcome {
     /// What to do once a project is ready: by default, open it in another
     /// instance and quit (tests swap it out).
     pub opener: Opener,
+    /// A recent project's Git (S24): a name asked for (what it's for), and
+    /// the workers' answers (the project, what was done, the result).
+    git_prompt: Option<(crate::history_dialogs::TextDialog, PathBuf, recent::GitAsk)>,
+    git_done: (
+        std::sync::mpsc::Sender<GitDone>,
+        std::sync::mpsc::Receiver<GitDone>,
+    ),
 }
+
+/// A recent project's Git work done (S24): the project, what it was, and
+/// git's answer; a worktree made, to open.
+type GitDone = (PathBuf, String, Result<String, String>, Option<PathBuf>);
 
 /// Import Settings answered on the welcome screen (D-903): what `source`
 /// has, written to the global settings (project windows read them again),
@@ -292,6 +303,8 @@ impl Welcome {
             import: None,
             search,
             // A window for it, and the welcome screen closes (ADR 0022).
+            git_prompt: None,
+            git_done: std::sync::mpsc::channel(),
             opener: Box::new(|path, cx| {
                 cx.open_window(vec![path.to_string_lossy().into_owned()]);
                 cx.close_window();
@@ -350,8 +363,113 @@ impl Welcome {
         tree.invalidate_all();
     }
 
+    /// A recent project's Git action (S24): Update and Checkout at once,
+    /// a new branch's or worktree's name asked for first.
+    fn git_ask(&mut self, tree: &mut WidgetTree, cx: &Cx, path: PathBuf, ask: recent::GitAsk) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match ask {
+            recent::GitAsk::Update => {
+                self.say(tree, format!("Updating {name}…"));
+                self.git_run(cx, path, format!("Updated {name}"), |p| {
+                    oxide_git::cli::git(p, &["pull"]).map(|o| o.trim().to_string())
+                });
+            }
+            recent::GitAsk::Checkout(b) => {
+                self.say(tree, format!("Checking out {b}…"));
+                let what = format!("Checked out {b} in {name}");
+                self.git_run(cx, path, what, move |p| {
+                    oxide_git::cli::git(p, &["switch", &b]).map(|_| String::new())
+                });
+            }
+            recent::GitAsk::NewBranch | recent::GitAsk::NewWorktree => {
+                let title = if ask == recent::GitAsk::NewBranch {
+                    "New Branch"
+                } else {
+                    "New Worktree"
+                };
+                let d = crate::history_dialogs::TextDialog::show(
+                    tree,
+                    title,
+                    "Branch name:",
+                    "",
+                    None,
+                    "Create",
+                );
+                self.git_prompt = Some((d, path, ask));
+            }
+        }
+    }
+
+    /// Run `work` on `path` on a worker; its answer comes back through
+    /// `git_done` as `what`.
+    fn git_run(
+        &self,
+        cx: &Cx,
+        path: PathBuf,
+        what: String,
+        work: impl FnOnce(&std::path::Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let (tx, waker) = (self.git_done.0.clone(), cx.waker());
+        std::thread::spawn(move || {
+            let r = work(&path);
+            let _ = tx.send((path, what, r, None));
+            waker.wake();
+        });
+    }
+
+    /// Each frame: a branch's name answered; the workers' results.
+    fn run_git(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        if let Some((d, path, ask)) = self.git_prompt.as_mut()
+            && let Some(answer) = d.sync(tree)
+        {
+            let (path, ask) = (path.clone(), ask.clone());
+            self.git_prompt = None;
+            if let Some((branch, _)) = answer {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if ask == recent::GitAsk::NewBranch {
+                    let what = format!("Made {branch} in {name}");
+                    self.git_run(cx, path, what, move |p| {
+                        oxide_git::cli::git(p, &["switch", "-c", &branch]).map(|_| String::new())
+                    });
+                } else {
+                    // Beside the project: `<project>-<branch>`.
+                    let at =
+                        path.with_file_name(format!("{name}-{}", branch.replace(['/', '\\'], "-")));
+                    let (tx, waker) = (self.git_done.0.clone(), cx.waker());
+                    std::thread::spawn(move || {
+                        let r =
+                            oxide_git::worktree::add(&path, &at, &branch).map(|_| String::new());
+                        let made = r.is_ok().then(|| at.clone());
+                        let _ =
+                            tx.send((path, format!("Made the worktree {}", at.display()), r, made));
+                        waker.wake();
+                    });
+                }
+            }
+        }
+        while let Ok((path, what, result, made)) = self.git_done.1.try_recv() {
+            match result {
+                Ok(_) => self.say(tree, what),
+                Err(e) => self.say(tree, e.lines().next().unwrap_or("Git failed").to_string()),
+            }
+            if let Some(l) = tree.get_mut::<RecentList>(self.list) {
+                l.refresh_branch(&path);
+            }
+            let f = tree.frame(self.list);
+            tree.invalidate(f);
+            // A new worktree opens, as IntelliJ offers.
+            if let Some(w) = made {
+                self.open(tree, cx, w);
+            }
+        }
+    }
+
     fn row_menu(&mut self, tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) {
-        self.menu = Some(RowMenu::show(tree, path, at));
+        self.menu = Some(RowMenu::show_git(tree, path, at));
     }
 
     fn list_height(&self, tree: &WidgetTree) -> f32 {
@@ -449,7 +567,10 @@ impl WindowDelegate for Welcome {
             }
         }
         if let Some(choice) = self.menu.as_ref().and_then(RowMenu::take) {
-            self.menu = None;
+            // Closed (a submenu's choice leaves it up otherwise).
+            if let Some(m) = self.menu.take() {
+                m.close(tree);
+            }
             match choice {
                 RowChoice::Open(p) => self.open(tree, cx, p),
                 RowChoice::Removed(p) => {
@@ -458,9 +579,11 @@ impl WindowDelegate for Welcome {
                     }
                     self.say(tree, "");
                 }
+                RowChoice::Git(p, ask) => self.git_ask(tree, cx, p, ask),
                 RowChoice::Done => {}
             }
         }
+        self.run_git(tree, cx);
         if std::mem::take(&mut self.open_asked) {
             let (chosen, waker) = (self.open_chosen.clone(), cx.waker());
             oxide_ui::choose_folder(&cx.window, "Open", move |p| {

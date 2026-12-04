@@ -100,6 +100,7 @@ The welcome screen is the window OxIDE shows when no project is open. It lists y
 - **Open a recent project:** double-click it, or select it and press Enter.
 - **Find one:** type in **Search projects** to filter the list by name or folder.
 - **More options:** right-click a project for **Open**, **Show in Finder**, **Copy Path** and **Remove from Recent Projects**.
+- **Version control:** a project in a Git repository shows its current branch after its folder. Its right-click menu also has **Update Project** (`git pull`, as your Git configuration does it), **Branches ▸** (check one out), **New Branch…** (made and checked out) and **New Worktree…** (a new branch in a worktree beside the project, `<project>-<branch>`, which then opens). What happened shows at the bottom of the window.
 - A project whose folder has gone is marked **Not found** and can't be opened; remove it from the list.
 
 The buttons at the top are **New Project**, **Open** and **Clone Repository**. Opening or creating a project closes the welcome screen and opens the project's window.

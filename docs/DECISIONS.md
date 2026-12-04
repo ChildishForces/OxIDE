@@ -12712,6 +12712,11 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 Files copied into the project (the Project view's Paste, Copy As) are asked about too.
 - **Not covered:** files written by an agent or another tool aren't asked about (IntelliJ asks only about files it makes itself, as here).
 
+### D-992 · S24: Git on the Home screen's recent projects (L659, L702)
+
+- **What (IntelliJ's welcome screen):** a recent project in a Git repository shows its branch after its folder (read from its `HEAD`, a worktree's through its `.git` file; a detached `HEAD` as its short hash; no process, so drawing the list runs none). Its menu gains **Update Project** (`git pull`, the user's `pull.rebase` and the like deciding how), **Branches ▸** (the repository's local branches, from `refs/heads` and `packed-refs`, the current one dimmed; choosing one runs `git switch`), **New Branch…** (`git switch -c`) and **New Worktree…** (a new branch in a worktree at `<project>-<branch>` beside it, `oxide_git::worktree::add`, then opened in its own window). Git runs on a worker; the status line says what happened (git's first error line on failure) and the row's branch is read again. The title bar's projects popup keeps its plain menu (`RowMenu::show` vs `show_git`). A submenu's choice now closes the menu.
+- **Revisit:** IntelliJ's Update asks merge or rebase in its Update Project dialog; here the repository's own configuration decides, as a plain `git pull` would.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -655,7 +655,8 @@ impl ProjectPopup {
                         l.remove(&p);
                     }
                 }
-                RowChoice::Done => {}
+                // Only the Home screen's menu has Git rows.
+                RowChoice::Git(..) | RowChoice::Done => {}
             }
         }
         None
