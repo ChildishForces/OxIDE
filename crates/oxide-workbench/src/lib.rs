@@ -46627,6 +46627,20 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Documentation window's hairline under its header once its page
+    /// is scrolled (D-1042): its scroll view draws it (tested there).
+    #[test]
+    fn the_documentation_window_has_a_hairline_once_scrolled() {
+        let (mut tree, wb, dir) = bench();
+        let scroll = wb.documentation.scroll_view().unwrap();
+        assert!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::ScrollView>(scroll)
+                .unwrap()
+                .top_hairline()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_documentation_window_follows_the_caret() {
         let (mut tree, mut wb, dir) = bench();

@@ -13067,6 +13067,11 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (Chris):** "make sure we are adding the hairline borders to the coverage, services and endpoints sections (toolbars at top and left)." As Problems' (and Git's, D-433): a hairline under the header in all three (`build::hairline`), and in Coverage one between its toolbar down the left and the tree. Services' panes already had the split's line between them.
 - **Verified:** snapshots of the three windows beside Problems'; the workbench tests with the layout check.
 
+### D-1042 · The Documentation window's hairline once scrolled (user)
+
+- **What (Chris):** "ensure that documentation panel has the hairline border on scroll." Its scroll view now has the top hairline (`ScrollView::set_top_hairline`, D-433): a `SHELL` line under the header while the page is scrolled down, none at the top, as the Git log's and the trees' (D-227).
+- **Verified:** a workbench test that the window's scroll view has it (`ScrollView::top_hairline`); the scroll view's own test covers drawing it once scrolled and never blitting it. **Not verified:** a snapshot of it scrolled: scripted snapshots didn't bring documentation into the window (neither Quick Documentation nor Auto-Update filled it within the script), so its content stayed one line.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

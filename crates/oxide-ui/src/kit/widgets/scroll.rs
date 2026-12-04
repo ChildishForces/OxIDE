@@ -168,6 +168,11 @@ impl ScrollView {
         self.top_hairline = on;
     }
 
+    /// Whether it has the top hairline (`set_top_hairline`).
+    pub fn top_hairline(&self) -> bool {
+        self.top_hairline
+    }
+
     /// The top hairline's colour (the shell's by default): a popup's
     /// border in a popup, where the shell's barely shows (D-450).
     pub fn set_top_hairline_color(&mut self, color: impl Into<crate::theme::Paint>) {

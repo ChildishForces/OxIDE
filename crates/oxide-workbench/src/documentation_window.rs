@@ -94,6 +94,11 @@ impl DocumentationWindow {
                         ..Default::default()
                     },
                 );
+                // A hairline under the header once it's scrolled (D-1042), as
+                // the other windows' trees and scroll views have.
+                if let Some(v) = tree.get_mut_quiet::<ScrollView>(s) {
+                    v.set_top_hairline(true);
+                }
                 let l = links.clone();
                 let id = tree.add_child(
                     doc,
@@ -110,6 +115,12 @@ impl DocumentationWindow {
     /// Whether it's on screen (docked and shown, or floating).
     pub fn is_showing(&self, tree: &WidgetTree) -> bool {
         self.view.get().is_some_and(|v| tree.frame(v).w > 0.0)
+    }
+
+    /// Its scroll view, once built.
+    #[cfg(test)]
+    pub fn scroll_view(&self) -> Option<WidgetId> {
+        self.scroll.get()
     }
 
     /// Show `markdown`, from the top.
