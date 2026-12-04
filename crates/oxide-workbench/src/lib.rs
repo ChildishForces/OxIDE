@@ -63,6 +63,7 @@ mod debug_breakpoints;
 mod diagnostics;
 pub mod diagrams;
 mod diff;
+mod diff_settings;
 pub mod docs;
 mod documentation_window;
 pub mod downloads;
@@ -2579,6 +2580,8 @@ pub struct Workbench {
     commit_warning: Option<commit_warnings::Warned>,
     /// Configure GPG Key's dialog (S24).
     gpg_dialog: Option<gpg::Configuring>,
+    /// A diff's gear menu (S24).
+    diff_gear: Option<diff_settings::GearMenu>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -3914,6 +3917,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (STAGE_LINES, "Stage Lines"),
         (UNSTAGE_LINES, "Unstage Lines"),
         (COMPARE_THREE, "Compare HEAD, Staged and Local Versions"),
+        (diff_settings::SETTINGS_POPUP, "Diff Settings"),
+        (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
+        (gpg::CONFIGURE, "Configure GPG Key…"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -4913,6 +4919,7 @@ impl Workbench {
             git_asking: None,
             commit_warning: None,
             gpg_dialog: None,
+            diff_gear: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -22997,6 +23004,12 @@ impl Workbench {
             self.show_level_menu(tree, editor, at);
             return Some(true);
         }
+        if *action == diff_settings::SETTINGS_POPUP {
+            return Some(self.diff_settings_popup(tree));
+        }
+        if *action == diff_settings::FOCUS_OPPOSITE {
+            return Some(self.diff_focus_opposite(tree));
+        }
         if *action == gpg::CONFIGURE {
             self.configure_gpg_key();
             return Some(true);
@@ -25403,12 +25416,19 @@ impl Workbench {
                         self.annotate.retain(|_, p| *p != path);
                     }
                 },
+                git::Done::DiffTips {
+                    container,
+                    left,
+                    right,
+                } => self.set_diff_tips(tree, container, left, right),
                 git::Done::Pair {
                     path,
                     new_rev,
+                    old_rev,
                     old,
                     new,
                 } => {
+                    let before_count = self.diffs.len();
                     let short = &new_rev[..new_rev.len().min(8)];
                     // Compare Versions' (D-658): both commits by hash.
                     let before = match self
@@ -25430,6 +25450,7 @@ impl Workbench {
                         &before,
                         &format!("Commit {short}"),
                     );
+                    self.set_diff_revs(before_count, &path, old_rev, Some(new_rev));
                 }
                 git::Done::Status(Err(e), _) => self.notice = Some(format!("Git: {e}")),
                 git::Done::Diff {
@@ -25515,7 +25536,10 @@ impl Workbench {
                         .position(|(p, r, _)| *p == path && *r == rev)
                     {
                         let (_, _, title) = self.diff_wanted.remove(i);
+                        let before = self.diffs.len();
                         self.open_diff(tree, &path, text.unwrap_or_default(), &title);
+                        let left = Some(rev.unwrap_or_else(|| "HEAD".into()));
+                        self.set_diff_revs(before, &path, left, None);
                     }
                 }
                 git::Done::CommitSetup(setup) => self.commit_setup_loaded(tree, setup),
@@ -26119,7 +26143,15 @@ impl Workbench {
         if self.git.repo.is_none() {
             return;
         }
-        self.annotate.retain(|e, _| open.contains(e));
+        // Open editors' and annotated diffs' panes (S24).
+        let diff_panes: Vec<WidgetId> = self
+            .diffs
+            .iter()
+            .filter(|d| d.annotated)
+            .flat_map(|d| d.panes())
+            .collect();
+        self.annotate
+            .retain(|e, _| open.contains(e) || diff_panes.contains(e));
         self.run_blame_views(tree);
         // A click on an annotation: its commit in the Log.
         for (editor, _) in self.annotate.clone() {
@@ -33637,6 +33669,9 @@ impl Workbench {
             return self.split_editor(tree, dir);
         } else if let Some(done) = self.editor_layout_action(tree, action) {
             return done;
+        } else if *action == switcher::SWITCHER_BACK && self.diff_focus_opposite(tree) {
+            // In a diff, ⌃⇧Tab is Focus Opposite Pane (S24), as IntelliJ's.
+            return true;
         } else if *action == switcher::SWITCHER || *action == switcher::SWITCHER_BACK {
             return self.switcher(tree, *action == switcher::SWITCHER);
         } else if *action == editor_windows::OPEN_IN_NEW_WINDOW
@@ -35729,6 +35764,7 @@ impl WindowDelegate for Workbench {
         self.run_git_add(tree);
         self.run_commit_warnings(tree);
         self.run_gpg_dialog(tree);
+        self.run_diff_settings(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -38970,6 +39006,129 @@ pub(crate) mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The diff viewer's extras (S24): its gear's settings applied, ⌃⇧Tab
+    /// to the other pane, each side's commit on its title, Annotate with
+    /// Git Blame in both panes, and Open in Separate Window.
+    #[test]
+    fn diff_viewer_extras() {
+        let dir = std::env::temp_dir().join(format!("oxide-diff-extras-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "Tess"]);
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "first"]);
+        let c1 = g(&["rev-parse", "HEAD"]);
+        std::fs::write(&path, "one\n2\n").unwrap();
+        g(&["commit", "-qam", "second change"]);
+        let c2 = g(&["rev-parse", "HEAD"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let mut text = oxide_render::TextSystem::new();
+        let wait = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    done: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        wait(&mut wb, &mut tree, &|wb, _| wb.git.repo.is_some());
+        let before = wb.diffs.len();
+        wb.open_diff_texts(
+            &mut tree,
+            &path,
+            "one\ntwo\n".into(),
+            "one\n2\n".into(),
+            "Before",
+            "Commit",
+        );
+        wb.set_diff_revs(before, &path, Some(c1.clone()), Some(c2.clone()));
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let container = wb.diffs.last().unwrap().container;
+        // Each title's commit, when the mouse rests on it.
+        wait(&mut wb, &mut tree, &|wb, tree| {
+            wb.diffs
+                .last()
+                .unwrap()
+                .title_tips_for_tests(tree)
+                .1
+                .is_some()
+        });
+        let (lt, rt) = wb.diffs.last().unwrap().title_tips_for_tests(&mut tree);
+        assert!(lt.unwrap().contains("first"));
+        let rt = rt.unwrap();
+        assert!(rt.starts_with(&format!("Commit {}", &c2[..7])), "{rt}");
+        assert!(
+            rt.contains("Tess <t@t>") && rt.ends_with("second change"),
+            "{rt}"
+        );
+        // The gear's settings: off, each pane scrolls on its own; line
+        // numbers off, soft wraps on.
+        for row in [0, 1, 3] {
+            wb.choose_diff_gear(&mut tree, container, row);
+        }
+        wb.run_diff_settings(&mut tree);
+        let d = wb.diffs.last().unwrap();
+        assert_eq!(
+            d.options(),
+            diff::DiffOptions {
+                sync_scroll: false,
+                line_numbers: false,
+                whitespace: false,
+                soft_wrap: true,
+            }
+        );
+        let [left, right] = d.panes();
+        assert!(
+            !tree
+                .get_mut_quiet::<EditorView>(right)
+                .unwrap()
+                .visuals()
+                .line_numbers
+        );
+        assert!(tree.get_mut_quiet::<EditorView>(left).unwrap().soft_wrap());
+        // ⌃⇧Tab: the other pane.
+        tree.set_focus(Some(left));
+        perform(&mut wb, &mut tree, &switcher::SWITCHER_BACK);
+        assert_eq!(tree.focused(), Some(right));
+        assert!(wb.switcher.is_none(), "not the Switcher in a diff");
+        assert!(wb.diff_focus_opposite(&mut tree));
+        assert_eq!(tree.focused(), Some(left));
+        // Annotate: both sides blamed at their commits.
+        wb.choose_diff_gear(&mut tree, container, 4);
+        wait(&mut wb, &mut tree, &|_, tree| {
+            [left, right].iter().all(|p| {
+                tree.get_mut_quiet::<EditorView>(*p)
+                    .is_some_and(|e| e.annotations_shown())
+            })
+        });
+        assert_eq!(wb.blame_views[&left].rev, c1);
+        wb.choose_diff_gear(&mut tree, container, 4);
+        assert!(!wb.blame_views.contains_key(&left));
+        // Open in Separate Window: its tab in a window's group.
+        let windows = wb.other_groups.len();
+        wb.choose_diff_gear(&mut tree, container, 5);
+        assert_eq!(wb.other_groups.len(), windows + 1);
+        assert!(wb.editors.docs.iter().any(|d| d.editor == container));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Signing (S24): the log's signed commits and a commit's signature

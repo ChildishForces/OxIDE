@@ -518,6 +518,16 @@ The toolbar shows where you are ("2 of 4 differences") and has these options:
 
 On an editable right side, click » in the divider beside a change to put it back as it was (one undo step).
 
+Rest the mouse on a side's title to see its commit: hash, author, date and subject. In side-by-side view, ⌃⇧Tab moves the focus to the other side ({{action:diff.focusOppositePane}}; elsewhere the same keys are the Switcher's).
+
+The gear at the toolbar's end ({{action:diff.settingsPopup}}) holds:
+
+- **Synchronize Scrolling**: both sides scroll together, their changes level. Off, each side scrolls on its own, with its own scrollbar.
+- **Show Line Numbers**, **Show White Spaces** and **Use Soft Wraps**, for both sides. These four are also in **Settings ▸ Tools ▸ Diff & Merge**, and every diff follows them.
+- **Annotate with Git Blame**: each side's lines annotated with the commit that last changed them, as of that side's version (your working copy's as of `HEAD`). Rest on an annotation for its commit; choose it again to hide them.
+- **Open in Separate Window**: moves the diff's tab into a window of its own.
+- **Diff & Merge Settings…** opens that page of Settings.
+
 ### Using another diff or merge tool
 
 **Settings ▸ Tools ▸ Diff & Merge ▸ External Diff Tools** sends comparisons and conflicts to a program of your own instead:

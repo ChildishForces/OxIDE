@@ -13,6 +13,7 @@ name = "Sublime Text (macOS)"
 "deleteWordBackwardInDifferentHumpsMode" = ["ctrl+backspace"]
 "deleteWordForwardInDifferentHumpsMode" = ["ctrl+delete"]
 "diff.jumpToSource" = []
+"diff.settingsPopup" = []
 "editor.cloneCaretAbove" = ["ctrl+shift+up"]
 "editor.cloneCaretBelow" = ["ctrl+shift+down"]
 "editor.codeBlockEnd" = []

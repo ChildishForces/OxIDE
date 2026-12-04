@@ -314,8 +314,16 @@ pub enum Done {
     Pair {
         path: PathBuf,
         new_rev: String,
+        /// The old side's revision (S24), if there's one.
+        old_rev: Option<String>,
         old: String,
         new: String,
+    },
+    /// A diff's sides' commits described (S24), for its titles.
+    DiffTips {
+        container: WidgetId,
+        left: Option<String>,
+        right: Option<String>,
     },
     /// An operation finished: its title and git's answer.
     Op(String, Result<String, String>),
@@ -777,6 +785,7 @@ impl Git {
                             .send(Done::Pair {
                                 path,
                                 new_rev: new,
+                                old_rev: old,
                                 old: old_text,
                                 new: new_text,
                             })

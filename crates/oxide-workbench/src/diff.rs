@@ -120,6 +120,29 @@ struct Requests {
     whitespace: Option<Whitespace>,
     granularity: Option<Granularity>,
     collapse: Option<bool>,
+    /// The gear (S24): the diff's settings menu.
+    gear: bool,
+}
+
+/// The diff viewer's own settings (S24, IntelliJ's diff gear): one
+/// scroll for both panes, and what the panes show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffOptions {
+    pub sync_scroll: bool,
+    pub line_numbers: bool,
+    pub whitespace: bool,
+    pub soft_wrap: bool,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        Self {
+            sync_scroll: true,
+            line_numbers: true,
+            whitespace: false,
+            soft_wrap: false,
+        }
+    }
 }
 
 /// A change's lines on each side, in content px (rows × line height):
@@ -723,6 +746,16 @@ pub struct DiffTab {
     /// A review of an agent's changes (D-697): the chat its notes go to,
     /// and its buttons (Add Note, Finish & Attach Notes).
     pub review: Option<(usize, WidgetId, WidgetId)>,
+    /// The gear (S24), and whether its menu was asked for.
+    gear: WidgetId,
+    gear_asked: bool,
+    /// Its settings as applied (S24).
+    options: DiffOptions,
+    /// Each side's revision (S24; the right's `None` when it's the working
+    /// copy, the left's when unknown): annotate, the titles' tooltips.
+    pub revs: (Option<String>, Option<String>),
+    /// Annotated with Git Blame (S24).
+    pub annotated: bool,
 }
 
 /// Where a diff of one of several files comes from (D-661): what opening
@@ -1044,6 +1077,15 @@ impl DiffTab {
             Toggle::new("Collapse unchanged", true)
                 .on_change(move |_, on| r.borrow_mut().collapse = Some(on)),
         );
+        let r = requests.clone();
+        let gear = tree.add_child(
+            bar,
+            IconBar::new(vec![(
+                oxide_ui::icons::general_settings().clone(),
+                "Settings".into(),
+            )])
+            .on_click(move |_, _| r.borrow_mut().gear = true),
+        );
         // Each side's title.
         let header = tree.add_child(
             container,
@@ -1178,7 +1220,112 @@ impl DiffTab {
             past_end: None,
             bar,
             review: None,
+            gear,
+            gear_asked: false,
+            options: DiffOptions::default(),
+            revs: (None, None),
+            annotated: false,
         }
+    }
+
+    /// The diff's settings (S24): one scroll or each pane its own, soft
+    /// wraps, line numbers (the left's, drawn by the divider; the right's
+    /// come with the panes' visuals).
+    pub fn set_options(&mut self, tree: &mut WidgetTree, o: DiffOptions) {
+        if o == self.options {
+            return;
+        }
+        let was = self.options;
+        self.options = o;
+        if o.sync_scroll != was.sync_scroll {
+            let sink = o.sync_scroll.then(|| self.sink.clone());
+            for (pane, left) in [(self.left, true), (self.right, false)] {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(pane) {
+                    e.set_scroll_sink(sink.clone());
+                    // Each its own scroll: the left gets its scrollbar.
+                    if left {
+                        e.set_track(!o.sync_scroll);
+                    }
+                }
+            }
+            self.v = f32::NAN;
+        }
+        if o.soft_wrap != was.soft_wrap {
+            for pane in [self.left, self.right, self.unified] {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(pane) {
+                    e.set_soft_wrap(o.soft_wrap);
+                }
+            }
+            self.segs_for = None;
+        }
+        // The divider's numbers and bands again.
+        self.shown = None;
+        let f = tree.frame(self.container);
+        tree.invalidate(f);
+        tree.set_needs_layout();
+    }
+
+    pub fn options(&self) -> DiffOptions {
+        self.options
+    }
+
+    /// The gear's menu asked for (S24): where the gear is.
+    pub fn take_gear(&mut self, tree: &WidgetTree) -> Option<Rect> {
+        std::mem::take(&mut self.gear_asked).then(|| tree.frame(self.gear))
+    }
+
+    /// The gear's frame (the settings popup opened by its action).
+    pub fn gear_frame(&self, tree: &WidgetTree) -> Rect {
+        tree.frame(self.gear)
+    }
+
+    /// Focus the other pane (S24, IntelliJ's Focus Opposite Pane, ⌃⇧Tab):
+    /// whether the diff had focus and showed two panes.
+    pub fn focus_opposite(&self, tree: &mut WidgetTree) -> bool {
+        if self.mode != ViewMode::SideBySide {
+            return false;
+        }
+        let other = match tree.focused() {
+            Some(f) if f == self.left => self.right,
+            Some(f) if f == self.right => self.left,
+            _ => return false,
+        };
+        tree.set_focus(Some(other));
+        true
+    }
+
+    /// Each side's commit described (S24), shown when the mouse rests on
+    /// its title.
+    pub fn set_title_tips(
+        &self,
+        tree: &mut WidgetTree,
+        left: Option<String>,
+        right: Option<String>,
+    ) {
+        for (id, tip) in [(self.titles.0, left), (self.titles.1, right)] {
+            if let Some(l) = tree.get_mut_quiet::<Label>(id) {
+                l.set_tooltip(tip);
+            }
+        }
+    }
+
+    /// The titles' tooltips (tests).
+    #[cfg(test)]
+    pub fn title_tips_for_tests(&self, tree: &mut WidgetTree) -> (Option<String>, Option<String>) {
+        let tip = |tree: &mut WidgetTree, id| {
+            tree.get_mut_quiet::<Label>(id)
+                .and_then(|l| l.tooltip_text().map(str::to_string))
+        };
+        (tip(tree, self.titles.0), tip(tree, self.titles.1))
+    }
+
+    /// The left pane's gutter (S24): shown while it's annotated (its
+    /// numbers stay the divider's).
+    pub fn set_left_gutter(&self, tree: &mut WidgetTree, on: bool) {
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(self.left) {
+            e.set_gutter(on);
+        }
+        tree.set_needs_layout();
     }
 
     /// Make it a staging-area diff (D-655): each change's « stages it
@@ -1585,6 +1732,7 @@ impl DiffTab {
             self.adopt_parses(tree);
         }
         let asked = std::mem::take(&mut *self.requests.borrow_mut());
+        self.gear_asked |= asked.gear;
         // A staging-area diff's « on each change (D-655).
         if let Some(staged) = self.stage
             && !self.stage_arrows
@@ -2217,10 +2365,13 @@ impl DiffTab {
             .map_or(0.0, |e| e.scroll_y);
         let (pl, pr) = self.scrolls;
         let dy = self.sink.replace(0.0);
+        let mut moved = changed || self.shown.is_none();
         // One position for both (D-300): moved by wheel and trackpad from
         // either pane, else taken from a pane moved another way (its
-        // scrollbar, keys, going to a change).
-        if self.v.is_nan() {
+        // scrollbar, keys, going to a change). Unsynced (S24), each pane
+        // keeps its own.
+        if !self.options.sync_scroll {
+        } else if self.v.is_nan() {
             self.v = v_of(&self.segs, rs / line_h + half, false);
         } else if dy != 0.0 {
             self.v += dy / line_h;
@@ -2229,12 +2380,13 @@ impl DiffTab {
         } else if ls != pl {
             self.v = v_of(&self.segs, ls / line_h + half, true);
         }
-        let end = self.segs.last().map_or(0.0, |g| g.v + g.len());
-        self.v = self.v.clamp(half.min(end), end.max(half));
-        let (lrow, rrow) = rows_at(&self.segs, self.v);
-        let mut moved = changed || self.shown.is_none();
-        moved |= self.scroll(tree, self.left, (lrow - half) * line_h);
-        moved |= self.scroll(tree, self.right, (rrow - half) * line_h);
+        if self.options.sync_scroll {
+            let end = self.segs.last().map_or(0.0, |g| g.v + g.len());
+            self.v = self.v.clamp(half.min(end), end.max(half));
+            let (lrow, rrow) = rows_at(&self.segs, self.v);
+            moved |= self.scroll(tree, self.left, (lrow - half) * line_h);
+            moved |= self.scroll(tree, self.right, (rrow - half) * line_h);
+        }
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
             .map_or(0.0, |e| e.scroll_y);
@@ -2344,6 +2496,10 @@ impl DiffTab {
             return (Vec::new(), 0.0, None);
         };
         let style = e.number_style();
+        // Show Line Numbers off (S24): a narrow column for the tints.
+        if !self.options.line_numbers {
+            return (Vec::new(), 6.0, Some(style));
+        }
         let digits = e.buffer.line_count().to_string().len().max(3) as f32;
         let width = (digits * style.size * 0.62 + 16.0).ceil();
         let first = (scroll / line_h).floor().max(0.0) as usize;

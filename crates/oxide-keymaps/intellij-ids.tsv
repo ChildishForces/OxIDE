@@ -238,3 +238,4 @@ deleteWordBackwardInDifferentHumpsMode	EditorDeleteToWordStartInDifferentHumpsMo
 deleteWordForwardInDifferentHumpsMode	EditorDeleteToWordEndInDifferentHumpsMode
 localHistory.recentChanges	RecentChanges
 git.add	ChangesView.AddUnversioned
+diff.settingsPopup	Diff.ShowSettingsPopup

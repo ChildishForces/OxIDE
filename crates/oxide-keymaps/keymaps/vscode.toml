@@ -19,6 +19,7 @@ name = "VS Code (macOS)"
 "debug.toggleBreakpoint" = ["f9"]
 "diff.jumpToSource" = ["f4"]
 "diff.next" = []
+"diff.settingsPopup" = []
 "editor.addCaretsToLineEnds" = ["alt+shift+i"]
 "editor.callHierarchy" = ["alt+shift+h"]
 "editor.cloneCaretAbove" = ["alt+shift+cmd+up", "alt+cmd+up"]

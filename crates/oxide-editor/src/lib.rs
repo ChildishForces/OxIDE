@@ -4935,6 +4935,11 @@ impl EditorView {
         true
     }
 
+    /// What the text shows besides itself (D-589).
+    pub fn visuals(&self) -> &Visuals {
+        &self.visuals
+    }
+
     /// What the text shows besides itself (D-589). Returns whether it
     /// changed (repaint the editor then).
     pub fn set_visuals(&mut self, mut visuals: Visuals) -> bool {

@@ -391,6 +391,8 @@ pub struct Label {
     /// and the cut line for the width and scale it was cut at.
     elide: bool,
     elided: Option<(f32, f32, Color, ShapedLine)>,
+    /// Shown when the mouse rests on it (S24: a diff side's commit).
+    tooltip: Option<String>,
 }
 
 impl Label {
@@ -403,7 +405,17 @@ impl Label {
             shaped: None,
             elide: false,
             elided: None,
+            tooltip: None,
         }
+    }
+
+    /// What shows when the mouse rests on it (none: nothing).
+    pub fn set_tooltip(&mut self, tip: Option<String>) {
+        self.tooltip = tip;
+    }
+
+    pub fn tooltip_text(&self) -> Option<&str> {
+        self.tooltip.as_deref()
     }
 
     /// Cut with "…" when the layout gives it less room than its text
@@ -505,6 +517,10 @@ impl Label {
 impl Widget for Label {
     fn style(&self) -> Style {
         self.style.clone()
+    }
+
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        self.tooltip.clone()
     }
 
     /// The UI font may have changed (D-591): shaped again in it.
