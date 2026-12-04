@@ -105,6 +105,9 @@ pub const CLICK_RUNS_TO_CURSOR: &str = "debugger.click_runs_to_cursor";
 pub const REMOVE_BREAKPOINT: &str = "debugger.remove_breakpoint";
 pub const HEX: &str = "debugger.hex";
 pub const HOVER_VALUES: &str = "debugger.hover_values";
+/// What the debugger console shows (S25): `all`, `warnings` (and errors)
+/// or `errors`.
+pub const CONSOLE_SHOWS: &str = "debugger.console_shows";
 /// The Debug window's layout (S22).
 pub const SEPARATE_WATCHES: &str = "debugger.layout.separate_watches";
 pub const HIDE_FRAMES: &str = "debugger.layout.hide_frames";
@@ -171,6 +174,9 @@ pub struct Prefs {
     pub hex: bool,
     /// Show value tooltip on mouse hover.
     pub hover_values: bool,
+    /// The console's least severity shown (S25): 0 all, 1 warnings and
+    /// errors, 2 errors.
+    pub console_level: u8,
 }
 
 impl Default for Prefs {
@@ -184,6 +190,7 @@ impl Default for Prefs {
             remove_by_middle: false,
             hex: false,
             hover_values: true,
+            console_level: 0,
         }
     }
 }
@@ -199,6 +206,11 @@ impl Prefs {
             remove_by_middle: s.text(REMOVE_BREAKPOINT) == "middle",
             hex: s.bool(HEX),
             hover_values: s.bool(HOVER_VALUES),
+            console_level: match s.text(CONSOLE_SHOWS).as_str() {
+                "errors" => 2,
+                "warnings" => 1,
+                _ => 0,
+            },
         }
     }
 }
@@ -972,6 +984,9 @@ enum Pending {
     /// What the console's input gave (S14), and its completions for this
     /// text.
     Repl,
+    /// An object a console message logged (S25): its fields, printed
+    /// under it at this depth.
+    ConsoleObject(usize),
     Completions(String),
     /// Instructions around one (its reference), for the Disassembly view.
     Disassemble(String),
@@ -1149,6 +1164,11 @@ pub struct Session {
     /// The debugger console's text (S14): what was typed, its answers and
     /// the adapter's own messages.
     pub repl: String,
+    /// The console's text as written (S25): each piece and what it is,
+    /// for its colours, its links and the filter.
+    pub repl_log: Vec<(crate::console::Kind, String)>,
+    /// `console.group`s open (S25), for indenting.
+    repl_depth: usize,
     /// It answers `completions` (`supportsCompletionsRequest`).
     can_complete: bool,
     /// It disassembles (`supportsDisassembleRequest`), reads memory
@@ -1216,6 +1236,8 @@ pub struct Session {
 pub enum Effect {
     /// Show this place (stopped there, or a frame chosen); 0-based line.
     Show(PathBuf, usize),
+    /// A file opened at a line (0-based): a console link clicked (S25).
+    Open(PathBuf, Option<usize>),
     /// Execution moved on: no current line.
     Resumed,
     /// The toolbar asked for these; the workbench does them.
@@ -1312,6 +1334,8 @@ impl Session {
             hover: Vec::new(),
             inspect: HashMap::new(),
             repl: String::new(),
+            repl_log: Vec::new(),
+            repl_depth: 0,
             can_complete: false,
             can_disassemble: false,
             can_goto: false,
@@ -1628,15 +1652,93 @@ impl Session {
     /// Console; the debugger's own messages (`console`, `important`) to
     /// its console where it has one (S14), as IntelliJ's LLDB tab.
     fn output(&mut self, category: &str, text: &str) {
+        self.output_event(&json!({ "category": category, "output": text }));
+    }
+
+    /// A piece of the console's text.
+    fn repl_add(&mut self, kind: crate::console::Kind, text: &str) {
+        self.repl.push_str(text);
+        self.repl_log.push((kind, text.to_string()));
+        self.changed = true;
+    }
+
+    /// An `output` event (S25: the console's groups, indented; its
+    /// severity; the line it came from, as a link; an object logged, its
+    /// fields under it).
+    fn output_event(&mut self, body: &Value) {
+        use crate::console::Kind;
+        let (category, text) = protocol::output(body);
         if category == "telemetry" {
             return;
         }
-        if self.adapter.console.is_some() && matches!(category, "console" | "important") {
-            self.repl.push_str(text);
-        } else {
-            self.console.push_str(text);
+        let to_console = self.adapter.console.is_some()
+            && matches!(
+                category.as_str(),
+                "console" | "important" | "stderr" | "stdout"
+            )
+            && (body.get("group").is_some()
+                || body.get("source").is_some()
+                || body.get("variablesReference").is_some()
+                || matches!(category.as_str(), "console" | "important"));
+        if !to_console {
+            self.console.push_str(&text);
+            self.changed = true;
+            return;
         }
-        self.changed = true;
+        let group = body["group"].as_str().unwrap_or("");
+        if group == "end" {
+            self.repl_depth = self.repl_depth.saturating_sub(1);
+            if text.trim().is_empty() {
+                return;
+            }
+        }
+        let kind = match category.as_str() {
+            "stderr" => Kind::Err,
+            "important" => Kind::System,
+            _ => Kind::Out,
+        };
+        let pad = "  ".repeat(self.repl_depth);
+        let mark = match group {
+            "start" => "▾ ",
+            "startCollapsed" => "▸ ",
+            _ => "",
+        };
+        // Where it was logged, as a link at the end of its first line.
+        let place = body["source"]["path"].as_str().and_then(|p| {
+            let line = body["line"].as_u64()?;
+            Some(format!("{p}:{line}"))
+        });
+        let body_text = text.strip_suffix('\n').unwrap_or(&text);
+        let mut out = String::new();
+        for (i, line) in body_text.split('\n').enumerate() {
+            out.push_str(&pad);
+            if i == 0 {
+                out.push_str(mark);
+            }
+            out.push_str(line);
+            if i == 0
+                && let Some(p) = &place
+            {
+                out.push_str(&format!("  {p}"));
+            }
+            out.push('\n');
+        }
+        if !self.repl.is_empty() && !self.repl.ends_with('\n') {
+            self.repl_add(kind, "\n");
+        }
+        self.repl_add(kind, &out);
+        if matches!(group, "start" | "startCollapsed") {
+            self.repl_depth += 1;
+        }
+        // An object: its fields, one level, under it.
+        if let Some(r) = body["variablesReference"].as_i64().filter(|r| *r > 0) {
+            let depth = self.repl_depth + 1;
+            self.send(
+                "variables",
+                json!({ "variablesReference": r }),
+                Pending::ConsoleObject(depth),
+            );
+        }
     }
 
     /// Read the Memory View's window again (S14).
@@ -1925,10 +2027,10 @@ fn poll_session(
                         }
                         // The console's line failed: its reason, in the console.
                         Pending::Repl => {
-                            s.repl.push_str(&format!("{why}\n"));
-                            s.changed = true;
+                            s.repl_add(crate::console::Kind::Err, &format!("{why}\n"));
                             continue;
                         }
+                        Pending::ConsoleObject(_) => continue,
                         Pending::Disassemble(_) => {
                             out.push(Effect::Notice(format!("Can't disassemble: {why}")));
                             continue;
@@ -2334,11 +2436,31 @@ fn poll_session(
                     // The console's answer (S14).
                     Pending::Repl => {
                         if let Some(r) = body["result"].as_str().filter(|r| !r.is_empty()) {
-                            s.repl.push_str(r);
+                            let mut r = r.to_string();
                             if !r.ends_with('\n') {
-                                s.repl.push('\n');
+                                r.push('\n');
                             }
-                            s.changed = true;
+                            s.repl_add(crate::console::Kind::Out, &r);
+                        }
+                        // An object answered: its fields under it.
+                        if let Some(v) = body["variablesReference"].as_i64().filter(|v| *v > 0) {
+                            s.send(
+                                "variables",
+                                json!({ "variablesReference": v }),
+                                Pending::ConsoleObject(1),
+                            );
+                        }
+                    }
+                    Pending::ConsoleObject(depth) => {
+                        let pad = "  ".repeat(depth);
+                        let mut out = String::new();
+                        for v in body["variables"].as_array().into_iter().flatten().take(100) {
+                            let name = v["name"].as_str().unwrap_or("");
+                            let value = v["value"].as_str().unwrap_or("");
+                            out.push_str(&format!("{pad}{name}: {value}\n"));
+                        }
+                        if !out.is_empty() {
+                            s.repl_add(crate::console::Kind::System, &out);
                         }
                     }
                     // Its completions: each target's label, and what it puts in.
@@ -2458,10 +2580,7 @@ fn poll_session(
                     s.resumed();
                     out.push(Effect::Resumed);
                 }
-                "output" => {
-                    let (category, text) = protocol::output(&body);
-                    s.output(&category, &text);
-                }
+                "output" => s.output_event(&body),
                 "breakpoint" => {
                     // Placed (or not) later, e.g. when its library loads.
                     let _ = body;
@@ -2540,10 +2659,7 @@ fn poll_session(
                     s.say(&e);
                 }
             }
-            DapEvent::Event { event, body } if event == "output" => {
-                let (category, text) = protocol::output(&body);
-                s.output(&category, &text);
-            }
+            DapEvent::Event { event, body } if event == "output" => s.output_event(&body),
             // The first session's end is the program's.
             DapEvent::Event { event, .. } if event == "terminated" && i == 0 => {
                 if s.phase != Phase::Ended {
@@ -2592,6 +2708,8 @@ pub enum Request {
     Resume,
     Pause,
     Stop,
+    /// A console link's file (S25), at a line (0-based).
+    OpenAt(PathBuf, Option<usize>),
     StepOver,
     StepInto,
     StepOut,
@@ -3947,6 +4065,11 @@ pub struct Debug {
     /// where they are), the completions its field offers, and the views'
     /// titles as last shown.
     repl_shown: usize,
+    /// The console as styled text (S25), its pieces written so far, the
+    /// filter they were written with, and the links' resolver.
+    repl_doc: Rc<RefCell<crate::console::ConsoleDoc>>,
+    repl_logged: usize,
+    repl_level: u8,
     repl_end: bool,
     history: Vec<String>,
     history_at: Option<usize>,
@@ -4249,6 +4372,7 @@ impl Debug {
         let session_requests = self.requests.clone();
         let completions = self.repl_completions.clone();
         let completions_armed = self.completions_armed.clone();
+        let repl_doc = self.repl_doc.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "debug".into(),
@@ -4526,12 +4650,13 @@ impl Debug {
                 tree.set_hidden(console_box, true);
                 // The debugger console (S14): its output over its input.
                 let repl_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
-                let mut repl = EditorView::new("", None, Box::new(|_| Vec::new()))
-                    .plain("")
-                    .read_only()
-                    .no_scroll_past_end();
-                repl.set_minimap(false);
-                let repl_view = tree.add_child(repl_box, repl);
+                // Styled as the Run window's console: colours, error red,
+                // `file:line` links (S25).
+                let styles = Rc::new(crate::console::ConsoleStyles::new(
+                    repl_doc.clone(),
+                    PathBuf::new(),
+                ));
+                let repl_view = crate::run::console_editor(tree, repl_box, styles);
                 let input_row = tree.add_child(
                     repl_box,
                     Keys {
@@ -5451,10 +5576,12 @@ impl Debug {
                 self.history_at = None;
                 // On a line of its own, after output that didn't end one.
                 if !s.repl.is_empty() && !s.repl.ends_with('\n') {
-                    s.repl.push('\n');
+                    s.repl_add(crate::console::Kind::Out, "\n");
                 }
-                s.repl.push_str(&format!("{}{text}\n", c.prompt));
-                s.changed = true;
+                s.repl_add(
+                    crate::console::Kind::Input,
+                    &format!("{}{text}\n", c.prompt),
+                );
                 let frame = if s.phase == Phase::Stopped {
                     s.frame_id()
                 } else {
@@ -5544,6 +5671,7 @@ impl Debug {
                 s.read_memory();
             }
             Request::RunToCursor => out.push(Effect::RunToCursor),
+            Request::OpenAt(p, l) => out.push(Effect::Open(p, l)),
             Request::ShowEvaluate => out.push(Effect::ShowEvaluate),
             Request::SetValue(i, at) => {
                 if s.phase == Phase::Stopped && s.can_set_values {
@@ -6522,6 +6650,8 @@ impl Debug {
             s.changed = true;
             self.console_shown = 0;
             self.repl_shown = 0;
+            self.repl_logged = 0;
+            self.repl_doc.borrow_mut().clear();
             for v in [ids.console, ids.repl] {
                 if let Some(e) = tree.get_mut::<EditorView>(v) {
                     let len = e.buffer.len_chars();
@@ -6550,15 +6680,60 @@ impl Debug {
             self.console_end = true;
         }
         // The debugger console's (S14).
-        if s.repl.len() > self.repl_shown {
-            let more = s.repl[self.repl_shown..].replace("\r\n", "\n");
-            self.repl_shown = s.repl.len();
-            if let Some(e) = tree.get_mut::<EditorView>(ids.repl) {
-                let len = e.buffer.len_chars();
-                e.apply_edits_keeping_caret(vec![(len..len, more)]);
-                e.buffer.mark_saved();
+        // The console's pieces, styled, those the filter keeps (S25); all
+        // again when the filter changes.
+        if self.repl_level != self.prefs.console_level {
+            self.repl_level = self.prefs.console_level;
+            self.repl_logged = 0;
+            self.repl_doc.borrow_mut().clear();
+        }
+        if s.repl_log.len() > self.repl_logged {
+            use crate::console::Kind;
+            let level = self.repl_level;
+            let mut doc = self.repl_doc.borrow_mut();
+            for (kind, text) in &s.repl_log[self.repl_logged..] {
+                let severity = match kind {
+                    Kind::Err => 2,
+                    Kind::System => 1,
+                    _ => 0,
+                };
+                // What was typed, and answers, always.
+                if severity < level && *kind != Kind::Input {
+                    continue;
+                }
+                doc.write_bytes(text.replace("\r\n", "\n").as_bytes(), *kind);
             }
+            drop(doc);
+            self.repl_logged = s.repl_log.len();
+            self.repl_shown = s.repl.len();
+            crate::run::show_changes(tree, ids.repl, &self.repl_doc);
             self.repl_end = true;
+        }
+        // A link in it clicked: its file opened.
+        let clicks = tree
+            .get_mut_quiet::<EditorView>(ids.repl)
+            .map(|e| {
+                e.take_clicks()
+                    .into_iter()
+                    .map(|at| {
+                        let (line, col) = e.buffer.char_to_line_col(at);
+                        (e.buffer.line(line).to_string(), col)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !clicks.is_empty() {
+            let styles = crate::console::ConsoleStyles::new(self.repl_doc.clone(), PathBuf::new());
+            for (line, col) in clicks {
+                if let Some(oxide_terminal::LinkTarget::File { path, line, .. }) =
+                    styles.link_at(&line, col)
+                {
+                    self.requests.borrow_mut().push(Request::OpenAt(
+                        styles.resolve(&path),
+                        line.map(|l| l.saturating_sub(1) as usize),
+                    ));
+                }
+            }
         }
         // The Memory View's bytes (S14).
         if let Some(m) = s.memory.as_mut().filter(|m| m.fresh) {

@@ -116,6 +116,8 @@ To keep a thread stopped while the others run, as IntelliJ's Freeze does, show i
 
 The debugger's console tab (**LLDB**, for a debugger that's LLDB) is where you type to the debugger itself, as in IntelliJ: a debugger command (`frame variable`, `bt`, `memory read …`) or an expression, then Enter. What you typed appears after the debugger's prompt (`(lldb)`), and its answer under it; while the program is stopped, it's evaluated in the selected frame. The debugger's own messages (what it ran at start, warnings) appear here too, while your program's output stays in **Console**.
 
+Messages a program logs to the debugger (JavaScript's `console.log` and its kin) appear here as the debugger sends them: in their colours (`%c` styles), errors in red, groups (`console.group`) indented under their header, and an object's fields listed under it. Where the debugger says which line logged a message, its file and line follow it as a link; click it to open the file there. **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Debugger console shows** filters what's shown: all messages, warnings and errors, or errors only (what you type, and its answers, always show).
+
 - **History:** ↑ and ↓ in the field go back through what you've entered.
 - **Completion:** press Tab for the debugger's completions of what you've typed, in a list under the field; ↑↓ and Enter (or a click) put one in, and typing on closes it. (They aren't offered as you type: the list would take the Enter that runs your line.)
 - **From elsewhere:** **Evaluate in Console** (the Variables menu, and the editor's context menu while stopped, {{action:debug.evaluateInConsole}}) evaluates the variable or the selection there and shows the tab.

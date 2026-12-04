@@ -21,6 +21,9 @@ pub fn initialize(adapter_id: &str) -> Value {
         "supportsRunInTerminalRequest": false,
         // A session per process the adapter debugs (js-debug, D-526).
         "supportsStartDebuggingRequest": true,
+        // The debugger console draws ANSI colours (S25: `console.log`'s
+        // `%c` styles, as js-debug writes them).
+        "supportsANSIStyling": true,
         "locale": "en",
     })
 }

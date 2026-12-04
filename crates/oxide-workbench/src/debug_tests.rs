@@ -1005,6 +1005,60 @@ fn the_console_evaluates_lines_and_completes() {
     d.stop_all();
 }
 
+/// The console's messages (S25): `console.group`s indented, where each
+/// was logged as a link, an object's fields under it, and the kinds kept
+/// for the filter.
+#[test]
+fn the_console_shows_groups_places_and_objects() {
+    use crate::console::Kind;
+    let a = Fake::start(rich);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event(
+        "output",
+        json!({ "category": "console", "output": "outer\n", "group": "start" }),
+    );
+    a.event(
+        "output",
+        json!({ "category": "console", "output": "inside\n", "source": { "path": "/p/app.js" }, "line": 7 }),
+    );
+    a.event(
+        "output",
+        json!({ "category": "console", "output": "", "group": "end" }),
+    );
+    a.event("output", json!({ "category": "stderr", "output": "bad\n", "source": { "path": "/p/app.js" }, "line": 9 }));
+    a.event(
+        "output",
+        json!({ "category": "console", "output": "obj\n", "variablesReference": 1001 }),
+    );
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| {
+            s.repl_log
+                .iter()
+                .filter(|(k, _)| *k == Kind::System)
+                .count()
+                > 0
+        })
+    });
+    let s = d.session().unwrap();
+    assert!(
+        s.repl.contains("▾ outer\n  inside  /p/app.js:7\n"),
+        "{}",
+        s.repl
+    );
+    assert!(s.repl.contains("\nbad  /p/app.js:9\n"), "{}", s.repl);
+    assert!(
+        s.repl_log
+            .iter()
+            .any(|(k, t)| *k == Kind::Err && t.starts_with("bad"))
+    );
+    let fields = s.repl_log.iter().find(|(k, _)| *k == Kind::System).unwrap();
+    assert!(fields.1.starts_with("  "), "under it: {:?}", fields.1);
+    d.stop_all();
+}
+
 /// The Disassembly view (S14): Show Disassembly asks for the selected
 /// frame's instructions, the view shows them under their functions with
 /// the one execution is at; a frame without source opens it; an

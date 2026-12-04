@@ -357,6 +357,8 @@ impl Language for TypeScript {
                 run::tests_type(None),
                 run::script_type(None),
                 run::file_type(None),
+                // A page in Chrome or Edge, debugged (S25).
+                run::browser_type(None),
             ],
             // js-debug (D-526), downloaded once (D-525): its server on Node,
             // reached over TCP; each plan names it.

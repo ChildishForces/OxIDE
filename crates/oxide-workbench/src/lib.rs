@@ -15754,6 +15754,9 @@ impl Workbench {
                     }
                 }
                 debug::Effect::Resumed => here = None,
+                debug::Effect::Open(p, l) => {
+                    self.open_and_focus(tree, &p, l.map(|l| (l as u32, 0)));
+                }
                 debug::Effect::Notice(n) => self.notice = Some(n),
                 // Hide debug window on process termination (S19).
                 debug::Effect::Ended => {

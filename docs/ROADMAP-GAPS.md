@@ -874,8 +874,8 @@ Low gaps placed here by S19 (D-918):
 - [x] Generate an instance document from an XSD, and an XSD from an instance (§5, L857, medium; D-1019): Nothing
 - [x] XPath (§5, L858, large; D-1019): No Evaluate/Find by XPath or Show Unique XPath (XPath exists only inside HTTP client scripts, sxd-xpath in oxide-lang-http/scripts)
 - [x] XSLT (§5, L859, large; D-1019): `.xsl`/`.xslt` open as plain XML (lib.rs:21); no checks, navigation or XSLT run configuration
-- [ ] Debugging in Chrome (§5, L868, medium): Attach to a running Node now exists (D-877, typescript lib.rs:366 DebugAttach "Node.js"); still no browser (Chrome) targets, URL-to-folder mappings, workers/extensions or Reload in Browser
-- [ ] Interactive debugger console (REPL) (§5, L869, medium): TypeScript's "Debugger Console" evaluates with history and Tab completion (D-873, typescript lib.rs:362); no object previews/trees in it, console.group trees, severity filters, %c styling or source links per log line
+- [x] Debugging in Chrome (§5, L868, medium; D-1020): Attach to a running Node now exists (D-877, typescript lib.rs:366 DebugAttach "Node.js"); still no browser (Chrome) targets, URL-to-folder mappings, workers/extensions or Reload in Browser
+- [x] Interactive debugger console (REPL) (§5, L869, medium; D-1020): TypeScript's "Debugger Console" evaluates with history and Tab completion (D-873, typescript lib.rs:362); no object previews/trees in it, console.group trees, severity filters, %c styling or source links per log line
 - [ ] Coverage for JS, TS and CSS (§5, L871, medium): The platform's LCOV coverage (D-878: Run with Coverage, gutter, Coverage window) exists, but JS/TS configurations set `coverage: None` (run.rs:259/351/784) and docs say coverage isn't supported; Chrome/CSS coverage also absent
 - [ ] Postfix templates (§5, L873, medium): No platform postfix templates; only Rust's come from rust-analyzer
 - [x] Documentation look-up extras (§5, L874, medium; D-1010): Server hover/Quick Documentation only; TS contributes no External Documentation (platform action exists, Rust-only), no npm docs, no Documentation tool window

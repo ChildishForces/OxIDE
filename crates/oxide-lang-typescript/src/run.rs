@@ -1653,3 +1653,182 @@ noise
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ── JavaScript Debug (a browser) ────────────────────────────────────────
+
+const URL: &str = "url";
+const BROWSER: &str = "browser";
+const MAPPINGS: &str = "mappings";
+
+/// js-debug's launch for a browser page (S25, IntelliJ's JavaScript Debug):
+/// Chrome or Edge opened on `url` with a profile of its own, scripts
+/// found through the mappings (`http://localhost:3000/ = src`, a line
+/// each; else the project's folder), workers and iframes followed.
+pub fn browser_launch(root: &Path, v: &Values) -> Result<serde_json::Value, String> {
+    let url = v.get(URL).map(|s| s.trim()).unwrap_or("");
+    if url.is_empty() {
+        return Err("Give the page's URL".into());
+    }
+    let (kind, exe) = match v.get(BROWSER).map(String::as_str).unwrap_or("chrome") {
+        "edge" => ("pwa-msedge", "stable"),
+        "canary" => ("pwa-chrome", "canary"),
+        _ => ("pwa-chrome", "stable"),
+    };
+    let mut mapping = serde_json::Map::new();
+    for line in v.get(MAPPINGS).map(String::as_str).unwrap_or("").lines() {
+        if let Some((u, dir)) = line.split_once('=') {
+            let dir = Path::new(dir.trim());
+            let dir = if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                root.join(dir)
+            };
+            mapping.insert(
+                u.trim().to_string(),
+                dir.to_string_lossy().into_owned().into(),
+            );
+        }
+    }
+    let mut launch = serde_json::json!({
+        "type": kind,
+        "request": "launch",
+        "name": url,
+        "url": url,
+        "webRoot": root,
+        "runtimeExecutable": exe,
+        "userDataDir": true,
+        "sourceMaps": true,
+    });
+    if !mapping.is_empty() {
+        launch["pathMapping"] = serde_json::Value::Object(mapping);
+    }
+    Ok(launch)
+}
+
+pub fn browser_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    ConfigType {
+        id: "javascript-debug",
+        name: "JavaScript Debug",
+        icon,
+        fields: vec![
+            ConfigField {
+                key: URL,
+                title: "URL",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "http://localhost:3000",
+                help: "The page opened in the browser and debugged",
+            },
+            ConfigField {
+                key: BROWSER,
+                title: "Browser",
+                kind: FieldKind::Choice(vec![
+                    ("chrome", "Chrome"),
+                    ("canary", "Chrome Canary"),
+                    ("edge", "Edge"),
+                ]),
+                default: "chrome",
+                placeholder: "",
+                help: "Opened with a profile of its own for debugging",
+            },
+            ConfigField {
+                key: MAPPINGS,
+                title: "Remote URL mappings",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "http://localhost:3000/ = public",
+                help: "A URL and the project folder it serves, one a line; empty: the project's folder",
+            },
+        ],
+        // Run opens the page (in your default browser), Debug debugs it.
+        command: Box::new(|root, v| {
+            let url = v.get(URL).map(|s| s.trim()).unwrap_or("");
+            if url.is_empty() {
+                return Err("Give the page's URL".into());
+            }
+            let (program, args) = if cfg!(target_os = "macos") {
+                ("open".to_string(), vec![url.to_string()])
+            } else if cfg!(windows) {
+                (
+                    "cmd".to_string(),
+                    vec!["/C".into(), "start".into(), url.to_string()],
+                )
+            } else {
+                ("xdg-open".to_string(), vec![url.to_string()])
+            };
+            Ok(RunConfig {
+                name: url.to_string(),
+                program,
+                args,
+                cwd: root.to_path_buf(),
+                env: Vec::new(),
+                ..Default::default()
+            })
+        }),
+        debug: Some(Box::new(|root, v| {
+            let launch = browser_launch(root, v)?;
+            let d = js_debug_download();
+            let server = d
+                .dir()
+                .ok_or("There's no data folder to keep js-debug in")?
+                .join("src/dapDebugServer.js");
+            Ok(DebugPlan {
+                name: String::new(),
+                language: "typescript",
+                build: None,
+                waits: None,
+                hosted_by: None,
+                reload: None,
+                adapter: Some((
+                    program("node", root),
+                    vec![
+                        server.to_string_lossy().into_owned(),
+                        "0".into(),
+                        "127.0.0.1".into(),
+                    ],
+                )),
+                download: Some(d),
+                launch: Box::new(move |_| Ok(launch)),
+            })
+        })),
+        runnables: None,
+        upgrade: None,
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        build: None,
+        destination: None,
+        coverage: None,
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[test]
+    fn browser_launches() {
+        let root = Path::new("/p");
+        let v = Values::from([
+            (URL.to_string(), "http://localhost:3000".to_string()),
+            (BROWSER.to_string(), "edge".to_string()),
+            (
+                MAPPINGS.to_string(),
+                "http://localhost:3000/ = public".to_string(),
+            ),
+        ]);
+        let l = browser_launch(root, &v).unwrap();
+        assert_eq!(l["type"], "pwa-msedge");
+        assert_eq!(l["url"], "http://localhost:3000");
+        assert_eq!(l["pathMapping"]["http://localhost:3000/"], "/p/public");
+        assert_eq!(l["userDataDir"], true);
+        let plain = Values::from([(URL.to_string(), "http://x".to_string())]);
+        let l = browser_launch(root, &plain).unwrap();
+        assert_eq!(
+            (l["type"].as_str(), l["webRoot"].as_str()),
+            (Some("pwa-chrome"), Some("/p"))
+        );
+        assert!(browser_launch(root, &Values::new()).is_err());
+    }
+}

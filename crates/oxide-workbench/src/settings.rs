@@ -2116,6 +2116,19 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Data Views")
         .help("While the program is stopped, resting the mouse on an expression shows its value. ⌥-click and Quick Evaluate Expression show it either way."),
+        SettingDef::choice(
+            crate::debug::CONSOLE_SHOWS,
+            "Debugger console shows",
+            crate::debug::SETTINGS_PAGE,
+            &[
+                ("all", "All messages"),
+                ("warnings", "Warnings and errors"),
+                ("errors", "Errors"),
+            ],
+            "all",
+        )
+        .section("Data Views")
+        .help("The messages the debugger console shows: errors are `console.error`'s and the program's standard error, warnings the adapter's important messages. What you type, and its answers, always show."),
         SettingDef::bool(
             crate::debug::HEX,
             "Show integers as hex",

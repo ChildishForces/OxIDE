@@ -307,6 +307,10 @@ js-debug follows every Node process the configuration starts: the script a packa
 
 Bun and Deno can't be debugged yet: js-debug doesn't support them.
 
+### Debugging in a browser
+
+A **JavaScript Debug** configuration (Run ▸ Edit Configurations ▸ +) debugs a page in Chrome, Chrome Canary or Edge: give its **URL** (your development server's, `http://localhost:3000`). Debug opens the browser on it, with a profile of its own, and breakpoints in the project's scripts stop there, as in Node; workers and frames the page starts are followed. **Remote URL mappings** say which project folder serves which URL, one a line (`http://localhost:3000/ = public`); left empty, URLs are looked for from the project's folder, and source maps are followed. Run, rather than Debug, opens the page in your default browser.
+
 ## Running JavaScript in a browser
 
 In a JavaScript file, **Open Page in Browser** ({{action:javascript.openInBrowser}}, also in {{action:ide.findAction}}) finds the HTML page in the project that loads the script with a `<script src>` (relative to the page, or to the project's folder for `/js/app.js`), the nearest page first, and opens it in your browser through OxIDE's built-in web server, as [Open in Browser](doc:lang-html) does for an HTML file. If no page loads the script, it says so. See [Debugger](doc:debugger) for the other languages.

@@ -12894,6 +12894,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** Find by XPath across files (Evaluate works in the open file); XSLT 2.0/3.0 (xsltproc is 1.0) and an XSLT debugger; IntelliJ's XSLT gutter run ▶ (configurations are added in Run ▸ Edit Configurations).
 - **Verified:** unit tests (XPath nodes, attributes, numbers and booleans, a bad expression; unique paths; schemas inferred and written as DTD, XSD and RELAX NG, the DTD and XSD read back accepting the document; a sample document valid against its schema; XSLT's checks, completion and declarations; xsltproc's arguments, and a real transformation with parameters by `xsltproc` here).
 
+### D-1020 · S25: debugging pages in Chrome or Edge; the debugger console's groups, styles, links, objects and filter (L868, L869)
+
+- **What:** TypeScript's **JavaScript Debug** configuration (`run::browser_type`, IntelliJ's): js-debug launched as `pwa-chrome` (or `pwa-msedge`, Chrome Canary) on a URL, a profile of its own (`userDataDir`), `webRoot` the project, `pathMapping` from Remote URL mappings, source maps (workers and iframes are js-debug's own child sessions, D-526's); Run opens the URL in the default browser. The debugger console (platform): `output` events read whole (`Session::output_event`): `console.group` and `groupCollapsed` indent what follows under a `▾`/`▸` header until `group: end`; a message's `source` and `line` follow it as a `path:line` link; an object (`variablesReference`, also an evaluation's) has its fields printed under it (one level); each piece kept with its kind (`repl_log`). The console is now drawn as the Run window's (`ConsoleDoc`, `ConsoleStyles`): ANSI colours (OxIDE now says `supportsANSIStyling`, so js-debug writes `%c` styles as SGR), standard error red, the adapter's important messages muted, links clickable (a new `Effect::Open`); **Debugger console shows** (Settings ▸ Debugger) filters it to warnings and errors or errors, typed lines and answers always shown.
+- **Why:** the roadmap's items.
+- **Not done:** an object's tree expanded further in the console (one level is printed; the Variables view goes deeper); attaching to a Chrome already running with remote debugging; browser extensions' scripts; Reload in Browser.
+- **Verified:** unit tests (the browser launch's type, URL, mappings and profile, and a missing URL); a debugger test with the fake adapter: a group and its indented message with its link, an error kept as one, an object's fields under it; the existing console tests.
+- **Not verified:** a real Chrome (tests never open a browser); js-debug's ANSI output.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
