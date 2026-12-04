@@ -886,7 +886,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Project-wide TypeScript errors (§5, L886, medium; D-1024): Project Errors lists what servers report (problems.md:23), and the TypeScript server reports open files only; no project-wide check (e.g. tsc --noEmit) feeding it
 - [x] Compiling TypeScript (§5, L887, medium; D-1024): No TypeScript tool window, Compile actions, recompile on change or New ▸ tsconfig.json
 - [x] Memory handling for the TypeScript service (§5, L893, medium; D-1024): Language Services has a manual Restart only (oxide-workbench/src/services.rs:6); no OOM restart, memory limit or startup timeout
-- [ ] Sass (indented syntax) and Stylus (§5, L897, medium): CSS, SCSS and LESS only; `.sass` still listed as not done (D-328 / DECISIONS.md:3807), no Stylus
+- [x] Sass (indented syntax) and Stylus (§5, L897, medium; D-1026): CSS, SCSS and LESS only; `.sass` still listed as not done (D-328 / DECISIONS.md:3807), no Stylus
 - [ ] Style sheet refactorings (§5, L898, medium): No create/move ruleset or introduce variable beyond the CSS server's actions (oxide-lang-css has only lib.rs)
 
 ### S26. Tools, agents and CSV tables

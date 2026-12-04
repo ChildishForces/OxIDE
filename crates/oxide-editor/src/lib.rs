@@ -2374,6 +2374,7 @@ impl EditorView {
         };
         let rows = self.visible_lines();
         let fresh = styles.line_styles(&self.buffer.rope(), rows.clone());
+        let fresh = self.with_highlighter(fresh, rows.start);
         // After new styles, rows on screen were drawn with the old ones.
         let all = std::mem::take(&mut self.restyle_all);
         let mut rects = Vec::new();
@@ -2435,6 +2436,25 @@ impl EditorView {
     }
 
     /// Take row styles from `styles` (the syntax layer) from now on.
+    /// Rows' styles with the plain ones filled by the editor's own
+    /// highlighter (S25: a language highlighted without a grammar; empty
+    /// for others). `from` is the first row's line.
+    fn with_highlighter(
+        &self,
+        mut rows: Vec<Vec<(Range<usize>, SpanStyle)>>,
+        from: usize,
+    ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+        for (k, spans) in rows.iter_mut().enumerate() {
+            if spans.is_empty() && from + k < self.buffer.line_count() {
+                *spans = (self.highlight)(&self.buffer.line(from + k))
+                    .into_iter()
+                    .map(|(r, c)| (r, SpanStyle::from(c)))
+                    .collect();
+            }
+        }
+        rows
+    }
+
     pub fn set_line_styles(&mut self, styles: std::rc::Rc<dyn LineStyles>) {
         self.styles = Some(styles);
         self.line_spans.clear();
@@ -5248,7 +5268,12 @@ impl EditorView {
             }
             let (a, b) = (texts[i].0, texts[j - 1].0 + 1);
             let styles = match &self.styles {
-                Some(st) => st.line_styles(&self.buffer.rope(), a..b),
+                // Lines the styles leave plain: the highlighter's (S25: a
+                // language highlighted without a grammar).
+                Some(st) => {
+                    let rows = st.line_styles(&self.buffer.rope(), a..b);
+                    self.with_highlighter(rows, a)
+                }
                 None => (i..j)
                     .map(|k| {
                         (self.highlight)(&text_of(self, k))
@@ -6949,6 +6974,7 @@ impl EditorView {
             for &(line, _) in &headers {
                 if !self.line_spans.contains_key(&line) {
                     let rows = styles.line_styles(&self.buffer.rope(), line..line + 1);
+                    let rows = self.with_highlighter(rows, line);
                     if let Some(sp) = rows.into_iter().next() {
                         self.line_spans.insert(line, sp);
                     }
@@ -7365,6 +7391,7 @@ impl Widget for EditorView {
                 }
                 let (a, b) = (pull[i].1, pull[j - 1].1 + 1);
                 let rows = styles.line_styles(&self.buffer.rope(), a..b);
+                let rows = self.with_highlighter(rows, a);
                 for (k, spans) in rows.into_iter().enumerate() {
                     self.line_spans.insert(a + k, spans);
                 }

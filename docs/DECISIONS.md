@@ -12936,6 +12936,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** forcing `require()` over `import` (TypeScript writes what the file already uses; IntelliJ's option is for files with neither).
 - **Verified:** unit tests (the preferences in both forms, the codes looked up by file). Not verified: on the fly against a running server (the auto-import flow itself is D-601's, tested).
 
+### D-1026 · S25: Sass's indented syntax and Stylus (L897)
+
+- **What:** `.sass` and `.styl`/`.stylus` files (`oxide-lang-css`'s `indented.rs`): highlighted a line at a time through the language's highlighter (comments, trailing comments, strings, numbers with units, hex colours, `$variables` and Stylus's `name = value`, at-rules, Sass's `=mixin`/`+include`, selectors' elements, classes, ids, `&` and pseudo-classes, properties with or without a colon (Stylus), functions, `!important`), in the theme's colours for CSS's captures; `//` and `/* */` comments; New ▸ Sass File and Stylus File; `.sass` served by Some Sass's language server (npm, MIT; through npx when it isn't installed: completion, hover, navigation and checks for the indented syntax). Platform: an editor's own highlighter now fills the lines its syntax styles leave plain (`EditorView::with_highlighter`), so a language with a highlighter and no grammar is coloured (the syntax layer is attached to every editor, so the highlighter was never asked).
+- **Why:** the roadmap's item. No tree-sitter grammar for either is published (generating one would need tree-sitter's CLI), so a highlighter, which the platform already allowed.
+- **Not done:** folding and Structure for them (they come from grammars); a Stylus language server (none is maintained).
+- **Verified:** unit tests (Sass's and Stylus's lines: variables, selectors, properties, numbers, mixins, at-rules, `&:hover`, comments, functions); a snapshot of a Stylus file coloured; editor-spike's partial redraw verifier, 0 differing pixels. Not verified: Some Sass's server (it would be fetched through npx).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

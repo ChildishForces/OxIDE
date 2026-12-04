@@ -7650,6 +7650,8 @@ dependencies = [
 name = "oxide-lang-css"
 version = "0.1.0"
 dependencies = [
+ "oxide-editor",
+ "oxide-render",
  "oxide-syntax",
  "oxide-ui",
  "oxide-workbench",

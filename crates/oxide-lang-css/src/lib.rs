@@ -13,6 +13,7 @@
 //! Frameworks ▸ Style Sheets turns validation off.
 
 pub mod emmet;
+mod indented;
 
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
@@ -109,6 +110,14 @@ impl Language for Css {
                     title: "Stylesheet",
                     extension: "css",
                 },
+                oxide_workbench::language::NewFileType {
+                    title: "Sass File",
+                    extension: "sass",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "Stylus File",
+                    extension: "styl",
+                },
             ],
             grammars: vec![
                 GrammarContribution {
@@ -155,6 +164,36 @@ impl Language for Css {
                 settings_for: None,
                 library_symbols: None,
                 wanted: None,
+            },
+            // Sass's indented syntax (S25): Some Sass's server (npm, MIT),
+            // which reads it; through npx when it isn't installed.
+            LanguageServer {
+                language_id: "sass",
+                extensions: vec!["sass"],
+                document_languages: vec![("sass", "sass")],
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                command: "some-sass-language-server".into(),
+                args: vec!["--stdio"],
+                npx_package: Some("some-sass-language-server"),
+                init_options: None,
+                settings: json!({}),
+                on_start: None,
+                runtime_download: None,
+                watch_files: false,
+                download: None,
+                env: Vec::new(),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+                companion: None,
+                settings_for: None,
+                library_symbols: None,
+                wanted: None,
             }],
             settings: vec![
                 SettingDef::bool("css.validate", "Validate style sheets", PAGE, true)
@@ -172,11 +211,17 @@ impl Language for Css {
                     line_wrap: None,
                 },
                 CommentContribution {
-                    extensions: vec!["scss", "less"],
+                    extensions: vec!["scss", "less", "sass", "styl", "stylus"],
                     line: Some("//"),
                     block: Some(("/*", "*/")),
                     line_wrap: None,
                 },
+            ],
+            // Sass's indented syntax and Stylus (S25): highlighted a line
+            // at a time, as there's no grammar for either.
+            highlighters: vec![
+                (vec!["sass"], || indented::highlighter(false)),
+                (vec!["styl", "stylus"], || indented::highlighter(true)),
             ],
             ..Default::default()
         }
