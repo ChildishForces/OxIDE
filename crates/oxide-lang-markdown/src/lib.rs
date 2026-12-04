@@ -8,6 +8,7 @@ use oxide_workbench::language::{
 
 mod commands;
 mod format;
+mod images;
 mod keys;
 pub mod links;
 mod outline;
@@ -171,6 +172,15 @@ impl Language for Markdown {
             // The toolbar's styles and keys, the Insert popup, table
             // actions (D-675 to D-677).
             commands: vec![commands::contribution(EXTENSIONS.to_vec())],
+            // Files dropped in, and images' gutter icons (S25).
+            drops: vec![oxide_workbench::language::DropContribution {
+                extensions: EXTENSIONS.to_vec(),
+                insert: images::drop_link,
+            }],
+            gutter_links: vec![oxide_workbench::language::GutterLinksContribution {
+                extensions: EXTENSIONS.to_vec(),
+                find: images::gutter,
+            }],
             intention_catalogue: vec![oxide_workbench::language::IntentionInfo {
                 id: "md-toc-omit".into(),
                 title: "Omit heading from table of contents".into(),

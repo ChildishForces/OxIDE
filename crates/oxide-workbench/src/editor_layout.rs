@@ -143,7 +143,7 @@ impl Workbench {
     }
 
     /// The one file selected in the Project view, while it has the focus.
-    fn project_selected_file(&self, tree: &mut WidgetTree) -> Option<PathBuf> {
+    pub(crate) fn project_selected_file(&self, tree: &mut WidgetTree) -> Option<PathBuf> {
         let view = self.project_tree_view(tree)?;
         let focus = tree.focused()?;
         if !tree.is_descendant_or_self(focus, view) {

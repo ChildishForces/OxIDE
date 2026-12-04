@@ -70,6 +70,15 @@ enum Job {
 
 /// What comes back.
 pub enum Done {
+    /// An image a file names, decoded for Quick Definition's popup (S25):
+    /// the editor, its version and caret when asked.
+    ImagePopup {
+        editor: oxide_ui::kit::WidgetId,
+        version: u64,
+        caret: usize,
+        path: PathBuf,
+        decoded: Option<crate::editors::Decoded>,
+    },
     /// A background fetch's end (S19): files changed here that incoming
     /// commits change too (absolute), when asked.
     Fetched(Result<Vec<PathBuf>, String>),

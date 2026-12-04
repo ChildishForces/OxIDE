@@ -80,6 +80,7 @@ pub mod extensions;
 mod external_diff;
 pub mod external_tools;
 mod external_tools_page;
+mod file_drops;
 mod find;
 mod find_in_files;
 pub mod folders;
@@ -1088,6 +1089,8 @@ enum SelectedAct {
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
+    /// An image opened in the external image editor (S25).
+    EditExternally(PathBuf),
     /// A language's editor command on a file (S22).
     FileCommand(PathBuf, Action),
     /// A status bar widget turned on or off (S21).
@@ -2435,6 +2438,8 @@ pub struct Workbench {
     toolbars: editor_toolbar::Toolbars,
     /// Languages' pastes (D-804).
     pastes: Vec<language::PasteContribution>,
+    /// Languages' drops (S25).
+    drops: Vec<language::DropContribution>,
     /// The active profiles' rows for files in the Project view's menu
     /// (D-753), their environment (D-754), and files their tasks asked to
     /// choose, waiting for the window (and chosen).
@@ -3744,6 +3749,12 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+shift+c", COPY_PATHS, "Copy Absolute Path"),
         ("cmd+alt+shift+c", COPY_REFERENCE, "Copy Reference"),
         ("cmd+alt+shift+u", diagrams::SHOW_DIAGRAM, "Show Diagram…"),
+        // IntelliJ's Images.EditExternaly (S25).
+        (
+            "cmd+alt+f4",
+            file_drops::EXTERNAL,
+            "Jump to External Editor",
+        ),
         // IntelliJ's Load Changes (S22).
         ("cmd+shift+i", reload::LOAD_CHANGES, "Load Changes"),
         // IntelliJ's Add to VCS (S24).
@@ -4893,6 +4904,7 @@ impl Workbench {
             editor_toolbar_contribs: Vec::new(),
             toolbars: editor_toolbar::Toolbars::new(toolbar_clicks),
             pastes: Vec::new(),
+            drops: Vec::new(),
             file_actions: Vec::new(),
             profile_env: Vec::new(),
             file_choices: Vec::new(),
@@ -7702,7 +7714,9 @@ impl Workbench {
             self.handle.drop_out_queue.borrow_mut().drain(..).collect();
         for (paths, at) in outs {
             for p in paths {
-                self.terminal.drop_path(tree, &p, at);
+                if !self.terminal.drop_path(tree, &p, at) {
+                    self.drop_into_editor(tree, &p, Some(at), false);
+                }
             }
         }
         let tables: Vec<_> = self.editors.table_menus.borrow_mut().drain(..).collect();
@@ -8202,6 +8216,16 @@ impl Workbench {
                     MenuRow::new(format!("Run '{}' with Coverage", m.name), acts.len() - 1).into(),
                 );
             }
+        }
+        // An image: Jump to External Editor (S25).
+        if one && viewers::kind_by_name(path) == Some(viewers::Kind::Image) {
+            entries.push(MenuEntry::Separator);
+            acts.push(CtxAct::EditExternally(path.to_path_buf()));
+            entries.push(
+                MenuRow::new("Jump to External Editor", acts.len() - 1)
+                    .keys("⌥⌘F4")
+                    .into(),
+            );
         }
         // Override File Type (D-734).
         if let Some(row) = self.project_menu_file_type(path, &mut acts) {
@@ -8881,6 +8905,12 @@ impl Workbench {
                 self.delete_confirm = Some((dialog, choice, paths));
             }
             // The path goes on the clipboard too, as IntelliJ's.
+            CtxAct::EditExternally(p) => {
+                let editor = self.settings.text(file_drops::EXTERNAL_EDITOR);
+                if let Err(e) = file_drops::open_with(editor.trim(), &p) {
+                    self.notice = Some(e);
+                }
+            }
             CtxAct::CutFile(p) => {
                 path_to_clipboard(&p);
                 self.file_clipboard = Some((p, true));
@@ -16150,6 +16180,7 @@ impl Workbench {
                         language::GutterLinkIcon::Compare => oxide_ui::icons::vcs_diff(),
                         language::GutterLinkIcon::Endpoint => oxide_ui::icons::endpoint(),
                         language::GutterLinkIcon::Docs => oxide_ui::icons::doc_read(),
+                        language::GutterLinkIcon::Image => oxide_ui::icons::image(),
                     };
                     gutter.push((l.line, icon.clone()));
                     tips.push(((l.line, nth), l.tip.clone()));
@@ -17959,6 +17990,11 @@ impl Workbench {
         self.pastes = pastes;
     }
 
+    /// Languages' drops (S25).
+    pub fn set_drops(&mut self, drops: Vec<language::DropContribution>) {
+        self.drops = drops;
+    }
+
     /// Extensions whose files are renamed with the symbol they're named
     /// after (D-912).
     pub fn set_rename_files(&mut self, exts: Vec<&'static str>) {
@@ -18206,6 +18242,23 @@ impl Workbench {
             language::GutterTarget::Url(url) => {
                 if !oxide_ui::open_url(&url) {
                     self.notice = Some(format!("Can't open {url}"));
+                }
+            }
+            language::GutterTarget::Command { action, at } => {
+                let Some(path) = self.path_of(editor) else {
+                    return;
+                };
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                    let text = e.buffer.rope().to_string();
+                    let ch = text[..at.min(text.len())].chars().count();
+                    e.buffer.set_selections(&[oxide_text::Selection {
+                        anchor: ch,
+                        head: ch,
+                    }]);
+                }
+                tree.set_focus(Some(editor));
+                if let Some(id) = self.commands.find(&Action::new(action), &path) {
+                    self.run_editor_command(tree, id, None);
                 }
             }
             language::GutterTarget::Compare { older, newer } => {
@@ -25525,6 +25578,13 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Share on GitHub: {}", first_line(&e))),
                 },
                 git::Done::ShareFiles(made, files) => self.ask_share_files(tree, made, files),
+                git::Done::ImagePopup {
+                    editor,
+                    version,
+                    caret,
+                    path,
+                    decoded,
+                } => self.show_image_popup(tree, editor, (version, caret), path, decoded),
                 git::Done::Gist(r, after) => self.gist_made(r, after),
                 git::Done::GitLabLogin(r) => self.gitlab_logged_in(tree, r),
                 git::Done::GitLabProject(p) => self.gitlab_project = p,
@@ -34304,6 +34364,8 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if *action == file_drops::EXTERNAL {
+            self.edit_image_externally(tree);
         } else if self.gitlab_action(tree, action) {
         } else if *action == github_gist::GIST {
             self.create_gist(tree);
@@ -34455,6 +34517,10 @@ impl Workbench {
                     analysis::Asked::CallHierarchy,
                 )
             } else {
+                // An image the file names: shown (S25).
+                if self.image_quick_definition(tree) {
+                    return true;
+                }
                 ("textDocument/definition", analysis::Asked::QuickDefinition)
             };
             if !self.analysis.request_at_caret(
@@ -36159,7 +36225,11 @@ impl WindowDelegate for Workbench {
         {
             return true;
         }
-        self.agents.drop_file(tree, path, pos)
+        if self.agents.drop_file(tree, path.clone(), pos) {
+            return true;
+        }
+        // On an editor: what its language makes of it, else opened (S25).
+        self.drop_into_editor(tree, &path, pos, true)
     }
 
     fn key_hint(&mut self, tree: &mut WidgetTree, hint: Option<String>) {
@@ -43235,6 +43305,116 @@ pub(crate) mod tests {
     /// have their own; a language's gutter links (D-802) show and open; a
     /// language's paste (D-804) converts what's pasted; a run's edit
     /// (D-801) goes into the open editor as one undo step.
+    #[test]
+    fn files_dropped_into_editors_and_images_shown() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let file = dir.join("page.tpl3");
+        std::fs::write(&file, "one\n").unwrap();
+        wb.set_drops(vec![language::DropContribution {
+            extensions: vec!["tpl3"],
+            insert: |r| {
+                Some(language::DropInsert {
+                    text: format!("<{}>", language::relative_link(r.doc, r.file)),
+                    copy_to: None,
+                })
+            },
+        }]);
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        let f = tree.frame(editor);
+        let at = (f.x + f.w / 2.0, f.y + 8.0);
+        // From the Project view: the language's text, where it's let go.
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        let png = dir.join("img/dot.png");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([255, 0, 0, 255]))
+            .save(&png)
+            .unwrap();
+        assert!(wb.drop_into_editor(&mut tree, &png, Some(at), false));
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert_eq!(now, "one<img/dot.png>\n");
+        // Somewhere the language makes nothing of: the file opened.
+        let other = dir.join("a.txt");
+        let j = wb.open(&mut tree, &other).unwrap();
+        let plain = wb.editors.docs[j].editor;
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        let g = tree.frame(plain);
+        let notes = dir.join("notes.md");
+        std::fs::write(&notes, "# Notes\n").unwrap();
+        assert!(wb.drop_into_editor(&mut tree, &notes, Some((g.x + 40.0, g.y + 8.0)), false));
+        assert_eq!(
+            wb.editors.active().map(|d| d.path.clone()),
+            Some(notes.clone())
+        );
+        // Not over an editor, from the Project view: nothing.
+        assert!(!wb.drop_into_editor(&mut tree, &notes, Some((-5.0, -5.0)), false));
+        // Quick Definition on the image's path: it, in a popup.
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        tree.set_focus(Some(editor));
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_selections(&[oxide_text::Selection { anchor: 8, head: 8 }]);
+        assert!(wb.image_quick_definition(&mut tree));
+        for _ in 0..300 {
+            wb.run_git(&mut tree);
+            if wb.request_popup.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (popup, ..) = wb.request_popup.expect("the image's popup");
+        let md = tree
+            .get_mut_quiet::<oxide_ui::kit::widgets::doc_popup::DocPopup>(popup)
+            .map(|d| d.plain_text())
+            .unwrap_or_default();
+        assert!(md.contains("3×2 PNG"), "{md}");
+        // Not on an image: the server's turn.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_selections(&[oxide_text::Selection { anchor: 1, head: 1 }]);
+        assert!(!wb.image_quick_definition(&mut tree));
+        // Jump to External Editor: the image tab's, with the setting's
+        // program (written down, not started).
+        let opened = dir.join("opened.txt");
+        let program = dir.join("paint.sh");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\necho \"$1\" > '{}'\n", opened.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        wb.settings.set(
+            file_drops::EXTERNAL_EDITOR,
+            Some(program.display().to_string().into()),
+            settings::Scope::Global,
+        );
+        wb.open(&mut tree, &png).unwrap();
+        wb.edit_image_externally(&mut tree);
+        let mut got = String::new();
+        for _ in 0..200 {
+            got = std::fs::read_to_string(&opened).unwrap_or_default();
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(got.trim(), png.display().to_string());
+    }
+
     #[test]
     fn languages_toolbars_links_pastes_and_run_edits() {
         use std::sync::atomic::{AtomicUsize, Ordering};

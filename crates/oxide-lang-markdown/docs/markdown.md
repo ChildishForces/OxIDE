@@ -87,6 +87,10 @@ The keys work without a selection too: on the word at the caret. They work only 
 - **Table…**: a grid to choose the table's size, columns by rows (the header row among them), hovering or with the arrow keys; click or press Enter. The table is written lined up, the caret in its first cell.
 - **Table of Contents**: a list of links to the document's headings, nested by level, between `<!-- TOC -->` comments. Run it again to bring the list up to date. A heading with `<!-- omit from toc -->` on it, or on the line above it, is left out. With the caret on a heading, {{action:editor.showIntentionActions}} offers **Omit heading from TOC**, which adds that comment, or **Include heading in TOC**, which takes it away.
 
+Every image in the document (`![alt](path)` or an `<img>` tag) has an icon in the gutter on its line. Click it to open the **Image…** dialog filled in from that image: change its path, size, title or alt text, or tick **Convert to HTML**, and the image is rewritten in place.
+
+Drag files from the Project view, or from another app, into a document to link them where you let go: a picture as an image (`![name](path)`), anything else as a link (`[name](path)`), with its path relative to the document. A picture from outside the project is copied into the document's folder first (under a new name if one there already has its name), so the link keeps working.
+
 ## Comments
 
 {{action:editor.commentWithLineComment}} comments out each selected line as `[//]: # (…)`, a link reference that no Markdown renderer shows, so the comment stays out of the page and needs no closing line. Press it again to uncomment them. {{action:editor.commentWithBlockComment}} wraps the selection in `<!-- … -->` instead.

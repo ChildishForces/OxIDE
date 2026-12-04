@@ -264,6 +264,7 @@ impl Language for Rust {
             inlays: vec![endpoints::inlay_hints()],
             editor_toolbars: Vec::new(),
             pastes: Vec::new(),
+            drops: Vec::new(),
             file_status: Vec::new(),
             rename_files: Vec::new(),
             runnables: vec![RunnablesContribution {

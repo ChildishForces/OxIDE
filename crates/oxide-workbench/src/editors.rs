@@ -133,9 +133,26 @@ pub struct PreviewImages {
 type DecodedQueue = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<Decoded>)>>>;
 
 /// An image decoded off the UI thread.
-enum Decoded {
+pub(crate) enum Decoded {
     Pixels(oxide_render::Frame),
     Svg(String),
+}
+
+impl Decoded {
+    /// The image to draw (an SVG parsed here, on the UI thread).
+    pub(crate) fn into_image(self) -> Option<oxide_ui::kit::widgets::DocImage> {
+        match self {
+            Decoded::Pixels(f) => Some(oxide_ui::kit::widgets::DocImage::Pixels(f)),
+            Decoded::Svg(text) => oxide_render::SvgImage::parse(&text)
+                .ok()
+                .map(|svg| oxide_ui::kit::widgets::DocImage::Svg(Box::new(svg))),
+        }
+    }
+}
+
+/// An image file decoded for a popup (off the UI thread).
+pub(crate) fn decode_for_popup(path: &Path) -> Option<Decoded> {
+    decode_image(path)
 }
 
 impl PreviewImages {
@@ -189,12 +206,7 @@ impl PreviewImages {
         let done: Vec<_> = self.done.lock().unwrap().drain(..).collect();
         let any = !done.is_empty();
         for (src, d) in done {
-            let image = d.and_then(|d| match d {
-                Decoded::Pixels(f) => Some(oxide_ui::kit::widgets::DocImage::Pixels(f)),
-                Decoded::Svg(text) => oxide_render::SvgImage::parse(&text)
-                    .ok()
-                    .map(|svg| oxide_ui::kit::widgets::DocImage::Svg(Box::new(svg))),
-            });
+            let image = d.and_then(Decoded::into_image);
             self.loaded.borrow_mut().insert(src, image.map(Rc::new));
         }
         any

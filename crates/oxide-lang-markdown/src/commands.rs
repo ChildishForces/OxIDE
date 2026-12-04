@@ -547,21 +547,27 @@ fn char_to_byte(s: &str, c: usize) -> usize {
 }
 
 fn image_fields(cx: &CommandCx) -> Vec<FormField> {
-    let sel = cx.text[cx.selection.clone()].to_string();
     let field = |label, value: String| FormField {
         label,
         value,
         toggle: false,
     };
+    // The image at the caret, to configure (S25: its gutter icon).
+    let old = crate::images::image_at(cx.text, cx.selection.clone()).unwrap_or_else(|| {
+        crate::images::Image {
+            alt: cx.text[cx.selection.clone()].to_string(),
+            ..Default::default()
+        }
+    });
     vec![
-        field("Path", String::new()),
-        field("Width", String::new()),
-        field("Height", String::new()),
-        field("Title", String::new()),
-        field("Alt text", sel),
+        field("Path", old.path),
+        field("Width", old.width),
+        field("Height", old.height),
+        field("Title", old.title),
+        field("Alt text", old.alt),
         FormField {
             label: "Convert to HTML",
-            value: "false".into(),
+            value: old.html.to_string(),
             toggle: true,
         },
     ]
@@ -595,7 +601,9 @@ fn image(cx: &CommandCx, v: &[String]) -> Option<CommandEdit> {
     } else {
         format!("![{alt}]({} \"{title}\")", crate::links::encode(&path))
     };
-    let r = cx.selection.clone();
+    // Replacing the image at the caret, if it's in one.
+    let r = crate::images::image_at(cx.text, cx.selection.clone())
+        .map_or(cx.selection.clone(), |i| i.range);
     let end = r.start + text.len();
     Some(CommandEdit {
         edits: vec![(r, text)],

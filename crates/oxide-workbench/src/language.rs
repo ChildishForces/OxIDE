@@ -162,6 +162,9 @@ pub struct LanguageContributions {
     /// What pasting into its files makes of the clipboard's text (D-804:
     /// a cURL command becomes a request).
     pub pastes: Vec<PasteContribution>,
+    /// What a file dropped into its files inserts (S25: an `<img>` tag in
+    /// HTML, a link in Markdown).
+    pub drops: Vec<DropContribution>,
     /// Status bar choices for its files (D-906: the JSON schema in use).
     pub file_status: Vec<FileStatus>,
     /// Its web frameworks' endpoints (D-914: Axum's routes), for the
@@ -957,6 +960,8 @@ pub enum GutterLinkIcon {
     Endpoint,
     /// Documentation on the web (S19: docs.rs for a dependency).
     Docs,
+    /// A picture (S25: an image a document shows).
+    Image,
 }
 
 /// What a gutter link shows.
@@ -971,6 +976,9 @@ pub enum GutterTarget {
     Endpoint { method: String, path: String },
     /// A web page, opened in the browser (S19).
     Url(String),
+    /// The caret put at a byte, then an editor command run there (S25:
+    /// an image's Configure Image dialog).
+    Command { action: &'static str, at: usize },
 }
 
 /// A web endpoint (D-914): a route a framework serves, found in the
@@ -1083,6 +1091,72 @@ pub fn endpoint_matches(pattern: &str, path: &str) -> bool {
 pub struct PasteContribution {
     pub extensions: Vec<&'static str>,
     pub convert: fn(&str) -> Option<String>,
+}
+
+/// A file dropped into a file of `extensions` (S25, IntelliJ's): from the
+/// Project view, or from another app.
+#[derive(Clone)]
+pub struct DropContribution {
+    pub extensions: Vec<&'static str>,
+    /// What to insert at the drop, or `None` (the file is opened instead).
+    pub insert: fn(&DropRequest) -> Option<DropInsert>,
+}
+
+/// Where a file was dropped.
+pub struct DropRequest<'a> {
+    /// The file dropped into, and the project's folder.
+    pub doc: &'a Path,
+    pub root: &'a Path,
+    /// The file dropped.
+    pub file: &'a Path,
+    pub text: &'a str,
+    /// Where (a byte of `text`).
+    pub at: usize,
+}
+
+/// What a drop inserts: the text, and the file copied first to a place
+/// the text names (a picture from outside the project brought in).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropInsert {
+    pub text: String,
+    pub copy_to: Option<PathBuf>,
+}
+
+/// `file`'s path as a link from `doc` names it: relative, with `/`.
+pub fn relative_link(doc: &Path, file: &Path) -> String {
+    let from = doc.parent().unwrap_or(doc);
+    let a: Vec<_> = from.components().collect();
+    let b: Vec<_> = file.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..a.len() {
+        parts.push("..".into());
+    }
+    for c in &b[common..] {
+        parts.push(c.as_os_str().to_string_lossy().into_owned());
+    }
+    parts.join("/")
+}
+
+/// A free name for `file` in `dir`: its own, else `name-1.ext`, `name-2.ext`…
+pub fn free_name(dir: &Path, file: &Path) -> PathBuf {
+    let name = file.file_name().map(PathBuf::from).unwrap_or_default();
+    let first = dir.join(&name);
+    if !first.exists() {
+        return first;
+    }
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = file
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|i| dir.join(format!("{stem}-{i}{ext}")))
+        .find(|p| !p.exists())
+        .expect("a free name")
 }
 
 /// A toolbar in each editor of files of `extensions` (D-803, D-832), as
@@ -2499,6 +2573,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.gutter_links.extend(c.gutter_links);
         all.editor_toolbars.extend(c.editor_toolbars);
         all.pastes.extend(c.pastes);
+        all.drops.extend(c.drops);
         all.file_status.extend(c.file_status);
         all.rename_files.extend(c.rename_files);
         all.endpoints.extend(c.endpoints);

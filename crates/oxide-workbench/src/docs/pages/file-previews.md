@@ -60,6 +60,16 @@ Files that aren't text open in a viewer in their tab instead of the editor. The 
 
 Viewers aren't reopened with the project's other tabs when you open it again.
 
+**Jump to External Editor** ({{action:images.editExternally}}) opens the image in its tab, or the image selected in the Project view (where it's also in the right-click menu), in another program for editing. Choose the program in Settings ▸ Editor ▸ Images ▸ **External editor**: a program's path, or on macOS an app's (`/Applications/Preview.app`). Left empty, the image opens in the system's default program for it.
+
+## Images a file names
+
+With the caret on the path of an image in a file (an `src="…"`, a stylesheet's `url(…)`, a Markdown image), {{action:editor.quickDefinition}} shows the image in a popup, with its size in pixels, its type and how big the file is. The path is read from the file's folder, or from the project's folder when it starts with `/`.
+
+## Dropping files into the editor
+
+Drag a file from the Project view, or from another app, onto an editor. If the file's language knows what to make of it, that goes in where you let go: in an HTML file, a tag for it, and in Markdown, a link to it. Otherwise the file opens in a tab of its own, which is also what happens when you drop a file from another app anywhere else in the window.
+
 ## Tables for comma- and tab-separated files
 
 A file of values separated by commas or tabs opens with its text on the left and the same data as a table on the right. The view menu at the top right reads **Text**, **Text and Table** and **Table**.

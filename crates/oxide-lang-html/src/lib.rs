@@ -94,6 +94,11 @@ impl Language for Html {
                 include_str!("../docs/html.md"),
             )],
             commands: vec![editing::commands(EXTENSIONS.to_vec())],
+            // A file dropped in: its tag (S25).
+            drops: vec![oxide_workbench::language::DropContribution {
+                extensions: EXTENSIONS.to_vec(),
+                insert: drop_tag,
+            }],
             editor_toolbars: vec![oxide_workbench::language::EditorToolbarContribution {
                 extensions: EXTENSIONS.to_vec(),
                 items: |_, _| {
@@ -119,6 +124,50 @@ impl Language for Html {
     }
 }
 
+/// A file dropped into a page (S25, IntelliJ's): `<link>` for a style
+/// sheet, `<script>` for a script, `<img>`, `<video>` or `<audio>`, else a
+/// link to it; its path relative to the page.
+fn drop_tag(
+    r: &oxide_workbench::language::DropRequest,
+) -> Option<oxide_workbench::language::DropInsert> {
+    if r.file.is_dir() {
+        return None;
+    }
+    let href = oxide_workbench::language::relative_link(r.doc, r.file)
+        .replace('"', "&quot;")
+        .replace(' ', "%20");
+    let ext = r
+        .file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = r
+        .file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let text = match ext.as_str() {
+        "css" | "scss" | "less" => format!("<link rel=\"stylesheet\" href=\"{href}\">"),
+        "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" => {
+            let module = if ext == "mjs" { " type=\"module\"" } else { "" };
+            format!("<script{module} src=\"{href}\"></script>")
+        }
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "avif" => {
+            format!("<img src=\"{href}\" alt=\"\">")
+        }
+        "mp4" | "webm" | "ogv" | "mov" => format!("<video src=\"{href}\" controls></video>"),
+        "mp3" | "wav" | "ogg" | "oga" | "flac" | "m4a" => {
+            format!("<audio src=\"{href}\" controls></audio>")
+        }
+        _ => format!("<a href=\"{href}\">{name}</a>"),
+    };
+    Some(oxide_workbench::language::DropInsert {
+        text,
+        copy_to: None,
+    })
+}
+
 fn grammar() -> Result<oxide_syntax::Grammar, String> {
     oxide_syntax::Grammar::new("HTML", tree_sitter_html::LANGUAGE.into(), HIGHLIGHTS)?
         .with_folds(
@@ -131,6 +180,36 @@ fn grammar() -> Result<oxide_syntax::Grammar, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_become_tags() {
+        use oxide_workbench::language::DropRequest;
+        let doc = std::path::Path::new("/p/site/index.html");
+        let tag = |f: &str| {
+            drop_tag(&DropRequest {
+                doc,
+                root: std::path::Path::new("/p"),
+                file: std::path::Path::new(f),
+                text: "",
+                at: 0,
+            })
+            .unwrap()
+            .text
+        };
+        assert_eq!(
+            tag("/p/site/css/main.css"),
+            r#"<link rel="stylesheet" href="css/main.css">"#
+        );
+        assert_eq!(
+            tag("/p/js/app.js"),
+            r#"<script src="../js/app.js"></script>"#
+        );
+        assert_eq!(
+            tag("/p/site/my logo.png"),
+            r#"<img src="my%20logo.png" alt="">"#
+        );
+        assert_eq!(tag("/p/site/a.pdf"), r#"<a href="a.pdf">a.pdf</a>"#);
+    }
 
     #[test]
     fn grammar_and_queries_load() {
