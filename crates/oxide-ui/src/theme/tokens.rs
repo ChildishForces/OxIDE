@@ -314,6 +314,8 @@ tokens! {
     COVERAGE_FULL = "editor.coverage_full";
     COVERAGE_PARTIAL = "editor.coverage_partial";
     COVERAGE_NONE = "editor.coverage_none";
+    /// A variable's estimated lifetime in the gutter (S23): its bar.
+    VARIABLE_LIFETIME = "editor.variable_lifetime";
     CHANGE_MODIFIED = "editor.change_modified";
     CHANGE_DELETED = "editor.change_deleted";
     /// Lines whose only change is whitespace (S19).

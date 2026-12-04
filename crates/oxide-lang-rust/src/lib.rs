@@ -906,7 +906,29 @@ fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
             .with_doc_comments(&["///", "//!"])
             .with_doc_block_comments(&[("/**", "*/"), ("/*!", "*/")])
             .with_symbols(RUST_SYMBOLS)
-            .with_visibility("visibility_modifier", rust_visibility),
+            .with_visibility("visibility_modifier", rust_visibility)
+            // Locals' lifetimes, estimated (S23): what declares one, and
+            // what it's dropped at the end of.
+            .with_variable_scopes(
+                &[
+                    "let_declaration",
+                    "parameter",
+                    "self_parameter",
+                    "closure_parameters",
+                    "for_expression",
+                    "match_arm",
+                    "let_condition",
+                ],
+                &[
+                    "block",
+                    "function_item",
+                    "closure_expression",
+                    "for_expression",
+                    "match_arm",
+                    "if_expression",
+                    "while_expression",
+                ],
+            ),
     )
 }
 
@@ -1735,5 +1757,37 @@ mod lldb_tests {
             Some("`thread continue 1 2")
         );
         assert_eq!(super::lldb_continue(listing, &[5]), None);
+    }
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    /// Where locals are dropped (S23): a `let` at its block's end, a
+    /// parameter at its function's, a `for` pattern at the loop's; uses
+    /// and items declare nothing.
+    #[test]
+    fn variable_scopes() {
+        let grammar = super::rust_grammar().unwrap();
+        let src = "fn f(a: u32) -> u32 {\n    let b = a + 1;\n    {\n        let c = b;\n    }\n    for i in 0..b { let _ = i; }\n    b\n}\n";
+        let mut parser = oxide_syntax::tree_sitter::Parser::new();
+        parser.set_language(&super::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let at = |needle: &str, nth: usize| {
+            let i = src.match_indices(needle).nth(nth).unwrap().0;
+            // The one-letter name the needle starts with.
+            oxide_syntax::variable_scope_end(&grammar, &tree, i..i + 1)
+        };
+        let end_of = |s: &str| src.find(s).unwrap() + s.len();
+        // `a`: the parameter, to the function's end.
+        assert_eq!(at("a", 0), Some(src.trim_end().len()), "the parameter");
+        // `b`: its block (the function's body).
+        assert_eq!(at("b =", 0), Some(src.trim_end().len()));
+        // `c`: the inner block.
+        assert_eq!(at("c =", 0), Some(end_of("let c = b;\n    }")));
+        // `i`: the loop.
+        assert_eq!(at("i in", 0), Some(end_of("let _ = i; }")));
+        // A use, and an item's name: none.
+        assert_eq!(at("a + 1", 0), None);
+        assert_eq!(at("f(", 0), None);
     }
 }

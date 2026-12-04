@@ -12649,6 +12649,13 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
   - **tabs from profiles** (`profile::ProblemsTab`: a title and a check made on the UI thread from the settings and root, run on a worker), checked when the tab is selected and the window shows, and again after saves while it shows (`Analysis::saves` counts saves seen). Rust's **Rustfmt** tab runs `cargo fmt --all --check` (the Rust page's rustfmt arguments, the project's toolchain and environment) and lists each diff hunk as a warning ("Not formatted as rustfmt formats it (N lines would change)") and each rustfmt error with a `-->` place as an error; rustfmt colours its diff even into a pipe, so escapes are stripped first.
 - **Revisit:** a preview of a file that isn't open stays read-only (making it editable would mean opening the document without a tab, which the workbench doesn't do); IntelliJ also offers Jump to Source with ⌘↓.
 
+### D-983 · S23: a variable's estimated lifetime in the gutter (L566, user)
+
+- **Decision (Chris):** approximate it, rather than analysing borrows: from the caret's variable, its declaration to its last use (the server's usage highlights), then to the end of the block where it's dropped, marked in the gutter and labelled as an estimate.
+- **What:** when the usage highlights for the caret arrive, the first use is the candidate declaration; the syntax layer says whether a local is declared there and where its scope ends (`Grammar::with_variable_scopes(declarations, scopes)`, `oxide_syntax::variable_scope_end`: the name inside a declaration kind's `pattern` field, nearer than any scope kind; then the nearest scope kind around the declaration). The editor draws a 2 px bar in the coverage column (`EditorView::set_lifetime`, `Lifetime { used, held_to, tip }`): `editor.variable_lifetime` (a new theme colour) from the declaration's line to the last use's, at 35% to the scope's end; its tooltip names the variable, the lines and "estimated". It clears with the highlights. Setting `editor.variable_lifetime` (on), in Highlight on Caret Movement.
+- **Rust's:** declarations `let_declaration`, `parameter`, `self_parameter`, `closure_parameters`, `for_expression`, `match_arm`, `let_condition`; scopes `block`, `function_item`, `closure_expression`, `for_expression`, `match_arm`, `if_expression`, `while_expression`.
+- **Limits (why "estimated"):** a value moved before the scope's end, a `Copy` value (never dropped), temporaries and shadowing aren't told apart; the bar shares the coverage column and gives way on lines with coverage.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

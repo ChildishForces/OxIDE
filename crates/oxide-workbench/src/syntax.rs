@@ -524,6 +524,14 @@ impl Syntax {
             .unwrap_or_default()
     }
 
+    /// Where the local variable declared by the name at `name` (bytes) in
+    /// `editor`'s document lives to (a byte), if it is one (S23).
+    pub fn variable_scope_end(&self, editor: WidgetId, name: Range<usize>) -> Option<usize> {
+        let d = self.docs.get(&editor)?;
+        let (_, s) = d.parse.as_ref()?;
+        s.borrow().variable_scope_end(name)
+    }
+
     /// Move Statement's line blocks for `line` in `editor`'s document
     /// (D-251).
     pub fn statement_swap(

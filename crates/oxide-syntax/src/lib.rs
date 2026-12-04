@@ -92,6 +92,10 @@ pub struct Grammar {
     /// Symbol kinds that aren't symbols inside these scopes (D-331):
     /// Swift's `property_declaration` in a function body is a local.
     locals: (Vec<&'static str>, Vec<&'static str>),
+    /// Where a local variable lives (S23, its estimated lifetime): node
+    /// kinds that declare one (`let_declaration`, `parameter`), and kinds
+    /// whose end ends it (`block`, `function_item`).
+    variable_scopes: (Vec<&'static str>, Vec<&'static str>),
     /// Symbols' visibility (D-233): the modifier's node kind, and the
     /// language's reading of it.
     visibility: Option<(&'static str, VisibilityOf)>,
@@ -148,6 +152,7 @@ impl Grammar {
             symbol_kinds: Vec::new(),
             kind_fields: Vec::new(),
             locals: (Vec::new(), Vec::new()),
+            variable_scopes: (Vec::new(), Vec::new()),
             visibility: None,
             last_pattern_wins: false,
             labels: None,
@@ -190,6 +195,18 @@ impl Grammar {
     /// body isn't in Structure.
     pub fn with_locals(mut self, kinds: &[&'static str], scopes: &[&'static str]) -> Self {
         self.locals = (kinds.to_vec(), scopes.to_vec());
+        self
+    }
+
+    /// Where local variables live (S23): node kinds whose names declare
+    /// one, and kinds whose end is the end of a variable declared inside
+    /// them (see [`variable_scope_end`]).
+    pub fn with_variable_scopes(
+        mut self,
+        declarations: &[&'static str],
+        scopes: &[&'static str],
+    ) -> Self {
+        self.variable_scopes = (declarations.to_vec(), scopes.to_vec());
         self
     }
 
@@ -928,6 +945,48 @@ pub(crate) fn symbol_children(
 /// (D-251), smallest first, each holding the one before: from the
 /// smallest node holding `range` outwards, and inside a node that opens
 /// and closes with punctuation (brackets, quotes), its contents before it.
+/// Where the local variable named at `name` (bytes) lives to, if that's
+/// where one is declared (S23): `name` inside one of the grammar's
+/// declaration kinds (before any scope kind), and the end (a byte) of
+/// the nearest scope kind around that declaration. `None` for names that
+/// declare nothing (a use, an item) or a grammar without scopes.
+pub fn variable_scope_end(grammar: &Grammar, tree: &Tree, name: Range<usize>) -> Option<usize> {
+    let (decls, scopes) = &grammar.variable_scopes;
+    if decls.is_empty() {
+        return None;
+    }
+    let mut node = tree
+        .root_node()
+        .descendant_for_byte_range(name.start, name.end)?;
+    // Declared: a declaration around it, nearer than any scope, and in
+    // its `pattern` if it has one (not its type or value: `let y = x`
+    // uses `x`).
+    loop {
+        if decls.contains(&node.kind()) {
+            match node.child_by_field_name("pattern") {
+                Some(p) if p.start_byte() > name.start || p.end_byte() < name.end => {
+                    return None;
+                }
+                _ => break,
+            }
+        }
+        if scopes.contains(&node.kind()) {
+            return None;
+        }
+        node = node.parent()?;
+    }
+    // Its scope: the nearest around the declaration (the declaration
+    // itself, for a `for` or a match arm declaring its own).
+    let mut at = Some(node);
+    while let Some(n) = at {
+        if scopes.contains(&n.kind()) {
+            return Some(n.end_byte());
+        }
+        at = n.parent();
+    }
+    None
+}
+
 pub fn selection_ranges(tree: &Tree, range: Range<usize>) -> Vec<Range<usize>> {
     let Some(mut node) = tree
         .root_node()

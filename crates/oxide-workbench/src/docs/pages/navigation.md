@@ -65,6 +65,10 @@ A declaration outside your project (in a library's sources, for example) opens *
 
 With the caret on a symbol, its other uses in the file are highlighted as you move: reads in one colour, writes (assignments) in another. They stay while the caret moves within one of them, and go when it moves off or you type. The file's language server finds them, so this works where one is running. Turn it off with **Settings ▸ Editor ▸ General ▸ Highlight usages of element at caret**.
 
+### A variable's lifetime
+
+When the symbol at the caret is a local variable (or a parameter) in a language that says where its variables live, a bar in the gutter, left of the change markers, shows its **estimated lifetime**: solid from the line it's declared on to the line of its last use, then faint to the end of the block (or function, loop or arm) it's declared in, where it goes out of scope and is dropped. Hover over the bar for the lines. It's an estimate, from its highlighted uses and the code's structure: moves, borrows and copies aren't analysed, so a value moved away earlier, or one that's never dropped (a number), shows the same way. Turn it off with **Settings ▸ Editor ▸ General ▸ Show the estimated lifetime of the variable at the caret**.
+
 ## Show Usages
 
 {{action:editor.showUsages}} (**Edit ▸ Show Usages**) lists the places where the symbol at the caret is used, in a popup under the caret: usages in the current file first, then the others by path and line. Choose one to go there. If there's only one usage, OxIDE goes straight to it.

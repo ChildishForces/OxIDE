@@ -2143,6 +2143,52 @@ type ShareAsk = (
 /// A profile's Problems tab's answer (S23): the tab, each file's problems.
 type ProblemTabAnswer = (usize, Vec<(PathBuf, Vec<oxide_lsp::Diagnostic>)>);
 
+/// A local variable's estimated lifetime (S23, Chris's choice: an
+/// estimate) from the uses highlighted at the caret (chars, sorted or
+/// not): the first is where it's declared if the syntax says a variable
+/// is declared there; it's in use to the last one's line and held to its
+/// scope's end, where it's dropped.
+fn lifetime_of(
+    syntax: &syntax::Syntax,
+    editor: WidgetId,
+    rope: &oxide_syntax::Rope,
+    uses: &[(std::ops::Range<usize>, bool)],
+) -> Option<oxide_editor::Lifetime> {
+    let first = uses
+        .iter()
+        .map(|(r, _)| r.clone())
+        .min_by_key(|r| r.start)?;
+    let last = uses.iter().map(|(r, _)| r.start).max()?;
+    let len = rope.len_chars();
+    let bytes = rope.char_to_byte(first.start.min(len))..rope.char_to_byte(first.end.min(len));
+    let end = syntax.variable_scope_end(editor, bytes)?;
+    let declared = rope.char_to_line(first.start.min(len));
+    let last_used = rope.char_to_line(last.min(len)).max(declared);
+    let held_to = rope
+        .byte_to_line(end.saturating_sub(1).min(rope.len_bytes()))
+        .max(last_used);
+    let name = rope
+        .slice(first.start.min(len)..first.end.min(len))
+        .to_string();
+    let lines = |a: usize, b: usize| {
+        if a == b {
+            format!("line {}", a + 1)
+        } else {
+            format!("lines {}–{}", a + 1, b + 1)
+        }
+    };
+    let tip = format!(
+        "`{name}` (estimated): in use on {}; dropped at the end of its scope, line {}",
+        lines(declared, last_used),
+        held_to + 1
+    );
+    Some(oxide_editor::Lifetime {
+        used: declared..=last_used,
+        held_to,
+        tip,
+    })
+}
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -19635,7 +19681,15 @@ impl Workbench {
             && e.buffer.version() == version
             && e.buffer.caret() == caret
         {
-            for r in e.set_usages(uses) {
+            // The variable's estimated lifetime (S23), from its uses.
+            let lifetime = if self.settings.bool(settings::VARIABLE_LIFETIME) {
+                lifetime_of(&self.syntax, editor, &e.buffer.rope(), &uses)
+            } else {
+                None
+            };
+            let mut rects = e.set_usages(uses);
+            rects.extend(e.set_lifetime(lifetime));
+            for r in rects {
                 tree.invalidate(r);
             }
             self.usages_shown = Some((editor, version));
@@ -19648,7 +19702,9 @@ impl Workbench {
                 .is_none_or(|e| e.buffer.version() != version);
             if !on || active != Some(shown) || stale {
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(shown) {
-                    for r in e.set_usages(Vec::new()) {
+                    let mut rects = e.set_usages(Vec::new());
+                    rects.extend(e.set_lifetime(None));
+                    for r in rects {
                         tree.invalidate(r);
                     }
                 }

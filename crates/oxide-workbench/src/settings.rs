@@ -1024,6 +1024,8 @@ pub const INTENTION_PREVIEW: &str = "editor.intention_preview";
 /// selecting one.
 pub const CAMEL_HUMPS: &str = "editor.smart_keys.camel_humps";
 /// Virtual space (S23): the caret past a line's end.
+/// The caret's variable's estimated lifetime in the gutter (S23).
+pub const VARIABLE_LIFETIME: &str = "editor.variable_lifetime";
 pub const VIRTUAL_SPACE: &str = "editor.virtual_space";
 pub const CAMEL_HUMPS_DOUBLE_CLICK: &str = "editor.mouse.camel_humps_double_click";
 /// Dragging selected text in the editor (S22, S23).
@@ -1780,6 +1782,14 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("Every read and write of the symbol at the caret, in the file, as its language server finds them."),
+        SettingDef::bool(
+            VARIABLE_LIFETIME,
+            "Show the estimated lifetime of the variable at the caret",
+            "Editor/General",
+            true,
+        )
+        .section("Highlight on Caret Movement")
+        .help("A bar in the gutter from where the variable at the caret is declared to its last use, then fainter to the end of its scope, where it's dropped. An estimate from its uses and its block: moves and borrows aren't analysed."),
         // Smart keys (D-583), IntelliJ's Editor ▸ General ▸ Smart Keys.
         SettingDef::bool(
             "editor.smart_keys.pair_brackets",

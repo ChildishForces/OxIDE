@@ -522,6 +522,17 @@ impl EditorDiagnostic {
 }
 
 /// A click on a line number (D-167): its line, its button and the
+/// A local variable's estimated lifetime (S23), shown in the gutter: in
+/// use from its declaration's line to its last use's (`used`, lines,
+/// inclusive), then held to its scope's end (`held_to`, a line), where
+/// it's dropped; `tip` says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lifetime {
+    pub used: std::ops::RangeInclusive<usize>,
+    pub held_to: usize,
+    pub tip: String,
+}
+
 /// modifiers held (S19: Shift-click for a logging breakpoint, ⌥-click to
 /// enable or disable one, the middle button to remove one).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -849,6 +860,8 @@ pub struct EditorView {
     changes: Vec<ChangeMarker>,
     /// Lines' coverage (S14): the line (0-based), how covered, its hits.
     coverage: HashMap<usize, (Coverage, u64)>,
+    /// The caret's variable's estimated lifetime (S23).
+    lifetime: Option<Lifetime>,
     change_clicks: Vec<usize>,
     /// Backgrounds for a diff (D-153): whole lines (an empty range is a
     /// line between rows), and character ranges within them.
@@ -2554,6 +2567,36 @@ impl EditorView {
     }
 
     /// The coverage bars' x: just left of the change column.
+    /// Show (or clear) a variable's estimated lifetime (S23). Returns
+    /// what to repaint: its column over the lines either covers.
+    pub fn set_lifetime(&mut self, lifetime: Option<Lifetime>) -> Vec<Rect> {
+        if lifetime == self.lifetime {
+            return Vec::new();
+        }
+        let lines = |l: &Option<Lifetime>| l.as_ref().map(|l| (*l.used.start(), l.held_to));
+        let spans: Vec<(usize, usize)> = [lines(&self.lifetime), lines(&lifetime)]
+            .into_iter()
+            .flatten()
+            .collect();
+        self.lifetime = lifetime;
+        let x = self.coverage_x();
+        spans
+            .into_iter()
+            .map(|(a, b)| {
+                let top = self.bounds.y + self.row_of(a) as f32 * self.line_h - self.scroll_y;
+                let bottom =
+                    self.bounds.y + (self.row_of(b) + 1) as f32 * self.line_h - self.scroll_y;
+                Rect::new(x - 1.0, top, CHANGE_W + 2.0, bottom - top)
+                    .intersect(&self.content_rect())
+            })
+            .collect()
+    }
+
+    /// The lifetime shown, if any.
+    pub fn lifetime(&self) -> Option<&Lifetime> {
+        self.lifetime.as_ref()
+    }
+
     fn coverage_x(&self) -> f32 {
         self.bounds.x + self.gutter_width() - self.fold_w() - 2.0 * CHANGE_W - 3.0
     }
@@ -2916,6 +2959,7 @@ impl EditorView {
             level_menu: None,
             changes: Vec::new(),
             coverage: HashMap::new(),
+            lifetime: None,
             change_clicks: Vec::new(),
             line_bgs: Vec::new(),
             char_bgs: Vec::new(),
@@ -7151,6 +7195,16 @@ impl Widget for EditorView {
                 });
             }
         }
+        // The variable's lifetime (S23): what it is.
+        if let Some(l) = &self.lifetime
+            && pos.0 >= x - 2.0
+            && pos.0 < x + CHANGE_W + 2.0
+        {
+            let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+            if (*l.used.start()..=l.held_to).contains(&self.line_of_row(row)) {
+                return Some(l.tip.clone());
+            }
+        }
         let at = self.marker_at(pos)?;
         self.marker_tips
             .iter()
@@ -7637,6 +7691,27 @@ impl Widget for EditorView {
                     Rect::new(self.coverage_x(), y, CHANGE_W, self.line_h),
                     color.get(),
                 ));
+            }
+            // The caret's variable's lifetime (S23): in the coverage
+            // column (where no coverage is shown), solid while it's in
+            // use, faint until it's dropped, rounded at its ends.
+            if let Some(l) = &self.lifetime
+                && self.gutter
+                && (*l.used.start()..=l.held_to).contains(&line)
+                && !self.coverage.contains_key(&line)
+            {
+                let x = self.coverage_x() + 0.5;
+                let color = if line <= *l.used.end() {
+                    theme::VARIABLE_LIFETIME.get()
+                } else {
+                    theme::VARIABLE_LIFETIME.with_alpha(0.35)
+                };
+                let first = line == *l.used.start() && sub == 0;
+                let last = line == l.held_to;
+                let (top, bottom) = (if first { 3.0 } else { 0.0 }, if last { 3.0 } else { 0.0 });
+                let bar = Rect::new(x, y + top, 2.0, self.line_h - top - bottom);
+                cx.scene
+                    .quad(Quad::fill(bar, color).rounded(if first || last { 1.0 } else { 0.0 }));
             }
             // Its change marker (D-152): a bar in the gutter's last column.
             for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {
@@ -10685,6 +10760,34 @@ mod tests {
     /// A line may have several gutter icons, side by side (D-493): the
     /// column widens for the line with the most, each icon is clicked and
     /// explained on its own, and a line with one keeps the first slot.
+    /// A variable's lifetime (S23): its column repainted over its lines
+    /// only, and its tip over the bar.
+    #[test]
+    fn a_variable_lifetime_in_the_gutter() {
+        let (mut tree, id) = in_tree("a\nb\nc\nd\ne\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let l = Lifetime {
+            used: 1..=2,
+            held_to: 3,
+            tip: "`x` (estimated)".into(),
+        };
+        let rects = e.set_lifetime(Some(l.clone()));
+        assert_eq!(rects.len(), 1);
+        let r = rects[0];
+        assert!(r.w < 10.0, "a narrow column");
+        assert!((r.h - 3.0 * e.line_h).abs() < 0.01, "lines 1 to 3");
+        assert!(e.set_lifetime(Some(l)).is_empty(), "the same: nothing");
+        let x = e.coverage_x() + 1.0;
+        let (top, lh) = (e.bounds.y, e.line_h);
+        let y = |line: usize| top + line as f32 * lh + lh / 2.0;
+        assert_eq!(e.tooltip((x, y(2))).as_deref(), Some("`x` (estimated)"));
+        assert_eq!(e.tooltip((x, y(0))), None, "before it's declared");
+        assert_eq!(e.set_lifetime(None).len(), 1, "cleared: its lines again");
+        assert_eq!(e.tooltip((x, y(2))), None);
+    }
+
     #[test]
     fn several_gutter_icons_on_a_line() {
         let (mut tree, id) = in_tree("a\nb\nc\n");

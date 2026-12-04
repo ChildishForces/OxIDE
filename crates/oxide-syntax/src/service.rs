@@ -335,6 +335,11 @@ impl DocSyntax {
         }
     }
 
+    /// See [`crate::variable_scope_end`].
+    pub fn variable_scope_end(&self, name: Range<usize>) -> Option<usize> {
+        crate::variable_scope_end(&self.grammar, self.tree.as_ref()?, name)
+    }
+
     /// See [`crate::selection_ranges`].
     pub fn selection_ranges(&self, range: Range<usize>) -> Vec<Range<usize>> {
         match &self.tree {
