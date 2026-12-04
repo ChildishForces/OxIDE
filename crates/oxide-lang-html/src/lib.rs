@@ -14,6 +14,7 @@ use oxide_workbench::language::{
 
 mod editing;
 pub mod emmet;
+mod extract;
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 const INJECTIONS: &str = include_str!("../queries/injections.scm");

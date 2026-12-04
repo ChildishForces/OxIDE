@@ -356,6 +356,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
         insert: false,
         run: CommandRun::Fix(kind),
         applies: None,
+        refactor: false,
     };
     CommandsContribution {
         extensions,
@@ -371,6 +372,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                 insert: false,
                 run: CommandRun::BrowsePage(crate::run::page_of_script),
                 applies: None,
+                refactor: false,
             },
             fix("javascript.eslintFix", "Fix ESLint Problems", ESLINT_KIND),
             fix("javascript.oxlintFix", "Fix oxlint Problems", OXLINT_KIND),

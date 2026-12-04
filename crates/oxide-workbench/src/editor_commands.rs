@@ -84,6 +84,20 @@ impl EditorCommands {
         })
     }
 
+    /// The refactorings for files like `path` (S25): their actions and
+    /// titles.
+    pub fn refactorings(&self, path: &Path) -> Vec<(Action, &'static str)> {
+        let ext = crate::language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
+        self.contribs
+            .iter()
+            .filter(|k| k.extensions.contains(&ext))
+            .flat_map(|k| &k.commands)
+            .filter(|c| c.refactor)
+            .map(|c| (c.action.clone(), c.title))
+            .collect()
+    }
+
     pub fn get(&self, id: CommandId) -> &EditorCommand {
         &self.contribs[id.0].commands[id.1]
     }
@@ -1147,7 +1161,7 @@ impl crate::Workbench {
                 self.commands.show_grid(tree, id, editor, anchor);
                 return;
             }
-            CommandRun::Form(title, fields, _) => {
+            CommandRun::Form(title, fields, _) | CommandRun::FormFiles(title, fields, _) => {
                 let fields = fields(&cx);
                 self.commands.show_form(tree, id, editor, title, fields);
                 return;
@@ -1312,6 +1326,29 @@ impl crate::Workbench {
             let edit = match (self.commands.get(id).run, answer) {
                 (CommandRun::Grid(f), Answer::Grid(r, c)) => f(&cx, r, c),
                 (CommandRun::Form(_, _, f), Answer::Form(v)) => f(&cx, &v),
+                // New files first, none over one that's there (S25).
+                (CommandRun::FormFiles(_, _, f), Answer::Form(v)) => match f(&cx, &v) {
+                    Ok((edit, files)) => {
+                        if let Some((p, _)) = files.iter().find(|(p, _)| p.exists()) {
+                            self.notice = Some(format!("{} exists already", p.display()));
+                            return;
+                        }
+                        for (p, text) in &files {
+                            if let Some(dir) = p.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            if let Err(e) = std::fs::write(p, text) {
+                                self.notice = Some(format!("Can't write {}: {e}", p.display()));
+                                return;
+                            }
+                        }
+                        Some(edit)
+                    }
+                    Err(e) => {
+                        self.notice = Some(e);
+                        None
+                    }
+                },
                 _ => None,
             };
             if let Some(edit) = edit {

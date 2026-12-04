@@ -27,6 +27,7 @@ pub fn commands() -> CommandsContribution {
                 post,
             }),
             applies: None,
+            refactor: false,
         }],
         hide_toolbar: None,
     }

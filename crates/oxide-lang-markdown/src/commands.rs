@@ -45,6 +45,7 @@ fn cmd(id: &'static str, title: &'static str, run: CommandRun) -> EditorCommand 
         insert: false,
         run,
         applies: None,
+        refactor: false,
     }
 }
 
@@ -64,6 +65,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("bold.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
+            refactor: false,
             ..cmd("markdown.toggleBold", "Bold", CommandRun::Edit(bold))
         },
         EditorCommand {
@@ -71,6 +73,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("italic.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
+            refactor: false,
             ..cmd("markdown.toggleItalic", "Italic", CommandRun::Edit(italic))
         },
         EditorCommand {
@@ -78,6 +81,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("strikeThrough.svg"),
             toolbar: Some(1),
             applies: Some(styles_apply),
+            refactor: false,
             ..cmd(
                 "markdown.toggleStrikethrough",
                 "Strikethrough",
@@ -89,6 +93,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             icon: icon!("codeSpan.svg"),
             toolbar: Some(1),
             applies: Some(code_apply),
+            refactor: false,
             ..cmd("markdown.toggleCode", "Code", CommandRun::Edit(code))
         },
         EditorCommand {
@@ -950,6 +955,7 @@ fn table_commands() -> Vec<EditorCommand> {
              icon: Option<fn() -> oxide_render::Icon>| EditorCommand {
         icon,
         applies: Some(in_table as fn(&CommandCx) -> bool),
+        refactor: false,
         ..cmd(id, title, CommandRun::Edit(f))
     };
     vec![

@@ -8491,7 +8491,11 @@ impl Workbench {
         if wb.agents.has_agents() {
             entries.push(row(tr, wb, "Add to Agent Chat", "", agents::ADD_TO_CHAT).into());
         }
-        let refactor = vec![row(tr, wb, "Rename…", "⇧F6", a::RENAME).into()];
+        let mut refactor: Vec<MenuEntry> = vec![row(tr, wb, "Rename…", "⇧F6", a::RENAME).into()];
+        // The language's own refactorings (S25: Extract Include File).
+        for (action, title) in wb.commands.refactorings(path) {
+            refactor.push(row(tr, wb, title, "", action).into());
+        }
         entries.push(MenuRow::submenu("Refactor", refactor).into());
         let folding = vec![
             row(tr, wb, "Expand", "⌘+", a::EXPAND_REGION).into(),
@@ -13261,6 +13265,25 @@ impl Workbench {
         if matches!(what, Ask::Context { .. }) {
             commands.extend(self.breakpoint_commands(tree, editor));
         }
+        // Refactor This: the language's own refactorings that apply here
+        // (S25: Extract Include File), before the server's.
+        if matches!(what, Ask::Refactor(intentions::Refactoring::This)) {
+            for (action, title) in self.commands.refactorings(&path) {
+                let Some(id) = self.commands.find(&action, &path) else {
+                    continue;
+                };
+                if !self.command_applies(tree, id, editor) {
+                    continue;
+                }
+                commands.push(intentions::Command {
+                    title: title.trim_end_matches('…').to_string(),
+                    icon: None,
+                    preview: String::new(),
+                    tag: self.ctx_commands.len(),
+                });
+                self.ctx_commands.push(CtxCommand::EditorCommand(id));
+            }
+        }
         // The inspections' fixes and options at the caret (D-710).
         let problem_commands = if matches!(what, Ask::Context { .. }) {
             self.problem_commands(tree, editor)
@@ -16578,6 +16601,7 @@ impl Workbench {
                 }
             }
             Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
+            Some(CtxCommand::EditorCommand(id)) => self.run_editor_command(tree, id, None),
             Some(CtxCommand::AssignShortcut(title)) => self.assign_intention_shortcut(tree, &title),
             Some(CtxCommand::DisableIntention(key, title)) => {
                 let mut off = intentions_page::disabled(&self.settings);
@@ -22414,6 +22438,23 @@ impl Workbench {
             }
         }
         if let Some(bar) = menu {
+            // Languages' refactorings at the Refactor menu's end (S25).
+            if let Some(m) = bar.menus.iter_mut().find(|m| m.title == "Refactor") {
+                let mut first = true;
+                for c in self.commands.all().filter(|c| c.refactor) {
+                    if m.items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(a) if *a == c.action))
+                    {
+                        continue;
+                    }
+                    if first {
+                        m.items.push(MenuItem::Separator);
+                        first = false;
+                    }
+                    m.items.push(MenuItem::Action(c.action.clone()));
+                }
+            }
             // A Build menu, after Refactor (D-614), as IntelliJ's.
             if !bar.menus.iter().any(|m| m.title == "Build") {
                 let at = bar
@@ -36373,6 +36414,8 @@ enum CtxCommand {
     AssignShortcut(String),
     /// A row's Disable (S23): what turns it off, and its title.
     DisableIntention(String, String),
+    /// A language's refactoring (S25), from Refactor This.
+    EditorCommand(editor_commands::CommandId),
 }
 
 /// What a breakpoint's ⌥⏎ row does (S22).
@@ -44950,6 +44993,7 @@ pub(crate) mod tests {
             insert: false,
             run,
             applies: None,
+            refactor: false,
         };
         wb.set_commands(vec![CommandsContribution {
             extensions: vec!["md"],
@@ -44976,6 +45020,24 @@ pub(crate) mod tests {
                     ..base(
                         Action::new("lang.level"),
                         CommandRun::Choice(choices, chose),
+                    )
+                },
+                // A refactoring that makes a file (S25).
+                EditorCommand {
+                    refactor: true,
+                    title: "Extract It…",
+                    ..base(
+                        Action::new("lang.extract"),
+                        CommandRun::FormFiles("Extract", fields, |cx, v| {
+                            let file = cx.root.join(&v[0]);
+                            Ok((
+                                CommandEdit {
+                                    edits: vec![(cx.selection.clone(), format!("@{}", v[0]))],
+                                    selections: Vec::new(),
+                                },
+                                vec![(file, cx.text[cx.selection.clone()].to_string())],
+                            ))
+                        }),
                     )
                 },
             ],
@@ -45043,6 +45105,45 @@ pub(crate) mod tests {
             .answer_for_tests(&["pic.png"]);
         wb.sync_editor_commands(&mut tree);
         assert!(text(&mut tree).contains("<pic.png>"), "{}", text(&mut tree));
+        // The refactoring: in the editor's Refactor menu; its file made
+        // and the selection replaced; never over a file that's there.
+        assert_eq!(
+            wb.commands.refactorings(&md),
+            vec![(Action::new("lang.extract"), "Extract It…")]
+        );
+        assert!(wb.commands.refactorings(&other).is_empty());
+        let extract = Action::new("lang.extract");
+        for (name, made) in [("part.txt", true), ("plain.txt", false)] {
+            {
+                let e = tree.get_mut::<EditorView>(editor).unwrap();
+                e.buffer.set_caret(0, false);
+                e.buffer.set_caret(1, true);
+            }
+            let before = text(&mut tree);
+            assert!(wb.perform_action_without_cx(&mut tree, &extract));
+            oxide_ui::kit::view::flush(&mut tree);
+            wb.commands
+                .form_for_tests()
+                .unwrap()
+                .answer_for_tests(&[name]);
+            wb.sync_editor_commands(&mut tree);
+            if made {
+                assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "a");
+                assert!(
+                    text(&mut tree).starts_with("@part.txt"),
+                    "{}",
+                    text(&mut tree)
+                );
+            } else {
+                assert_eq!(text(&mut tree), before, "nothing changed");
+                assert_eq!(std::fs::read_to_string(&other).unwrap(), "word\n");
+                assert!(
+                    wb.notice
+                        .as_deref()
+                        .is_some_and(|n| n.ends_with("exists already"))
+                );
+            }
+        }
     }
 
     /// Language commands act only in the editor with the focus, and only
@@ -45074,6 +45175,7 @@ pub(crate) mod tests {
                 insert: false,
                 run: CommandRun::Edit(wrap),
                 applies: Some(applies),
+                refactor: false,
             }],
             hide_toolbar: None,
         }]);

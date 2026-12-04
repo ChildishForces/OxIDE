@@ -233,6 +233,23 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                 insert: false,
                 run: CommandRun::Form("Wrap with Tag", tag_fields, wrap),
                 applies: None,
+                refactor: false,
+            },
+            // Refactor ▸ Extract Include File… (S25).
+            EditorCommand {
+                action: crate::extract::EXTRACT_INCLUDE,
+                title: "Extract Include File…",
+                keys: None,
+                icon: None,
+                toolbar: None,
+                insert: false,
+                run: CommandRun::FormFiles(
+                    "Extract Include File",
+                    crate::extract::fields,
+                    crate::extract::extract,
+                ),
+                applies: Some(crate::extract::applies),
+                refactor: true,
             },
             EditorCommand {
                 action: OPEN_IN_BROWSER,
@@ -244,6 +261,7 @@ pub fn commands(extensions: Vec<&'static str>) -> CommandsContribution {
                 insert: false,
                 run: CommandRun::Browse,
                 applies: None,
+                refactor: false,
             },
         ],
         hide_toolbar: None,

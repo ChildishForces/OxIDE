@@ -18,6 +18,10 @@ Both can be turned off in **Settings ▸ Editor ▸ General ▸ Smart Keys**.
 
 Select some text (or leave the caret on a line), and choose **Wrap with Tag…** from the editor's context menu or with {{action:ide.findAction}}. Type the tag, with attributes if you like (`span class="note"`), and press Enter: the selection (or the line's text) is put inside it, with its closing tag after.
 
+## Extract Include File
+
+Select whole elements and choose **Refactor ▸ Extract Include File…** (also in the editor's right-click menu under Refactor, and in {{action:refactoring.refactorThis}}). Give the new file a name (`.html` is added if you leave the ending off) and a folder, from the project's folder (the page's own folder to start with). The selection moves into the new file, with its indentation taken back to the left edge, and a server-side include takes its place: `<!--#include virtual="parts/nav.html" -->`, its path relative to the page. With **Replace other occurrences in this file** ticked, the same fragment anywhere else in the page is replaced too. A selection that cuts an element in half can't be extracted, and a file that's already there is never overwritten.
+
 ## Emmet
 
 Type an Emmet abbreviation and press {{keys:editor.expandLiveTemplateByTab}} to expand it, as in IntelliJ (after live templates, which go first). It works in HTML, in Vue, Svelte and Astro templates, in JSX and TSX (where a lone name expands only if it's an HTML element's, so identifiers stay as they are), and in CSS, SCSS and LESS:

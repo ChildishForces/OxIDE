@@ -12837,6 +12837,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (HTML to Markdown; a schema's descriptions rewritten, an existing `markdownDescription` kept, schemas without them untouched; a `file:` schema answered through the request, an unknown scheme refused; the request answered off the reader thread, result and error).
 - **Also verified** against the JSON server itself (vscode-langservers-extracted's, run from npm's cache with a script speaking LSP): with `handledSchemaProtocols` empty it asked `vscode/content` with `["file:///…/schema.json"]`, and its hover showed the text the answer gave. Not verified: OxIDE's own run of it end to end (it starts through npx).
 
+### D-1012 · S25: Extract Include File; languages' refactorings in the Refactor menus; commands that make files (L825)
+
+- **What:** HTML's **Refactor ▸ Extract Include File…** (IntelliJ's): the selection (whole elements; checked by a small tag balancer that knows void elements, comments, and `<script>`/`<style>` text) moves into a new file (name, folder from the project's folder, `.html` added), dedented, and a server-side include (`<!--#include virtual="…" -->`, relative to the page) replaces it, and the same fragment elsewhere in the page when **Replace other occurrences** is ticked (IntelliJ asks about duplicates). Platform: `CommandRun::FormFiles` (a form whose answer is an edit and new files; a file that's there refuses the whole thing), `EditorCommand::refactor` (the language's refactorings at the end of the main Refactor menu and in the editor menu's Refactor submenu, for files they apply to).
+- **Why:** the roadmap's item. IntelliJ writes the include its file type knows (JSP's directive, SSI for HTML); SSI is HTML's.
+- **Verified:** unit tests (a nav extracted with its duplicate, the file's text dedented, the include's relative path and the caret after it; only this one; half an element and an empty selection refused; balancing with void elements and script text); the workbench's command test (the refactoring listed for its files only; its form answered: the file made, the selection replaced; a name that's taken: nothing written, nothing changed, the notice).
+- **Refactor This** (⌃T) lists the language's refactorings that apply at the selection before the server's (`CtxCommand::EditorCommand`). Not verified: that list (it shows once a server has answered, and the tests' files have none).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

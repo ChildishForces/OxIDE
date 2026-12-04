@@ -426,6 +426,7 @@ pub fn commands() -> CommandsContribution {
                         .count();
                     parse(cx.text).request_at_line(line).is_some()
                 }),
+                refactor: false,
             },
             EditorCommand {
                 action: FROM_CURL,
@@ -436,6 +437,7 @@ pub fn commands() -> CommandsContribution {
                 insert: true,
                 run: CommandRun::Form("Convert cURL to HTTP Request", curl_fields, from_curl),
                 applies: None,
+                refactor: false,
             },
             EditorCommand {
                 action: ADD_REQUEST,
@@ -446,6 +448,7 @@ pub fn commands() -> CommandsContribution {
                 insert: true,
                 run: CommandRun::Choice(template_titles, add_template),
                 applies: None,
+                refactor: false,
             },
         ],
         hide_toolbar: None,

@@ -1305,6 +1305,10 @@ pub struct FormField {
 /// A command's form's fields, for the text and selection.
 pub type FormFields = fn(&CommandCx) -> Vec<FormField>;
 
+/// A [`CommandRun::FormFiles`] answer: the edit and the new files (each
+/// path and text), or why not.
+pub type FilesAnswer = Result<(CommandEdit, Vec<(PathBuf, String)>), String>;
+
 /// How an editor command runs (D-675).
 #[derive(Clone, Copy)]
 pub enum CommandRun {
@@ -1340,6 +1344,14 @@ pub enum CommandRun {
     /// Code posted to a service that shares it (S21: Share in Playground),
     /// after you've seen what and where: its link given back.
     Share(ShareRun),
+    /// After a form, an edit and new files (S25: Extract Include File):
+    /// each file's path and text (never over one that's there), or why
+    /// not.
+    FormFiles(
+        &'static str,
+        FormFields,
+        fn(&CommandCx, &[String]) -> FilesAnswer,
+    ),
 }
 
 /// A share's service and how to post to it (S21).
@@ -1372,6 +1384,8 @@ pub struct EditorCommand {
     /// Whether it applies at the selection, for menus and the toolbar
     /// (`None`: always).
     pub applies: Option<fn(&CommandCx) -> bool>,
+    /// A refactoring (S25: Extract Include File): in the Refactor menus.
+    pub refactor: bool,
 }
 
 /// A language's editor commands, for files of `extensions` (D-675).
