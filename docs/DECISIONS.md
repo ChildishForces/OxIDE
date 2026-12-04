@@ -12640,6 +12640,15 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **Why add after the last entry, not sorted:** Cargo doesn't sort, and `cargo add` appends unless the table already is sorted; the end is never wrong.
 - **Revisit:** `cargo add` keeps a sorted table sorted, and a workspace with `[workspace.dependencies]` might want `name.workspace = true`; neither is done.
 
+### D-982 · S23: the Problems window's extras (L565)
+
+- **What (IntelliJ's and RustRover's):**
+  - a problem's **context menu**: **Jump to Source** (F4, also an action of its own, `problems.jumpToSource`, after a diff's and a Variables row's F4), **Show Quick Fixes**, **Copy Problem Description** (⌘C in the list too: the problem's whole message, or a file's or group's problems a line each), **Show Problem Description** (the whole message and its place in a dialog);
+  - **⌘⇧] / ⌘⇧[** anywhere in the window cycle its tabs;
+  - the **preview is editable** when the file is open: a shared view of its document (`EditorView::share`), kept in step with the file's editor as splits are; a file not open is still shown read-only from disk;
+  - **tabs from profiles** (`profile::ProblemsTab`: a title and a check made on the UI thread from the settings and root, run on a worker), checked when the tab is selected and the window shows, and again after saves while it shows (`Analysis::saves` counts saves seen). Rust's **Rustfmt** tab runs `cargo fmt --all --check` (the Rust page's rustfmt arguments, the project's toolchain and environment) and lists each diff hunk as a warning ("Not formatted as rustfmt formats it (N lines would change)") and each rustfmt error with a `-->` place as an error; rustfmt colours its diff even into a pipe, so escapes are stripped first.
+- **Revisit:** a preview of a file that isn't open stays read-only (making it editable would mean opening the document without a tab, which the workbench doesn't do); IntelliJ also offers Jump to Source with ⌘↓.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -2140,6 +2140,9 @@ type ShareAsk = (
     String,
 );
 
+/// A profile's Problems tab's answer (S23): the tab, each file's problems.
+type ProblemTabAnswer = (usize, Vec<(PathBuf, Vec<oxide_lsp::Diagnostic>)>);
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -2772,6 +2775,18 @@ pub struct Workbench {
     /// window (and its group one of several), as of the last frame (S12):
     /// validating its actions.
     terminal_focus: Option<(WidgetId, Option<bool>)>,
+    /// The Problems list has the focus (S23: its ⌘C and F4), and the
+    /// window has it (its tab keys).
+    problems_focus: bool,
+    problems_focus_within: bool,
+    /// Profiles' Problems tabs (S23), their checks' answers, and the
+    /// saves seen.
+    problem_tabs: Vec<profile::ProblemsTab>,
+    problem_tabs_done: (
+        std::sync::mpsc::Sender<ProblemTabAnswer>,
+        std::sync::mpsc::Receiver<ProblemTabAnswer>,
+    ),
+    problem_tabs_saves: u64,
     /// The Run tool window, and profiles' run markers with each editor's
     /// (for its text version) (D-142).
     run: run::Run,
@@ -3642,6 +3657,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("f4", DIFF_JUMP_TO_SOURCE, "Jump to Source"),
         // A Variables row's (S14), after a diff's.
         ("f4", debug::JUMP_TO_SOURCE, "Jump to Source"),
+        // The Problems list's (S23), after a Variables row's.
+        ("f4", problems::JUMP_TO_SOURCE, "Jump to Source"),
         (
             "shift+f4",
             debug::JUMP_TO_TYPE_SOURCE,
@@ -4906,6 +4923,11 @@ impl Workbench {
             pv: project_view::State::with_title(project_title),
             terminal,
             terminal_focus: None,
+            problems_focus: false,
+            problems_focus_within: false,
+            problem_tabs: Vec::new(),
+            problem_tabs_done: std::sync::mpsc::channel(),
+            problem_tabs_saves: 0,
             run,
             git,
             hunk_popup: git::HunkPopup::default(),
@@ -11859,9 +11881,42 @@ impl Workbench {
             project,
         );
         // Its preview (D-445), as the Find window's.
+        // Editable (S23, IntelliJ's) when the file is open: a view of its
+        // document, as a split's; else read-only, from the disk.
         if let Some(place) = self.problems.sync_preview(tree) {
-            let e = self.preview_editor(tree, &place.0);
+            let open = self.primaries.get(&place.0).copied().or_else(|| {
+                self.all_docs()
+                    .into_iter()
+                    .find(|(_, p)| *p == place.0)
+                    .map(|(e, _)| e)
+            });
+            let h = (self.highlighter_for)(&place.0);
+            let shared = open
+                .and_then(|o| tree.get_mut_quiet::<EditorView>(o))
+                .map(|e| e.share(h));
+            let e = match shared {
+                Some(mut v) => {
+                    v.set_minimap(false);
+                    v
+                }
+                None => self.preview_editor(tree, &place.0),
+            };
             self.problems.set_preview_editor(tree, e, &place);
+        }
+        // A shared preview and its file's editor kept in step, as splits
+        // are (`sync_views`).
+        if let Some((preview, path)) = self.problems.preview()
+            && let Some(&primary) = self.primaries.get(&path)
+        {
+            for v in [preview, primary] {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                    let mut rects = e.sync_shared();
+                    rects.extend(e.restyle_if_changed());
+                    for r in rects {
+                        tree.invalidate(r);
+                    }
+                }
+            }
         }
         // Inspection Results' Rerun and Export (D-712).
         if self.problems.take_rerun()
@@ -11874,6 +11929,15 @@ impl Workbench {
             self.save_export = Some(e);
         }
         // Show Quick Fixes: go to the problem, then ⌥Enter's list there.
+        // Its context menu's Jump to Source and Copy (S23).
+        match self.problems.take_menu_choice() {
+            Some(problems::MenuChoice::JumpToSource) => self.problems_jump(tree),
+            Some(problems::MenuChoice::Copy) => self.problems_copy(tree),
+            _ => {}
+        }
+        self.problems_focus = self.problems.has_focus(tree);
+        self.problems_focus_within = self.problems.focus_within(tree);
+        self.run_problem_tabs(tree);
         if let Some((path, line, col)) = self.problems.take_quick_fix() {
             self.jump(tree, &path, Some((line, col)));
             if let Some(d) = self.editors.active()
@@ -11881,6 +11945,57 @@ impl Workbench {
             {
                 self.pending_actions = Some(d.editor);
             }
+        }
+    }
+
+    /// Profiles' Problems tabs (S23): checked again after saves; the one
+    /// shown checked when due, on a worker; answers shown.
+    fn run_problem_tabs(&mut self, tree: &mut WidgetTree) {
+        if self.analysis.saves != self.problem_tabs_saves {
+            self.problem_tabs_saves = self.analysis.saves;
+            self.problems.contributed_stale();
+        }
+        while let Ok((i, found)) = self.problem_tabs_done.1.try_recv() {
+            self.problems.set_contributed_result(i, found);
+        }
+        // Not while the window's hidden: it's checked when it shows.
+        if !self.problems.is_showing(tree) {
+            return;
+        }
+        let Some(i) = self.problems.take_contributed_due() else {
+            return;
+        };
+        let Some(tab) = self.problem_tabs.get(i) else {
+            return;
+        };
+        let work = (tab.prepare)(&self.settings, &self.root_dir);
+        let tx = self.problem_tabs_done.0.clone();
+        let wake = self.waker.clone();
+        let run = move || {
+            let _ = tx.send((i, work()));
+            if let Some(w) = wake {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::spawn(run);
+        } else {
+            run();
+        }
+    }
+
+    /// Jump to Source from Problems (F4, S23): the selected row's place,
+    /// the editor focused.
+    fn problems_jump(&mut self, tree: &mut WidgetTree) {
+        if let Some((path, line, col)) = self.problems.selected_place(tree) {
+            self.open_and_focus(tree, &path, Some((line, col)));
+        }
+    }
+
+    /// Copy Problem Description (⌘C in Problems, S23).
+    fn problems_copy(&mut self, tree: &mut WidgetTree) {
+        if let Some(text) = self.problems.selected_text(tree) {
+            oxide_ui::clipboard::set(&text);
         }
     }
 
@@ -32192,6 +32307,23 @@ impl Workbench {
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        // The Problems list's (S23): copy, Jump to Source, its tabs.
+        if self.problems_focus && *action == actions::COPY {
+            self.problems_copy(tree);
+            return true;
+        }
+        if self.problems_focus_within && (*action == NEXT_TAB || *action == PREVIOUS_TAB) {
+            self.problems.cycle_tab(*action == NEXT_TAB);
+            self.sync_problems(tree);
+            return true;
+        }
+        if *action == problems::JUMP_TO_SOURCE {
+            if !self.problems_focus {
+                return false;
+            }
+            self.problems_jump(tree);
+            return true;
+        }
         // Trust Project… (D-750), and version control held in Safe Mode
         // (IntelliJ turns it off): asked to trust first, then done.
         if *action == safe_mode::TRUST_PROJECT {
@@ -33928,6 +34060,13 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        if *action == problems::JUMP_TO_SOURCE || (self.problems_focus && *action == actions::COPY)
+        {
+            return self.problems_focus;
+        }
+        if self.problems_focus_within && (*action == NEXT_TAB || *action == PREVIOUS_TAB) {
+            return true;
+        }
         if *action == switcher::SWITCHER || *action == switcher::SWITCHER_BACK {
             return true;
         }
@@ -43266,6 +43405,135 @@ pub(crate) mod tests {
             tree.get_mut::<EditorView>(me).unwrap().buffer.text(),
             "[deps]\ntwo\nthree\n"
         );
+    }
+
+    /// The Problems window's extras (S23): a profile's tab, checked when
+    /// shown and after saves; tabs cycled with ⌘⇧]; Copy Problem
+    /// Description, Show Problem Description and Jump to Source (F4); an
+    /// editable preview of an open file.
+    #[test]
+    fn problems_window_extras() {
+        oxide_ui::clipboard::stand_in_for_tests();
+        // The real Problems window (the bench's is a stand-in).
+        let dir = files();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (p, r) = (a.clone(), runs.clone());
+        wb.problem_tabs = vec![profile::ProblemsTab {
+            title: "Checker",
+            prepare: std::rc::Rc::new(move |_, _| {
+                let (p, r) = (p.clone(), r.clone());
+                Box::new(move || {
+                    r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let at = oxide_lsp::Position {
+                        line: 0,
+                        character: 2,
+                    };
+                    vec![(
+                        p,
+                        vec![oxide_lsp::Diagnostic {
+                            range: oxide_lsp::Range { start: at, end: at },
+                            severity: oxide_lsp::Severity::Warning,
+                            message: "Not as it should be".into(),
+                            code: None,
+                            source: None,
+                            data: None,
+                            unnecessary: false,
+                            deprecated: false,
+                            href: None,
+                            related: Vec::new(),
+                        }],
+                    )]
+                })
+            }),
+        }];
+        wb.problems.set_contributed(vec!["Checker".into()]);
+        wb.show_tool_window(&mut tree, &Action::new("toolwindow.problems"), true);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.sync_problems(&mut tree);
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "not shown yet"
+        );
+        // ⌘⇧] twice from the list: File, Project Errors, Checker.
+        wb.problems.select_for_tests(&mut tree, 0);
+        wb.sync_problems(&mut tree);
+        assert!(wb.validate_action(&NEXT_TAB));
+        wb.perform_action_without_cx(&mut tree, &NEXT_TAB);
+        wb.perform_action_without_cx(&mut tree, &NEXT_TAB);
+        wb.sync_problems(&mut tree);
+        wb.sync_problems(&mut tree);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let texts = wb.problems.texts();
+        let n = texts
+            .iter()
+            .position(|t| t == "Not as it should be")
+            .expect("listed") as u32;
+        // Shown again without a save: not checked again.
+        wb.sync_problems(&mut tree);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Copy, its file's row too.
+        wb.problems.select_for_tests(&mut tree, n);
+        wb.sync_problems(&mut tree);
+        assert!(wb.validate_action(&actions::COPY));
+        wb.perform_action_without_cx(&mut tree, &actions::COPY);
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some("Not as it should be")
+        );
+        wb.problems.select_for_tests(&mut tree, n - 1);
+        wb.perform_action_without_cx(&mut tree, &actions::COPY);
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some("Not as it should be")
+        );
+        // Show Problem Description: a dialog.
+        wb.problems
+            .choose_for_tests(&mut tree, n, problems::MenuChoice::Describe);
+        assert!(wb.problems.describing(&tree));
+        // The preview: a view of the open file's text, editable.
+        wb.problems.toggle_preview_for_tests(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.sync_problems(&mut tree);
+        let (preview, _) = wb.problems.preview().expect("previewed");
+        {
+            let e = tree.get_mut::<EditorView>(preview).unwrap();
+            assert!(!e.is_read_only());
+            e.buffer.set_caret(0, false);
+            e.buffer.insert("X");
+        }
+        wb.sync_problems(&mut tree);
+        assert!(
+            tree.get_mut::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+                .starts_with('X')
+        );
+        // F4: the editor, at the problem.
+        wb.problems.select_for_tests(&mut tree, n);
+        wb.sync_problems(&mut tree);
+        assert!(wb.validate_action(&problems::JUMP_TO_SOURCE));
+        wb.perform_action_without_cx(&mut tree, &problems::JUMP_TO_SOURCE);
+        assert_eq!(tree.focused(), Some(editor));
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (0, 2));
+        // A save: checked again (the tab still shown).
+        wb.analysis.saves += 1;
+        wb.sync_problems(&mut tree);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]

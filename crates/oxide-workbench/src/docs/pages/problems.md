@@ -22,6 +22,10 @@ Two tabs in the window's header choose what's listed:
 - **File** lists the active editor's errors and warnings. It follows you as you switch tabs.
 - **Project Errors** lists the errors in every file the language servers have reported on, open or not. For open files, the errors shown are their current ones, as you've edited them. Warnings aren't listed here.
 
+A language's tooling can add tabs of its own, listing what its own check finds (the language's page says what); such a tab is checked when you show it, and again after you save files while it shows.
+
+Press {{action:editor.nextTab}} or {{action:editor.previousTab}} anywhere in the window to move to the next or previous tab.
+
 Two more come and go: **Code Analysis**, with what a commit's Analyze code found (see [Git](doc:git)), and **Inspection Results**, with what Inspect Code found (see [Inspections](doc:inspections#inspection-results)). Each closes with its ×.
 
 ## Reading the list
@@ -32,7 +36,18 @@ When nothing is listed, a note in the middle of the window says why: "No file op
 
 ## Going to a problem
 
-Press Enter or double-click a problem to open its file with the caret at the problem. Doing the same on a file's row opens the file at its start.
+Press Enter or double-click a problem to open its file with the caret at the problem. Doing the same on a file's row opens the file at its start. {{action:problems.jumpToSource}} (**Jump to Source**) does the same and puts the focus in the editor.
+
+## A problem's menu
+
+Right-click a problem (or a file's row) for:
+
+- **Jump to Source** ({{action:problems.jumpToSource}}): its place in the editor.
+- **Show Quick Fixes** ({{action:editor.showIntentionActions}}): the fixes offered there.
+- **Copy Problem Description** ({{action:copy}}): the problem's whole message; on a file's row, each of its problems' messages, a line each.
+- **Show Problem Description**: the whole message, and where it is, in a dialog.
+
+{{action:copy}} copies the selected row's descriptions too, whenever the list has the focus.
 
 ## The toolbar
 
@@ -42,7 +57,7 @@ The buttons down the window's left side:
 |---|---|
 | **View Options** (the eye) | A menu: **Show Errors** and **Show Warnings** choose which severities the File tab lists (one always stays on), and **Group by Severity** puts an **Errors** group and a **Warnings** group above the files. Project Errors lists errors only, so its severities can't be changed |
 | **Show Quick Fixes** (the light bulb) | With a problem selected, goes to it in the editor and lists the fixes the language server offers there, as {{action:editor.showIntentionActions}} does |
-| **Preview Source** | Opens a pane at the right showing the selected problem's file, read-only, at the problem. Click again to close it |
+| **Preview Source** | Opens a pane at the right showing the selected problem's file at the problem. Click again to close it. A file open in the editor is shown as it is there, and you can edit it in the preview: it's the same text. A file that isn't open is shown read-only, as it is on disk |
 | **Rerun Inspection**, **Exclude / Include**, **Export** | In the Inspection Results tab only: see [Inspection Results](doc:inspections#inspection-results) |
 
 ## Filtering problems

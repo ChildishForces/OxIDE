@@ -120,6 +120,10 @@ In Rust code, crates.io helps too, as in RustRover:
 - **On paste:** pasting Rust code that names crates the package doesn't depend on (its `use` items, paths such as `serde_json::to_string`) opens **Add Dependencies**, listing each that crates.io has, at its newest version, ticked; **OK** adds those ticked to `[dependencies]`. Names the file declares or imports, modules beside it, the standard library's crates and primitive types aren't asked about. **Offer to add crate dependencies on paste** in Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo turns it off.
 
 
+## The Rustfmt tab in Problems
+
+The [Problems](doc:problems) tool window has a **Rustfmt** tab, as RustRover's has. Showing it runs `cargo fmt --all --check` in the project (with the extra rustfmt arguments from Settings ▸ Editor ▸ Code Style ▸ Rust, the project's toolchain and environment variables) and lists, by file, each place rustfmt would change, with how many lines, as a warning, and anything rustfmt couldn't format (a line it can't fit within `max_width`, say) as an error. It runs again after you save files while the tab shows. {{action:cargo.fmt}} formats them all.
+
 ## Clippy on save: the external linter
 
 After every save, autosaves included, rust-analyzer runs the **external linter**, `cargo clippy`, over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.

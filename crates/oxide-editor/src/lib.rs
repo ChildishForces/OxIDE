@@ -3701,6 +3701,11 @@ impl EditorView {
         self
     }
 
+    /// Whether typing is refused (a preview of a file read from disk).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Enter sends (`take_submit`) and ⇧Enter starts a line: a chat's
     /// composer (D-260).
     pub fn submit_on_enter(mut self) -> Self {

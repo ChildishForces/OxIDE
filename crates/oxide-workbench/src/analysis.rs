@@ -842,6 +842,8 @@ pub struct Analysis {
     /// what it gave, while the server's are still to come (editor,
     /// version, caret, start, rows).
     source_adds: bool,
+    /// Documents saved so far (S23: Problems' profile tabs check again).
+    pub saves: u64,
     source_entries: Option<(WidgetId, u64, usize, usize, Vec<crate::completion::Entry>)>,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
@@ -1076,6 +1078,7 @@ impl Analysis {
             source_asked: None,
             held_lookup: None,
             source_adds: false,
+            saves: 0,
             source_entries: None,
             project_root: None,
             in_process_started: false,
@@ -1844,6 +1847,7 @@ impl Analysis {
                 continue;
             }
             doc.saved = Some(hash);
+            self.saves += 1;
             if let Some(c) = &self.servers[doc.server].client {
                 c.did_save(&doc.uri);
                 self.project_generation += 1;

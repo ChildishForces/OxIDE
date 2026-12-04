@@ -462,6 +462,8 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            // The Problems window's Rustfmt tab (S23).
+            problem_tabs: vec![fmt::problems_tab()],
             // The toolchain missing (D-754), a file in no Cargo project
             // (D-753) or in no module (D-752).
             editor_notices: vec![oxide_workbench::profile::EditorNotice {

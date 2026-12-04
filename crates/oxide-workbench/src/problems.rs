@@ -53,7 +53,31 @@ pub enum Scope {
     /// What Inspect Code found (D-712), IntelliJ's Inspection Results:
     /// by inspection, a tab of its own until closed.
     Inspection,
+    /// A profile's tab (S23: Rust's Rustfmt): what its check found, the
+    /// check run when the tab is shown and after saves while it is.
+    Contributed(usize),
 }
+
+/// Jump to Source (F4) from the list (S23).
+pub const JUMP_TO_SOURCE: oxide_ui::kit::Action =
+    oxide_ui::kit::Action::new("problems.jumpToSource");
+
+/// A row of the problems' context menu (S23, IntelliJ's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuChoice {
+    JumpToSource,
+    QuickFixes,
+    Copy,
+    Describe,
+}
+
+/// The context menu's rows: what each does, its title and keys.
+const MENU: [(MenuChoice, &str, &str); 4] = [
+    (MenuChoice::JumpToSource, "Jump to Source", "F4"),
+    (MenuChoice::QuickFixes, "Show Quick Fixes", "⌥⏎"),
+    (MenuChoice::Copy, "Copy Problem Description", "⌘C"),
+    (MenuChoice::Describe, "Show Problem Description", ""),
+];
 
 /// A problem Inspect Code found (D-712): its file, inspection (id, title,
 /// group), severity's title, the problem, and whether it's excluded.
@@ -138,6 +162,17 @@ struct View {
     /// items under each node of its tree.
     inspection: RefCell<Option<crate::inspect_code::InspectionResults>>,
     items_of: RefCell<Vec<Vec<usize>>>,
+    /// Profiles' tabs (S23): each one's title, what it last found (none
+    /// until its check has run), and whether to run it again.
+    contributed: RefCell<Vec<(String, Option<FileProblems>, bool)>>,
+    /// Each node's text and children, as last shown (for copying and the
+    /// description).
+    texts: RefCell<Vec<(String, Vec<u32>)>>,
+    /// A right-click on a node, and where.
+    menu_at: Cell<Option<(u32, (f32, f32))>>,
+    /// The window's content, and its filter field.
+    host: Cell<Option<WidgetId>>,
+    filter: Cell<Option<WidgetId>>,
 }
 
 pub struct Problems {
@@ -162,6 +197,12 @@ pub struct Problems {
     export_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
     /// The toolbar's Inspection Results buttons last shown enabled.
     inspection_tools: bool,
+    /// The problems' context menu while it's open, and the row chosen;
+    /// a row chosen, for the workbench.
+    context: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    chosen: Option<MenuChoice>,
+    /// Show Problem Description's dialog while it's open.
+    describe: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
 }
 
 impl Default for Problems {
@@ -181,6 +222,9 @@ impl Default for Problems {
             export: None,
             export_menu: None,
             inspection_tools: true,
+            context: None,
+            chosen: None,
+            describe: None,
         }
     }
 }
@@ -321,6 +365,21 @@ impl Problems {
                 .map(|f| vec![(f.to_path_buf(), problems(diagnostics))])
                 .unwrap_or_default(),
             Scope::Inspection => Vec::new(),
+            Scope::Contributed(i) => {
+                let mut all: Vec<(PathBuf, Vec<Problem>)> = self
+                    .view
+                    .contributed
+                    .borrow()
+                    .get(i)
+                    .and_then(|c| c.1.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(p, d)| (p.clone(), problems(d)))
+                    .filter(|(_, p)| !p.is_empty())
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                all
+            }
             Scope::Analysis => {
                 let mut all: Vec<(PathBuf, Vec<Problem>)> = self
                     .view
@@ -377,7 +436,19 @@ impl Problems {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             )),
             (Scope::Project, ..) => Some("No errors found in the project".to_string()),
-            (Scope::Analysis | Scope::Inspection, ..) => Some("No problems found".to_string()),
+            (Scope::Contributed(i), ..)
+                if self
+                    .view
+                    .contributed
+                    .borrow()
+                    .get(i)
+                    .is_some_and(|c| c.1.is_none()) =>
+            {
+                Some("Checking…".to_string())
+            }
+            (Scope::Analysis | Scope::Inspection | Scope::Contributed(_), ..) => {
+                Some("No problems found".to_string())
+            }
         };
         let (Some(list), Some(label)) = (self.view.tree.get(), self.view.note.get()) else {
             return;
@@ -389,6 +460,11 @@ impl Problems {
         tree.set_hidden(list, !shown);
         *self.view.targets.borrow_mut() = r.targets;
         *self.view.problem_nodes.borrow_mut() = r.nodes.iter().map(|n| !n.is_dir).collect();
+        *self.view.texts.borrow_mut() = r
+            .nodes
+            .iter()
+            .map(|n| (n.name.to_string(), n.children.clone()))
+            .collect();
         if let Some(v) = tree.get_mut::<TreeView>(list) {
             v.set_tree(FileTree {
                 root: PathBuf::new(),
@@ -476,6 +552,33 @@ impl Problems {
                 }
                 None if tree.is_overlay(menu) => self.menu = Some((menu, chosen)),
                 None => {}
+            }
+        }
+        // The problems' context menu (S23).
+        if let Some((node, at)) = self.view.menu_at.take() {
+            self.show_context(tree, node, at);
+        }
+        if let Some((menu, chosen)) = self.context.take() {
+            match chosen.get() {
+                Some(row) => {
+                    tree.close_overlay(menu);
+                    match MENU.get(row).map(|m| m.0) {
+                        Some(MenuChoice::QuickFixes) => {
+                            self.quick_fix = self.selected_problem(tree);
+                        }
+                        Some(MenuChoice::Describe) => self.describe(tree),
+                        other => self.chosen = other,
+                    }
+                }
+                None if tree.is_overlay(menu) => self.context = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        if let Some((d, answer)) = self.describe.take() {
+            if answer.get().is_some() {
+                tree.close_overlay(d);
+            } else if tree.is_overlay(d) {
+                self.describe = Some((d, answer));
             }
         }
         let enabled = self.selected_problem(tree).is_some();
@@ -614,6 +717,248 @@ impl Problems {
         }
     }
 
+    /// The context menu over `node` (selected first) at `at`.
+    fn show_context(&mut self, tree: &mut WidgetTree, node: u32, at: (f32, f32)) {
+        let Some(list) = self.view.tree.get() else {
+            return;
+        };
+        if let Some(v) = tree.get_mut::<TreeView>(list) {
+            v.select_node(node);
+        }
+        let problem = self.selected_problem(tree).is_some();
+        let target = self
+            .view
+            .targets
+            .borrow()
+            .get(node as usize)
+            .cloned()
+            .flatten()
+            .is_some();
+        let entries: Vec<MenuEntry> = MENU
+            .iter()
+            .enumerate()
+            .map(|(i, (choice, title, keys))| {
+                let enabled = match choice {
+                    MenuChoice::JumpToSource => target,
+                    MenuChoice::QuickFixes | MenuChoice::Describe => problem,
+                    MenuChoice::Copy => true,
+                };
+                let mut row = MenuRow::new(*title, i).keys(*keys);
+                row.enabled = enabled;
+                MenuEntry::Item(row)
+            })
+            .collect();
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, at, chosen.clone());
+        self.context = Some((menu, chosen));
+    }
+
+    /// Show Problem Description: the selected problem's whole message,
+    /// and where it is, in a dialog.
+    fn describe(&mut self, tree: &mut WidgetTree) {
+        let Some((text, (path, line, col))) = self.selected_description(tree) else {
+            return;
+        };
+        let place = format!(
+            "{}:{}:{}",
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            line + 1,
+            col + 1
+        );
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.push("");
+        lines.push(&place);
+        let shown = oxide_ui::kit::widgets::Dialog::show(
+            tree,
+            "Problem Description",
+            &lines,
+            &["Close"],
+            0,
+            0,
+        );
+        self.describe = Some(shown);
+    }
+
+    /// Show Problem Description's dialog is open (tests).
+    #[cfg(test)]
+    pub fn describing(&self, tree: &WidgetTree) -> bool {
+        self.describe
+            .as_ref()
+            .is_some_and(|(d, _)| tree.is_overlay(*d))
+    }
+
+    /// Choose a context menu row on `node` (tests).
+    #[cfg(test)]
+    pub fn choose_for_tests(&mut self, tree: &mut WidgetTree, node: u32, choice: MenuChoice) {
+        self.show_context(tree, node, (0.0, 0.0));
+        let i = MENU.iter().position(|m| m.0 == choice).unwrap();
+        if let Some((_, c)) = &self.context {
+            c.set(Some(i));
+        }
+        self.sync_toolbar(tree);
+    }
+
+    /// Focus the list, select `node` (tests).
+    #[cfg(test)]
+    pub fn select_for_tests(&mut self, tree: &mut WidgetTree, node: u32) {
+        let list = self.view.tree.get().unwrap();
+        let shown = !tree.is_hidden(list);
+        tree.set_focus(Some(if shown {
+            list
+        } else {
+            self.view.filter.get().unwrap()
+        }));
+        if let Some(v) = tree.get_mut::<TreeView>(list) {
+            v.select_node(node);
+        }
+    }
+
+    /// Preview Source clicked (tests).
+    #[cfg(test)]
+    pub fn toggle_preview_for_tests(&mut self, tree: &mut WidgetTree) {
+        self.toggle_preview(tree);
+    }
+
+    /// The nodes as listed: their text (tests).
+    #[cfg(test)]
+    pub fn texts(&self) -> Vec<String> {
+        self.view
+            .texts
+            .borrow()
+            .iter()
+            .map(|t| t.0.clone())
+            .collect()
+    }
+
+    /// A context menu row chosen (S23), for the workbench.
+    pub fn take_menu_choice(&mut self) -> Option<MenuChoice> {
+        self.chosen.take()
+    }
+
+    /// Whether the focus is anywhere in the window (its tabs' keys).
+    pub fn focus_within(&self, tree: &WidgetTree) -> bool {
+        let Some(host) = self.view.host.get() else {
+            return false;
+        };
+        tree.focused()
+            .is_some_and(|f| tree.is_descendant_or_self(f, host))
+    }
+
+    /// Whether the window is on screen.
+    pub fn is_showing(&self, tree: &WidgetTree) -> bool {
+        self.view
+            .toolbar
+            .get()
+            .is_some_and(|b| tree.frame(b).w > 0.0)
+    }
+
+    /// Whether the list has the keyboard focus.
+    pub fn has_focus(&self, tree: &WidgetTree) -> bool {
+        let Some(list) = self.view.tree.get() else {
+            return false;
+        };
+        tree.focused()
+            .is_some_and(|f| !tree.is_hidden(list) && tree.is_descendant_or_self(f, list))
+    }
+
+    /// Where the selected row goes: a problem's place, a file's start.
+    pub fn selected_place(&self, tree: &mut WidgetTree) -> Option<Place> {
+        let node = self.selected_node(tree)?;
+        self.view.targets.borrow().get(node).cloned().flatten()
+    }
+
+    /// The selected problem's description, or each problem's under the
+    /// selected file or group, a line each (IntelliJ's Copy Problem
+    /// Description).
+    pub fn selected_text(&self, tree: &mut WidgetTree) -> Option<String> {
+        let node = self.selected_node(tree)?;
+        let texts = self.view.texts.borrow();
+        let problems = self.view.problem_nodes.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![node as u32];
+        while let Some(n) = stack.pop() {
+            let Some((text, children)) = texts.get(n as usize) else {
+                continue;
+            };
+            if problems.get(n as usize).copied().unwrap_or(false) {
+                out.push(text.clone());
+            }
+            stack.extend(children.iter().rev());
+        }
+        (!out.is_empty()).then(|| out.join("\n"))
+    }
+
+    /// The selected problem: its description and place (Show Problem
+    /// Description).
+    pub fn selected_description(&self, tree: &mut WidgetTree) -> Option<(String, Place)> {
+        let place = self.selected_problem(tree)?;
+        let node = self.selected_node(tree)?;
+        let text = self.view.texts.borrow().get(node)?.0.clone();
+        Some((text, place))
+    }
+
+    /// The next (or previous) tab, round (⌘⇧] and ⌘⇧[, S23).
+    pub fn cycle_tab(&mut self, forward: bool) {
+        let scopes = tab_scopes(&self.view);
+        let at = scopes
+            .iter()
+            .position(|s| *s == self.view.scope.get())
+            .unwrap_or(0);
+        let n = scopes.len();
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        self.view.scope.set(scopes[next]);
+        self.view.dirty.set(true);
+    }
+
+    /// Profiles' tabs (S23), by title: kept where their titles are the
+    /// same, each to be checked when shown.
+    pub fn set_contributed(&mut self, titles: Vec<String>) {
+        let mut c = self.view.contributed.borrow_mut();
+        let same = c.len() == titles.len() && c.iter().zip(&titles).all(|(a, b)| a.0 == *b);
+        if same {
+            return;
+        }
+        *c = titles.into_iter().map(|t| (t, None, true)).collect();
+        drop(c);
+        if matches!(self.view.scope.get(), Scope::Contributed(_)) {
+            self.view.scope.set(Scope::File);
+        }
+        self.view.retab.set(true);
+        self.view.dirty.set(true);
+    }
+
+    /// A profile's tab to check now: the one shown, if it's due (once).
+    pub fn take_contributed_due(&mut self) -> Option<usize> {
+        let Scope::Contributed(i) = self.view.scope.get() else {
+            return None;
+        };
+        let mut c = self.view.contributed.borrow_mut();
+        let due = c.get_mut(i)?;
+        std::mem::take(&mut due.2).then_some(i)
+    }
+
+    /// Profiles' tabs to check again (files were saved).
+    pub fn contributed_stale(&mut self) {
+        for c in self.view.contributed.borrow_mut().iter_mut() {
+            c.2 = true;
+        }
+    }
+
+    /// What a profile's tab's check found.
+    pub fn set_contributed_result(&mut self, i: usize, found: FileProblems) {
+        if let Some(c) = self.view.contributed.borrow_mut().get_mut(i) {
+            c.1 = Some(found);
+        }
+        if self.view.scope.get() == Scope::Contributed(i) {
+            self.view.dirty.set(true);
+        }
+    }
+
     /// Show Quick Fixes was clicked on a problem: where it is (the
     /// workbench goes there and lists them, as ⌥Enter).
     pub fn take_quick_fix(&mut self) -> Option<Place> {
@@ -689,6 +1034,7 @@ fn point_at(tree: &mut WidgetTree, e: WidgetId, place: &Place) {
 /// The scopes of the header's tabs, in order.
 fn tab_scopes(view: &View) -> Vec<Scope> {
     let mut out = vec![Scope::File, Scope::Project];
+    out.extend((0..view.contributed.borrow().len()).map(Scope::Contributed));
     if view.analysis.borrow().is_some() {
         out.push(Scope::Analysis);
     }
@@ -701,7 +1047,19 @@ fn tab_scopes(view: &View) -> Vec<Scope> {
 /// The header's tabs: File and Project Errors, neither closable, then
 /// Code Analysis and Inspection Results while they're there.
 fn scope_tabs(view: &View) -> Vec<TabItem> {
-    let mut tabs = analysis_tabs(view.analysis.borrow().is_some());
+    let mut tabs = analysis_tabs(false);
+    // Profiles' (S23), neither closable.
+    tabs.extend(view.contributed.borrow().iter().map(|(t, ..)| TabItem {
+        title: t.clone(),
+        fixed: true,
+        ..Default::default()
+    }));
+    if view.analysis.borrow().is_some() {
+        tabs.push(TabItem {
+            title: "Code Analysis".into(),
+            ..Default::default()
+        });
+    }
     if let Some(r) = view.inspection.borrow().as_ref() {
         tabs.push(TabItem {
             title: format!("Inspection Results: {}", r.title),
@@ -892,7 +1250,7 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
         }),
     );
     let v = view.clone();
-    tree.add_child(
+    let filter = tree.add_child(
         field,
         SearchField::new("Filter problems")
             .small()
@@ -929,6 +1287,8 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
             wb.open_at(path.clone(), (*line, *col));
         }
     });
+    let m = view.clone();
+    list = list.on_menu_node(move |_, n, at| m.menu_at.set(Some((n, at))));
     list.set_hide_root(true);
     list.set_indent_guides(true);
     let list = tree.add_child(list_box, list);
@@ -964,6 +1324,8 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
     view.placeholder.set(Some(hint));
     view.tree.set(Some(list));
     view.note.set(Some(note));
+    view.host.set(Some(host));
+    view.filter.set(Some(filter));
     view.dirty.set(true);
     host
 }

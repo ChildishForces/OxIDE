@@ -318,6 +318,16 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.completions.iter().cloned())
             .collect();
+        self.problem_tabs = parts
+            .iter()
+            .flat_map(|p| p.contributions.problem_tabs.iter().cloned())
+            .collect();
+        self.problems.set_contributed(
+            self.problem_tabs
+                .iter()
+                .map(|t| t.title.to_string())
+                .collect(),
+        );
         self.paste_checks.checks = parts
             .iter()
             .flat_map(|p| p.contributions.paste_checks.iter().cloned())

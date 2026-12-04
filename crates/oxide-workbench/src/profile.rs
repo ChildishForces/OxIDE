@@ -189,6 +189,9 @@ pub struct Contributions {
     /// Checks of code pasted into the files they serve (S23), each
     /// offering changes elsewhere (a dependency to add).
     pub paste_checks: Vec<PasteCheck>,
+    /// Tabs of the Problems tool window (S23), each listing what its
+    /// check finds.
+    pub problem_tabs: Vec<ProblemsTab>,
     /// Go to Declaration in the tool's files (D-720: a manifest's paths
     /// and features), asked before the language server.
     pub definitions: Vec<DefinitionSource>,
@@ -425,6 +428,23 @@ pub struct CommitCheck {
     pub setting: &'static str,
     pub prepare: PrepareCheck,
 }
+
+/// A tab a profile adds to the Problems tool window (S23, RustRover's
+/// Rustfmt): `prepare` (on the UI thread, with the settings and the
+/// project's root) gives the check, run off it when the tab is shown and
+/// again after files are saved while it is; what it finds is listed by
+/// file, as the other tabs are.
+#[derive(Clone)]
+pub struct ProblemsTab {
+    pub title: &'static str,
+    pub prepare: PrepareProblems,
+}
+
+/// See [`ProblemsTab::prepare`].
+pub type PrepareProblems = Rc<dyn Fn(&Settings, &Path) -> ProblemsWork>;
+
+/// A Problems tab's check: each file's problems.
+pub type ProblemsWork = Box<dyn FnOnce() -> Vec<(PathBuf, Vec<oxide_lsp::Diagnostic>)> + Send>;
 
 /// How a commit check makes its work (see [`CommitCheck::prepare`]).
 pub type PrepareCheck = Rc<dyn Fn(&Settings, &Path) -> CheckWork>;
