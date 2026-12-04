@@ -312,6 +312,8 @@ pub enum Done {
         old: String,
         new: String,
     },
+    /// Create Gist (S24): its page, and what to do with it.
+    Gist(Result<String, String>, crate::github_gist::After),
     /// Share Project on GitHub (S24): done, the repository's page; or
     /// made, with the files for its first commit.
     GitHubShared(Result<String, String>),

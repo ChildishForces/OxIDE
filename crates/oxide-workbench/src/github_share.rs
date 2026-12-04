@@ -319,8 +319,8 @@ impl Workbench {
                         msg
                     };
                     let root = self.root_dir.clone();
-                    self.git.spawn_at(&root, move |root| {
-                        git::Done::GitHubShared(first_commit(root, &made, &chosen, &msg))
+                    self.git.spawn_free(move || {
+                        git::Done::GitHubShared(first_commit(&root, &made, &chosen, &msg))
                     });
                 }
             },
@@ -338,8 +338,8 @@ impl Workbench {
         };
         let root: PathBuf = self.root_dir.clone();
         self.notice = Some(format!("Sharing on GitHub as {}…", share.name));
-        self.git
-            .spawn_at(&root, move |root| create(root, &share, &token));
+        // The project may not be in Git yet: no repository to run in.
+        self.git.spawn_free(move || create(&root, &share, &token));
     }
 
     /// No commits yet: which files go into the first.

@@ -12789,6 +12789,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** a workbench test against the local GitHub stand-in, a bare repository standing in for the new remote: the request's JSON, the files dialog with one file unticked, the pushed tree holding only the other, the remote and the first commit's message; a snapshot of the not-logged-in path (GitHub Accounts opened, "Log in to GitHub first").
 - **Not verified:** a real repository created on github.com (no account of Chris's is used); the snapshot couldn't show the dialog itself because snapshots don't load the accounts file.
 
+### D-1005 · S24: Create Gist (L775)
+
+- **What (IntelliJ's):** **Create Gist…** (`github_gist.rs`; the editor's Git menu, the Project view's Git menu for selected files, Git ▸ GitHub): the editor's selection or its whole file when it has the focus, else the Project view's selected files (up to 1 MB each, folders skipped); a dialog (Filename for one file, Description, Secret on, Open in browser on, Copy URL, the account with several); `POST /gists` through oxide-net, then the page opened and/or copied. No account: GitHub Accounts opens. The token's `gist` scope (asked since S15) is finally used.
+- **Fixed with it:** Share Project on GitHub (D-1004) ran its work in the project's repository's thread, so a project not yet in Git did nothing; both now run on a thread of their own (`Git::spawn_free`).
+- **Verified:** a workbench test against the local GitHub stand-in: the open file (nothing selected) as a renamed secret gist, the request's JSON, the address copied (to the clipboard's test stand-in) and said.
+- **Not verified:** Share's `git init` path for a project not yet in Git: its test starts from a repository (a fresh `git init` would take the machine's own identity and default branch).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

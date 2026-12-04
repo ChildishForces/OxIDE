@@ -92,6 +92,7 @@ mod git_op_dialog;
 mod git_worktrees;
 mod github;
 mod github_dialogs;
+mod github_gist;
 mod github_share;
 mod gpg;
 mod hierarchy;
@@ -2610,6 +2611,8 @@ pub struct Workbench {
     linker_seen: Option<(u64, Option<String>)>,
     /// Share Project on GitHub's dialogs (S24).
     sharing: Option<github_share::Sharing>,
+    /// Create Gist's dialog (S24).
+    gist_ask: Option<github_gist::GistAsk>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -3949,6 +3952,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
         (gpg::CONFIGURE, "Configure GPG Key…"),
         (github_share::SHARE, "Share Project on GitHub…"),
+        (github_gist::GIST, "Create Gist…"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -4957,6 +4961,7 @@ impl Workbench {
             log_preview: None,
             linker_seen: None,
             sharing: None,
+            gist_ask: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -8276,6 +8281,12 @@ impl Workbench {
                     rows.push(MenuRow::new("Add to .git/info/exclude", acts.len() - 1).into());
                 }
             }
+            // Create Gist… (S24): the selected files.
+            if files.iter().any(|p| p.is_file()) {
+                rows.push(MenuEntry::Separator);
+                acts.push(CtxAct::Action(github_gist::GIST));
+                rows.push(MenuRow::new("Create Gist…", acts.len() - 1).into());
+            }
             entries.push(MenuRow::submenu("Git", rows).into());
         }
         // Local History ▸, Reload from Disk, Compare With… (D-734).
@@ -8530,6 +8541,8 @@ impl Workbench {
             )
             .into(),
             row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
+            MenuEntry::Separator,
+            row(tr, wb, "Create Gist…", "", github_gist::GIST).into(),
         ];
         let caret_line = self
             .editors
@@ -22616,6 +22629,7 @@ impl Workbench {
                             MenuItem::Action(GIT_INIT),
                             MenuItem::Separator,
                             MenuItem::Action(github_share::SHARE),
+                            MenuItem::Action(github_gist::GIST),
                             MenuItem::Action(GITHUB_OPEN),
                             MenuItem::Action(GITHUB_SYNC_FORK),
                             MenuItem::Action(GITHUB_ACCOUNTS),
@@ -25466,6 +25480,7 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Share on GitHub: {}", first_line(&e))),
                 },
                 git::Done::ShareFiles(made, files) => self.ask_share_files(tree, made, files),
+                git::Done::Gist(r, after) => self.gist_made(r, after),
                 git::Done::CommitTimes(times) => {
                     self.git_log.look.times.borrow_mut().extend(times);
                     let g = &self.git_log.look.generation;
@@ -34240,6 +34255,8 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if *action == github_gist::GIST {
+            self.create_gist(tree);
         } else if *action == github_share::SHARE {
             self.share_on_github(tree);
         } else if *action == GITHUB_ACCOUNTS {
@@ -35919,6 +35936,7 @@ impl WindowDelegate for Workbench {
         self.run_log_options(tree);
         self.sync_issue_links(tree);
         self.run_sharing(tree);
+        self.run_gist(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -38435,6 +38453,78 @@ pub(crate) mod tests {
         wait(&mut wb, &mut tree, &|_| github::token(&a).is_none());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&urls);
+    }
+
+    /// Create Gist (S24) against a mock of GitHub's API: the open file
+    /// (nothing selected) as a secret gist, renamed, its address copied.
+    #[test]
+    fn create_gist_from_the_editor() {
+        github::use_mock_store();
+        oxide_ui::clipboard::stand_in_for_tests();
+        let dir = std::env::temp_dir().join(format!("oxide-gist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let (api, log) = github::tests::mock(vec![(
+            "POST",
+            "/gists",
+            201,
+            r#"{"html_url":"https://gist.github.com/octo/abc"}"#.into(),
+        )]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let account = github::Account {
+            server: api.clone(),
+            login: "octo".into(),
+        };
+        github::store_token(&account, "t0ken").unwrap();
+        wb.github_accounts = vec![account];
+        wb.open(&mut tree, &dir.join("main.rs")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        wb.create_gist(&mut tree);
+        wb.answer_gist_for_tests("note.rs", true);
+        for _ in 0..500 {
+            wb.run_gist(&mut tree);
+            wb.run_git(&mut tree);
+            if wb
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Gist created"))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("Gist created: https://gist.github.com/octo/abc")
+        );
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some("https://gist.github.com/octo/abc")
+        );
+        let asked = log.lock().unwrap().clone();
+        let body = asked
+            .iter()
+            .find_map(|l| l.strip_prefix("POST /gists "))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({
+                "description": "A note",
+                "public": false,
+                "files": {"note.rs": {"content": "fn main() {}\n"}}
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Share Project on GitHub (S24) against a mock of GitHub's API and a

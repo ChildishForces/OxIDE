@@ -628,6 +628,10 @@ Tokens are kept in your system's secret store (the Keychain on macOS, the Creden
 
 {{action:git.shareOnGitHub}} (Git ▸ GitHub) puts a project that isn't on GitHub yet into a new repository there. Give the **Repository name** (the project folder's to start with), whether it's **Private**, the **Remote** to add for it (`origin`, or `github` when the project has an `origin` already), an optional **Description**, and with several accounts, which to **Share by**. OxIDE creates the repository on your account, adds the remote and pushes the current branch to it, with your own Git credentials as every push. A project not in Git yet gets a repository first; one without commits asks which files go into the first commit (**Add Files for Initial Commit**) and its message. Without an account, it opens GitHub Accounts to log in first.
 
+### Gists
+
+{{action:git.createGist}} (in the editor's **Git** menu, the Project view's **Git** menu, and Git ▸ GitHub) makes a gist of the editor's selection, or its whole file when nothing's selected, or of the files selected in the Project view. Give its **Filename** (for one file), a **Description**, whether it's **Secret** (on by default; off makes it public), and whether to **Open in browser** and **Copy URL** once it's made.
+
 ### Open on GitHub
 
 When the repository has a GitHub remote (on github.com, or on a server one of your accounts is on), you can open what you're looking at on GitHub:
