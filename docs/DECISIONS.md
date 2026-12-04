@@ -12754,6 +12754,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done, as decided here:** IntelliJ's "Align changes highlighting" inserts blank space so changes line up; OxIDE's sides stay level by their scroll positions (D-300), which is what synchronised scrolling gives without inlays. The editor has no block inlays to align with; revisit if they come.
 - **Verified:** a workbench test (both titles' tooltips with hash, author and subject; the gear's sync, numbers and wraps applied to the panes; ⌃⇧Tab back and forth without the Switcher; both sides annotated at their commits and cleared; Open in Separate Window adding a window group with the tab); snapshots on a scratch repository: the gear's menu and a commit's diff annotated on both sides.
 
+### D-999 · S24: merge commit review (L723)
+
+- **What (IntelliJ's):** a merge selected in the log or a History tab lists its files from `git diff-tree -r -c` (`oxide_git::cli::merge_files`): those changed against every parent, its resolutions (IntelliJ's default for merges), with a note in the details saying so (or that nothing was resolved by hand). Opening one reads the file at the first parent, the merge and the second parent and shows them in a fixed three-way tab (`stage3::ThreeWayTab::fixed`: all read-only, no arrows, the staging tab's bands and one scroll), kept in `merge_reviews` apart from the staging tabs so index refreshes never touch it. **Show Changes to Parents** (a gear, View Options, beside the changes' Show Diff; setting `vcs.log_changes_to_parents`) lists instead everything it changed against each parent, under a "Changes to <hash> <subject>" folder per parent; each file opens against its own parent, the chain moving through all of them (`Request::CombinedDiff` now carries the opened entry's index, since one file can appear under both parents). An octopus merge's three-way view shows its first two parents.
+- **Why:** the roadmap's merge review gap: merges showed only their first-parent changes (D-155), hiding what was resolved.
+- **Verified:** a unit test of `merge_files` (resolutions only; each parent's changes); a workbench test (only the conflicted file listed; its three versions in the tab; with the option on, four files under two parents and a file opening against the second parent); a snapshot of a scratch merge's three-way tab and note.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

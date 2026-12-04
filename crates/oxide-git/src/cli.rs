@@ -533,6 +533,75 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, Strin
         .collect())
 }
 
+/// A merge commit's files (S24, IntelliJ's): those it changed against
+/// every parent (its resolutions, `merged`), and what it changed against
+/// each parent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeFiles {
+    pub merged: Vec<(char, PathBuf)>,
+    pub parents: Vec<(String, Vec<(char, PathBuf)>)>,
+}
+
+/// Merge `id`'s files against its `parents`.
+pub fn merge_files(root: &Path, id: &str, parents: &[String]) -> Result<MergeFiles, String> {
+    let out = git(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "-c",
+            "--name-status",
+            "--no-commit-id",
+            id,
+        ],
+    )?;
+    let merged = out
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            let status = if s.chars().all(|c| c == 'A') {
+                'A'
+            } else if s.chars().all(|c| c == 'D') {
+                'D'
+            } else {
+                'M'
+            };
+            Some((status, root.join(p)))
+        })
+        .collect();
+    let mut per = Vec::new();
+    for p in parents {
+        per.push((p.clone(), files_between(root, p, id)?));
+    }
+    Ok(MergeFiles {
+        merged,
+        parents: per,
+    })
+}
+
+/// The files that differ between commits `old` and `new` (absolute).
+fn files_between(root: &Path, old: &str, new: &str) -> Result<Vec<(char, PathBuf)>, String> {
+    let out = git(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "--name-status",
+            "--no-renames",
+            "--no-commit-id",
+            old,
+            new,
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((s.chars().next()?, root.join(p)))
+        })
+        .collect())
+}
+
 /// A file in several commits' changes combined (S24, IntelliJ's for a
 /// multi-selection in the log): its status overall, and the two versions
 /// compared: `commit`'s (the newest selected commit that changed it)
@@ -838,6 +907,55 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(o.older_target(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A merge's files (S24): only its resolutions against both parents;
+    /// and against each parent, all it changed.
+    #[test]
+    fn a_merges_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-merge-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| git(&dir, a);
+        g(&["init", "-q", "-b", "main"]).unwrap();
+        g(&["config", "user.name", "t"]).unwrap();
+        g(&["config", "user.email", "t@e"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.join("g"), "x\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "base"]).unwrap();
+        g(&["switch", "-qc", "side"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nB\nc\n").unwrap();
+        std::fs::write(dir.join("s"), "s\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "side"]).unwrap();
+        g(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nb2\nc\n").unwrap();
+        std::fs::write(dir.join("g"), "y\n").unwrap();
+        g(&["commit", "-qam", "main"]).unwrap();
+        let _ = g(&["merge", "-q", "side", "-m", "merge"]);
+        std::fs::write(dir.join("f"), "a\nR\nc\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "Merge side"]).unwrap();
+        let p1 = g(&["rev-parse", "HEAD^1"]).unwrap();
+        let p2 = g(&["rev-parse", "HEAD^2"]).unwrap();
+        let m = merge_files(&dir, "HEAD", &[p1.clone(), p2.clone()]).unwrap();
+        let names = |v: &[(char, PathBuf)]| -> Vec<(char, String)> {
+            v.iter()
+                .map(|(s, p)| (*s, p.file_name().unwrap().to_string_lossy().into_owned()))
+                .collect()
+        };
+        assert_eq!(names(&m.merged), [('M', "f".to_string())]);
+        assert_eq!(m.parents[0].0, p1);
+        assert_eq!(
+            names(&m.parents[0].1),
+            [('M', "f".into()), ('A', "s".into())]
+        );
+        assert_eq!(
+            names(&m.parents[1].1),
+            [('M', "f".into()), ('M', "g".into())]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

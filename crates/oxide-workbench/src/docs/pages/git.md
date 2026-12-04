@@ -393,6 +393,8 @@ The commits are every branch's history, newest first, with the commit graph on t
 
 Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
 
+A merge commit lists only the files it changed against every parent: what was resolved when it was made, by hand or not. Opening one shows three versions side by side: the first parent's, the merge's (in the middle) and the second parent's. Turn on **Show Changes to Parents** in the changes' **View Options** (the gear above them; also Settings ▸ Version Control ▸ Git ▸ Log) to see everything the merge changed against each parent instead, under a folder per parent.
+
 ⌘-click commits to select several, or ⇧-click to select a run of them. With several selected, their changes show combined: each file once, from before the first of them that changed it to the last, which is the diff Enter opens (move to the other files from there); the message pane lists the commits. Right-click a commit for its menu:
 
 - **Copy Revision Number**: the selected commits' hashes, oldest first.

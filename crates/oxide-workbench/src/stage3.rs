@@ -212,8 +212,42 @@ impl ThreeWayTab {
         rel: &str,
         head: String,
         index: String,
+        local: EditorView,
+        highlight: &dyn Fn() -> oxide_editor::Highlighter,
+    ) -> Self {
+        let titles = [
+            format!("HEAD  \u{b7}  {rel}"),
+            "Staged".to_string(),
+            "Local".to_string(),
+        ];
+        Self::build(tree, path, titles, head, index, local, highlight, true)
+    }
+
+    /// Three fixed versions side by side, read-only, without arrows (S24:
+    /// a merge's first parent, its result and its second parent).
+    pub fn fixed(
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        titles: [String; 3],
+        texts: [String; 3],
+        highlight: &dyn Fn() -> oxide_editor::Highlighter,
+    ) -> Self {
+        let [left, middle, right] = texts;
+        let mut local = EditorView::new(&right, None, highlight());
+        local.buffer.set_read_only(true);
+        Self::build(tree, path, titles, left, middle, local, highlight, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        titles: [String; 3],
+        head: String,
+        index: String,
         mut local: EditorView,
         highlight: &dyn Fn() -> oxide_editor::Highlighter,
+        arrows: bool,
     ) -> Self {
         let requests: Rc<RefCell<Requests>> = Rc::default();
         let container = tree.add(Panel::new(Style {
@@ -287,11 +321,7 @@ impl ThreeWayTab {
             flex_basis: Dimension::length(0.0),
             ..Default::default()
         };
-        for t in [
-            format!("HEAD  \u{b7}  {rel}"),
-            "Staged".to_string(),
-            "Local".to_string(),
-        ] {
+        for t in titles {
             tree.add_child(
                 header,
                 Label::new(t)
@@ -329,7 +359,7 @@ impl ThreeWayTab {
         let r = requests.clone();
         let dl = tree.add_child(
             body,
-            Divider::new(Some(Arrows {
+            Divider::new(arrows.then(|| Arrows {
                 side: ArrowSide::Left,
                 tip: "Unstage",
                 ignore: false,
@@ -337,12 +367,12 @@ impl ThreeWayTab {
             })),
         );
         let mut staged_pane = pane(&index);
-        staged_pane.buffer.set_read_only(false);
+        staged_pane.buffer.set_read_only(!arrows);
         let staged_id = tree.add_child(body, staged_pane);
         let r = requests.clone();
         let dr = tree.add_child(
             body,
-            Divider::new(Some(Arrows {
+            Divider::new(arrows.then(|| Arrows {
                 side: ArrowSide::Right,
                 tip: "Stage",
                 ignore: false,

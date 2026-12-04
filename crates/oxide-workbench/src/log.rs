@@ -69,8 +69,17 @@ pub enum Request {
     /// (commit, the version before), to move through, and the one opened.
     CombinedDiff {
         files: Vec<(String, Option<String>, PathBuf)>,
+        at: usize,
+    },
+    /// A merge's resolved file opened (S24): the versions at its first
+    /// parent, the merge and its second parent, side by side.
+    MergeDiff {
+        commit: String,
+        parents: Vec<String>,
         path: PathBuf,
     },
+    /// The changes' View Options (S24): its menu at this point.
+    DetailsOptions((f32, f32)),
     /// A Compare tab's Swap Branches (S24).
     SwapCompare(u32),
     /// A Compare tab's Show Diff (S24): all its commits' changes.
@@ -1181,6 +1190,8 @@ pub struct Details {
     many: Vec<Commit>,
     /// The commit's signature, described (S24).
     signature: Option<String>,
+    /// A line about what the changes show (S24: a merge's).
+    note: Option<String>,
     /// The message wrapped (mono) and the author's line, for a width and
     /// scale (D-433).
     message: Option<(f32, f32, ShapedLine, ShapedLine)>,
@@ -1196,6 +1207,7 @@ impl Details {
             commit: None,
             many: Vec::new(),
             signature: None,
+            note: None,
             message: None,
         }
     }
@@ -1204,6 +1216,7 @@ impl Details {
         self.commit = commit;
         self.many.clear();
         self.signature = None;
+        self.note = None;
         self.message = None;
     }
 
@@ -1279,9 +1292,9 @@ impl Details {
                     c.email,
                     &c.id[..c.id.len().min(10)]
                 );
-                if let Some(sig) = &self.signature {
+                for line in [&self.signature, &self.note].into_iter().flatten() {
                     m.push('\n');
-                    m.push_str(sig);
+                    m.push_str(line);
                 }
                 m
             };
@@ -1659,6 +1672,11 @@ struct Changes {
     /// Several commits' changes combined (S24): each file's versions
     /// (commit, the version before), by its path.
     combined: HashMap<PathBuf, (String, Option<String>)>,
+    /// A merge's changes to each parent (S24): by the path given the tree
+    /// (under its parent's folder), the file, the merge and the parent.
+    by_shown: HashMap<PathBuf, (PathBuf, String, Option<String>)>,
+    /// A merge's resolutions shown (S24): the merge and its parents.
+    merge: Option<(String, Vec<String>)>,
     root: PathBuf,
     icon_for: Option<IconFor>,
 }
@@ -1673,14 +1691,15 @@ impl Changes {
     ) -> Option<Request> {
         let c = self.commit.as_ref()?;
         let path = self.files.get(shown)?;
-        let (commit, parent) = match self.combined.get(path) {
-            Some((commit, parent)) => (commit.clone(), parent.clone()),
-            None => (c.id.clone(), c.parents.first().cloned()),
+        let (commit, parent, path) = match (self.combined.get(path), self.by_shown.get(path)) {
+            (Some((commit, parent)), _) => (commit.clone(), parent.clone(), path.clone()),
+            (_, Some((real, commit, parent))) => (commit.clone(), parent.clone(), real.clone()),
+            _ => (c.id.clone(), c.parents.first().cloned(), path.clone()),
         };
         Some(Request::FileMenu {
             commit,
             parent,
-            path: path.clone(),
+            path,
             at,
             tree,
         })
@@ -1698,8 +1717,31 @@ impl Changes {
                 .map(|(p, (c, parent))| (c.clone(), parent.clone(), p.clone()))
                 .collect();
             files.sort_by(|a, b| a.2.cmp(&b.2));
-            return Some(Request::CombinedDiff {
-                files,
+            let at = files.iter().position(|f| f.2 == *path)?;
+            return Some(Request::CombinedDiff { files, at });
+        }
+        // A merge's changes to each parent (S24): each file's against its
+        // parent there.
+        if let Some(chosen) = self.by_shown.get(path) {
+            let mut files: Vec<(String, Option<String>, PathBuf)> = self
+                .by_shown
+                .iter()
+                .map(|(shown, (real, c, p))| (shown.clone(), (c.clone(), p.clone(), real.clone())))
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into_values()
+                .collect();
+            files.dedup();
+            let want = (chosen.1.clone(), chosen.2.clone(), chosen.0.clone());
+            let at = files.iter().position(|f| *f == want)?;
+            return Some(Request::CombinedDiff { files, at });
+        }
+        // A merge's resolutions (S24): the three versions.
+        if let Some((commit, parents)) = &self.merge
+            && parents.len() > 1
+        {
+            return Some(Request::MergeDiff {
+                commit: commit.clone(),
+                parents: parents.clone(),
                 path: path.clone(),
             });
         }
@@ -1750,11 +1792,20 @@ fn details_pane(
     let (tc, st, rq) = (tree_cell.clone(), changes.clone(), requests.clone());
     tree.add_child(
         changes_col,
-        IconBar::new(vec![(
-            oxide_ui::icons::vcs_diff().clone(),
-            "Show Diff".into(),
-        )])
-        .on_click(move |cx, _| {
+        IconBar::new(vec![
+            (oxide_ui::icons::vcs_diff().clone(), "Show Diff".into()),
+            (
+                oxide_ui::icons::general_settings().clone(),
+                "View Options".into(),
+            ),
+        ])
+        .on_click(move |cx, i| {
+            if i == 1 {
+                let b = cx.bounds();
+                rq.borrow_mut()
+                    .push(Request::DetailsOptions((b.x + 24.0, b.y + b.h)));
+                return;
+            }
             let paths = tc
                 .get()
                 .and_then(|t| cx.widget_mut::<oxide_ui::tree::TreeView>(t))
@@ -1849,6 +1900,8 @@ fn show_details(
         c.commit = commit;
         c.files = built.files.clone();
         c.combined.clear();
+        c.by_shown.clear();
+        c.merge = None;
         built
     };
     if let Some(v) = tree.get_mut::<oxide_ui::tree::TreeView>(d.changes_tree) {
@@ -2702,6 +2755,159 @@ impl Log {
         tree.set_needs_layout();
     }
 
+    /// A commit's parents, as the log (`history` `None`) or a tab lists
+    /// it.
+    pub fn parents_of(
+        &self,
+        tree: &mut WidgetTree,
+        history: Option<u32>,
+        id: &str,
+    ) -> Option<Vec<String>> {
+        let view = match history {
+            Some(h) => self.histories.borrow().iter().find(|t| t.id == h)?.view,
+            None => self.ids.borrow().as_ref()?.view,
+        };
+        let v = tree.get_mut_quiet::<LogView>(view)?;
+        v.commits
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.parents.clone())
+    }
+
+    /// Each list's selection asked for again (S24: View Options changed).
+    pub fn reannounce(&self, tree: &mut WidgetTree) {
+        let mut views: Vec<WidgetId> = self.histories.borrow().iter().map(|h| h.view).collect();
+        views.extend(self.ids.borrow().map(|i| i.view));
+        for v in views {
+            if let Some(v) = tree.get_mut_quiet::<LogView>(v) {
+                v.announce();
+            }
+        }
+    }
+
+    /// A merge's files (S24), in the log (`history` `None`) or a tab, if
+    /// it's still the commit selected there: its resolutions, or (with
+    /// `to_parents`) its changes to each parent, each under a folder of
+    /// its own.
+    pub fn set_merge_details(
+        &self,
+        tree: &mut WidgetTree,
+        history: Option<u32>,
+        id: &str,
+        files: oxide_git::cli::MergeFiles,
+        to_parents: bool,
+    ) {
+        let Some(top) = *self.ids.borrow() else {
+            return;
+        };
+        let hs = self.histories.borrow();
+        let tab = match history {
+            Some(h) => match hs.iter().find(|t| t.id == h) {
+                Some(t) => Some(t),
+                None => return,
+            },
+            None => None,
+        };
+        let (view, details, changes) = match tab {
+            Some(h) => (h.view, h.details, h.changes.clone()),
+            None => (
+                top.view,
+                DetailIds {
+                    right: top.changes,
+                    changes: top.changes,
+                    changes_tree: top.changes_tree,
+                    changes_line: top.changes_line,
+                    message: top.message,
+                },
+                self.changes.clone(),
+            ),
+        };
+        let Some((commit, subjects)) = tree.get_mut_quiet::<LogView>(view).and_then(|v| {
+            if !v.marked.is_empty() {
+                return None;
+            }
+            let c = v.commits.get(v.selected?).filter(|c| c.id == id)?.clone();
+            let subjects: HashMap<String, String> = c
+                .parents
+                .iter()
+                .filter_map(|p| {
+                    let pc = v.commits.iter().find(|x| x.id == *p)?;
+                    Some((p.clone(), pc.summary.clone()))
+                })
+                .collect();
+            Some((c, subjects))
+        }) else {
+            return;
+        };
+        let keep = |p: &PathBuf| match tab {
+            Some(h) if h.file => *p == h.path || h.paths.values().any(|x| x == p),
+            Some(h) => p.starts_with(&h.path),
+            None => true,
+        };
+        let root = changes.borrow().root.clone();
+        let mut list: Vec<(char, PathBuf)> = Vec::new();
+        let mut by_shown = HashMap::new();
+        if to_parents {
+            for (parent, fs) in &files.parents {
+                let short = &parent[..parent.len().min(8)];
+                let subject = subjects.get(parent).map_or("", String::as_str);
+                let folder = format!("Changes to {short} {}", subject.replace('/', " "))
+                    .trim()
+                    .to_string();
+                for (s, real) in fs.iter().filter(|(_, p)| keep(p)) {
+                    let rel = real.strip_prefix(&root).unwrap_or(real);
+                    let shown = root.join(&folder).join(rel);
+                    by_shown.insert(
+                        shown.clone(),
+                        (real.clone(), id.to_string(), Some(parent.clone())),
+                    );
+                    list.push((*s, shown));
+                }
+            }
+        } else {
+            list = files.merged.into_iter().filter(|(_, p)| keep(p)).collect();
+        }
+        let parents = commit.parents.clone();
+        show_details(tree, &details, &changes, Some(commit), &list);
+        {
+            let mut c = changes.borrow_mut();
+            if to_parents {
+                c.by_shown = by_shown;
+            } else {
+                c.merge = Some((id.to_string(), parents));
+            }
+        }
+        let note = if to_parents {
+            "Merge commit: its changes to each parent"
+        } else if list.is_empty() {
+            "Merge commit: no files changed against every parent (nothing resolved by hand)"
+        } else {
+            "Merge commit: the files changed against every parent (its resolutions)"
+        };
+        if let Some(w) = tree.get_mut::<Details>(details.message) {
+            w.note = Some(note.into());
+            w.message = None;
+        }
+        tree.set_needs_layout();
+    }
+
+    /// The log's changes shown (tests): the paths given the tree.
+    #[cfg(test)]
+    pub fn log_files_for_tests(&self) -> Vec<PathBuf> {
+        let mut f: Vec<PathBuf> = self.changes.borrow().files.values().cloned().collect();
+        f.sort();
+        f
+    }
+
+    /// What opening `path` (as given the tree) in the log's changes asks
+    /// (tests).
+    #[cfg(test)]
+    pub fn log_open_for_tests(&self, path: &std::path::Path) -> Option<Request> {
+        let c = self.changes.borrow();
+        let shown = c.files.iter().find(|(_, p)| *p == path)?.0.clone();
+        c.diff(&shown)
+    }
+
     /// The signed commits found (S24), added to what the lists show.
     pub fn add_signatures(&self, tree: &mut WidgetTree, found: HashMap<String, char>) {
         if found.is_empty() {
@@ -2850,6 +3056,8 @@ impl Log {
             commit: None,
             files: HashMap::new(),
             combined: HashMap::new(),
+            by_shown: HashMap::new(),
+            merge: None,
             root: root.clone(),
             icon_for: None,
         }));

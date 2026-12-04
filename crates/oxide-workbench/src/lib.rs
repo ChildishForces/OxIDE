@@ -125,6 +125,7 @@ mod mcp_pages;
 pub mod mcp_server;
 pub mod mcp_tokens;
 mod merge;
+mod merge_review;
 mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
@@ -2582,6 +2583,9 @@ pub struct Workbench {
     gpg_dialog: Option<gpg::Configuring>,
     /// A diff's gear menu (S24).
     diff_gear: Option<diff_settings::GearMenu>,
+    /// The log's changes' View Options (S24), and merges' three-way tabs.
+    details_options: Option<merge_review::OptionsMenu>,
+    merge_reviews: Vec<stage3::ThreeWayTab>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -4920,6 +4924,8 @@ impl Workbench {
             commit_warning: None,
             gpg_dialog: None,
             diff_gear: None,
+            details_options: None,
+            merge_reviews: Vec::new(),
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -25416,6 +25422,20 @@ impl Workbench {
                         self.annotate.retain(|_, p| *p != path);
                     }
                 },
+                git::Done::MergeFiles {
+                    history,
+                    id,
+                    result,
+                } => match result {
+                    Ok(files) => self.merge_files_loaded(tree, history, &id, files),
+                    Err(e) => self.notice = Some(format!("Merge commit: {}", first_line(&e))),
+                },
+                git::Done::MergeTexts {
+                    path,
+                    commit,
+                    parents,
+                    texts,
+                } => self.merge_texts_loaded(tree, path, commit, parents, texts),
                 git::Done::DiffTips {
                     container,
                     left,
@@ -25991,13 +26011,22 @@ impl Workbench {
         for r in self.git_log.take() {
             match r {
                 log::Request::Select(id) => {
-                    self.git.commit_files(&id);
                     let at = self
                         .git
                         .commit_root(&id)
                         .unwrap_or_else(|| self.root_dir.clone());
+                    // A merge's own files (S24), else the commit's.
+                    if !self.select_merge(tree, None, &at, &id) {
+                        self.git.commit_files(&id);
+                    }
                     self.check_signature(&at, id);
                 }
+                log::Request::MergeDiff {
+                    commit,
+                    parents,
+                    path,
+                } => self.open_merge_diff(commit, parents, path),
+                log::Request::DetailsOptions(at) => self.show_details_options(tree, at),
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
                 log::Request::Refresh => self.git.log(),
@@ -26057,7 +26086,7 @@ impl Workbench {
                         .unwrap_or_else(|| self.root_dir.clone());
                     self.load_combined(&at, Some(history), commits);
                 }
-                log::Request::CombinedDiff { files, path } => {
+                log::Request::CombinedDiff { files, at } => {
                     let source = |(commit, parent, path): &(String, Option<String>, PathBuf)| {
                         diff::DiffSource::Commit {
                             commit: commit.clone(),
@@ -26065,7 +26094,7 @@ impl Workbench {
                             path: path.clone(),
                         }
                     };
-                    let Some(src) = files.iter().find(|f| f.2 == path).map(source) else {
+                    let Some(src) = files.get(at).map(source) else {
                         continue;
                     };
                     let chain = files.iter().map(source).collect();
@@ -26084,6 +26113,9 @@ impl Workbench {
                         .history_path(history)
                         .unwrap_or_else(|| self.root_dir.clone());
                     self.check_signature(&at, commit.clone());
+                    if self.select_merge(tree, Some(history), &at, &commit) {
+                        continue;
+                    }
                     self.git.spawn_at(&at, move |root| {
                         let result = oxide_git::cli::commit_files(root, &commit);
                         git::Done::HistoryFiles {
@@ -26100,6 +26132,7 @@ impl Workbench {
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
         self.save_closed_diffs(&open);
         self.diffs.retain(|d| open.contains(&d.container));
+        self.run_merge_review(tree, &open);
         self.merges.retain(|m| open.contains(&m.container));
         self.run_three_ways(tree, &open);
         self.git.retain(&open);
@@ -32069,6 +32102,7 @@ impl Workbench {
             .flat_map(|d| d.panes())
             .chain(self.merges.iter().flat_map(|m| m.panes()))
             .chain(self.threeways.iter().flat_map(|t| t.panes()))
+            .chain(self.merge_reviews.iter().flat_map(|t| t.panes()))
             .collect();
         // The consoles' font (S19): the editor's, or their own.
         let console = if self.settings.bool(settings::CONSOLE_FONT_OWN) {
@@ -39008,6 +39042,111 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A merge commit in the log (S24): its resolutions, opening as three
+    /// versions; with Show Changes to Parents, its changes to each parent.
+    #[test]
+    fn merge_commit_review() {
+        let dir = std::env::temp_dir().join(format!("oxide-merge-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a);
+        g(&["init", "-q", "-b", "main"]).unwrap();
+        g(&["config", "user.email", "t@t"]).unwrap();
+        g(&["config", "user.name", "T"]).unwrap();
+        let (f, s_, gg) = (dir.join("f.txt"), dir.join("s.txt"), dir.join("g.txt"));
+        std::fs::write(&f, "a\nb\nc\n").unwrap();
+        std::fs::write(&gg, "x\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "base"]).unwrap();
+        g(&["switch", "-qc", "side"]).unwrap();
+        std::fs::write(&f, "a\nSIDE\nc\n").unwrap();
+        std::fs::write(&s_, "s\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "side work"]).unwrap();
+        g(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(&f, "a\nMAIN\nc\n").unwrap();
+        std::fs::write(&gg, "y\n").unwrap();
+        g(&["commit", "-qam", "main work"]).unwrap();
+        let _ = g(&["merge", "-q", "side", "-m", "merge"]);
+        std::fs::write(&f, "a\nBOTH\nc\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "Merge side"]).unwrap();
+        let merge = g(&["rev-parse", "HEAD"]).unwrap();
+        let p2 = g(&["rev-parse", "HEAD^2"]).unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    done: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        wb.git.log();
+        let m = merge.clone();
+        wait(&mut wb, &mut tree, &|wb, tree| {
+            wb.git_log.parents_of(tree, None, &m).is_some()
+        });
+        // Only what was resolved: f.txt, changed against both.
+        wb.git_log.select(&mut tree, &merge);
+        wait(&mut wb, &mut tree, &|wb, _| {
+            !wb.git_log.log_files_for_tests().is_empty()
+        });
+        assert_eq!(wb.git_log.log_files_for_tests(), std::slice::from_ref(&f));
+        match wb.git_log.log_open_for_tests(&f) {
+            Some(log::Request::MergeDiff {
+                commit,
+                parents,
+                path,
+            }) => {
+                assert_eq!(
+                    (commit.as_str(), path.as_path()),
+                    (merge.as_str(), f.as_path())
+                );
+                wb.open_merge_diff(commit, parents, path);
+            }
+            r => panic!("{r:?}"),
+        }
+        wait(&mut wb, &mut tree, &|wb, _| !wb.merge_reviews.is_empty());
+        let texts: Vec<String> = wb.merge_reviews[0]
+            .panes()
+            .iter()
+            .map(|p| tree.get_mut_quiet::<EditorView>(*p).unwrap().buffer.text())
+            .collect();
+        assert_eq!(texts, ["a\nMAIN\nc\n", "a\nBOTH\nc\n", "a\nSIDE\nc\n"]);
+        // Show Changes to Parents: everything, under each parent.
+        wb.flip_changes_to_parents(&mut tree);
+        wait(&mut wb, &mut tree, &|wb, _| {
+            wb.git_log.log_files_for_tests().len() == 4
+        });
+        let shown = wb.git_log.log_files_for_tests();
+        let to_side = shown
+            .iter()
+            .find(|p| p.ends_with("g.txt") && p.to_string_lossy().contains(&p2[..8]))
+            .unwrap()
+            .clone();
+        match wb.git_log.log_open_for_tests(&to_side) {
+            Some(log::Request::CombinedDiff { files, at }) => {
+                assert_eq!(files[at], (merge.clone(), Some(p2.clone()), gg.clone()));
+                assert_eq!(files.len(), 4);
+            }
+            r => panic!("{r:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The diff viewer's extras (S24): its gear's settings applied, ⌃⇧Tab
     /// to the other pane, each side's commit on its title, Annotate with
     /// Git Blame in both panes, and Open in Separate Window.
@@ -39310,8 +39449,8 @@ pub(crate) mod tests {
             [a.clone(), b.clone()]
         );
         match wb.git_log.history_open_for_tests(h, &b) {
-            Some(log::Request::CombinedDiff { files, path }) => {
-                assert_eq!(path, b);
+            Some(log::Request::CombinedDiff { files, at }) => {
+                assert_eq!(files[at].2, b);
                 assert_eq!(files.len(), 2);
                 assert_eq!(files[1], (c2.clone(), Some(c0.clone()), b.clone()));
             }

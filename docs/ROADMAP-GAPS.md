@@ -837,7 +837,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Configure GPG Key and signature status (§4, L707, medium; D-997): git's own commit.gpgsign applies since OxIDE runs the user's git; no key picker and no signature status in details or as a log column (no gpg/%G? code found)
 - [x] Diff viewer extras (§4, L713, large; D-998): Tabs only, always aligned and synced; no commit-hash tooltip, annotate in diff gutter, pane switch key, Ctrl+Shift+D popup, separate window, align/sync toggles or editor settings
 - [x] External diff and merge tools (§4, L714, medium; done by D-933, the same gap as §1's L250): Diff & Merge settings page has only auto-apply (settings.rs:1220); no external tool configuration
-- [ ] Merge commit review (§4, L723, medium): A merge's files are against its first parent only (cli.rs:472, D-155); no per-parent changes or three-way view of resolutions
+- [x] Merge commit review (§4, L723, medium; D-999): A merge's files are against its first parent only (cli.rs:472, D-155); no per-parent changes or three-way view of resolutions
 - [ ] Log view options and settings (§4, L725, large): Only Show Details and Show/Hide Branches toggles; fixed columns, no compact refs/tag names/author vs commit time/column choice/diff preview/merged changes option/log indexing
 - [ ] Annotate options (§4, L729, medium): No View, Ignore Whitespaces, Detect Movements, timestamp or date-format options for blame
 - [ ] Extract Selected Changes to Separate Commit (§4, L763, medium): Not found (Drop Selected Changes exists, but no split)

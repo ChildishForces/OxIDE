@@ -319,6 +319,20 @@ pub enum Done {
         old: String,
         new: String,
     },
+    /// A merge's files (S24), for the log (`history` `None`) or a tab.
+    MergeFiles {
+        history: Option<u32>,
+        id: String,
+        result: Result<oxide_git::cli::MergeFiles, String>,
+    },
+    /// A merge's resolved file at its first parent, the merge and its
+    /// second parent (S24).
+    MergeTexts {
+        path: PathBuf,
+        commit: String,
+        parents: Vec<String>,
+        texts: [String; 3],
+    },
     /// A diff's sides' commits described (S24), for its titles.
     DiffTips {
         container: WidgetId,
