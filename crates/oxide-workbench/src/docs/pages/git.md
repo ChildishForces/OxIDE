@@ -601,6 +601,10 @@ Recent lines have a stronger blue background, and older ones fade. Rest the mous
 - **Annotate Previous Revision**: the file as it was just before that commit, annotated. It's for stepping back past a commit that only reformatted;
 - **Hide Revision**: annotate as if that commit hadn't happened, its lines going to the commits before it. **Show Hidden Revisions** brings them back;
 - **Copy Revision Number**, **Show Diff** (what the commit changed in the file), **Select in Git Log**, **Open on GitHub** (the file at that commit, at that line) and **Close Annotations**.
+- **Options**: **Ignore Whitespaces** (a line whose only change was whitespace stays the commit's before), **Detect Movements Within File** and **Detect Movements Across Files** (lines moved or copied stay the commit's that first wrote them). Annotations are made again with the new choice;
+- **View**: which of **Author**, **Date**, **Revision** and **Commit Message** each annotation shows, the author's **Names** (first or last name, full name, initials or email), and **Show Commit Timestamp** (the date the commit was made, rather than authored).
+
+These choices are also in Settings ▸ Version Control ▸ Git ▸ Annotate, and dates follow the date format in Settings ▸ Appearance.
 
 ## GitHub
 

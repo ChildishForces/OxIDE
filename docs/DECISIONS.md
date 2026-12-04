@@ -12766,6 +12766,11 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done, as decided here:** IntelliJ's **log index** (a background index of the whole history for fast filtering) has no counterpart to add: OxIDE's filters already search the whole history through `git log` (D-312). IntelliJ's Show Long Edges: the graph always draws them.
 - **Verified:** a workbench test (the user's email and commit times loaded; Hash and Commit Timestamp reaching the lists and settings; two previews in turn leaving one diff tab, the focus in the changes); snapshots of the bolded own commits, the eye and its menu with Columns open.
 
+### D-1001 · S24: Annotate options (L729)
+
+- **What (IntelliJ's):** the annotations' menu gains **Options** (Ignore Whitespaces `-w`, Detect Movements Within File `-M`, Across Files `-C`, the last two exclusive; `oxide_git::blame::blame_with` and `BlameOptions`) and **View** (Author, Date, Revision, Commit Message; Names ▸ First Name, Last Name, Full Name, Initials, Email; Show Commit Timestamp, from the porcelain's `committer-time`, now kept in `Blame::committed`) (`annotate_options.rs`). Each is a global setting (Version Control ▸ Git ▸ Annotate). An Options change blames every annotated editor again; a View change relabels them (`annotation_label`, replacing `git::blame_label`; with nothing chosen, the revision shows so the column isn't blank). Dates keep following Appearance's date format (the gap's "date-format options": that's IntelliJ's global setting too, which OxIDE already has).
+- **Verified:** an `oxide_git` test (a whitespace-only change and a moved block attributed to the first commit with `-w -M`; commit times read); a workbench test (Ignore Whitespaces re-blames the line to its first commit; View's date off, revision on and initials giving "<hash> AKL"); a unit test of the name forms; a snapshot of the annotation menu with Options and View.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

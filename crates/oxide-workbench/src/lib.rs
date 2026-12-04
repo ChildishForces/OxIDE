@@ -25,6 +25,7 @@ pub mod agent_registry;
 pub mod agent_tools;
 pub mod agents;
 mod analysis;
+mod annotate_options;
 mod attachments;
 mod auto_import;
 mod background;
@@ -930,6 +931,8 @@ enum BlameAct {
     /// The file at the line's commit on GitHub (S15).
     OpenOnGitHub,
     Close,
+    /// An Options or View row (S24, `annotate_options`).
+    Option(u8),
 }
 
 /// What a file panel answered for a patch (D-667).
@@ -27530,8 +27533,9 @@ impl Workbench {
             return;
         };
         let (rev, hidden, at) = (v.rev.clone(), v.hidden.clone(), v.path.clone());
+        let opts = self.blame_options();
         self.git.spawn_at(&at, move |root| {
-            let result = oxide_git::blame::blame(root, Some(&rev), &rel, &hidden);
+            let result = oxide_git::blame::blame_with(root, Some(&rev), &rel, &hidden, opts);
             git::Done::BlameView { editor, result }
         });
     }
@@ -27613,11 +27617,24 @@ impl Workbench {
                 }
             }
         }
+        // Options and View (S24), before Close Annotations.
+        let close = entries.pop();
+        let options = self.annotate_option_entries(&mut |opt| {
+            acts.push(CtxAct::Blame(editor, line, BlameAct::Option(opt)));
+            acts.len() - 1
+        });
+        entries.extend(options);
+        entries.push(MenuEntry::Separator);
+        entries.extend(close);
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// A blame annotation's menu row chosen (D-662).
     fn blame_act(&mut self, tree: &mut WidgetTree, editor: WidgetId, line: usize, act: BlameAct) {
+        if let BlameAct::Option(opt) = act {
+            self.annotate_option(tree, opt);
+            return;
+        }
         let Some((commit, orig_line, previous)) = self.blame_line(tree, editor, line) else {
             return;
         };
@@ -27677,6 +27694,7 @@ impl Workbench {
                 let p = self.annotate.get(&editor).cloned().unwrap_or(path);
                 self.toggle_annotate_of(tree, editor, p);
             }
+            BlameAct::Option(_) => {}
         }
     }
 
@@ -27826,7 +27844,7 @@ impl Workbench {
             .into_iter()
             .map(|h| {
                 let c = &commits[*lines.get(h?)?];
-                Some(git::blame_label(c))
+                Some(self.annotation_label(c, None))
             })
             .collect();
         if e.set_annotations(Some(labels)) {
@@ -27874,7 +27892,9 @@ impl Workbench {
             match r.and_then(|h| b.lines.get(h)) {
                 Some(l) => {
                     let c = &b.commits[l.commit];
-                    labels.push(Some(git::blame_label(c)));
+                    labels.push(Some(
+                        self.annotation_label(c, b.committed.get(l.commit).copied()),
+                    ));
                     keys.push(Some(l.commit as u32));
                     ages.push(Some(if b.commits.len() == 1 {
                         0.0
@@ -38062,7 +38082,9 @@ pub(crate) mod tests {
         );
         // The menu: its rows.
         wb.show_blame_menu(&mut tree, editor, 2, (10.0, 10.0));
-        assert_eq!(wb.ctx_menu.as_ref().map(|m| m.2.len()), Some(9));
+        // Nine, and S24's Options (3) and View (4 columns, 5 names, the
+        // timestamp).
+        assert_eq!(wb.ctx_menu.as_ref().map(|m| m.2.len()), Some(22));
         // Hide Revision: `TWO` goes to the first commit; Show Hidden back.
         wb.blame_act(&mut tree, editor, 2, BlameAct::HideRevision);
         pump(&mut wb, &mut tree, &|wb, tree| {
@@ -39076,6 +39098,76 @@ pub(crate) mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Annotate's options (S24): Ignore Whitespaces blames again with
+    /// `-w`; View changes the labels.
+    #[test]
+    fn annotate_options() {
+        let dir = std::env::temp_dir().join(format!("oxide-annotate-opts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "ada@example.com"]);
+        g(&["config", "user.name", "Ada King Lovelace"]);
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "value\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "first"]);
+        let first = g(&["rev-parse", "HEAD"]);
+        std::fs::write(&path, "    value\n").unwrap();
+        g(&["commit", "-qam", "indent"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        wait(&mut wb, &mut tree, &|wb| wb.git.repo.is_some());
+        wb.open(&mut tree, &path).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        wb.toggle_annotate_of(&mut tree, editor, path.clone());
+        let who = |wb: &Workbench| {
+            wb.blame_views
+                .get(&editor)
+                .and_then(|v| v.blame.as_ref())
+                .map(|b| b.commits[b.lines[0].commit].id.clone())
+        };
+        wait(&mut wb, &mut tree, &|wb| who(wb).is_some());
+        assert_ne!(who(&wb).unwrap(), first);
+        wb.annotate_option(&mut tree, annotate_options::WHITESPACE);
+        wait(&mut wb, &mut tree, &|wb| {
+            who(wb).as_deref() == Some(first.as_str())
+        });
+        // View: initials and the revision, no date.
+        let c = {
+            let b = wb.blame_views[&editor].blame.as_ref().unwrap();
+            b.commits[b.lines[0].commit].clone()
+        };
+        assert!(wb.annotation_label(&c, None).ends_with(" Ada"));
+        wb.annotate_option(&mut tree, annotate_options::DATE);
+        wb.annotate_option(&mut tree, annotate_options::REVISION);
+        wb.annotate_option(&mut tree, annotate_options::NAME + 3);
+        assert_eq!(
+            wb.annotation_label(&c, None),
+            format!("{} AKL", &first[..8])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The log's View Options (S24): the options reach the lists, the

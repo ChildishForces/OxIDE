@@ -21,13 +21,6 @@ use oxide_git::{Branches, FileStatus, LineChangeKind, Repo, StatusKind};
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 
-/// A blame label: the commit's date and its author's first name, as
-/// IntelliJ's annotations.
-pub fn blame_label(c: &oxide_git::Commit) -> String {
-    let first = c.author.split_whitespace().next().unwrap_or("");
-    format!("{} {first}", c.date())
-}
-
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
 

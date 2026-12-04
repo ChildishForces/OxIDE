@@ -24,6 +24,28 @@ pub struct Blame {
     pub lines: Vec<BlameLine>,
     pub commits: Vec<Commit>,
     pub previous: Vec<Option<(String, String)>>,
+    /// Each commit's commit time (S24; the commits' `time` is the
+    /// author's).
+    pub committed: Vec<i64>,
+}
+
+/// How lines are attributed (S24, IntelliJ's Annotate ▸ Options).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlameOptions {
+    /// Whitespace changes don't count (`-w`).
+    pub ignore_whitespace: bool,
+    pub movements: Movements,
+}
+
+/// Lines moved or copied go to where they came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Movements {
+    #[default]
+    None,
+    /// Within the file (`-M`).
+    WithinFile,
+    /// From other files changed in the same commit too (`-C`).
+    AcrossFiles,
 }
 
 /// Blame `rel` at `rev` (`None`: the working tree's file), ignoring the
@@ -34,7 +56,26 @@ pub fn blame(
     rel: &str,
     ignore: &[String],
 ) -> Result<Blame, String> {
+    blame_with(root, rev, rel, ignore, BlameOptions::default())
+}
+
+/// `blame` with options (S24).
+pub fn blame_with(
+    root: &Path,
+    rev: Option<&str>,
+    rel: &str,
+    ignore: &[String],
+    opts: BlameOptions,
+) -> Result<Blame, String> {
     let mut args: Vec<String> = vec!["blame".into(), "--porcelain".into()];
+    if opts.ignore_whitespace {
+        args.push("-w".into());
+    }
+    match opts.movements {
+        Movements::None => {}
+        Movements::WithinFile => args.push("-M".into()),
+        Movements::AcrossFiles => args.push("-C".into()),
+    }
     for i in ignore {
         args.push(format!("--ignore-rev={i}"));
     }
@@ -73,6 +114,7 @@ pub fn parse(out: &str) -> Blame {
                     message: String::new(),
                 });
                 b.previous.push(None);
+                b.committed.push(0);
                 b.commits.len() - 1
             });
             current = Some(k);
@@ -89,6 +131,7 @@ pub fn parse(out: &str) -> Blame {
             "author" => c.author = rest.to_string(),
             "author-mail" => c.email = rest.trim_matches(['<', '>']).to_string(),
             "author-time" => c.time = rest.parse().unwrap_or(0),
+            "committer-time" => b.committed[k] = rest.parse().unwrap_or(0),
             "author-tz" => {
                 let sign = if rest.starts_with('-') { -1 } else { 1 };
                 let digits = rest.trim_start_matches(['+', '-']);
@@ -116,6 +159,46 @@ pub fn parse(out: &str) -> Blame {
 mod tests {
     use super::*;
     use crate::cli::git;
+
+    /// Options (S24): a whitespace-only change ignored gives its lines to
+    /// the commit before; a line moved within the file stays its first
+    /// commit's with Detect Movements; commit times read.
+    #[test]
+    fn blame_options() {
+        let dir = std::env::temp_dir().join(format!("oxide-blame-opts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| git(&dir, a).unwrap();
+        g(&["init", "-q"]);
+        g(&["config", "user.name", "Ann"]);
+        g(&["config", "user.email", "ann@x"]);
+        let body: String = (0..8)
+            .map(|i| format!("line number {i} of the file\n"))
+            .collect();
+        std::fs::write(dir.join("f"), &body).unwrap();
+        g(&["add", "f"]);
+        g(&["commit", "-qm", "first"]);
+        let first = g(&["rev-parse", "HEAD"]);
+        // Whitespace only on line 0; lines 5..8 moved to the top.
+        let lines: Vec<String> = body.lines().map(String::from).collect();
+        let mut moved: Vec<String> = lines[5..].to_vec();
+        moved.push(format!("  {}", lines[0]));
+        moved.extend(lines[1..5].iter().cloned());
+        std::fs::write(dir.join("f"), moved.join("\n") + "\n").unwrap();
+        g(&["commit", "-qam", "second"]);
+        let who = |b: &Blame, line: usize| b.commits[b.lines[line].commit].id.clone();
+        let plain = blame(&dir, None, "f", &[]).unwrap();
+        assert_ne!(who(&plain, 3), first, "the reindented line is the second's");
+        assert!(plain.committed.iter().all(|t| *t > 0));
+        let opts = BlameOptions {
+            ignore_whitespace: true,
+            movements: Movements::WithinFile,
+        };
+        let b = blame_with(&dir, None, "f", &[], opts).unwrap();
+        assert_eq!(who(&b, 3), first, "whitespace ignored");
+        assert_eq!(who(&b, 0), first, "moved within the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Each line's commit and its line there; a revision hidden gives its
     /// lines to the commit before; blame at an older revision.
