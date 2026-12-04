@@ -171,6 +171,7 @@ platform_pages![
     "find-replace",
     "voice-input",
     "local-history",
+    "copyright",
     "file-previews",
     "search-everywhere",
     "navigation",

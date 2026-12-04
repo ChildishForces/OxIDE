@@ -817,7 +817,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Refactoring preview in the Find window and conflict dialog (§3, L584, medium; D-985): Change Signature and Move preview in a Find tab with Do Refactor and have a Problems Detected Continue/Cancel dialog (D-610, code-actions.md:120,147); usages can't be excluded there and Rename and other refactorings have no such preview
 - [ ] Emmet (§3, L598, large): No Emmet anywhere
 - [x] Recent Changes (§3, L618, medium; D-986): Listed as not done (DECISIONS.md:11080)
-- [ ] Copyright profiles (§3, L623, medium): No copyright profiles or Update Copyright
+- [x] Copyright profiles (§3, L623, medium; D-987): No copyright profiles or Update Copyright
 - [ ] Grammar and style checks (§3, L627, large): Only spelling (D-725–727); no grammar engine (needs a decision on one)
 - [ ] More natural languages and AI agent spec analysis (§3, L628, medium): American English dictionary only (spelling.md:8); no other languages or AGENTS.md/SKILL.md analysis
 

@@ -89,7 +89,7 @@ pub const REGISTRY_PAGE: &str = "Tools/AI Agents/Agent Registry";
 /// Settings ▸ Tools ▸ External Tools (D-818), built by the workbench.
 pub const EXTERNAL_TOOLS_PAGE: &str = "Tools/External Tools";
 /// The pages the workbench builds through [`PageEvent::ShowCustom`].
-pub const CUSTOM_PAGES: [&str; 7] = [
+pub const CUSTOM_PAGES: [&str; 8] = [
     SCOPES_PAGE,
     FILE_COLORS_PAGE,
     MCP_SERVER_PAGE,
@@ -97,6 +97,7 @@ pub const CUSTOM_PAGES: [&str; 7] = [
     REGISTRY_PAGE,
     EXTERNAL_TOOLS_PAGE,
     crate::intentions_page::PAGE,
+    crate::copyright::PAGE,
 ];
 /// Settings ▸ Editor ▸ Inspections (D-710), built by the workbench.
 pub const INSPECTIONS_PAGE: &str = crate::inspections::PAGE;
@@ -276,6 +277,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     }
     if path == REGISTRY_PAGE {
         t.push_str(" acp agents registry install update browse");
+    }
+    if path == crate::copyright::PAGE {
+        t.push_str(" copyright notice profiles license header update");
     }
     if path == crate::intentions_page::PAGE {
         t.push_str(" intentions context actions alt enter assists refactorings turn off disable");
@@ -2171,6 +2175,15 @@ impl SettingsDialog {
     /// The draft's settings (the Keymap page edits them too).
     pub fn draft(&self) -> Option<Rc<RefCell<Settings>>> {
         self.open.as_ref().map(|o| o.draft.0.clone())
+    }
+
+    /// The scope the shown page's switch chooses (Global where it has
+    /// none), for a page the workbench builds (S23: Copyright's).
+    pub fn current_scope(&self) -> Scope {
+        self.open
+            .as_ref()
+            .and_then(|o| Self::scope_of(o, &o.current))
+            .unwrap_or(Scope::Global)
     }
 
     /// Show the page at `path` (e.g. `Editor/Font`) if the window is open

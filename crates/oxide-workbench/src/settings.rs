@@ -2767,6 +2767,8 @@ pub fn platform() -> Vec<SettingDef> {
         // Diagrams' layout (S21).
         .chain(crate::diagrams::settings())
         .chain(crate::reload::settings())
+        // Copyright (S23).
+        .chain(crate::copyright::settings())
         .collect()
 }
 

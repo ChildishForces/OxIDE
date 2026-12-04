@@ -51,6 +51,8 @@ pub mod components_page;
 mod conflicts_dialog;
 pub mod consent;
 pub mod console;
+mod copyright;
+mod copyright_page;
 pub mod coverage;
 pub mod debug;
 mod debug_breakpoints;
@@ -3938,6 +3940,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_SHOW_WORKTREES, "Show Git Worktrees"),
         (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         (LOCAL_HISTORY_LABEL, "Put Label…"),
+        (copyright::UPDATE, "Update Copyright…"),
         (OPEN_PROJECT, "Open…"),
         (NEW_PROJECT, "New Project…"),
         (CLONE_REPOSITORY, "Clone Repository…"),
@@ -9036,6 +9039,8 @@ impl Workbench {
                     .and_then(|_| std::fs::write(&path, ""));
                 match made {
                     Ok(()) => {
+                        // The project's copyright notice (S23).
+                        self.copyright_new_file(&path);
                         if let Err(e) = self.open(tree, &path) {
                             self.notice = Some(format!("Can't open {name}: {e}"));
                         } else if let Some(d) = self.editors.active() {
@@ -9055,6 +9060,9 @@ impl Workbench {
                 let kind = self.file_prompt.kind();
                 match (item.create)(&dir, name.trim(), kind) {
                     Ok(files) => {
+                        for f in &files {
+                            self.copyright_new_file(f);
+                        }
                         if let Some(first) = files.first() {
                             if let Err(e) = self.open(tree, first) {
                                 self.notice = Some(format!("Can't open {name}: {e}"));
@@ -22353,6 +22361,20 @@ impl Workbench {
                 // Power Save Mode (S21), after File Properties.
                 file.items.insert(12, MenuItem::Action(POWER_SAVE_MODE));
             }
+            // Update Copyright… (S23), after Reformat Code.
+            if let Some(code) = bar.menus.iter_mut().find(|m| m.title == "Code")
+                && !code
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Action(x) if *x == copyright::UPDATE))
+            {
+                let at = code
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, MenuItem::Action(x) if *x == actions::REFORMAT_CODE))
+                    .map_or(code.items.len(), |i| i + 1);
+                code.items.insert(at, MenuItem::Action(copyright::UPDATE));
+            }
             // Voice Input (S21), after Paste Special.
             if let Some(edit) = bar.menus.iter_mut().find(|m| m.title == "Edit") {
                 let at = edit
@@ -33004,6 +33026,10 @@ impl Workbench {
         }
         if *action == LOCAL_HISTORY_LABEL {
             self.ask_label(tree);
+            return true;
+        }
+        if *action == copyright::UPDATE {
+            self.update_copyright(tree);
             return true;
         }
         if *action == local_history::RECENT_CHANGES {
@@ -44096,6 +44122,68 @@ pub(crate) mod tests {
             tree.get_mut::<EditorView>(e).unwrap().buffer.text(),
             "w = 1\ny = w\nz = w\n",
             "Continue: the rename made"
+        );
+    }
+
+    /// Update Copyright (S23): the open file's notice added (undoable),
+    /// a folder's files' on disk, an old notice replaced; new files get
+    /// it; without a profile, a notice says where to make one.
+    #[test]
+    fn update_copyright_and_new_files() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.comments = vec![language::CommentContribution {
+            extensions: vec!["txt"],
+            line: Some("#"),
+            block: None,
+            line_wrap: None,
+        }];
+        let a = dir.join("a.txt");
+        let i = wb.open(&mut tree, &a).unwrap();
+        let e = wb.editors.docs[i].editor;
+        tree.set_focus(Some(e));
+        wb.perform_action_without_cx(&mut tree, &copyright::UPDATE);
+        assert!(
+            wb.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("Settings ▸ Editor ▸ Copyright")
+        );
+        copyright::set_profiles(
+            &mut wb.settings,
+            &[copyright::Profile {
+                name: "Acme".into(),
+                notice: "Copyright (c) Acme, $file.fileName".into(),
+            }],
+        );
+        wb.settings.set(
+            copyright::DEFAULT_KEY,
+            Some(serde_json::Value::from("Acme")),
+            settings::Scope::Project,
+        );
+        wb.perform_action_without_cx(&mut tree, &copyright::UPDATE);
+        assert_eq!(
+            tree.get_mut::<EditorView>(e).unwrap().buffer.text(),
+            "# Copyright (c) Acme, a.txt\n\nalpha\n"
+        );
+        // A folder's: on disk, an old notice replaced.
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("x.txt"), "# Copyright 1999\nx\n").unwrap();
+        std::fs::write(sub.join("y.rs"), "fn y() {}\n").unwrap();
+        let files = wb.copyright_files(std::slice::from_ref(&sub));
+        assert_eq!(files, vec![sub.join("x.txt")], "only files with comments");
+        assert!(wb.copyright_file(&mut tree, &sub.join("x.txt")));
+        assert_eq!(
+            std::fs::read_to_string(sub.join("x.txt")).unwrap(),
+            "# Copyright (c) Acme, x.txt\nx\n"
+        );
+        // A new file.
+        let n = dir.join("new.txt");
+        std::fs::write(&n, "").unwrap();
+        wb.copyright_new_file(&n);
+        assert_eq!(
+            std::fs::read_to_string(&n).unwrap(),
+            "# Copyright (c) Acme, new.txt\n"
         );
     }
 

@@ -159,6 +159,8 @@ pub enum Act {
     /// Reformat Code (true) or Optimize Imports (false) on files and
     /// folders: a dialog for folders, at once for files.
     Format(Vec<PathBuf>, bool),
+    /// Update Copyright… on these (S23).
+    Copyright(Vec<PathBuf>),
     /// Compare With…: another file to choose.
     CompareWith(PathBuf),
     /// Two files selected: compared.
@@ -1207,6 +1209,8 @@ impl Workbench {
                 .keys("⌃⌥O")
                 .into(),
         );
+        acts.push(CtxAct::Project(Act::Copyright(files.to_vec())));
+        out.push(MenuRow::new("Update Copyright…", acts.len() - 1).into());
         out
     }
 
@@ -1326,6 +1330,7 @@ impl Workbench {
             }
             Act::ShowBookmarks => self.show_bookmarks(tree),
             Act::Format(paths, reformat) => self.format_paths(tree, paths, reformat),
+            Act::Copyright(paths) => self.update_copyright_in(tree, paths),
             Act::CompareWith(p) => {
                 self.pv.compare_pick = Some(p);
                 self.pv.compare_asked = true;

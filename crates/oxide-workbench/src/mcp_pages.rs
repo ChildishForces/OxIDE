@@ -1190,6 +1190,8 @@ pub(crate) enum CustomPage {
     Registry(Box<crate::agent_registry::RegistryPage>),
     /// Editor ▸ Intentions (S23).
     Intentions(crate::intentions_page::IntentionsPage),
+    /// Editor ▸ Copyright (S23).
+    Copyright(crate::copyright_page::CopyrightPage),
 }
 
 impl crate::Workbench {
@@ -1229,6 +1231,9 @@ impl crate::Workbench {
             crate::settings_dialog::AGENT_MCP_PAGE => {
                 CustomPage::Servers(ServersPage::build(t, parent, draft))
             }
+            crate::copyright::PAGE => CustomPage::Copyright(
+                crate::copyright_page::CopyrightPage::build(t, parent, draft.0),
+            ),
             crate::intentions_page::PAGE => {
                 CustomPage::Intentions(crate::intentions_page::IntentionsPage::build(
                     t,
@@ -1249,6 +1254,7 @@ impl crate::Workbench {
         let Some(page) = &mut self.custom_page else {
             return;
         };
+        let scope = self.settings_dialog.current_scope();
         let Some(t) = self.settings_dialog.tree(tree) else {
             return;
         };
@@ -1261,6 +1267,10 @@ impl crate::Workbench {
             }
             CustomPage::Servers(p) => p.sync(t),
             CustomPage::Intentions(p) => p.sync(t),
+            CustomPage::Copyright(p) => {
+                p.set_scope(t, scope);
+                p.sync(t)
+            }
             CustomPage::Registry(p) => {
                 let wake = self.waker.clone();
                 let installed = p.sync(t, &mut self.registry, move || {
