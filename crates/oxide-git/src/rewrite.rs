@@ -83,6 +83,10 @@ pub enum Step {
     /// Picked, then a patch (a file) taken back out of it and the commit
     /// amended: Drop Selected Changes.
     PickWithout(String, PathBuf),
+    /// As `PickWithout`, then the patch committed on its own after it,
+    /// with the message in the file (S24: Extract Selected Changes to
+    /// Separate Commit).
+    PickExtracting(String, PathBuf, PathBuf),
 }
 
 impl Step {
@@ -94,7 +98,8 @@ impl Step {
             | Step::Fixup(i)
             | Step::Squash(i, _)
             | Step::Drop(i)
-            | Step::PickWithout(i, _) => i,
+            | Step::PickWithout(i, _)
+            | Step::PickExtracting(i, ..) => i,
         }
     }
 }
@@ -244,6 +249,14 @@ fn todo(steps: &[Step], files: &mut Vec<PathBuf>) -> Result<String, String> {
                     quoted(patch)
                 ));
             }
+            Step::PickExtracting(i, patch, message) => {
+                out.push_str(&format!("pick {i}\n"));
+                out.push_str(&format!(
+                    "exec git apply -R --index {p} && git commit --amend --no-edit --allow-empty --no-verify && git apply --index {p} && git commit --no-verify --cleanup=strip -F {m}\n",
+                    p = quoted(patch),
+                    m = quoted(message)
+                ));
+            }
         }
     }
     Ok(out)
@@ -369,6 +382,37 @@ pub fn drop_changes(root: &Path, id: &str, files: &[String]) -> Result<String, S
     let r = rewrite(root, base.as_deref(), &steps);
     if r.is_ok() {
         let _ = std::fs::remove_file(&f);
+    }
+    r
+}
+
+/// Extract Selected Changes to Separate Commit (S24): commit `id`
+/// rewritten without its changes to `files`, which become a commit of
+/// their own right after it, with `message` (the author's the original's
+/// committer: git's for the new commit).
+pub fn extract_changes(
+    root: &Path,
+    id: &str,
+    files: &[String],
+    message: &str,
+) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("The new commit needs a message".into());
+    }
+    let patch = patch_of(root, id, files)?;
+    if patch.trim().is_empty() {
+        return Err("Those files have no changes in that commit".into());
+    }
+    let f = temp("patch", &patch)?;
+    let m = temp("message", message)?;
+    let base = oldest_base(root, &[id.to_string()])?;
+    let steps = steps_with(root, base.as_deref(), &|c| {
+        (c == id).then(|| Step::PickExtracting(c.to_string(), f.clone(), m.clone()))
+    })?;
+    let r = rewrite(root, base.as_deref(), &steps);
+    if r.is_ok() {
+        let _ = std::fs::remove_file(&f);
+        let _ = std::fs::remove_file(&m);
     }
     r
 }
@@ -558,6 +602,28 @@ mod tests {
             "b.txt"
         );
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "0\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Extract Selected Changes (S24): a commit split, the selected file's
+    /// changes in a new commit right after it; the commits after kept.
+    #[test]
+    fn extract_selected_changes() {
+        let (dir, _) = repo("x");
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "B\n").unwrap();
+        git(&dir, &["commit", "-qam", "both"]).unwrap();
+        let both = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "C\n").unwrap();
+        git(&dir, &["add", "c.txt"]).unwrap();
+        git(&dir, &["commit", "-qm", "after"]).unwrap();
+        assert!(extract_changes(&dir, &both, &["a.txt".into()], "  ").is_err());
+        extract_changes(&dir, &both, &["a.txt".into()], "only a\n\nsplit out").unwrap();
+        assert_eq!(subjects(&dir)[..3], ["after", "only a", "both"]);
+        let files = |rev: &str| git(&dir, &["show", "--name-only", "--format=", rev]).unwrap();
+        assert_eq!(files("HEAD~1"), "a.txt");
+        assert_eq!(files("HEAD~2"), "b.txt");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "A\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -840,7 +840,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Merge commit review (§4, L723, medium; D-999): A merge's files are against its first parent only (cli.rs:472, D-155); no per-parent changes or three-way view of resolutions
 - [x] Log view options and settings (§4, L725, large; D-1000): Only Show Details and Show/Hide Branches toggles; fixed columns, no compact refs/tag names/author vs commit time/column choice/diff preview/merged changes option/log indexing
 - [x] Annotate options (§4, L729, medium; D-1001): No View, Ignore Whitespaces, Detect Movements, timestamp or date-format options for blame
-- [ ] Extract Selected Changes to Separate Commit (§4, L763, medium): Not found (Drop Selected Changes exists, but no split)
+- [x] Extract Selected Changes to Separate Commit (§4, L763, medium; D-1002): Not found (Drop Selected Changes exists, but no split)
 - [ ] Issue navigation patterns (§4, L766, medium): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
 - [ ] Share Project on GitHub (§4, L770, medium): No create-repository-and-push action found
 - [ ] Create Gist (§4, L775, medium): Not found (the token requests the `gist` scope, but nothing uses it)

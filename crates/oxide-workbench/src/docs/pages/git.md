@@ -454,6 +454,7 @@ The same menu acts on the files you've selected there:
 - **Cherry-Pick Selected Changes** applies the commit's changes to those files to your working tree, for a commit not on your branch;
 - **Revert Selected Changes** takes them back out of your working tree;
 - **Drop Selected Changes** rewrites the commit without them, after asking.
+- **Extract Selected Changes to Separate Commit…** splits the commit: it keeps the other files' changes, and the selected ones become a commit of their own right after it, with the message you give (the original's to start from). The commits after it are kept.
 
 ### Comparing with a revision, branch or tag
 

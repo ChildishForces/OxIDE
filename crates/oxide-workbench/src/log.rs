@@ -2962,6 +2962,20 @@ impl Log {
         h.changes.borrow().diff(&path)
     }
 
+    /// A listed commit's full message (S24), if a list has it.
+    pub fn message_of(&self, tree: &mut WidgetTree, id: &str) -> Option<String> {
+        let mut views: Vec<WidgetId> = self.ids.borrow().map(|i| i.view).into_iter().collect();
+        views.extend(self.histories.borrow().iter().map(|h| h.view));
+        views.into_iter().find_map(|v| {
+            let v = tree.get_mut_quiet::<LogView>(v)?;
+            v.all
+                .iter()
+                .chain(v.commits.iter())
+                .find(|c| c.id == id)
+                .map(|c| c.message.clone())
+        })
+    }
+
     /// A request made as if from the lists (S24: a preview's diff).
     pub fn push_request(&self, r: Request) {
         self.requests.borrow_mut().push(r);

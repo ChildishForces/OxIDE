@@ -12771,6 +12771,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (IntelliJ's):** the annotations' menu gains **Options** (Ignore Whitespaces `-w`, Detect Movements Within File `-M`, Across Files `-C`, the last two exclusive; `oxide_git::blame::blame_with` and `BlameOptions`) and **View** (Author, Date, Revision, Commit Message; Names ▸ First Name, Last Name, Full Name, Initials, Email; Show Commit Timestamp, from the porcelain's `committer-time`, now kept in `Blame::committed`) (`annotate_options.rs`). Each is a global setting (Version Control ▸ Git ▸ Annotate). An Options change blames every annotated editor again; a View change relabels them (`annotation_label`, replacing `git::blame_label`; with nothing chosen, the revision shows so the column isn't blank). Dates keep following Appearance's date format (the gap's "date-format options": that's IntelliJ's global setting too, which OxIDE already has).
 - **Verified:** an `oxide_git` test (a whitespace-only change and a moved block attributed to the first commit with `-w -M`; commit times read); a workbench test (Ignore Whitespaces re-blames the line to its first commit; View's date off, revision on and initials giving "<hash> AKL"); a unit test of the name forms; a snapshot of the annotation menu with Options and View.
 
+### D-1002 · S24: Extract Selected Changes to Separate Commit (L763)
+
+- **What (IntelliJ's):** a commit's files' menu (log or History tab, on the current branch) has **Extract Selected Changes to Separate Commit…**: the message dialog (the original's message to edit; Extract), then `rewrite::extract_changes`: the rebase picks the commit, takes the files' patch back out and amends it, then applies the patch again and commits it with the message (`Step::PickExtracting`, one `exec` line, `--no-verify` as Drop Selected Changes', D-665), the commits after it replayed. A pushed commit gets a notice that pushing it split needs a force push.
+- **Why:** the roadmap's split gap; IntelliJ puts the extracted changes right after the original, as here.
+- **Verified:** an `oxide_git` test (a two-file commit split with a commit after it: the subjects, each commit's files, an empty message refused); the workbench's selected-changes test extended (the dialog answered; the new commit holds a.txt, the original b.txt).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

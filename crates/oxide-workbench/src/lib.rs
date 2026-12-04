@@ -987,6 +987,9 @@ enum HistoryDialog {
 enum HistoryEdit {
     Reword(String),
     Squash(Vec<String>),
+    /// Extract Selected Changes to Separate Commit (S24): the commit and
+    /// the files (relative).
+    Extract(String, Vec<String>),
 }
 
 /// What a history question leads to.
@@ -1071,6 +1074,8 @@ enum SelectedAct {
     CherryPick,
     Revert,
     Drop,
+    /// Extract to Separate Commit (S24).
+    Extract,
 }
 
 /// What a context menu's row does (D-244): an action (the editor's menu,
@@ -29339,6 +29344,22 @@ impl Workbench {
                     HistoryThen::DropChanges(commit, rels),
                 );
             }
+            SelectedAct::Extract => {
+                // The new commit's message, the original's to start from.
+                let message = self.git_log.message_of(tree, &commit).unwrap_or_default();
+                if self.git_log.pushed(tree, std::slice::from_ref(&commit)) {
+                    self.notice = Some(
+                        "The commit has been pushed: pushing it split will need a force push"
+                            .into(),
+                    );
+                }
+                self.history_message(
+                    tree,
+                    "Extract Selected Changes to Separate Commit",
+                    message.trim_end(),
+                    HistoryEdit::Extract(commit, rels),
+                );
+            }
         }
     }
 
@@ -29370,6 +29391,11 @@ impl Workbench {
             ),
             (selected(SelectedAct::Revert), "Revert Selected Changes", on),
             (selected(SelectedAct::Drop), "Drop Selected Changes", on),
+            (
+                selected(SelectedAct::Extract),
+                "Extract Selected Changes to Separate Commit…",
+                on,
+            ),
         ];
         let acts = vec![
             CtxAct::GitFile(GitFileAct::Diff {
@@ -31969,6 +31995,7 @@ impl Workbench {
         let ok = match edit {
             HistoryEdit::Reword(_) => "OK",
             HistoryEdit::Squash(_) => "Squash",
+            HistoryEdit::Extract(..) => "Extract",
         };
         let d = history_dialogs::MessageDialog::show(tree, title, message, ok);
         self.history_dialog = Some(HistoryDialog::Message(d, edit));
@@ -32007,6 +32034,13 @@ impl Workbench {
                             .run_at(&hr, &format!("Squashed {n} commits"), move |root| {
                                 rewrite::squash(root, &ids, &message)
                             });
+                    }
+                    HistoryEdit::Extract(id, files) => {
+                        self.git.run_at(
+                            &hr,
+                            "Extracted the selected changes to a separate commit",
+                            move |root| rewrite::extract_changes(root, &id, &files, &message),
+                        );
                     }
                 }
             }
@@ -41090,6 +41124,25 @@ pub(crate) mod tests {
         };
         pump(&mut wb, &mut tree, &|| shown() == "b.txt");
         assert_eq!(read("a.txt"), "a\n");
+        // Extract (S24): a commit's a.txt change split into a commit of
+        // its own right after it, with the message given.
+        std::fs::write(&a, "A2\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "B2\n").unwrap();
+        git(&["commit", "-qam", "two files"]);
+        let two = git(&["rev-parse", "HEAD"]);
+        wb.selected_changes(&mut tree, SelectedAct::Extract, two, vec![a.clone()]);
+        let Some(HistoryDialog::Message(m, _)) = wb.history_dialog.as_ref() else {
+            panic!("a message asked for");
+        };
+        m.answer_for_tests(&mut tree, "a alone");
+        let subject =
+            || oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap_or_default();
+        pump(&mut wb, &mut tree, &|| subject() == "a alone");
+        assert_eq!(shown(), "a.txt");
+        assert_eq!(
+            git(&["show", "--name-only", "--format=%s", "HEAD~1"]),
+            "two files\n\nb.txt"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
