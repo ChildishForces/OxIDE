@@ -284,8 +284,10 @@ impl Coverage {
             title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, wb| {
-                let row = tree.add(Panel::new(Style {
-                    flex_direction: FlexDirection::Row,
+                // A hairline under the header, and one after the toolbar,
+                // as the other bottom windows' (Problems').
+                let column = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
                     size: Size {
                         width: Dimension::percent(1.0),
@@ -297,6 +299,23 @@ impl Coverage {
                     },
                     ..Default::default()
                 }));
+                crate::build::hairline(tree, column, false);
+                let row = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        flex_grow: 1.0,
+                        size: Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::percent(1.0),
+                        },
+                        min_size: Size {
+                            width: LengthPercentageAuto::length(0.0),
+                            height: LengthPercentageAuto::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
                 let side = tree.add_child(
                     row,
                     Panel::new(Style {
@@ -333,6 +352,7 @@ impl Coverage {
                     .groups(&[2, 2])
                     .on_click(move |_, i| c.borrow_mut().push(i)),
                 );
+                crate::build::hairline(tree, row, true);
                 let (t, handle) = (targets.clone(), wb.clone());
                 let view = TreeView::new(empty_tree())
                     .expanding()
@@ -358,7 +378,7 @@ impl Coverage {
                 view_cell.set(Some(tree.add_child(host, view)));
                 let hints = empty_state(tree, &clicks);
                 empty_cell.set(Some(crate::empty_state(tree, host, hints)));
-                row
+                column
             }),
         }
     }

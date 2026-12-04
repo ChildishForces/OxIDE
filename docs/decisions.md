@@ -13062,6 +13062,11 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **What (Chris):** "the spinner in tabs is too close to the text, can we ensure we have a gap similar to between the text and icon." The spinner (and the attention dot drawn in its place, D-474) sat 4 px after the title; it now sits `GAP` (6 px) after it, the gap between a tab's icon and its title, and the tab's width allows for it (`GAP + SPINNER`).
 - **Verified:** the tabs' tests (the gap asserted from the title's end; the tab's width); a kitchen sink snapshot of the Tabs page.
 
+### D-1041 · Coverage, Services and Endpoints get the bottom windows' hairlines (user)
+
+- **What (Chris):** "make sure we are adding the hairline borders to the coverage, services and endpoints sections (toolbars at top and left)." As Problems' (and Git's, D-433): a hairline under the header in all three (`build::hairline`), and in Coverage one between its toolbar down the left and the tree. Services' panes already had the split's line between them.
+- **Verified:** snapshots of the three windows beside Problems'; the workbench tests with the layout check.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

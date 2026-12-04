@@ -884,7 +884,11 @@ impl Services {
 /// The window: the toolbar over the tree on the left, the details' tabs
 /// over their content on the right.
 fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
-    let row = tree.add(Panel::new(fill(FlexDirection::Row)));
+    // A hairline under the header, as the other bottom windows'; the
+    // panes under it.
+    let column = tree.add(Panel::new(fill(FlexDirection::Column)));
+    crate::build::hairline(tree, column, false);
+    let row = tree.add_child(column, Panel::new(fill(FlexDirection::Row)));
     let left = tree.add(Panel::new(fill(FlexDirection::Column)));
     let pad = |v: f32| LengthPercentage::length(v);
     let bar_box = tree.add_child(
@@ -969,7 +973,7 @@ fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
             ..SplitOptions::new(Axis::Horizontal, Side::Leading, 480.0)
         },
     );
-    row
+    column
 }
 
 /// Keys of every node, for finding one (tests).

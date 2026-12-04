@@ -250,6 +250,8 @@ fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
         },
         ..Default::default()
     }));
+    // A hairline under the header, as the other bottom windows'.
+    crate::build::hairline(tree, col, false);
     let bar = tree.add_child(
         col,
         Panel::new(Style {
