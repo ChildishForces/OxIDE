@@ -2697,6 +2697,9 @@ pub struct Workbench {
     coverage_menu: status::Choices<CoverageChoice>,
     /// Imports added on the fly and for pasted code (D-601).
     auto_import: auto_import::AutoImport,
+    /// Diagnostics read for names to import (S25): by editor, the version
+    /// and how many.
+    import_diags_seen: std::collections::HashMap<WidgetId, (u64, usize)>,
     /// Select Imports to Add, open (D-606): its editor and the offers.
     /// The Fix Alls still to ask for a file in a format run (D-910).
     fix_queue: (
@@ -5041,6 +5044,7 @@ impl Workbench {
             coverage_shown: std::collections::HashMap::new(),
             coverage_menu: status::Choices::default(),
             auto_import: auto_import::AutoImport::default(),
+            import_diags_seen: Default::default(),
             import_dialog: None,
             settings_import: None,
             fix_queue: (None, Default::default()),
@@ -13016,7 +13020,38 @@ impl Workbench {
         let on_the_fly = self.settings.bool("editor.auto_import.on_the_fly");
         let paste_mode = self.settings.text("editor.auto_import.paste");
         let on_paste = paste_mode != "never";
-        for (editor, version, ranges) in std::mem::take(&mut self.analysis.unresolved) {
+        let mut unresolved = std::mem::take(&mut self.analysis.unresolved);
+        // Names a server says it can't find in a diagnostic (S25), for
+        // languages whose servers don't mark them as tokens: once per
+        // version of their diagnostics.
+        for (editor, path) in self.all_docs() {
+            let codes = language::unresolved_codes(&self.imports, &path);
+            if codes.is_empty() || unresolved.iter().any(|(e, ..)| *e == editor) {
+                continue;
+            }
+            let Some(version) = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .map(|e| e.buffer.version())
+            else {
+                continue;
+            };
+            let ranges: Vec<oxide_lsp::Range> = self
+                .analysis
+                .diagnostics_of(editor)
+                .iter()
+                .filter(|d| d.code.as_deref().is_some_and(|c| codes.contains(&c)))
+                .map(|d| d.range)
+                .collect();
+            let key = (version, ranges.len());
+            if self.import_diags_seen.get(&editor) == Some(&key) {
+                continue;
+            }
+            self.import_diags_seen.insert(editor, key);
+            if !ranges.is_empty() {
+                unresolved.push((editor, version, ranges));
+            }
+        }
+        for (editor, version, ranges) in unresolved {
             let Some(path) = self.path_of(editor) else {
                 continue;
             };
@@ -44288,6 +44323,7 @@ pub(crate) mod tests {
             extensions: vec!["rs"],
             title: "Remove all unused imports",
             add: &["Import `"],
+            unresolved_codes: &[],
         }];
         assert_eq!(
             language::imports_title(&langs, Path::new("a.rs")),

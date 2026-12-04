@@ -103,6 +103,7 @@ impl Language for Rust {
                 title: "Remove all unused imports",
                 // Its auto_import assist (D-601): "Import `std::…::HashSet`".
                 add: &["Import `"],
+                unresolved_codes: &[],
             }],
             // The colour scheme editor's preview (D-592).
             scheme_demos: vec![oxide_workbench::language::SchemeDemo {

@@ -1894,6 +1894,20 @@ pub struct ImportsContribution {
     /// prefix (auto-import, D-601; empty: none). Names to import are the
     /// semantic tokens the language maps to `error.unresolved`.
     pub add: &'static [&'static str],
+    /// Diagnostic codes that mean a name isn't found (S25: TypeScript's
+    /// 2304, "Cannot find name"): their ranges are names to import too,
+    /// for servers that don't mark them as tokens.
+    pub unresolved_codes: &'static [&'static str],
+}
+
+/// `path`'s language's not-found diagnostic codes (S25).
+pub fn unresolved_codes(imports: &[ImportsContribution], path: &Path) -> &'static [&'static str] {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    imports
+        .iter()
+        .find(|c| c.extensions.contains(&ext))
+        .map_or(&[], |c| c.unresolved_codes)
 }
 
 /// The prefixes of `path`'s language's add-an-import actions (D-601).

@@ -23,6 +23,7 @@ pub mod tooling;
 
 pub mod classes;
 mod external_docs;
+mod imports;
 mod inlay;
 mod intentions;
 mod jsdoc;
@@ -316,6 +317,8 @@ impl Language for TypeScript {
                 &[JS_EXTENSIONS, &["jsx"]].concat(),
                 &[TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
             ),
+            // Auto-import through the server's fixes (S25).
+            imports: vec![imports::contribution(all.clone())],
             // External Documentation: MDN's or the package's page (S25).
             server_requests: vec![external_docs::request(all.clone())],
             // A class's file renamed with it (D-912).
@@ -428,6 +431,7 @@ impl Language for TypeScript {
                 .chain(inlay::settings())
                 .chain(linters::settings())
                 .chain(run::debugger_settings())
+                .chain(imports::settings())
                 .collect(),
             server_config: vec![
                 oxide_workbench::language::ServerConfig {
@@ -443,6 +447,11 @@ impl Language for TypeScript {
                 oxide_workbench::language::ServerConfig {
                     language: "typescript",
                     apply: linters::configure,
+                },
+                // How imports are written (S25).
+                oxide_workbench::language::ServerConfig {
+                    language: "typescript",
+                    apply: imports::configure,
                 },
             ],
             fetcher: Some(packages::fetch),

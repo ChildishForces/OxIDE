@@ -12929,6 +12929,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** a switch to hide the service's suggestion diagnostics (typescript-language-server has no option for it, and the platform's servers have no per-server severity filter).
 - **Verified:** unit tests (settings into both servers' options: locale, memory and implicit options for typescript-language-server, locale only for TypeScript 7; tsc's output read by file with continuations; sources told from packages and outputs; the Build window's reader; crash restarts counted in their window); a real `tsc` (pnpm's, here) checking a scratch project's tsconfig and finding its TS2322.
 
+### D-1025 · S25: auto-import for JavaScript and TypeScript, and how imports are written (L876)
+
+- **What:** platform: `ImportsContribution::unresolved_codes` (diagnostic codes meaning a name isn't found); auto-import (D-601) now also takes those diagnostics' ranges as names to import, once per buffer version and count, for servers that don't mark unresolved names as semantic tokens. TypeScript's language (`imports.rs`): opts in (the server's "Add import from …", "Update import from …" fixes; codes 2304, 2552, 2503, 2582, 2583, 2591), and Settings ▸ Editor ▸ General ▸ Auto Import ▸ TypeScript/JavaScript: **Paths in imports** (shortest, relative, non-relative, project-relative), **File endings in imports** (auto, minimal, index, js), **Use 'import type' for types**, **Quotes**, given to typescript-language-server as its preferences and to both servers as VS Code's `typescript.preferences`/`javascript.preferences`.
+- **Why:** the roadmap's item: TypeScript didn't opt into the platform's on-the-fly and paste imports, and had none of IntelliJ's import style settings.
+- **Not done:** forcing `require()` over `import` (TypeScript writes what the file already uses; IntelliJ's option is for files with neither).
+- **Verified:** unit tests (the preferences in both forms, the codes looked up by file). Not verified: on the fly against a running server (the auto-import flow itself is D-601's, tested).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

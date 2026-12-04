@@ -198,6 +198,17 @@ The server's hints show in the code: by default, parameter names before literal 
 
 **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns them all off, as it does for every language.
 
+## Imports added for you
+
+JavaScript and TypeScript files get the editor's [imports added for you](doc:completion#imports-added-for-you): a name the language server can't find ("Cannot find name") is imported when there's one place it can come from, as you type and when you paste. **Settings ▸ Editor ▸ General ▸ Auto Import ▸ TypeScript/JavaScript** sets how imports are written, whether added this way, from completion or by a quick fix:
+
+- **Paths in imports**: the shortest, relative (`./util`), non-relative (through the tsconfig's `paths` and `baseUrl`), or relative within a project.
+- **File endings in imports**: as the project already does, none, none and no `/index`, or `.js` (as Node's ES modules need).
+- **Use 'import type' for types**: an import of something used only as a type is `import type { … }`.
+- **Quotes**: as the file does, single or double.
+
+Whether an import is `import` or `require(…)` follows the file: TypeScript writes the kind the file already uses.
+
 ## Postfix templates
 
 After an expression and a dot (see [Postfix completion](doc:completion#postfix-completion)): `.if`, `.else` (`if (!expr)`), `.not`, `.null`, `.notnull`, `.undefined`, `.return`, `.log`, `.throw`, `.const`, `.let`, `.var`, `.for` and `.forof` (`for (const item of expr)`), `.forin`, `.fori` (`for (let i = 0; i < expr; i++)`), `.while`, `.await`, `.par`, `.arg`, `.typeof`, `.instanceof`, `.spread`, and in TypeScript `.as` and `.cast`.
