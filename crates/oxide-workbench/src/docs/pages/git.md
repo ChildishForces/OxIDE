@@ -37,7 +37,7 @@ If your project isn't in a Git repository, the Commit and Git tool windows say s
 
 Choose **File ▸ Clone Repository…** (or **Clone Repository** on the welcome screen). Enter the repository's URL; the directory follows the URL until you change it. Click Clone to start: git's progress shows in the dialog, Cancel stops it and removes the partly cloned folder, and if cloning fails, git's error shows in red. The cloned project opens in a new window. Git uses its own credential helper for passwords and tokens.
 
-With a GitHub account (see [Accounts](#accounts)), **Your repositories on GitHub** lists your repositories, those of your organizations and those you collaborate on, most recently pushed first: choose one to fill in its URL.
+With a GitHub or GitLab account (see [Accounts](#accounts) and [GitLab](#gitlab)), **Your repositories on GitHub and GitLab** lists your GitHub repositories, those of your organizations and those you collaborate on, most recently pushed first, then the GitLab projects you're a member of: choose one to fill in its URL.
 
 Tick **Shallow clone** to fetch only the last commit, which is quicker for a repository with a long history. {{action:git.unshallow}} (in the Git menu, for a shallow clone) fetches the rest later.
 
@@ -673,3 +673,15 @@ Right-click a line for:
 **Submit Review…** sends your review with its pending comments: **Approve**, **Request Changes** or **Comment**, with what you write (needed unless you approve).
 
 **Create Pull Request** (+) makes one of the current branch: choose the branch to merge into (the repository's default first), and edit the title and description (from the branch's commits) and whether it's a draft. The branch is pushed first if GitHub doesn't have it yet, or has an older version.
+
+## GitLab
+
+OxIDE works with GitLab (gitlab.com, or your own GitLab server) as it does with GitHub. The commands are in the **Git** menu:
+
+- {{action:git.gitlabAccounts}} lists your GitLab accounts. **+** ▸ **Log In with Token…** asks for the server (`gitlab.com` or yours) and a personal access token with the `api` scope; **Generate…** opens your server's token page with it ticked. Tokens are kept in your system's secret store, as GitHub's are. **−** logs out, and the check mark makes an account the default.
+- {{action:git.shareOnGitLab}} creates a project in your namespace (its name, private or public, a description, the remote to add), then pushes the project to it, as [Share Project on GitHub](#sharing-a-project-on-github) does.
+- {{action:git.openOnGitLab}} opens the active file on GitLab, with the selected lines marked, at the newest commit of yours that's on the remote. The editor's and the Project view's **Open In ▸ GitLab** do the same for what you right-clicked. This works when the repository has a GitLab remote: on gitlab.com, a server whose name has "gitlab" in it, or a server one of your accounts is on.
+- {{action:git.createSnippet}} makes a snippet of the editor's selection (or its whole file), or of the files selected in the Project view, with a title, private or public, then opens or copies its address. It's also in the editor's and the Project view's **Git** menus.
+
+Your GitLab projects are listed in the Clone dialog with your GitHub repositories.
+

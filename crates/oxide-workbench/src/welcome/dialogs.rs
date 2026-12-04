@@ -650,8 +650,9 @@ impl Component for CloneForm {
         let chooser = self.chooser.clone();
         let text = status.get();
         vstack![
-            (!list.is_empty())
-                .then(|| label("Your repositories on GitHub:").size(12.0).secondary()),
+            (!list.is_empty()).then(|| label("Your repositories on GitHub and GitLab:")
+                .size(12.0)
+                .secondary()),
             (!list.is_empty()).then(|| picker(options, picked).width(392.0)),
             label("URL:").size(12.0).secondary(),
             text_field("https://github.com/user/repository.git", url).width(392.0),
@@ -747,7 +748,11 @@ impl CloneDialog {
         let accounts = crate::state::data_dir()
             .map(|d| crate::github::load_accounts(&d.join("github-accounts.json")))
             .unwrap_or_default();
-        if accounts.is_empty() {
+        // And GitLab's projects (S24).
+        let gitlab = crate::state::data_dir()
+            .map(|d| crate::gitlab::load_accounts(&d.join("gitlab-accounts.json")))
+            .unwrap_or_default();
+        if accounts.is_empty() && gitlab.is_empty() {
             return out;
         }
         std::thread::Builder::new()
@@ -767,6 +772,16 @@ impl CloneDialog {
                             format!("{name} ({})", a.server)
                         };
                         all.push((name, url));
+                    }
+                }
+                for a in gitlab {
+                    let Some(token) = crate::gitlab::token(&a) else {
+                        continue;
+                    };
+                    for (name, url) in crate::gitlab::user_projects(&crate::gitlab::api(&a), &token)
+                        .unwrap_or_default()
+                    {
+                        all.push((format!("{name} ({})", a.server), url));
                     }
                 }
                 if let Ok(mut o) = o.lock() {

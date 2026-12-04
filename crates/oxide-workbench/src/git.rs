@@ -312,6 +312,9 @@ pub enum Done {
         old: String,
         new: String,
     },
+    /// GitLab (S24): a login checked; the project's GitLab remote.
+    GitLabLogin(Result<crate::github::Account, String>),
+    GitLabProject(Option<crate::gitlab::Project>),
     /// Create Gist (S24): its page, and what to do with it.
     Gist(Result<String, String>, crate::github_gist::After),
     /// Share Project on GitHub (S24): done, the repository's page; or

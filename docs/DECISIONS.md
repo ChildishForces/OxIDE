@@ -12808,6 +12808,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done, and why:** Find Usages and Rename of jobs and stages: OxIDE has no hook for a profile to answer references or renames (they come from language servers); that's a platform gap to fill with its own decision, not this item. Jobs from `include:` files aren't read, so a `needs:` naming one is reported (the profile page says so).
 - **Verified:** a unit test (stage, needs and extends completion; three problems in file order; declarations to a template and to a stage).
 
+### D-1008 · S24: GitLab: accounts, clone, share, open, snippets (L779, L781)
+
+- **What (IntelliJ's GitLab plugin's):** `gitlab.rs` (the API v4 through `github::call`, Bearer personal access tokens; tokens in the secret store under "OxIDE GitLab", the token store now parameterized by service, `github::{store,token,forget}_token_in`; accounts in `gitlab-accounts.json`; a project from a remote URL with nested groups; `/-/blob/…#L3-7` addresses) and `gitlab_ui.rs`: Git ▸ **Manage GitLab Accounts…** (GitHub's accounts dialog made generic, `github_dialogs::Forge`: the name, the default server, the token page with `api,write_repository`, no CLI row), **Share Project on GitLab…** (D-1004's flow made generic over `github_share::Host`: `POST /projects`, a remote named `gitlab` when `origin` exists), **Open on GitLab** and **Open In ▸ GitLab** in the editor's and Project view's menus (the project's GitLab remote looked up with GitHub's, on gitlab.com, a "gitlab" host or an account's server), **Create Snippet…** (Create Gist's dialog over `Host`: Title, Private; `POST /snippets` with files). The Clone dialog lists your GitLab projects (`GET /projects?membership=true`) after your GitHub repositories.
+- **Why:** the roadmap's GitLab items; IntelliJ ships GitLab beside GitHub. Merge requests (IntelliJ's GitLab review tool window) aren't in these items: they'd be their own piece of work, as GitHub's pull requests were (S15).
+- **Verified:** a unit test of projects from remotes (ssh, https with credentials, nested groups) and the addresses; a workbench test against the local stand-in and a bare repository: Share without an account opening the accounts dialog, a token login (`GET /user`), Share Project on GitLab pushing, the GitLab remote found, Open on GitLab's address (copied to the clipboard's test stand-in, not opened), and a private snippet's request.
+- **Not verified:** a real gitlab.com or self-managed server (no account of Chris's is used); the Clone dialog's GitLab list against a server (the same request the test's API stand-in answers).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

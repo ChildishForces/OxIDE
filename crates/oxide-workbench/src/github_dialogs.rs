@@ -52,6 +52,24 @@ pub fn new_token_url(server: &str) -> String {
     format!("{host}/settings/tokens/new?scopes={SCOPES}&description=OxIDE")
 }
 
+/// Which hosting service the accounts are on (S24: GitHub or GitLab):
+/// its name, its public server, a new token's page, and whether a CLI's
+/// account can be taken.
+#[derive(Clone, Copy)]
+pub struct Forge {
+    pub name: &'static str,
+    pub server: &'static str,
+    pub token_url: fn(&str) -> String,
+    pub cli: Option<&'static str>,
+}
+
+pub const GITHUB: Forge = Forge {
+    name: "GitHub",
+    server: "github.com",
+    token_url: new_token_url,
+    cli: Some("Use GitHub CLI's Account"),
+};
+
 #[derive(Default)]
 struct Shared {
     accounts: Vec<Account>,
@@ -79,6 +97,7 @@ pub struct AccountsDialog {
     menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
     /// A login being checked: its server (the form opens again if it fails).
     checking: Option<String>,
+    forge: Forge,
 }
 
 fn row(a: &Account, first: bool) -> StyledRow {
@@ -100,6 +119,13 @@ fn row(a: &Account, first: bool) -> StyledRow {
 
 impl AccountsDialog {
     pub fn show(tree: &mut WidgetTree, accounts: Vec<Account>) -> Self {
+        Self::show_for(tree, accounts, GITHUB)
+    }
+
+    /// The accounts of `forge` (S24: GitLab's too).
+    pub fn show_for(tree: &mut WidgetTree, accounts: Vec<Account>, forge: Forge) -> Self {
+        let title = format!("{} Accounts", forge.name);
+        let labeled = format!("{} accounts", forge.name);
         let shared = Rc::new(RefCell::new(Shared {
             selected: (!accounts.is_empty()).then_some(0),
             accounts,
@@ -109,7 +135,7 @@ impl AccountsDialog {
         let (sh, l) = (shared.clone(), list.clone());
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "GitHub Accounts",
+            &title,
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 let frame = tree.add_child(
@@ -151,7 +177,7 @@ impl AccountsDialog {
                             .map(|a| row(a, i == 0))
                             .unwrap_or_default()
                     })
-                    .labeled("GitHub accounts")
+                    .labeled(&labeled)
                     .on_select(move |_, i| s2.borrow_mut().selected = Some(i)),
                 );
                 if let Some(v) = tree.get_mut::<ListView>(id) {
@@ -172,6 +198,7 @@ impl AccountsDialog {
             form: None,
             menu: None,
             checking: None,
+            forge,
         }
     }
 
@@ -219,9 +246,10 @@ impl AccountsDialog {
         );
         let (s2, t2, g2) = (sv.clone(), tk.clone(), gen_.clone());
         let (server0, err) = (server.to_string(), error.map(str::to_string));
+        let placeholder = self.forge.server;
         let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
             tree.add_child(body, Label::new("Server:"));
-            let mut f = TextField::new("github.com")
+            let mut f = TextField::new(placeholder)
                 .width(380.0)
                 .on_change(move |_, t| *s2.borrow_mut() = t.to_string());
             f.set_text(&server0);
@@ -267,7 +295,7 @@ impl AccountsDialog {
         if let Some(f) = &self.form {
             if f.generate.take() {
                 let server = crate::github::normalize_server(&f.server.borrow());
-                out.push(AccountsAsk::Open(new_token_url(&server)));
+                out.push(AccountsAsk::Open((self.forge.token_url)(&server)));
             }
             let Some(c) = f.choice.take() else {
                 return out;
@@ -291,11 +319,11 @@ impl AccountsDialog {
                 tree.close_overlay(*o);
                 self.menu = None;
                 if i == 0 {
-                    self.open_form(tree, "github.com", None);
+                    self.open_form(tree, self.forge.server, None);
                 } else {
-                    self.checking = Some("github.com".into());
+                    self.checking = Some(self.forge.server.into());
                     out.push(AccountsAsk::Cli {
-                        server: "github.com".into(),
+                        server: self.forge.server.into(),
                     });
                 }
             } else if !tree.is_overlay(*o) {
@@ -321,10 +349,9 @@ impl AccountsDialog {
                 let picked: Rc<Cell<Option<usize>>> = Rc::default();
                 let o = ContextMenu::show(
                     tree,
-                    vec![
-                        MenuRow::new("Log In with Token…", 0).into(),
-                        MenuRow::new("Use GitHub CLI's Account", 1).into(),
-                    ],
+                    std::iter::once(MenuRow::new("Log In with Token…", 0).into())
+                        .chain(self.forge.cli.map(|t| MenuRow::new(t, 1).into()))
+                        .collect(),
                     at,
                     picked.clone(),
                 );

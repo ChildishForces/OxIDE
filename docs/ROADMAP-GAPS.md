@@ -845,9 +845,11 @@ Low gaps placed here by S19 (D-918):
 - [x] Share Project on GitHub (§4, L770, medium; D-1004): No create-repository-and-push action found
 - [x] Create Gist (§4, L775, medium; D-1005): Not found (the token requests the `gist` scope, but nothing uses it)
 - [x] GitHub Actions authoring (§4, L776, large; D-1006): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates
-- [ ] GitLab accounts, clone, share, open (§4, L779, large): No GitLab integration (only link titles in agent chat)
-- [ ] GitLab snippets (§4, L781, medium): Not found; depends on GitLab accounts
+- [x] GitLab accounts, clone, share, open (§4, L779, large; D-1008): No GitLab integration (only link titles in agent chat)
+- [x] GitLab snippets (§4, L781, medium; D-1008): Not found; depends on GitLab accounts
 - [x] GitLab CI/CD authoring (§4, L782, large; D-1007): Only SchemaStore schema validation/completion; no job/stage navigation, Find Usages, rename, inspections, or shell injections (oxide-lang-yaml has no injections.scm)
+
+**Done** (D-991 to D-1008). Left to other work: Find Usages and Rename for CI files' jobs and stages (no profile hook for references or renames, D-1007), and GitLab merge requests (not among these items, D-1008).
 
 ### S25. Other languages
 

@@ -28,6 +28,7 @@ pub(crate) struct GistAsk {
     overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
     files: Files,
+    host: crate::github_share::Host,
     accounts: Vec<github::Account>,
     account: Rc<Cell<usize>>,
     name: Rc<RefCell<String>>,
@@ -42,6 +43,8 @@ pub(crate) struct GistAsk {
 pub struct After {
     pub open: bool,
     pub copy: bool,
+    /// A gist (GitHub's), else a snippet (GitLab's, S24).
+    pub gist: bool,
 }
 
 /// `POST /gists`: its page.
@@ -113,14 +116,18 @@ impl Workbench {
 
     /// Create Gist…: logged in, the dialog.
     pub(crate) fn create_gist(&mut self, tree: &mut WidgetTree) {
-        if self.github_accounts.is_empty() {
-            self.notice = Some("Log in to GitHub first".into());
-            if self.accounts_dialog.is_none() {
-                self.accounts_dialog = Some(crate::github_dialogs::AccountsDialog::show(
-                    tree,
-                    Vec::new(),
-                ));
-            }
+        self.create_shared_snippet(tree, crate::github_share::Host::GitHub);
+    }
+
+    /// Create Gist (GitHub) or Create Snippet (GitLab, S24).
+    pub(crate) fn create_shared_snippet(
+        &mut self,
+        tree: &mut WidgetTree,
+        host: crate::github_share::Host,
+    ) {
+        if self.host_accounts(host).is_empty() {
+            self.notice = Some(format!("Log in to {} first", host.name()));
+            self.show_host_accounts(tree, host);
             return;
         }
         let files = self.gist_files(tree);
@@ -128,9 +135,10 @@ impl Workbench {
             self.notice = Some("Nothing to put in a gist: select some text or files".into());
             return;
         }
-        let accounts = self.github_accounts.clone();
+        let accounts = self.host_accounts(host);
         let titles: Vec<String> = accounts.iter().map(|a| a.title()).collect();
         let one = (files.len() == 1).then(|| files[0].0.clone());
+        let gist = host == crate::github_share::Host::GitHub;
         let (account, name, description, secret, open, copy) = (
             Rc::new(Cell::new(0)),
             Rc::new(RefCell::new(one.clone().unwrap_or_default())),
@@ -150,7 +158,11 @@ impl Workbench {
         let count = files.len();
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Create Gist",
+            if gist {
+                "Create Gist"
+            } else {
+                "Create Snippet"
+            },
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 if let Some(n) = &one {
@@ -163,7 +175,10 @@ impl Workbench {
                 } else {
                     tree.add_child(body, Label::new(format!("{count} files")));
                 }
-                tree.add_child(body, Label::new("Description:"));
+                tree.add_child(
+                    body,
+                    Label::new(if gist { "Description:" } else { "Title:" }),
+                );
                 let d = tree.add_child(
                     body,
                     TextField::new("Optional")
@@ -172,7 +187,8 @@ impl Workbench {
                 );
                 tree.add_child(
                     body,
-                    Toggle::new("Secret", true).on_change(move |_, on| s2.set(on)),
+                    Toggle::new(if gist { "Secret" } else { "Private" }, true)
+                        .on_change(move |_, on| s2.set(on)),
                 );
                 tree.add_child(
                     body,
@@ -193,7 +209,14 @@ impl Workbench {
                 }
                 tree.set_focus(Some(d));
             })),
-            &["Create Gist", "Cancel"],
+            &[
+                if gist {
+                    "Create Gist"
+                } else {
+                    "Create Snippet"
+                },
+                "Cancel",
+            ],
             0,
             1,
         );
@@ -201,6 +224,7 @@ impl Workbench {
             overlay,
             choice,
             files,
+            host,
             accounts,
             account,
             name,
@@ -229,7 +253,8 @@ impl Workbench {
         let Some(account) = g.accounts.get(g.account.get()).cloned() else {
             return;
         };
-        let Some(token) = github::token(&account) else {
+        let host = g.host;
+        let Some(token) = host.token(&account) else {
             self.notice = Some(format!("No token for {}: log in again", account.title()));
             return;
         };
@@ -241,16 +266,26 @@ impl Workbench {
             }
         }
         let (description, public) = (g.description.borrow().trim().to_string(), !g.secret.get());
+        let gist = host == crate::github_share::Host::GitHub;
         let after = After {
             open: g.open.get(),
             copy: g.copy.get(),
+            gist,
         };
         // Without a repository too: a gist needs none.
         self.git.spawn_free(move || {
-            git::Done::Gist(
-                create(&account.api(), &token, &files, &description, public),
-                after,
-            )
+            let made = if gist {
+                create(&account.api(), &token, &files, &description, public)
+            } else {
+                crate::gitlab::create_snippet(
+                    &crate::gitlab::api(&account),
+                    &token,
+                    &files,
+                    &description,
+                    !public,
+                )
+            };
+            git::Done::Gist(made, after)
         });
     }
 
@@ -264,9 +299,13 @@ impl Workbench {
                 if after.open {
                     oxide_ui::open_url(&url);
                 }
-                self.notice = Some(format!("Gist created: {url}"));
+                let what = if after.gist { "Gist" } else { "Snippet" };
+                self.notice = Some(format!("{what} created: {url}"));
             }
-            Err(e) => self.notice = Some(format!("Can't create the gist: {e}")),
+            Err(e) => {
+                let what = if after.gist { "gist" } else { "snippet" };
+                self.notice = Some(format!("Can't create the {what}: {e}"));
+            }
         }
     }
 

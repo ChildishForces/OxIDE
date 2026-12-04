@@ -94,6 +94,8 @@ mod github;
 mod github_dialogs;
 mod github_gist;
 mod github_share;
+mod gitlab;
+mod gitlab_ui;
 mod gpg;
 mod hierarchy;
 pub mod hierarchy_query;
@@ -1157,6 +1159,11 @@ pub(crate) enum CtxAct {
         path: PathBuf,
         lines: Option<(usize, usize)>,
         commit: Option<String>,
+    },
+    /// Open In ▸ GitLab (S24).
+    OpenOnGitLab {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
     },
     Terminal(PathBuf),
     /// Run or debug (true) a file's program from the Project tree (D-620).
@@ -2613,6 +2620,10 @@ pub struct Workbench {
     sharing: Option<github_share::Sharing>,
     /// Create Gist's dialog (S24).
     gist_ask: Option<github_gist::GistAsk>,
+    /// GitLab (S24): the accounts, their dialog, the project's remote.
+    gitlab_accounts: Vec<github::Account>,
+    gitlab_dialog: Option<github_dialogs::AccountsDialog>,
+    gitlab_project: Option<gitlab::Project>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -3953,6 +3964,10 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (gpg::CONFIGURE, "Configure GPG Key…"),
         (github_share::SHARE, "Share Project on GitHub…"),
         (github_gist::GIST, "Create Gist…"),
+        (gitlab_ui::SHARE, "Share Project on GitLab…"),
+        (gitlab_ui::OPEN, "Open on GitLab"),
+        (gitlab_ui::SNIPPET, "Create Snippet…"),
+        (gitlab_ui::ACCOUNTS, "Manage GitLab Accounts…"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -4962,6 +4977,9 @@ impl Workbench {
             linker_seen: None,
             sharing: None,
             gist_ask: None,
+            gitlab_accounts: Vec::new(),
+            gitlab_dialog: None,
+            gitlab_project: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -7939,6 +7957,7 @@ impl Workbench {
         path: &Path,
         acts: &mut Vec<CtxAct>,
         github: Option<Option<(usize, usize)>>,
+        gitlab: Option<Option<(usize, usize)>>,
     ) -> oxide_ui::kit::widgets::MenuEntry {
         use oxide_ui::kit::widgets::MenuRow;
         let dir = if path.is_dir() {
@@ -7971,6 +7990,18 @@ impl Workbench {
                         path: path.to_path_buf(),
                         lines,
                         commit: None,
+                    },
+                )
+                .into(),
+            );
+        }
+        if let Some(lines) = gitlab {
+            rows.push(
+                row(
+                    "GitLab",
+                    CtxAct::OpenOnGitLab {
+                        path: path.to_path_buf(),
+                        lines,
                     },
                 )
                 .into(),
@@ -8224,7 +8255,8 @@ impl Workbench {
         }
         entries.push(MenuEntry::Separator);
         let github = self.github_repo.as_ref().map(|_| None);
-        entries.push(Self::open_in_rows(path, &mut acts, github));
+        let gitlab = self.gitlab_project.as_ref().map(|_| None);
+        entries.push(Self::open_in_rows(path, &mut acts, github, gitlab));
         // Git ▸ (D-659), in a repository.
         if self.git.repo.is_some() {
             let mut rows = Vec::new();
@@ -8286,6 +8318,8 @@ impl Workbench {
                 rows.push(MenuEntry::Separator);
                 acts.push(CtxAct::Action(github_gist::GIST));
                 rows.push(MenuRow::new("Create Gist…", acts.len() - 1).into());
+                acts.push(CtxAct::Action(gitlab_ui::SNIPPET));
+                rows.push(MenuRow::new("Create Snippet…", acts.len() - 1).into());
             }
             entries.push(MenuRow::submenu("Git", rows).into());
         }
@@ -8543,6 +8577,7 @@ impl Workbench {
             row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
             MenuEntry::Separator,
             row(tr, wb, "Create Gist…", "", github_gist::GIST).into(),
+            row(tr, wb, "Create Snippet…", "", gitlab_ui::SNIPPET).into(),
         ];
         let caret_line = self
             .editors
@@ -8560,7 +8595,8 @@ impl Workbench {
             .and_then(|e| Self::selected_rows(tree, e))
             .map(|r| (r.start + 1, r.end.max(r.start + 1)));
         let github = self.github_repo.as_ref().map(|_| lines);
-        entries.push(Self::open_in_rows(path, &mut acts, github));
+        let gitlab = self.gitlab_project.as_ref().map(|_| lines);
+        entries.push(Self::open_in_rows(path, &mut acts, github, gitlab));
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Local History", history).into());
         entries.push(MenuRow::submenu("Git", git).into());
@@ -8944,6 +8980,7 @@ impl Workbench {
                 lines,
                 commit,
             } => self.open_on_github(Some(path), lines, commit),
+            CtxAct::OpenOnGitLab { path, lines } => self.gitlab_url(Some(path), lines, None, false),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
@@ -21451,6 +21488,7 @@ impl Workbench {
         if let Some(dir) = state::data_dir() {
             self.github_accounts = github::load_accounts(&dir.join("github-accounts.json"));
         }
+        self.load_gitlab_accounts();
         if let Some(c) = ws.branches["contexts"].as_object() {
             self.branch_contexts = c.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         }
@@ -22633,6 +22671,11 @@ impl Workbench {
                             MenuItem::Action(GITHUB_OPEN),
                             MenuItem::Action(GITHUB_SYNC_FORK),
                             MenuItem::Action(GITHUB_ACCOUNTS),
+                            MenuItem::Separator,
+                            MenuItem::Action(gitlab_ui::SHARE),
+                            MenuItem::Action(gitlab_ui::OPEN),
+                            MenuItem::Action(gitlab_ui::SNIPPET),
+                            MenuItem::Action(gitlab_ui::ACCOUNTS),
                         ],
                     ),
                 );
@@ -25348,6 +25391,7 @@ impl Workbench {
                     if !self.fetched_on_start {
                         self.fetched_on_start = true;
                         self.lookup_github_repo();
+                        self.lookup_gitlab_project();
                         if self.settings.bool("git.fetch_on_start") {
                             self.git.run("Fetch", oxide_git::cli::fetch);
                         }
@@ -25475,12 +25519,15 @@ impl Workbench {
                         self.notice = Some(format!("Shared on GitHub: {page}"));
                         // Its remote read again: Open on GitHub and the rest.
                         self.lookup_github_repo();
+                        self.lookup_gitlab_project();
                         self.git.refresh();
                     }
                     Err(e) => self.notice = Some(format!("Share on GitHub: {}", first_line(&e))),
                 },
                 git::Done::ShareFiles(made, files) => self.ask_share_files(tree, made, files),
                 git::Done::Gist(r, after) => self.gist_made(r, after),
+                git::Done::GitLabLogin(r) => self.gitlab_logged_in(tree, r),
+                git::Done::GitLabProject(p) => self.gitlab_project = p,
                 git::Done::CommitTimes(times) => {
                     self.git_log.look.times.borrow_mut().extend(times);
                     let g = &self.git_log.look.generation;
@@ -25870,6 +25917,7 @@ impl Workbench {
                             // Remote branches came or went.
                             self.git.refresh();
                             self.lookup_github_repo();
+                            self.lookup_gitlab_project();
                         }
                         if let Some(d) = self.remotes_dialog.as_mut()
                             && let Some(e) = d.checked(tree, result)
@@ -26072,6 +26120,7 @@ impl Workbench {
         self.run_conflicts_dialog(tree);
         self.run_worktree_dialog(tree);
         self.run_accounts_dialog(tree);
+        self.run_gitlab_dialog(tree);
         self.run_pull_requests(tree);
         self.run_reviews(tree);
         // The Log asks once it's built (the window opened).
@@ -34255,6 +34304,7 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if self.gitlab_action(tree, action) {
         } else if *action == github_gist::GIST {
             self.create_gist(tree);
         } else if *action == github_share::SHARE {
@@ -38453,6 +38503,136 @@ pub(crate) mod tests {
         wait(&mut wb, &mut tree, &|_| github::token(&a).is_none());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&urls);
+    }
+
+    /// GitLab (S24) against a mock of its API and a local bare repository:
+    /// a login with a token, Share Project on GitLab (pushed), the
+    /// project's remote found, Open on GitLab's address (copied, not
+    /// opened), and a snippet.
+    #[test]
+    fn gitlab_login_share_open_and_snippet() {
+        github::use_mock_store();
+        oxide_ui::clipboard::stand_in_for_tests();
+        let base = std::env::temp_dir().join(format!("oxide-gitlab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = base.canonicalize().unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        g(&dir, &["init", "-q", "-b", "main"]);
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        g(&dir, &["add", "-A"]);
+        g(&dir, &["commit", "-qm", "one"]);
+        let bare = base.join("remote.git");
+        let made = format!(
+            r#"{{"http_url_to_repo":"{}","web_url":"https://gitlab.com/ann/app"}}"#,
+            bare.display()
+        );
+        let (api, log) = github::tests::mock(vec![
+            ("GET", "/user", 200, r#"{"username":"ann"}"#.into()),
+            ("POST", "/projects", 201, made),
+            (
+                "POST",
+                "/snippets",
+                201,
+                r#"{"web_url":"https://gitlab.com/-/snippets/9"}"#.into(),
+            ),
+        ]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    wb.run_sharing(tree);
+                    wb.run_gist(tree);
+                    wb.run_gitlab_dialog(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {:?}", wb.notice);
+            };
+        // Share without an account: the accounts dialog, then a login.
+        assert!(wb.gitlab_action(&mut tree, &gitlab_ui::SHARE));
+        assert!(wb.gitlab_dialog.is_some());
+        wb.gitlab_dialog
+            .as_mut()
+            .unwrap()
+            .login_for_tests(&mut tree, &api, "glpat");
+        pump(&mut wb, &mut tree, &|wb| !wb.gitlab_accounts.is_empty());
+        assert_eq!(wb.gitlab_accounts[0].login, "ann");
+        // Share: made, the remote added, the branch pushed.
+        wb.share_on(&mut tree, github_share::Host::GitLab);
+        wb.answer_share_for_tests(&[]);
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Shared on"))
+        });
+        assert_eq!(g(&bare, &["ls-tree", "--name-only", "main"]), "a.txt");
+        let asked = log.lock().unwrap().clone();
+        let body = asked
+            .iter()
+            .find_map(|l| l.strip_prefix("POST /projects "))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            (v["name"].as_str(), v["visibility"].as_str()),
+            (Some("app"), Some("public"))
+        );
+        // Open on GitLab: the remote as GitLab's, the file's address.
+        g(
+            &dir,
+            &["remote", "set-url", "origin", "git@gitlab.com:ann/app.git"],
+        );
+        wb.lookup_gitlab_project();
+        pump(&mut wb, &mut tree, &|wb| wb.gitlab_project.is_some());
+        let head = g(&dir, &["rev-parse", "HEAD"]);
+        wb.gitlab_url(
+            Some(dir.join("a.txt")),
+            Some((1, 1)),
+            Some(head.clone()),
+            true,
+        );
+        pump(&mut wb, &mut tree, &|_| {
+            oxide_ui::clipboard::get().is_some_and(|c| c.contains("/-/blob/"))
+        });
+        assert_eq!(
+            oxide_ui::clipboard::get().unwrap(),
+            format!("https://gitlab.com/ann/app/-/blob/{head}/a.txt#L1")
+        );
+        // A snippet of the open file.
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        wb.create_shared_snippet(&mut tree, github_share::Host::GitLab);
+        wb.answer_gist_for_tests("a.txt", true);
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Snippet created"))
+        });
+        let asked = log.lock().unwrap().clone();
+        let body = asked
+            .iter()
+            .find_map(|l| l.strip_prefix("POST /snippets "))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["visibility"], "private");
+        assert_eq!(v["files"][0]["file_path"], "a.txt");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Create Gist (S24) against a mock of GitHub's API: the open file

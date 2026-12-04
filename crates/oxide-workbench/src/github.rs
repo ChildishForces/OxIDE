@@ -72,9 +72,10 @@ pub fn normalize_server(s: &str) -> String {
     }
 }
 
-/// The secret store's entry for an account's token.
-fn entry(a: &Account) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, &a.key()).map_err(|e| e.to_string())
+/// The secret store's entry for an account's token (`service`: GitHub's
+/// or, S24, GitLab's).
+fn entry(service: &str, a: &Account) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, &a.key()).map_err(|e| e.to_string())
 }
 
 /// The tokens read or kept this run, by account: the secret store is
@@ -116,32 +117,48 @@ fn in_memory() -> bool {
 /// Keep `token` for `a` in the secret store (or, with passwords kept in
 /// memory, for this run only).
 pub fn store_token(a: &Account, token: &str) -> Result<(), String> {
+    store_token_in(SERVICE, a, token)
+}
+
+/// `store_token` under `service` (S24: GitLab's accounts).
+pub fn store_token_in(service: &str, a: &Account, token: &str) -> Result<(), String> {
     if !in_memory() {
-        entry(a)?
+        entry(service, a)?
             .set_password(token)
             .map_err(|e| format!("Can't keep the token: {e}"))?;
     }
-    cache(&a.key(), Some(token));
+    cache(&format!("{service}/{}", a.key()), Some(token));
     Ok(())
 }
 
 /// `a`'s token, from the secret store (once a run).
 pub fn token(a: &Account) -> Option<String> {
-    if let Some(t) = cached(&a.key()) {
+    token_in(SERVICE, a)
+}
+
+/// `token` under `service` (S24).
+pub fn token_in(service: &str, a: &Account) -> Option<String> {
+    let key = format!("{service}/{}", a.key());
+    if let Some(t) = cached(&key) {
         return Some(t);
     }
     if in_memory() {
         return None;
     }
-    let t = entry(a).ok()?.get_password().ok()?;
-    cache(&a.key(), Some(&t));
+    let t = entry(service, a).ok()?.get_password().ok()?;
+    cache(&key, Some(&t));
     Some(t)
 }
 
 /// Forget `a`'s token.
 pub fn forget_token(a: &Account) {
-    cache(&a.key(), None);
-    if let Ok(e) = entry(a) {
+    forget_token_in(SERVICE, a);
+}
+
+/// `forget_token` under `service` (S24).
+pub fn forget_token_in(service: &str, a: &Account) {
+    cache(&format!("{service}/{}", a.key()), None);
+    if let Ok(e) = entry(service, a) {
         let _ = e.delete_credential();
     }
 }
@@ -1076,7 +1093,7 @@ pub(crate) mod tests {
         assert_eq!(token(&a), None);
         store_token(&a, "secret").unwrap();
         assert_eq!(token(&a).as_deref(), Some("secret"));
-        cache(&a.key(), None);
+        cache(&format!("{SERVICE}/{}", a.key()), None);
         assert_eq!(token(&a), None, "not in the keychain");
     }
 

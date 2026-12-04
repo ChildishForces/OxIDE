@@ -20,9 +20,56 @@ use crate::{Workbench, git, github};
 /// Share Project on GitHub…
 pub const SHARE: Action = Action::new("git.shareOnGitHub");
 
+/// Where to share (S24): GitHub or GitLab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    GitHub,
+    GitLab,
+}
+
+impl Host {
+    pub fn name(self) -> &'static str {
+        match self {
+            Host::GitHub => "GitHub",
+            Host::GitLab => "GitLab",
+        }
+    }
+
+    pub fn api(self, a: &github::Account) -> String {
+        match self {
+            Host::GitHub => a.api(),
+            Host::GitLab => crate::gitlab::api(a),
+        }
+    }
+
+    pub fn token(self, a: &github::Account) -> Option<String> {
+        match self {
+            Host::GitHub => github::token(a),
+            Host::GitLab => crate::gitlab::token(a),
+        }
+    }
+
+    /// A new repository (GitHub) or project (GitLab): its clone URL and
+    /// page.
+    fn create(
+        self,
+        api: &str,
+        token: &str,
+        name: &str,
+        private: bool,
+        description: &str,
+    ) -> Result<(String, String), String> {
+        match self {
+            Host::GitHub => github::create_repo(api, token, name, private, description),
+            Host::GitLab => crate::gitlab::create_project(api, token, name, private, description),
+        }
+    }
+}
+
 /// What the dialog asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Share {
+    pub host: Host,
     pub account: github::Account,
     pub name: String,
     pub private: bool,
@@ -41,6 +88,7 @@ pub struct Made {
 /// The dialogs open.
 pub(crate) enum Sharing {
     Form {
+        host: Host,
         overlay: WidgetId,
         choice: Rc<Cell<Option<usize>>>,
         accounts: Vec<github::Account>,
@@ -73,7 +121,15 @@ fn field(text: &str, into: &Rc<RefCell<String>>, placeholder: &str) -> TextField
 /// remote added and pushed; else its files, for the first commit.
 pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
     use oxide_git::cli::git as run;
-    let made = github::create_repo(&s.account.api(), token, &s.name, s.private, &s.description)
+    let made = s
+        .host
+        .create(
+            &s.host.api(&s.account),
+            token,
+            &s.name,
+            s.private,
+            &s.description,
+        )
         .map_err(|e| format!("Can't create the repository: {e}"));
     let (clone, page) = match made {
         Ok(m) => m,
@@ -87,7 +143,7 @@ pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
     // An `origin` there already: the new remote is `github`.
     let remotes = run(root, &["remote"]).unwrap_or_default();
     let remote = if s.remote == "origin" && remotes.lines().any(|r| r.trim() == "origin") {
-        "github".to_string()
+        s.host.name().to_lowercase()
     } else {
         s.remote.clone()
     };
@@ -138,18 +194,22 @@ pub(crate) fn first_commit(
 impl Workbench {
     /// Share Project on GitHub…: logged in and not shared yet, the dialog.
     pub(crate) fn share_on_github(&mut self, tree: &mut WidgetTree) {
-        if let Some(r) = &self.github_repo {
-            self.notice = Some(format!("The project is on GitHub already: {}", r.web()));
+        self.share_on(tree, Host::GitHub);
+    }
+
+    /// Share Project on GitHub or GitLab (S24).
+    pub(crate) fn share_on(&mut self, tree: &mut WidgetTree, host: Host) {
+        let on = match host {
+            Host::GitHub => self.github_repo.as_ref().map(|r| r.web()),
+            Host::GitLab => self.gitlab_project.as_ref().map(|p| p.web()),
+        };
+        if let Some(web) = on {
+            self.notice = Some(format!("The project is on {} already: {web}", host.name()));
             return;
         }
-        if self.github_accounts.is_empty() {
-            self.notice = Some("Log in to GitHub first".into());
-            if self.accounts_dialog.is_none() {
-                self.accounts_dialog = Some(crate::github_dialogs::AccountsDialog::show(
-                    tree,
-                    Vec::new(),
-                ));
-            }
+        if self.host_accounts(host).is_empty() {
+            self.notice = Some(format!("Log in to {} first", host.name()));
+            self.show_host_accounts(tree, host);
             return;
         }
         if self.sharing.is_some() {
@@ -159,7 +219,7 @@ impl Workbench {
             .root_dir
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let accounts = self.github_accounts.clone();
+        let accounts = self.host_accounts(host);
         let titles: Vec<String> = accounts.iter().map(|a| a.title()).collect();
         let (account, n, private, remote, description) = (
             Rc::new(Cell::new(0)),
@@ -177,7 +237,7 @@ impl Workbench {
         );
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Share Project on GitHub",
+            &format!("Share Project on {}", host.name()),
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 tree.add_child(body, Label::new("Repository name:"));
@@ -206,6 +266,7 @@ impl Workbench {
             1,
         );
         self.sharing = Some(Sharing::Form {
+            host,
             overlay,
             choice,
             accounts,
@@ -224,6 +285,7 @@ impl Workbench {
         };
         match s {
             Sharing::Form {
+                host,
                 overlay,
                 choice,
                 accounts,
@@ -238,6 +300,7 @@ impl Workbench {
                 match choice.take() {
                     None if tree.is_overlay(overlay) => {
                         self.sharing = Some(Sharing::Form {
+                            host,
                             overlay,
                             choice,
                             accounts,
@@ -251,6 +314,7 @@ impl Workbench {
                     None => {}
                     Some(0) if empty => {
                         self.sharing = Some(Sharing::Form {
+                            host,
                             overlay,
                             choice,
                             accounts,
@@ -270,6 +334,7 @@ impl Workbench {
                             return;
                         };
                         let share = Share {
+                            host,
                             account: acc,
                             name: name.borrow().trim().to_string(),
                             private: private.get(),
@@ -301,7 +366,7 @@ impl Workbench {
                     tree.close_overlay(overlay);
                     if c != 0 {
                         self.notice = Some(format!(
-                            "The repository is on GitHub ({}), with nothing pushed yet",
+                            "The repository is made ({}), with nothing pushed yet",
                             made.page
                         ));
                         return;
@@ -329,7 +394,7 @@ impl Workbench {
 
     /// The repository made (and pushed), off the UI thread.
     pub(crate) fn start_share(&mut self, share: Share) {
-        let Some(token) = github::token(&share.account) else {
+        let Some(token) = share.host.token(&share.account) else {
             self.notice = Some(format!(
                 "No token for {}: log in again",
                 share.account.title()
@@ -337,9 +402,41 @@ impl Workbench {
             return;
         };
         let root: PathBuf = self.root_dir.clone();
-        self.notice = Some(format!("Sharing on GitHub as {}…", share.name));
+        self.notice = Some(format!(
+            "Sharing on {} as {}…",
+            share.host.name(),
+            share.name
+        ));
         // The project may not be in Git yet: no repository to run in.
         self.git.spawn_free(move || create(&root, &share, &token));
+    }
+
+    /// A host's accounts (S24).
+    pub(crate) fn host_accounts(&self, host: Host) -> Vec<github::Account> {
+        match host {
+            Host::GitHub => self.github_accounts.clone(),
+            Host::GitLab => self.gitlab_accounts.clone(),
+        }
+    }
+
+    /// A host's accounts dialog, to log in (S24).
+    pub(crate) fn show_host_accounts(&mut self, tree: &mut WidgetTree, host: Host) {
+        match host {
+            Host::GitHub if self.accounts_dialog.is_none() => {
+                self.accounts_dialog = Some(crate::github_dialogs::AccountsDialog::show(
+                    tree,
+                    self.github_accounts.clone(),
+                ));
+            }
+            Host::GitLab if self.gitlab_dialog.is_none() => {
+                self.gitlab_dialog = Some(crate::github_dialogs::AccountsDialog::show_for(
+                    tree,
+                    self.gitlab_accounts.clone(),
+                    crate::gitlab::FORGE,
+                ));
+            }
+            _ => {}
+        }
     }
 
     /// No commits yet: which files go into the first.
