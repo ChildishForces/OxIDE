@@ -8210,6 +8210,7 @@ dependencies = [
  "accesskit",
  "base64 0.22.1",
  "bzip2",
+ "encoding_rs",
  "flate2",
  "getrandom 0.3.4",
  "harper-core",

@@ -89,7 +89,7 @@ pub const REGISTRY_PAGE: &str = "Tools/AI Agents/Agent Registry";
 /// Settings ▸ Tools ▸ External Tools (D-818), built by the workbench.
 pub const EXTERNAL_TOOLS_PAGE: &str = "Tools/External Tools";
 /// The pages the workbench builds through [`PageEvent::ShowCustom`].
-pub const CUSTOM_PAGES: [&str; 8] = [
+pub const CUSTOM_PAGES: [&str; 9] = [
     SCOPES_PAGE,
     FILE_COLORS_PAGE,
     MCP_SERVER_PAGE,
@@ -98,6 +98,7 @@ pub const CUSTOM_PAGES: [&str; 8] = [
     EXTERNAL_TOOLS_PAGE,
     crate::intentions_page::PAGE,
     crate::copyright::PAGE,
+    crate::languages_page::PAGE,
 ];
 /// Settings ▸ Editor ▸ Inspections (D-710), built by the workbench.
 pub const INSPECTIONS_PAGE: &str = crate::inspections::PAGE;
@@ -277,6 +278,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     }
     if path == REGISTRY_PAGE {
         t.push_str(" acp agents registry install update browse");
+    }
+    if path == crate::languages_page::PAGE {
+        t.push_str(" natural languages dictionaries spelling french german spanish download libreoffice hunspell");
     }
     if path == crate::copyright::PAGE {
         t.push_str(" copyright notice profiles license header update");

@@ -1125,7 +1125,8 @@ pub fn parse_color(hex: &str) -> oxide_render::Color {
 
 /// The platform's own inspections (spelling joins them).
 pub fn builtin() -> Vec<InspectionContribution> {
-    Vec::new()
+    // AI agents' instruction files (S23).
+    vec![crate::agent_files::contribution()]
 }
 
 /// The byte where a line starts (the text's end past the last).

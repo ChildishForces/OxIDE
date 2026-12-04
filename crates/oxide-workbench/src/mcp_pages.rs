@@ -1192,6 +1192,8 @@ pub(crate) enum CustomPage {
     Intentions(crate::intentions_page::IntentionsPage),
     /// Editor ▸ Copyright (S23).
     Copyright(crate::copyright_page::CopyrightPage),
+    /// Editor ▸ Natural Languages (S23).
+    Languages(crate::languages_page::LanguagesPage),
 }
 
 impl crate::Workbench {
@@ -1231,6 +1233,16 @@ impl crate::Workbench {
             crate::settings_dialog::AGENT_MCP_PAGE => {
                 CustomPage::Servers(ServersPage::build(t, parent, draft))
             }
+            crate::languages_page::PAGE => {
+                CustomPage::Languages(crate::languages_page::LanguagesPage::build(
+                    t,
+                    parent,
+                    draft.0,
+                    // Where spelling reads them from.
+                    crate::state::data_dir(),
+                    self.waker.clone(),
+                ))
+            }
             crate::copyright::PAGE => CustomPage::Copyright(
                 crate::copyright_page::CopyrightPage::build(t, parent, draft.0),
             ),
@@ -1267,6 +1279,7 @@ impl crate::Workbench {
             }
             CustomPage::Servers(p) => p.sync(t),
             CustomPage::Intentions(p) => p.sync(t),
+            CustomPage::Languages(p) => p.sync(t),
             CustomPage::Copyright(p) => {
                 p.set_scope(t, scope);
                 p.sync(t)

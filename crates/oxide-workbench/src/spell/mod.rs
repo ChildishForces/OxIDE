@@ -29,6 +29,7 @@
 
 pub mod grammar;
 pub mod hunspell;
+pub mod languages;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -336,10 +337,10 @@ fn split_word(p: &str, base: usize, out: &mut Vec<Range<usize>>) {
 }
 
 /// Whether a word needs looking up at all.
-fn checkable(w: &str) -> bool {
+fn checkable(w: &str, non_ascii: bool) -> bool {
     let letters = w.chars().filter(|c| c.is_alphabetic()).count();
     letters > 2
-        && w.is_ascii()
+        && (non_ascii || w.is_ascii())
         && !w
             .chars()
             .filter(|c| c.is_alphabetic())
@@ -354,8 +355,11 @@ pub struct State {
     pub comments: bool,
     /// The application's and the project's words (lower case).
     pub words: HashSet<String>,
-    /// The user's dictionaries' files.
+    /// The user's dictionaries' files, then the languages added (S23).
     pub dictionaries: Vec<PathBuf>,
+    /// Languages besides English are installed: words with letters
+    /// outside ASCII are checked too (S23).
+    pub non_ascii: bool,
     /// Words saved from a fix, to persist: (word, to the project's).
     pub saves: Vec<(String, bool)>,
     /// The file's grammar (by path) and the languages it injects.
@@ -415,7 +419,7 @@ impl Spelling {
             })
             .unwrap_or_default();
         words.extend(project_words(&s.text(PROJECT_KEY)));
-        let dictionaries: Vec<PathBuf> = s
+        let mut dictionaries: Vec<PathBuf> = s
             .global_value(DICTIONARIES_KEY)
             .as_array()
             .map(|a| {
@@ -424,6 +428,17 @@ impl Spelling {
                     .collect()
             })
             .unwrap_or_default();
+        // The languages added (S23), from the data folder.
+        let added = languages::installed(s);
+        if let Some(data) = crate::state::data_dir() {
+            dictionaries.extend(
+                added
+                    .iter()
+                    .map(|id| languages::dic_path(&data, id))
+                    .filter(|p| p.exists()),
+            );
+        }
+        let non_ascii = !added.is_empty();
         let Ok(mut st) = self.0.write() else {
             return false;
         };
@@ -433,13 +448,15 @@ impl Spelling {
             || st.literals != literals
             || st.comments != comments
             || st.words != words
-            || st.dictionaries != dictionaries;
+            || st.dictionaries != dictionaries
+            || st.non_ascii != non_ascii;
         let reload = st.dictionaries != dictionaries;
         st.code = code;
         st.literals = literals;
         st.comments = comments;
         st.words = words;
         st.dictionaries = dictionaries;
+        st.non_ascii = non_ascii;
         drop(st);
         if reload {
             self.reload_in_background();
@@ -589,6 +606,7 @@ impl Spelling {
     /// The misspelled words in `text` (bytes), each with what it's in.
     pub fn typos(&self, path: &Path, text: &str) -> Vec<(Range<usize>, Region)> {
         let extra = self.extra();
+        let non_ascii = self.0.read().is_ok_and(|s| s.non_ascii);
         let regions = self.regions(path, text);
         let mut out = Vec::new();
         for (range, region) in regions {
@@ -597,7 +615,7 @@ impl Spelling {
             };
             for w in words(part) {
                 let word = &part[w.clone()];
-                if checkable(word) && !self.known(word, &extra) {
+                if checkable(word, non_ascii) && !self.known(word, &extra) {
                     out.push((range.start + w.start..range.start + w.end, region));
                 }
             }

@@ -10,6 +10,8 @@ license.workspace = true
 # a language: profiles contribute language features (D-070).
 [dependencies]
 # Grammar checking (S23, Chris's choice): Harper, pure Rust, Apache-2.0.
+# Other languages' dictionaries decoded from their encodings (S23).
+encoding_rs = "0.8"
 harper-core = { version = "3.2", default-features = false, features = ["concurrent"] }
 # Iterating query matches (the hierarchy query, D-491), as oxide-syntax.
 streaming-iterator = "0.1"

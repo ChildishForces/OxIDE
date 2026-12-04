@@ -17,6 +17,7 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+mod agent_files;
 mod agent_keys;
 pub mod agent_pages;
 pub mod agent_registry;
@@ -103,6 +104,7 @@ mod intentions_page;
 pub mod intentions_query;
 pub mod keymap_page;
 pub mod language;
+mod languages_page;
 mod light_edit;
 mod list_popup;
 pub mod live_preview;

@@ -819,7 +819,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Recent Changes (§3, L618, medium; D-986): Listed as not done (DECISIONS.md:11080)
 - [x] Copyright profiles (§3, L623, medium; D-987): No copyright profiles or Update Copyright
 - [x] Grammar and style checks (§3, L627, large; D-988): Only spelling (D-725–727); no grammar engine (needs a decision on one)
-- [ ] More natural languages and AI agent spec analysis (§3, L628, medium): American English dictionary only (spelling.md:8); no other languages or AGENTS.md/SKILL.md analysis
+- [x] More natural languages and AI agent spec analysis (§3, L628, medium; D-989): American English dictionary only (spelling.md:8); no other languages or AGENTS.md/SKILL.md analysis
 
 ### S24. Version control
 

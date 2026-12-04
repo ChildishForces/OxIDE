@@ -35,6 +35,17 @@ The **Grammar** inspection (**Proofreading ▸ Grammar**) checks the grammar and
 
 It checks English, as **Settings ▸ Editor ▸ Natural Languages ▸ Grammar ▸ English dialect** says: American (the default), British, Canadian, Australian or Indian. It works on your computer, with nothing sent anywhere. Turn it off, or change its severity, on the [Inspections](doc:inspections) page.
 
+## Other languages
+
+Spelling knows American English to start with. **Settings ▸ Editor ▸ Natural Languages** lists the languages it checks; **Add…** offers LibreOffice's dictionaries (French, German, Spanish, Portuguese, Italian, Dutch, Polish, Russian, Ukrainian, the Scandinavian languages, other English ones and more). Choose one and OxIDE fetches its licence and shows it; **Download** fetches the dictionary into OxIDE's data folder, where it stays, with its licence. Nothing is downloaded until you ask. Press **Apply** or **OK**, and words of that language are accepted too, including words with accented and other non-English letters, which are only checked once another language is added. **Remove** deletes a language's dictionary. Grammar checks stay English.
+
+## Agent instruction files
+
+`AGENTS.md` files (instructions for AI coding agents) and Agent Skills' `SKILL.md` files are checked as documents, for spelling and grammar, and by two inspections of their own (**AI Agents** in [Inspections](doc:inspections)):
+
+- **Agent skill format:** a `SKILL.md` needs front matter (between `---` lines at the top) with a `name` (lower case letters, digits and single hyphens, at most 64 characters, the same as its folder's name) and a `description` (not empty, at most 1,024 characters). Without front matter, {{action:editor.showIntentionActions}} offers **Add front matter**.
+- **Broken links in agent instructions:** a link to a file that isn't there, so an agent isn't pointed at something missing. Web links, links within the page and code blocks aren't checked.
+
 ## Settings
 
 **Settings ▸ Editor ▸ Natural Languages ▸ Spelling** ({{action:ide.settings}}):
