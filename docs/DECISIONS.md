@@ -12760,6 +12760,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why:** the roadmap's merge review gap: merges showed only their first-parent changes (D-155), hiding what was resolved.
 - **Verified:** a unit test of `merge_files` (resolutions only; each parent's changes); a workbench test (only the conflicted file listed; its three versions in the tab; with the option on, four files under two parents and a file opening against the second parent); a snapshot of a scratch merge's three-way tab and note.
 
+### D-1000 · S24: the log's View Options (L725)
+
+- **What (IntelliJ's):** an eye in the log's toolbar opens **View Options** (`log_options.rs`): Compact References View (the first label and "+N"), Show Tag Names (off: the icon alone), Show Commit Timestamp (`%ct` read for the newest 2,000 commits of every branch, per repository, when it's on), Show Changes to Parents (D-999's), Columns ▸ Author/Date/Hash (an 80 px short-hash column), Highlight ▸ My Commits (bold, matched on the repository's `user.email`, read once)/Merge Commits (muted)/Current Branch (a new theme token, `ui.log_current_branch`, in dark and light), and Show Diff Preview (a file selected in a changes tree, by input, opens its diff as opening it would; the next preview closes the last, and the focus returns to the changes; merges' three-way tabs too). Each is a global setting on Version Control ▸ Git ▸ Log; the options reach every commit list through one shared `log::Look` (a `Cell` of `LogOptions`, the times, the user and a generation), each list reshaping its rows only when they change.
+- **Not done, as decided here:** IntelliJ's **log index** (a background index of the whole history for fast filtering) has no counterpart to add: OxIDE's filters already search the whole history through `git log` (D-312). IntelliJ's Show Long Edges: the graph always draws them.
+- **Verified:** a workbench test (the user's email and commit times loaded; Hash and Commit Timestamp reaching the lists and settings; two previews in turn leaving one diff tab, the focus in the changes); snapshots of the bolded own commits, the eye and its menu with Columns open.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -319,6 +319,10 @@ pub enum Done {
         old: String,
         new: String,
     },
+    /// When listed commits were committed (S24, Show Commit Timestamp).
+    CommitTimes(HashMap<String, i64>),
+    /// The user's email (S24, Highlight ▸ My Commits).
+    LogUser(String),
     /// A merge's files (S24), for the log (`history` `None`) or a tab.
     MergeFiles {
         history: Option<u32>,

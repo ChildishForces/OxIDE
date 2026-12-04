@@ -80,6 +80,10 @@ pub enum Request {
     },
     /// The changes' View Options (S24): its menu at this point.
     DetailsOptions((f32, f32)),
+    /// The log's View Options (S24): its menu at this point.
+    LogOptions((f32, f32)),
+    /// A file selected in a changes tree (S24): its diff previewed.
+    Preview(WidgetId),
     /// A Compare tab's Swap Branches (S24).
     SwapCompare(u32),
     /// A Compare tab's Show Diff (S24): all its commits' changes.
@@ -193,6 +197,55 @@ pub type Requests = Rc<RefCell<Vec<Request>>>;
 
 /// The signed commits (S24): each one's `%G?`.
 type Signed = Rc<RefCell<HashMap<String, char>>>;
+
+/// The log's View Options (S24, IntelliJ's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogOptions {
+    /// Only each commit's first label, and how many more.
+    pub compact_refs: bool,
+    /// Tags with their names (else just their icon).
+    pub tag_names: bool,
+    /// The date column: when committed, rather than authored.
+    pub commit_time: bool,
+    /// The columns shown.
+    pub author: bool,
+    pub date: bool,
+    pub hash: bool,
+    /// My commits bold, merges muted, the current branch's tinted.
+    pub mine: bool,
+    pub merges: bool,
+    pub branch: bool,
+}
+
+impl Default for LogOptions {
+    fn default() -> Self {
+        Self {
+            compact_refs: false,
+            tag_names: true,
+            commit_time: false,
+            author: true,
+            date: true,
+            hash: false,
+            mine: true,
+            merges: true,
+            branch: false,
+        }
+    }
+}
+
+/// What every commit list draws by (S24): the options, commit times
+/// (when asked for) and the user's email.
+#[derive(Clone, Default)]
+pub struct Look {
+    pub options: Rc<std::cell::Cell<LogOptions>>,
+    pub times: Rc<RefCell<HashMap<String, i64>>>,
+    pub me: Rc<RefCell<String>>,
+    /// Bumped when the times or the user change: shaped again.
+    pub generation: Rc<std::cell::Cell<u64>>,
+}
+
+/// The hash column's width.
+const HASH_W: f32 = 80.0;
 
 const ROW: f32 = 22.0;
 const LANE: f32 = 12.0;
@@ -456,6 +509,10 @@ pub struct LogView {
     /// The signed commits (S24) and each one's `%G?`, shared by the log
     /// and its tabs.
     signed: Signed,
+    /// The View Options (S24), and those it was last drawn with.
+    look: Look,
+    seen: LogOptions,
+    seen_gen: u64,
     /// Everything loaded, its refs, and the filter; `commits` is what
     /// shows.
     all: Vec<Commit>,
@@ -476,16 +533,24 @@ pub struct LogView {
     on_branch: std::collections::HashSet<String>,
     /// The commit menu open.
     menu: Option<CommitMenu>,
-    shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine)>,
+    shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine, ShapedLine)>,
     requests: Requests,
     now: i64,
 }
 
 impl LogView {
-    fn new(requests: Requests, github: Rc<std::cell::Cell<bool>>, signed: Signed) -> Self {
+    fn new(
+        requests: Requests,
+        github: Rc<std::cell::Cell<bool>>,
+        signed: Signed,
+        look: Look,
+    ) -> Self {
         LogView {
             github,
             signed,
+            seen: look.options.get(),
+            seen_gen: look.generation.get(),
+            look,
             all: Vec::new(),
             all_refs: Vec::new(),
             filter: Filter::default(),
@@ -962,6 +1027,14 @@ impl Widget for LogView {
             cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
             return;
         }
+        // The View Options changed (S24): everything shaped again.
+        let o = self.look.options.get();
+        let g = self.look.generation.get();
+        if o != self.seen || g != self.seen_gen {
+            self.seen = o;
+            self.seen_gen = g;
+            self.shaped.clear();
+        }
         let first = (((clip.y - b.y) / ROW).floor().max(0.0)) as usize;
         let last = ((((clip.y + clip.h) - b.y) / ROW).ceil() as usize).min(self.commits.len());
         let focused = cx.is_focused();
@@ -975,6 +1048,14 @@ impl Widget for LogView {
         });
         for i in first..last {
             let y = b.y + i as f32 * ROW;
+            // The current branch's commits tinted (S24, Highlight ▸
+            // Current Branch).
+            if o.branch && !self.is_selected(i) && self.on_branch.contains(&self.commits[i].id) {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(b.x, y, b.w, ROW),
+                    theme::LOG_CURRENT_BRANCH.get(),
+                ));
+            }
             // The selection as a tree's (D-433): rounded, inset.
             if self.is_selected(i) {
                 let c = if focused {
@@ -1013,12 +1094,35 @@ impl Widget for LogView {
             }
             // Subject, then the refs at its end; author; date.
             let c = &self.commits[i];
-            let (subject, author, date) = match self.shaped.get(&i) {
-                Some((sc, a, b2, d)) if *sc == s => (a.clone(), b2.clone(), d.clone()),
+            let (subject, author, date, hash) = match self.shaped.get(&i) {
+                Some((sc, a, b2, d, h)) if *sc == s => {
+                    (a.clone(), b2.clone(), d.clone(), h.clone())
+                }
                 _ => {
-                    let subject =
-                        cx.text
-                            .shape_line(&c.summary, &[], theme::UI_TEXT.get(), &style, s);
+                    // My commits bold, merges muted (S24).
+                    let mine = o.mine && {
+                        let me = self.look.me.borrow();
+                        !me.is_empty() && c.email.eq_ignore_ascii_case(&me)
+                    };
+                    let fg = if o.merges && c.parents.len() > 1 {
+                        theme::UI_TEXT_SECONDARY.get()
+                    } else {
+                        theme::UI_TEXT.get()
+                    };
+                    let subject = cx.text.shape_line_styled(
+                        &c.summary,
+                        &[(
+                            0..c.summary.len(),
+                            SpanStyle {
+                                color: fg,
+                                bold: mine,
+                                ..Default::default()
+                            },
+                        )],
+                        fg,
+                        &style,
+                        s,
+                    );
                     let author = cx.text.shape_line(
                         &c.author,
                         &[],
@@ -1026,16 +1130,42 @@ impl Widget for LogView {
                         &style,
                         s,
                     );
-                    let date = cx.text.shape_line(
-                        &relative_when(c, self.now),
+                    // When committed (S24), once known; else authored.
+                    let committed = o
+                        .commit_time
+                        .then(|| self.look.times.borrow().get(&c.id).copied())
+                        .flatten();
+                    let when = match committed {
+                        Some(t) => relative_when(
+                            &Commit {
+                                time: t,
+                                ..c.clone()
+                            },
+                            self.now,
+                        ),
+                        None => relative_when(c, self.now),
+                    };
+                    let date =
+                        cx.text
+                            .shape_line(&when, &[], theme::UI_TEXT_SECONDARY.get(), &style, s);
+                    let hash = cx.text.shape_line(
+                        c.short(),
                         &[],
                         theme::UI_TEXT_SECONDARY.get(),
                         &style,
                         s,
                     );
-                    self.shaped
-                        .insert(i, (s, subject.clone(), author.clone(), date.clone()));
-                    (subject, author, date)
+                    self.shaped.insert(
+                        i,
+                        (
+                            s,
+                            subject.clone(),
+                            author.clone(),
+                            date.clone(),
+                            hash.clone(),
+                        ),
+                    );
+                    (subject, author, date, hash)
                 }
             };
             let width = self
@@ -1047,7 +1177,15 @@ impl Widget for LogView {
                 .max()
                 .unwrap_or(1);
             let sx = b.x + GRAPH_X + 6.0 + width as f32 * LANE;
-            let author_x = b.x + b.w - AUTHOR_W - DATE_W;
+            // The columns (S24): author, date, hash, each when shown.
+            let (author_w, date_w, hash_w) = (
+                if o.author { AUTHOR_W } else { 0.0 },
+                if o.date { DATE_W } else { 0.0 },
+                if o.hash { HASH_W } else { 0.0 },
+            );
+            let hash_x = b.x + b.w - hash_w;
+            let date_x = hash_x - date_w;
+            let author_x = date_x - author_w;
             let ty = y + (ROW - subject.height / s) / 2.0;
             // Labels right-aligned in the subject column, as RustRover's:
             // the ref's icon and its name, muted (HEAD's branch bold).
@@ -1062,7 +1200,23 @@ impl Widget for LogView {
                 lx -= 8.0;
             }
             if let Some(refs) = self.refs.get(&c.id) {
-                for r in refs.iter().rev() {
+                // Compact (S24): the first label, and how many more.
+                let shown = if o.compact_refs {
+                    refs.len().min(1)
+                } else {
+                    refs.len()
+                };
+                if shown < refs.len() {
+                    let more = format!("+{}", refs.len() - shown);
+                    let l =
+                        cx.text
+                            .shape_line(&more, &[], theme::UI_TEXT_SECONDARY.get(), &style, s);
+                    lx -= l.width / s;
+                    cx.text
+                        .paint_line(cx.scene, &l, (lx, y + (ROW - l.height / s) / 2.0));
+                    lx -= 6.0;
+                }
+                for r in refs[..shown].iter().rev() {
                     let current = r.kind == RefKind::Local && self.head.as_deref() == Some(&r.name);
                     let icon = match r.kind {
                         RefKind::Tag => oxide_ui::icons::vcs_tag(),
@@ -1070,10 +1224,16 @@ impl Widget for LogView {
                         _ => oxide_ui::icons::vcs_branch(),
                     };
                     let fg = theme::UI_TEXT_SECONDARY;
+                    // Tags without their names (S24): just the icon.
+                    let name = if r.kind == RefKind::Tag && !o.tag_names {
+                        ""
+                    } else {
+                        r.name.as_str()
+                    };
                     let label = cx.text.shape_line_styled(
-                        &r.name,
+                        name,
                         &[(
-                            0..r.name.len(),
+                            0..name.len(),
                             SpanStyle {
                                 color: fg.get(),
                                 bold: current,
@@ -1103,12 +1263,18 @@ impl Widget for LogView {
                 .push_clip(Rect::new(sx, y, (lx - sx - 6.0).max(0.0), ROW));
             cx.text.paint_line(cx.scene, &subject, (sx, ty));
             cx.scene.pop_clip();
-            cx.scene
-                .push_clip(Rect::new(author_x, y, AUTHOR_W - 10.0, ROW));
-            cx.text.paint_line(cx.scene, &author, (author_x, ty));
-            cx.scene.pop_clip();
-            cx.text
-                .paint_line(cx.scene, &date, (b.x + b.w - DATE_W, ty));
+            if o.author {
+                cx.scene
+                    .push_clip(Rect::new(author_x, y, AUTHOR_W - 10.0, ROW));
+                cx.text.paint_line(cx.scene, &author, (author_x, ty));
+                cx.scene.pop_clip();
+            }
+            if o.date {
+                cx.text.paint_line(cx.scene, &date, (date_x, ty));
+            }
+            if o.hash {
+                cx.text.paint_line(cx.scene, &hash, (hash_x, ty));
+            }
         }
     }
 
@@ -1833,6 +1999,15 @@ fn details_pane(
             rq.borrow_mut().push(r);
         }
     })
+    .on_select({
+        // Show Diff Preview (S24): the file selected, previewed.
+        let (rq, tc) = (requests.clone(), tree_cell.clone());
+        move |_, _| {
+            if let Some(t) = tc.get() {
+                rq.borrow_mut().push(Request::Preview(t));
+            }
+        }
+    })
     .on_menu({
         let (st, rq, tc) = (changes.clone(), requests.clone(), tree_cell.clone());
         move |_, p, at| {
@@ -2024,6 +2199,8 @@ pub struct Log {
     github: Rc<std::cell::Cell<bool>>,
     /// The signed commits (S24), for every commit list.
     signed: Signed,
+    /// The View Options (S24), for every commit list.
+    pub look: Look,
     icon_for: RefCell<Option<IconFor>>,
 }
 
@@ -2081,6 +2258,7 @@ impl Log {
             next_history: Default::default(),
             github: Rc::default(),
             signed: Rc::default(),
+            look: Look::default(),
             icon_for: RefCell::default(),
         }
     }
@@ -2092,6 +2270,7 @@ impl Log {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let github = self.github.clone();
         let signed = self.signed.clone();
+        let look = self.look.clone();
         let (filter, dirty, choices) = (
             self.filter.clone(),
             self.filter_dirty.clone(),
@@ -2350,12 +2529,18 @@ impl Log {
                             oxide_ui::icons::split_right().clone(),
                             "Show Details".into(),
                         ),
+                        (
+                            oxide_ui::icons::general_show().clone(),
+                            "View Options".into(),
+                        ),
                     ])
-                    .on_click(move |_, i| {
-                        if i == 0 {
-                            r.borrow_mut().push(Request::Refresh);
-                        } else {
-                            dt.set(true);
+                    .on_click(move |cx, i| match i {
+                        0 => r.borrow_mut().push(Request::Refresh),
+                        1 => dt.set(true),
+                        _ => {
+                            let b = cx.bounds();
+                            r.borrow_mut()
+                                .push(Request::LogOptions((b.x + b.w - 24.0, b.y + b.h)));
                         }
                     }),
                 );
@@ -2367,7 +2552,12 @@ impl Log {
                 }
                 let view = tree.add_child(
                     doc,
-                    LogView::new(requests.clone(), github.clone(), signed.clone()),
+                    LogView::new(
+                        requests.clone(),
+                        github.clone(),
+                        signed.clone(),
+                        look.clone(),
+                    ),
                 );
                 // The details: the commit's changes, its message below.
                 let details = details_pane(tree, &root, &icon_for, &changes, &requests);
@@ -2755,6 +2945,38 @@ impl Log {
         tree.set_needs_layout();
     }
 
+    /// What previewing the file selected in changes tree `t` asks (S24):
+    /// its diff, as opening it would.
+    pub fn preview_request(&self, tree: &mut WidgetTree, t: WidgetId) -> Option<Request> {
+        let path = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(t)?
+            .selected_paths()
+            .into_iter()
+            .next()?;
+        let top = (*self.ids.borrow())?;
+        if top.changes_tree == t {
+            return self.changes.borrow().diff(&path);
+        }
+        let hs = self.histories.borrow();
+        let h = hs.iter().find(|h| h.details.changes_tree == t)?;
+        h.changes.borrow().diff(&path)
+    }
+
+    /// A request made as if from the lists (S24: a preview's diff).
+    pub fn push_request(&self, r: Request) {
+        self.requests.borrow_mut().push(r);
+    }
+
+    /// The commit lists drawn again (S24: View Options changed).
+    pub fn redraw_lists(&self, tree: &mut WidgetTree) {
+        let mut views: Vec<WidgetId> = self.histories.borrow().iter().map(|h| h.view).collect();
+        views.extend(self.ids.borrow().map(|i| i.view));
+        for v in views {
+            let f = tree.frame(v);
+            tree.invalidate(f);
+        }
+    }
+
     /// A commit's parents, as the log (`history` `None`) or a tab lists
     /// it.
     pub fn parents_of(
@@ -2889,6 +3111,12 @@ impl Log {
             w.message = None;
         }
         tree.set_needs_layout();
+    }
+
+    /// The log's changes tree (tests).
+    #[cfg(test)]
+    pub fn changes_tree_for_tests(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|i| i.changes_tree)
     }
 
     /// The log's changes shown (tests): the paths given the tree.
@@ -3044,7 +3272,12 @@ impl Log {
         }
         let view = tree.add_child(
             doc,
-            LogView::new(requests.clone(), github.clone(), self.signed.clone()),
+            LogView::new(
+                requests.clone(),
+                github.clone(),
+                self.signed.clone(),
+                self.look.clone(),
+            ),
         );
         let root = self.root.borrow().clone();
         let icon_for = self

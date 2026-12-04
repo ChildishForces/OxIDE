@@ -120,6 +120,7 @@ mod local_history;
 mod local_inspections;
 mod log;
 mod log_filters;
+mod log_options;
 pub mod logs;
 mod mcp_pages;
 pub mod mcp_server;
@@ -2586,6 +2587,13 @@ pub struct Workbench {
     /// The log's changes' View Options (S24), and merges' three-way tabs.
     details_options: Option<merge_review::OptionsMenu>,
     merge_reviews: Vec<stage3::ThreeWayTab>,
+    /// The log's View Options menu (S24), whether the user's email was
+    /// asked for, and the diff preview: the changes tree previewing, and
+    /// the preview's tab.
+    log_options_menu: Option<log_options::OptionsMenu>,
+    log_user_asked: bool,
+    preview_next: Option<WidgetId>,
+    log_preview: Option<WidgetId>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -4926,6 +4934,10 @@ impl Workbench {
             diff_gear: None,
             details_options: None,
             merge_reviews: Vec::new(),
+            log_options_menu: None,
+            log_user_asked: false,
+            preview_next: None,
+            log_preview: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -25376,6 +25388,8 @@ impl Workbench {
                 }
                 git::Done::Log(Ok((commits, refs))) => {
                     self.check_signatures(commits.iter().map(|c| c.id.clone()).collect());
+                    self.load_log_user();
+                    self.load_commit_times();
                     let head = self.git.branches.current.clone();
                     self.git_log.set_log(tree, commits, refs, head);
                     let id = self.git.branches.head_commit.clone();
@@ -25422,6 +25436,18 @@ impl Workbench {
                         self.annotate.retain(|_, p| *p != path);
                     }
                 },
+                git::Done::CommitTimes(times) => {
+                    self.git_log.look.times.borrow_mut().extend(times);
+                    let g = &self.git_log.look.generation;
+                    g.set(g.get() + 1);
+                    self.git_log.redraw_lists(tree);
+                }
+                git::Done::LogUser(me) => {
+                    *self.git_log.look.me.borrow_mut() = me;
+                    let g = &self.git_log.look.generation;
+                    g.set(g.get() + 1);
+                    self.git_log.redraw_lists(tree);
+                }
                 git::Done::MergeFiles {
                     history,
                     id,
@@ -26027,6 +26053,12 @@ impl Workbench {
                     path,
                 } => self.open_merge_diff(commit, parents, path),
                 log::Request::DetailsOptions(at) => self.show_details_options(tree, at),
+                log::Request::LogOptions(at) => self.show_log_options(tree, at),
+                log::Request::Preview(t) => {
+                    if let Some(r) = self.preview_log_file(tree, t) {
+                        self.git_log.push_request(r);
+                    }
+                }
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
                 log::Request::Refresh => self.git.log(),
@@ -26581,11 +26613,14 @@ impl Workbench {
             return;
         }
         d.chain = Some((files, i));
+        let container = d.container;
         if let Some(old) = old
-            && old != d.container
+            && old != container
         {
             self.close_tab(tree, old);
         }
+        // Show Diff Preview (S24): one tab, replaced.
+        self.preview_opened(tree, container);
     }
 
     /// Compare Next/Previous File (⌘⇧] ⌘⇧[, D-661) in the diff `container`
@@ -35799,6 +35834,7 @@ impl WindowDelegate for Workbench {
         self.run_commit_warnings(tree);
         self.run_gpg_dialog(tree);
         self.run_diff_settings(tree);
+        self.run_log_options(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -39040,6 +39076,83 @@ pub(crate) mod tests {
                 .is_empty()
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The log's View Options (S24): the options reach the lists, the
+    /// user's email and commit times load, and the diff preview keeps one
+    /// tab, the focus left in the changes.
+    #[test]
+    fn log_view_options() {
+        let dir = std::env::temp_dir().join(format!("oxide-log-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "me@example.com"]);
+        g(&["config", "user.name", "Me"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "both"]);
+        let id = g(&["rev-parse", "HEAD"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    done: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                wb.run_log_options(tree);
+                if done(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        wb.git.log();
+        wait(&mut wb, &mut tree, &|wb, _| {
+            *wb.git_log.look.me.borrow() == "me@example.com"
+        });
+        assert!(!wb.git_log.look.options.get().hash);
+        // Columns ▸ Hash, Show Commit Timestamp: the lists follow, the
+        // times load.
+        wb.choose_log_option(&mut tree, 12);
+        wb.choose_log_option(&mut tree, 2);
+        let o = wb.git_log.look.options.get();
+        assert!(o.hash && o.commit_time);
+        assert!(wb.settings.bool(log_options::HASH_KEY));
+        let i = id.clone();
+        wait(&mut wb, &mut tree, &|wb, _| {
+            wb.git_log.look.times.borrow().contains_key(&i)
+        });
+        // Show Diff Preview: one tab for the files previewed in turn.
+        wb.choose_log_option(&mut tree, 30);
+        let changes = wb.git_log.changes_tree_for_tests().unwrap();
+        for (k, name) in ["a.txt", "b.txt"].into_iter().enumerate() {
+            wb.preview_next = Some(changes);
+            wb.git_log.push_request(log::Request::Diff {
+                commit: id.clone(),
+                parent: None,
+                path: dir.join(name),
+                files: vec![dir.join("a.txt"), dir.join("b.txt")],
+            });
+            let before = wb.log_preview;
+            wait(&mut wb, &mut tree, &|wb, _| {
+                wb.log_preview.is_some() && wb.log_preview != before
+            });
+            let open = wb.diffs.len();
+            assert_eq!(open, 1, "preview {k}: one diff tab");
+            assert_eq!(tree.focused(), Some(changes));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A merge commit in the log (S24): its resolutions, opening as three

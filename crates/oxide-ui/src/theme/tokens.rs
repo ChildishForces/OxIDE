@@ -124,6 +124,8 @@ tokens! {
     /// A tree's selected row, focused and not; a menu's highlighted item.
     TREE_SELECTION = "ui.tree_selection";
     TREE_SELECTION_INACTIVE = "ui.tree_selection_inactive";
+    /// The Git log's commits on the current branch, highlighted (S24).
+    LOG_CURRENT_BRANCH = "ui.log_current_branch";
     /// A list's selected row in dialogs and popups (Settings, branches).
     LIST_SELECTION = "ui.list_selection";
     /// Tree indent guides (D-229).

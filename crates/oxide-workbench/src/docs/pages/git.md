@@ -393,6 +393,16 @@ The commits are every branch's history, newest first, with the commit graph on t
 
 Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
 
+**View Options** (the eye in the log's toolbar) changes what the log shows, in the log and every History tab. They're also in Settings ▸ Version Control ▸ Git ▸ Log:
+
+- **Compact References View**: each commit's first branch or tag, then "+2" for the rest;
+- **Show Tag Names**: off, tags show as just their icon;
+- **Show Commit Timestamp**: the date column says when each commit was made rather than authored (they differ for rebased and cherry-picked commits);
+- **Show Changes to Parents**: for merge commits (below);
+- **Columns** ▸ **Author**, **Date** and **Hash**;
+- **Highlight** ▸ **My Commits** (bold, by your `user.email`), **Merge Commits** (muted) and **Current Branch** (its commits tinted);
+- **Show Diff Preview**: selecting a file in a commit's changes shows its diff in a preview tab, replaced by the next file you select, while the focus stays in the changes.
+
 A merge commit lists only the files it changed against every parent: what was resolved when it was made, by hand or not. Opening one shows three versions side by side: the first parent's, the merge's (in the middle) and the second parent's. Turn on **Show Changes to Parents** in the changes' **View Options** (the gear above them; also Settings ▸ Version Control ▸ Git ▸ Log) to see everything the merge changed against each parent instead, under a folder per parent.
 
 ⌘-click commits to select several, or ⇧-click to select a run of them. With several selected, their changes show combined: each file once, from before the first of them that changed it to the last, which is the diff Enter opens (move to the other files from there); the message pane lists the commits. Right-click a commit for its menu:

@@ -159,5 +159,6 @@ impl Workbench {
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
         self.merge_reviews.push(tab);
+        self.preview_opened(tree, container);
     }
 }
