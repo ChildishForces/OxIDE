@@ -17,6 +17,7 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+mod abbreviations;
 mod agent_files;
 mod agent_keys;
 pub mod agent_pages;
@@ -2563,6 +2564,10 @@ pub struct Workbench {
     /// The languages' intentions, described (S23: Settings ▸ Editor ▸
     /// Intentions).
     intention_catalogue: Vec<language::IntentionInfo>,
+    /// Languages' abbreviations (S23: Emmet), and Surround with Emmet's
+    /// dialog for an editor.
+    abbreviations: Vec<language::AbbreviationContribution>,
+    emmet_dialog: Option<(history_dialogs::TextDialog, WidgetId)>,
     ctx_actions: Option<CtxActions>,
     native_found: (
         std::sync::mpsc::Sender<NativeFound>,
@@ -3943,6 +3948,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         (LOCAL_HISTORY_LABEL, "Put Label…"),
         (copyright::UPDATE, "Update Copyright…"),
+        (abbreviations::SURROUND, "Surround with Emmet…"),
         (OPEN_PROJECT, "Open…"),
         (NEW_PROJECT, "New Project…"),
         (CLONE_REPOSITORY, "Clone Repository…"),
@@ -4879,6 +4885,8 @@ impl Workbench {
             pending_refactor: None,
             intention_finders: Vec::new(),
             intention_catalogue: Vec::new(),
+            abbreviations: Vec::new(),
+            emmet_dialog: None,
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
             rename: rename::Rename::default(),
@@ -13011,6 +13019,11 @@ impl Workbench {
             .and_then(|page| page.rsplit('/').next())
             .unwrap_or("")
             .to_string()
+    }
+
+    /// Languages' abbreviations (S23: Emmet).
+    pub fn set_abbreviations(&mut self, list: Vec<language::AbbreviationContribution>) {
+        self.abbreviations = list;
     }
 
     /// The languages' intentions, described (S23).
@@ -22377,6 +22390,23 @@ impl Workbench {
                     .position(|i| matches!(i, MenuItem::Action(x) if *x == actions::REFORMAT_CODE))
                     .map_or(code.items.len(), |i| i + 1);
                 code.items.insert(at, MenuItem::Action(copyright::UPDATE));
+            }
+            // Surround with Emmet… (S23), after Surround With.
+            if let Some(code) = bar.menus.iter_mut().find(|m| m.title == "Code")
+                && !code
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Action(x) if *x == abbreviations::SURROUND))
+            {
+                let at = code
+                    .items
+                    .iter()
+                    .position(
+                        |i| matches!(i, MenuItem::Action(x) if x.as_str() == "editor.surroundWith"),
+                    )
+                    .map_or(code.items.len(), |i| i + 1);
+                code.items
+                    .insert(at, MenuItem::Action(abbreviations::SURROUND));
             }
             // Voice Input (S21), after Paste Special.
             if let Some(edit) = bar.menus.iter_mut().find(|m| m.title == "Edit") {
@@ -33033,6 +33063,10 @@ impl Workbench {
             self.ask_label(tree);
             return true;
         }
+        if *action == abbreviations::SURROUND {
+            self.ask_surround_with_emmet(tree);
+            return true;
+        }
         if *action == copyright::UPDATE {
             self.update_copyright(tree);
             return true;
@@ -34333,6 +34367,8 @@ impl Workbench {
             }
             if self.expand_live_template(tree, live_templates::ExpandWith::Tab)
                 == live_templates::Expanded::No
+                // Then the language's abbreviations (S23: Emmet).
+                && !self.expand_abbreviation(tree)
             {
                 return false;
             }
@@ -35549,6 +35585,7 @@ impl WindowDelegate for Workbench {
         self.run_history(tree);
         self.run_folder_history(tree);
         self.run_recent_changes(tree);
+        self.run_surround_with_emmet(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
@@ -44189,6 +44226,48 @@ pub(crate) mod tests {
         assert_eq!(
             std::fs::read_to_string(&n).unwrap(),
             "# Copyright (c) Acme, new.txt\n"
+        );
+    }
+
+    /// Abbreviations (S23: Emmet): Tab after one expands it as a snippet
+    /// (its later lines indented as its own); Surround with Emmet wraps
+    /// the selection.
+    #[test]
+    fn abbreviations_expand_and_surround() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_abbreviations(vec![language::AbbreviationContribution {
+            extensions: vec!["txt"],
+            expand: |line, unit| {
+                let start = line.rfind(' ').map_or(0, |i| i + 1);
+                (&line[start..] == "box").then(|| (start, format!("<div>\n{unit}$1\n</div>")))
+            },
+            wrap: Some(|abbr, text, _| Some(format!("<{abbr}>{text}</{abbr}>"))),
+        }]);
+        std::fs::write(dir.join("a.txt"), "  box\nkeep\n").unwrap();
+        let i = wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let e = wb.editors.docs[i].editor;
+        tree.set_focus(Some(e));
+        tree.get_mut::<EditorView>(e)
+            .unwrap()
+            .buffer
+            .set_caret(5, false);
+        assert!(wb.perform_action_without_cx(&mut tree, &actions::EXPAND_LIVE_TEMPLATE));
+        let text = tree.get_mut::<EditorView>(e).unwrap().buffer.text();
+        // The file's indent is two spaces: the line's two, then one level.
+        assert_eq!(text, "  <div>\n    \n  </div>\nkeep\n");
+        // Not an abbreviation: Tab goes on to the editor.
+        let e2 = tree.get_mut::<EditorView>(e).unwrap();
+        let k = e2.buffer.text().find("keep").unwrap() + 4;
+        e2.buffer.set_caret(k, false);
+        assert!(!wb.perform_action_without_cx(&mut tree, &actions::EXPAND_LIVE_TEMPLATE));
+        // Surround: the caret's line wrapped.
+        wb.surround_with_abbreviation(&mut tree, e, "b");
+        assert!(
+            tree.get_mut::<EditorView>(e)
+                .unwrap()
+                .buffer
+                .text()
+                .contains("<b>keep</b>")
         );
     }
 

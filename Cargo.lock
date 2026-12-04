@@ -8029,6 +8029,7 @@ dependencies = [
 name = "oxide-lang-typescript"
 version = "0.1.0"
 dependencies = [
+ "oxide-lang-html",
  "oxide-lsp",
  "oxide-render",
  "oxide-syntax",
@@ -8045,6 +8046,7 @@ name = "oxide-lang-web"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "oxide-lang-html",
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",

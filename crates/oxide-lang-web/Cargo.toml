@@ -10,6 +10,8 @@ license.workspace = true
 # highlighting, scripts, expressions and styles injected, Svelte's server.
 # No profile.
 [dependencies]
+# Emmet (S23): HTML's abbreviations.
+oxide-lang-html.workspace = true
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 oxide-workbench.workspace = true

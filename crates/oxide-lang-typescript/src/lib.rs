@@ -158,6 +158,8 @@ impl Language for TypeScript {
             .copied()
             .collect();
         LanguageContributions {
+            // Emmet in JSX (S23), HTML's.
+            abbreviations: vec![oxide_lang_html::emmet::jsx_contribution(vec!["jsx", "tsx"])],
             // Its words for the spellchecker (D-723).
             dictionary: vec![include_str!("dictionary.dic")],
             // How statements end, for Complete Current Statement (D-587).

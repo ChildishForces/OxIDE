@@ -815,11 +815,13 @@ Low gaps placed here by S19 (D-918):
 - [x] Variable lifetime visualization (§3, L566, large; D-983): Nothing; rust-analyzer gives no borrow lifetimes, so it needs analysis of its own
 - [x] Intention settings (§3, L569, medium; D-984): No Editor ▸ Intentions page listing intentions with descriptions or a disable switch
 - [x] Refactoring preview in the Find window and conflict dialog (§3, L584, medium; D-985): Change Signature and Move preview in a Find tab with Do Refactor and have a Problems Detected Continue/Cancel dialog (D-610, code-actions.md:120,147); usages can't be excluded there and Rename and other refactorings have no such preview
-- [ ] Emmet (§3, L598, large): No Emmet anywhere
+- [x] Emmet (§3, L598, large; D-990): No Emmet anywhere
 - [x] Recent Changes (§3, L618, medium; D-986): Listed as not done (DECISIONS.md:11080)
 - [x] Copyright profiles (§3, L623, medium; D-987): No copyright profiles or Update Copyright
 - [x] Grammar and style checks (§3, L627, large; D-988): Only spelling (D-725–727); no grammar engine (needs a decision on one)
 - [x] More natural languages and AI agent spec analysis (§3, L628, medium; D-989): American English dictionary only (spelling.md:8); no other languages or AGENTS.md/SKILL.md analysis
+
+**Done** (D-960 to D-990). Chris chose Harper for grammar (D-988), dictionaries downloaded on request (D-989) and an estimated variable lifetime (D-983).
 
 ### S24. Version control
 

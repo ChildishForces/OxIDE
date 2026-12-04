@@ -103,6 +103,8 @@ impl Language for Web {
     fn contributions(&self) -> LanguageContributions {
         let all = vec!["vue", "svelte", "astro"];
         LanguageContributions {
+            // Emmet in templates (S23), HTML's.
+            abbreviations: vec![oxide_lang_html::emmet::contribution(all.clone())],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 vec!["svelte", "vue", "astro"],

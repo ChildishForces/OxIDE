@@ -10,6 +10,8 @@ license.workspace = true
 # highlighting, folding, outline and comments; their language server
 # (typescript-language-server, when installed). No profile yet.
 [dependencies]
+# Emmet (S23): HTML's abbreviations.
+oxide-lang-html.workspace = true
 oxide-workbench.workspace = true
 oxide-lsp.workspace = true
 oxide-syntax.workspace = true

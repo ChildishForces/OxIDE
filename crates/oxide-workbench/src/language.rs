@@ -181,6 +181,9 @@ pub struct LanguageContributions {
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
     pub intentions: Vec<IntentionContribution>,
+    /// Abbreviations expanded with Tab (S23: Emmet), and Surround with
+    /// Emmet's wrapping.
+    pub abbreviations: Vec<AbbreviationContribution>,
     /// Its intentions as Settings ▸ Editor ▸ Intentions lists them (S23):
     /// OxIDE's own and its server's, each described.
     pub intention_catalogue: Vec<IntentionInfo>,
@@ -755,6 +758,24 @@ pub struct Intention {
     /// Where the caret goes, as a byte offset in the text after the edits
     /// (a Surround With template's condition); `None`: where it was.
     pub caret: Option<usize>,
+}
+
+/// A language's abbreviations (S23: Emmet) for files of `extensions`:
+/// `expand`, given the line's text before the caret and one indent level,
+/// where the abbreviation starts in it (bytes) and its expansion, an LSP
+/// snippet whose later lines are indented relative to the first (tried
+/// on Tab after live templates); `wrap`, given an abbreviation, the text
+/// to wrap and the indent level, the text wrapped (Surround with Emmet).
+/// See [`AbbreviationContribution::expand`].
+pub type ExpandAbbreviation = fn(&str, &str) -> Option<(usize, String)>;
+/// See [`AbbreviationContribution::wrap`].
+pub type WrapAbbreviation = fn(&str, &str, &str) -> Option<String>;
+
+#[derive(Clone)]
+pub struct AbbreviationContribution {
+    pub extensions: Vec<&'static str>,
+    pub expand: ExpandAbbreviation,
+    pub wrap: Option<WrapAbbreviation>,
 }
 
 /// An intention as Settings ▸ Editor ▸ Intentions lists it (S23): its id
@@ -2485,6 +2506,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.inlays.extend(c.inlays);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
+        all.abbreviations.extend(c.abbreviations);
         all.intention_catalogue
             .extend(c.intention_catalogue.into_iter().map(|mut i| {
                 i.language = l.name().to_string();

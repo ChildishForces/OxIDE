@@ -276,6 +276,7 @@ impl Language for Rust {
             intentions: intentions(),
             // rust-analyzer's assists, described (S23).
             intention_catalogue: assist_catalogue(),
+            abbreviations: Vec::new(),
             // Its lints and rust-analyzer's diagnostics as inspections (D-710).
             inspections: vec![inspections::contribution()],
             // rust-analyzer's declaration goes from an impl's item to the

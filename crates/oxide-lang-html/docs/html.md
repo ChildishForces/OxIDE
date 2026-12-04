@@ -3,7 +3,7 @@ id: lang-html
 title: HTML
 group: Languages
 order: 42
-summary: Editing HTML: closing tags filled in as you type, Wrap with Tag, completion and formatting from the HTML server, and Open in Browser through OxIDE's built-in web server.
+summary: Editing HTML: closing tags filled in as you type, Emmet, Wrap with Tag, completion and formatting from the HTML server, and Open in Browser through OxIDE's built-in web server.
 ---
 OxIDE edits HTML (`.html`, `.htm`, `.xhtml`) with highlighting (including the JavaScript in `<script>` and the CSS in `<style>`), folding, and completion, documentation on hover and formatting from VS Code's HTML server, started with `npx` when it isn't installed.
 
@@ -17,6 +17,25 @@ Both can be turned off in **Settings ▸ Editor ▸ General ▸ Smart Keys**.
 ## Wrap with Tag
 
 Select some text (or leave the caret on a line), and choose **Wrap with Tag…** from the editor's context menu or with {{action:ide.findAction}}. Type the tag, with attributes if you like (`span class="note"`), and press Enter: the selection (or the line's text) is put inside it, with its closing tag after.
+
+## Emmet
+
+Type an Emmet abbreviation and press {{keys:editor.expandLiveTemplateByTab}} to expand it, as in IntelliJ (after live templates, which go first). It works in HTML, in Vue, Svelte and Astro templates, in JSX and TSX (where a lone name expands only if it's an HTML element's, so identifiers stay as they are), and in CSS, SCSS and LESS:
+
+| Abbreviation | Expands to |
+|---|---|
+| `div.card#main` | `<div id="main" class="card"></div>` |
+| `ul>li.item$*3` | a list of three items, `item1` to `item3` |
+| `nav>a[href=/]{Home}+a` | a link with its text, then another |
+| `(header>h1)+main` | groups; `^` climbs back up a level |
+| `img`, `a`, `input` | with their usual attributes (`src` and `alt`, `href`, `type="text"`) |
+| `m10-20` (CSS) | `margin: 10px 20px;` |
+| `w50p`, `fz1.5r`, `c#3` | `width: 50%;`, `font-size: 1.5rem;`, `color: #333;` |
+| `df`, `pos:a`, `jc:sb` | `display: flex;`, `position: absolute;`, `justify-content: space-between;` |
+
+A name left out comes from its parent (`ul>.x` is an `li`, a row's cells are `td`s, else `div`), `$` numbers repeats (`$$` pads them), and in JSX `class` is `className` and `for` is `htmlFor`. The caret goes to the first empty attribute or element; {{keys:editor.expandLiveTemplateByTab}} moves on to the next.
+
+**Code ▸ Surround with Emmet…** asks for an abbreviation and puts the selection (or the caret's line) inside it: `div.box` wraps it, and `ul>li*` (a `*` without a number) makes a list item of each selected line.
 
 ## Open in Browser
 

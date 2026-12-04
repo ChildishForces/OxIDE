@@ -13,6 +13,7 @@ use oxide_workbench::language::{
 };
 
 mod editing;
+pub mod emmet;
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 const INJECTIONS: &str = include_str!("../queries/injections.scm");
@@ -31,6 +32,8 @@ impl Language for Html {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Emmet (S23).
+            abbreviations: vec![emmet::contribution(EXTENSIONS.to_vec())],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 EXTENSIONS.to_vec(),

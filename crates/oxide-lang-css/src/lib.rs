@@ -12,6 +12,8 @@
 //! browser support, colours, and formatting. Settings ▸ Languages &
 //! Frameworks ▸ Style Sheets turns validation off.
 
+pub mod emmet;
+
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
     ServerConfig, repository_root, standard_semantic_capture,
@@ -93,6 +95,8 @@ impl Language for Css {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Emmet (S23).
+            abbreviations: vec![emmet::contribution(vec!["css", "scss", "less"])],
             // What types in pairs (D-583).
             pairs: vec![
                 oxide_workbench::language::PairsContribution::quotes(vec!["css", "scss", "less"], &['"', '\'']),

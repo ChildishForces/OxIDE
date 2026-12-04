@@ -12698,6 +12698,14 @@ Chris chose (2026-12-03) to add GDB, the user's own, and leave bundling or downl
 - **New dependency:** `encoding_rs` (pure Rust, already in the lock file through another crate).
 - **Revisit:** grammar stays English (Harper's); compound words some languages build (German, Dutch) aren't all known (the Hunspell reader doesn't compound, D-725).
 
+### D-990 · S23: Emmet (L598)
+
+- **What (IntelliJ's Emmet):** Tab after an abbreviation expands it, after live templates have had their chance (IntelliJ's order), as an LSP snippet: each empty attribute value and empty element a tab stop, later lines indented as the line (`EditorView::apply_completion`). **Surround with Emmet…** (`emmet.surround`, Code menu after Surround With) asks for an abbreviation and wraps the selection (or the caret's line); a `*` without a count makes one repeat per line (`ul>li*`).
+- **Platform hook:** `LanguageContributions::abbreviations` (`AbbreviationContribution`: extensions, `expand(line before caret, indent unit) → (start, snippet)`, `wrap(abbr, text, unit)`), `abbreviations.rs` in the workbench, naming no language.
+- **Markup** (`oxide-lang-html/src/emmet.rs`): elements with `#id`, `.class`, `[attrs]` (quoted values), `{text}`; `>`, `+`, `^` (repeated), `( )` groups, `*N` and `$`/`$$` numbering; implicit names (`li` in lists, `tr`/`td` in tables, `option` in selects, `span` in inline elements, else `div`); Emmet's default attributes (`a[href]`, `img[src alt]`, `input[type=text]`, `link[rel href]`, `form[action]`, `label[for]`…); void elements; the abbreviation before the caret found after the last space outside brackets, braces and quotes, past a tag's `>`. HTML's, and through `oxide-lang-html` Vue/Svelte/Astro's (`oxide-lang-web`) and JSX/TSX's (`oxide-lang-typescript`, with `className`, `htmlFor`, `<br />`, and a lone name expanding only if it's an HTML element's, so identifiers don't).
+- **Stylesheets** (`oxide-lang-css/src/emmet.rs`, CSS, SCSS, LESS): ~80 property abbreviations; values as numbers (px by default; `p` %, `e` em, `r` rem, `x` ex; unitless properties; negatives; several joined by `-`), each property's keywords (`d:f`/`df`, `pos:a`, `jc:sb`…), colours (`#3` → `#333`), `a` → `auto`, `!` → `!important`; only when the line before the caret is the abbreviation (a declaration's start).
+- **Not done:** Emmet's preview popup as you type, Next/Previous Edit Point actions, Balance and Remove Tag, Update Image Size, and its filters (`|c` comments, BEM); the stylesheet table is Emmet's common subset, not all of its snippets.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
