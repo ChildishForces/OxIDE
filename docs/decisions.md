@@ -13057,6 +13057,11 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Why a dot for Needs input rather than another icon:** the set's status icons carry fixed colours, while the attention colour is a theme token (ADR 0017); and the tab already says "needs you" with that dot, so the two agree.
 - **Verified:** unit tests (states told apart from the same again; the tooltip over the icon only; the accessible description; each session state's icon); a kitchen sink snapshot of a spinning row and a dotted row. **Not verified:** a live session's states in the window (no agent runs in tests or snapshots).
 
+### D-1040 · Tabs: a working tab's spinner as far from its title as its icon is (user)
+
+- **What (Chris):** "the spinner in tabs is too close to the text, can we ensure we have a gap similar to between the text and icon." The spinner (and the attention dot drawn in its place, D-474) sat 4 px after the title; it now sits `GAP` (6 px) after it, the gap between a tab's icon and its title, and the tab's width allows for it (`GAP + SPINNER`).
+- **Verified:** the tabs' tests (the gap asserted from the title's end; the tab's width); a kitchen sink snapshot of the Tabs page.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

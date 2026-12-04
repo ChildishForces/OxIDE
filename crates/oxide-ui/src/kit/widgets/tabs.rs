@@ -1059,7 +1059,8 @@ impl TabBar {
             .and_then(|s| s.as_ref())
             .map_or(0.0, |(scale, l)| l.width / scale);
         Rect::new(
-            p.x + self.pad() + self.lead(i) + icon + title + 4.0,
+            // As far from the title as the icon is (D-1040).
+            p.x + self.pad() + self.lead(i) + icon + title + GAP,
             p.y + (p.h - SPINNER) / 2.0,
             SPINNER,
             SPINNER,
@@ -1198,7 +1199,7 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working || tab.needs_input {
-                SPINNER + 4.0
+                GAP + SPINNER
             } else {
                 0.0
             };
@@ -2374,8 +2375,12 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
-        assert_eq!(b.tab_rect(1).w, before + SPINNER + 4.0);
+        assert_eq!(b.tab_rect(1).w, before + GAP + SPINNER);
         let s = b.spinner_rect(1);
+        // As far from the title as the icon would be (D-1040).
+        let (scale, title) = b.shaped[1].clone().unwrap();
+        let title_end = b.pill_rect(1).x + b.pad() + b.lead(1) + title.width / scale;
+        assert_eq!(s.x - title_end, GAP);
         let c = b.close_rect(1);
         assert!(s.x + s.w <= c.x, "the spinner sits before the close button");
         // Focus changes repaint only the selected tab.
@@ -2402,7 +2407,7 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
-        assert_eq!(b.tab_rect(1).w, before + SPINNER + 4.0);
+        assert_eq!(b.tab_rect(1).w, before + GAP + SPINNER);
         let s = b.spinner_rect(1);
         let attention = theme::ATTENTION.get();
         let dots: Vec<_> = scene
