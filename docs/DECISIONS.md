@@ -12783,6 +12783,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** IntelliJ also links ids in the commit message editor while typing; OxIDE's commit message is an editor without link spans (its spell check and inspections draw there), so it's left for when the editor gets clickable spans.
 - **Verified:** unit tests (rules, addresses and `#7` with a bad pattern skipped and `a#8` not linked; Markdown; the page adding, editing, trying and removing rules); a snapshot of a commit's details with the address drawn as a link, and a click on it opening exactly that address (`OXIDE_OPEN_URLS_TO`).
 
+### D-1004 · S24: Share Project on GitHub (L770)
+
+- **What (IntelliJ's):** Git ▸ GitHub ▸ **Share Project on GitHub…** (`github_share.rs`): already on GitHub, a notice with its address; no account, GitHub Accounts opens; else a dialog (repository name, the folder's; Private; remote, `origin`; description; the account when there are several). Off the UI thread: `POST /user/repos` (`github::create_repo`, through oxide-net), `git init` when the project isn't in Git, `origin` taken already → `github`; no commits yet → **Add Files for Initial Commit** (every file not ignored, ticked; the message, "Initial commit") then add, commit, remote and push; else the remote added and the current branch pushed with `--set-upstream`. The push uses the user's Git credentials, as every push and the pull request flow's (D-880): the token isn't put on git's command line or in the remote's URL. Done, the GitHub remote is looked up again (Open on GitHub and the pull requests work at once).
+- **Verified:** a workbench test against the local GitHub stand-in, a bare repository standing in for the new remote: the request's JSON, the files dialog with one file unticked, the pushed tree holding only the other, the remote and the first commit's message; a snapshot of the not-logged-in path (GitHub Accounts opened, "Log in to GitHub first").
+- **Not verified:** a real repository created on github.com (no account of Chris's is used); the snapshot couldn't show the dialog itself because snapshots don't load the accounts file.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

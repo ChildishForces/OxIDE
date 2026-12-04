@@ -212,6 +212,29 @@ pub fn whoami(server: &str, token: &str) -> Result<Account, String> {
     Ok(Account { server, login })
 }
 
+/// Share Project on GitHub (S24): a new repository of the account's,
+/// `POST /user/repos`. Its clone URL and its page.
+pub fn create_repo(
+    api: &str,
+    token: &str,
+    name: &str,
+    private: bool,
+    description: &str,
+) -> Result<(String, String), String> {
+    let body = serde_json::json!({
+        "name": name,
+        "private": private,
+        "description": description,
+    });
+    let v = call(api, token, "POST", "user/repos", Some(&body))?;
+    let clone = v["clone_url"]
+        .as_str()
+        .ok_or("GitHub didn't give the repository's address")?
+        .to_string();
+    let page = v["html_url"].as_str().unwrap_or(&clone).to_string();
+    Ok((clone, page))
+}
+
 /// The accounts, from their file (the tokens aren't in it).
 pub fn load_accounts(file: &Path) -> Vec<Account> {
     let v: Value = std::fs::read_to_string(file)

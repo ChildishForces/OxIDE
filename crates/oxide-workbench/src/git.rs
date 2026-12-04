@@ -312,6 +312,10 @@ pub enum Done {
         old: String,
         new: String,
     },
+    /// Share Project on GitHub (S24): done, the repository's page; or
+    /// made, with the files for its first commit.
+    GitHubShared(Result<String, String>),
+    ShareFiles(crate::github_share::Made, Vec<String>),
     /// When listed commits were committed (S24, Show Commit Timestamp).
     CommitTimes(HashMap<String, i64>),
     /// The user's email (S24, Highlight ▸ My Commits).

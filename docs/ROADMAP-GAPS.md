@@ -842,7 +842,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Annotate options (§4, L729, medium; D-1001): No View, Ignore Whitespaces, Detect Movements, timestamp or date-format options for blame
 - [x] Extract Selected Changes to Separate Commit (§4, L763, medium; D-1002): Not found (Drop Selected Changes exists, but no split)
 - [x] Issue navigation patterns (§4, L766, medium; D-1003): No regex-to-URL issue link rules; only agent chat links GitHub/GitLab URLs (oxide_git::forge, agents/log.rs)
-- [ ] Share Project on GitHub (§4, L770, medium): No create-repository-and-push action found
+- [x] Share Project on GitHub (§4, L770, medium; D-1004): No create-repository-and-push action found
 - [ ] Create Gist (§4, L775, medium): Not found (the token requests the `gist` scope, but nothing uses it)
 - [ ] GitHub Actions authoring (§4, L776, large): Only SchemaStore schema validation/completion via JSON Schema (D-906); no context-aware completion, inspections, navigation, quick docs or templates
 - [ ] GitLab accounts, clone, share, open (§4, L779, large): No GitLab integration (only link titles in agent chat)

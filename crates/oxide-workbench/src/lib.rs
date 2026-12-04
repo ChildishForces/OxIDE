@@ -92,6 +92,7 @@ mod git_op_dialog;
 mod git_worktrees;
 mod github;
 mod github_dialogs;
+mod github_share;
 mod gpg;
 mod hierarchy;
 pub mod hierarchy_query;
@@ -2607,6 +2608,8 @@ pub struct Workbench {
     /// What issue navigation's links were made from (S24): the settings'
     /// version and the GitHub repository.
     linker_seen: Option<(u64, Option<String>)>,
+    /// Share Project on GitHub's dialogs (S24).
+    sharing: Option<github_share::Sharing>,
     /// The commits whose signatures have been checked (S24).
     signatures_checked: std::collections::HashSet<String>,
     commit_warned: bool,
@@ -3945,6 +3948,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (diff_settings::SETTINGS_POPUP, "Diff Settings"),
         (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
         (gpg::CONFIGURE, "Configure GPG Key…"),
+        (github_share::SHARE, "Share Project on GitHub…"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -4952,6 +4956,7 @@ impl Workbench {
             preview_next: None,
             log_preview: None,
             linker_seen: None,
+            sharing: None,
             signatures_checked: Default::default(),
             commit_warned: false,
             commit_view_menu: None,
@@ -22610,6 +22615,7 @@ impl Workbench {
                             MenuItem::Action(GIT_UNSHALLOW),
                             MenuItem::Action(GIT_INIT),
                             MenuItem::Separator,
+                            MenuItem::Action(github_share::SHARE),
                             MenuItem::Action(GITHUB_OPEN),
                             MenuItem::Action(GITHUB_SYNC_FORK),
                             MenuItem::Action(GITHUB_ACCOUNTS),
@@ -25450,6 +25456,16 @@ impl Workbench {
                         self.annotate.retain(|_, p| *p != path);
                     }
                 },
+                git::Done::GitHubShared(r) => match r {
+                    Ok(page) => {
+                        self.notice = Some(format!("Shared on GitHub: {page}"));
+                        // Its remote read again: Open on GitHub and the rest.
+                        self.lookup_github_repo();
+                        self.git.refresh();
+                    }
+                    Err(e) => self.notice = Some(format!("Share on GitHub: {}", first_line(&e))),
+                },
+                git::Done::ShareFiles(made, files) => self.ask_share_files(tree, made, files),
                 git::Done::CommitTimes(times) => {
                     self.git_log.look.times.borrow_mut().extend(times);
                     let g = &self.git_log.look.generation;
@@ -34224,6 +34240,8 @@ impl Workbench {
             let lines =
                 Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
             self.open_on_github(Some(path), lines, None);
+        } else if *action == github_share::SHARE {
+            self.share_on_github(tree);
         } else if *action == GITHUB_ACCOUNTS {
             if self.accounts_dialog.is_none() {
                 self.accounts_dialog = Some(github_dialogs::AccountsDialog::show(
@@ -35900,6 +35918,7 @@ impl WindowDelegate for Workbench {
         self.run_diff_settings(tree);
         self.run_log_options(tree);
         self.sync_issue_links(tree);
+        self.run_sharing(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
         self.run_bookmark_dialog(tree);
@@ -38416,6 +38435,85 @@ pub(crate) mod tests {
         wait(&mut wb, &mut tree, &|_| github::token(&a).is_none());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&urls);
+    }
+
+    /// Share Project on GitHub (S24) against a mock of GitHub's API and a
+    /// local bare repository as the new remote: the repository asked
+    /// for, the first commit's files chosen, and the push.
+    #[test]
+    fn share_project_on_github() {
+        github::use_mock_store();
+        let base = std::env::temp_dir().join(format!("oxide-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("my-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = base.canonicalize().unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        g(&dir, &["init", "-q", "-b", "main"]);
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("secret.txt"), "s\n").unwrap();
+        let bare = base.join("remote.git");
+        let made = format!(
+            r#"{{"clone_url":"{}","html_url":"https://github.com/octo/my-app"}}"#,
+            bare.display()
+        );
+        let (api, log) = github::tests::mock(vec![("POST", "/user/repos", 201, made)]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let account = github::Account {
+            server: api.clone(),
+            login: "octo".into(),
+        };
+        github::store_token(&account, "t0ken").unwrap();
+        wb.github_accounts = vec![account];
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    wb.run_sharing(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {:?}", wb.notice);
+            };
+        wb.share_on_github(&mut tree);
+        assert!(wb.sharing.is_some(), "the dialog");
+        wb.answer_share_for_tests(&[]);
+        // No commits yet: which files go into the first.
+        wait(&mut wb, &mut tree, &|wb| {
+            matches!(wb.sharing, Some(github_share::Sharing::Files { .. }))
+        });
+        wb.answer_share_for_tests(&["secret.txt"]);
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Shared on GitHub"))
+        });
+        let asked = log.lock().unwrap().clone();
+        let body = asked
+            .iter()
+            .find_map(|l| l.strip_prefix("POST /user/repos "))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"name": "my-app", "private": false, "description": ""})
+        );
+        assert_eq!(g(&bare, &["ls-tree", "--name-only", "main"]), "a.txt");
+        assert_eq!(g(&dir, &["remote"]), "origin");
+        assert_eq!(g(&dir, &["log", "-1", "--format=%s"]), "Initial commit");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The Pull Requests window (S15) against a mock of GitHub's API and
