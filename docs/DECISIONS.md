@@ -12830,6 +12830,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Verified:** unit tests (the MDN link from a hover, none from plain text; MDN pages for `map`, `isArray`, `Array`, `addEventListener`; a package's homepage and an `@types` scope's npm page; base64 and percent-encoded `data:` SVGs decoded to their size; deprecated completion rows built).
 - **Not verified:** against the running HTML, CSS and TypeScript servers (they'd be started through npx; the answers' shapes are the LSP's and the services' own code, read from the cached package, vscode-css-languageservice 6.3.10).
 
+### D-1011 · S25: schemas read through OxIDE, IntelliJ's HTML descriptions shown (L815)
+
+- **What:** `oxide_lsp::register_client_request(method, handler)`: a language answers a request servers send the client, on a thread of its own (it may fetch), with its result or an error. The JSON server now asks OxIDE for every schema (`handledSchemaProtocols: []`, so `vscode/content` for `file:`, `http:` and `https:`), and `oxide-lang-json`'s `content` reads the file or fetches the address through `oxide-net` (D-767: OxIDE's proxy and certificates, where the server's own download had Node's), and gives each object's `x-intellij-html-description` as a `markdownDescription` (unless it has one), its HTML turned into Markdown (bold, italics, code, links, paragraphs, line breaks, lists, `<pre>`; other tags dropped, entities decoded). The server shows `markdownDescription` in hovers and completion.
+- **Why:** the roadmap's item; the gap said OxIDE would have to resolve schemas itself, but the server's content request lets OxIDE rewrite each schema it reads while the server still resolves them (references, catalogs, mappings).
+- **Verified:** unit tests (HTML to Markdown; a schema's descriptions rewritten, an existing `markdownDescription` kept, schemas without them untouched; a `file:` schema answered through the request, an unknown scheme refused; the request answered off the reader thread, result and error).
+- **Also verified** against the JSON server itself (vscode-langservers-extracted's, run from npm's cache with a script speaking LSP): with `handledSchemaProtocols` empty it asked `vscode/content` with `["file:///…/schema.json"]`, and its hover showed the text the answer gave. Not verified: OxIDE's own run of it end to end (it starts through npx).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

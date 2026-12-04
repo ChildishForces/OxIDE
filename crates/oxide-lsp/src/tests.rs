@@ -928,6 +928,41 @@ fn commands_run_and_their_edits_come_back() {
     assert_eq!(answer["result"]["applied"], true);
 }
 
+/// A request a language answers (S25): off the reader thread, its result
+/// or its error.
+#[test]
+fn languages_answer_server_requests() {
+    let shared = Shared {
+        pending: Mutex::new(HashMap::new()),
+        uris: Mutex::new(Vec::new()),
+        next_id: AtomicI64::new(1),
+        will_rename: std::sync::atomic::AtomicBool::new(false),
+        full_sync: std::sync::atomic::AtomicBool::new(false),
+        capabilities: Mutex::new(None),
+        answered: std::sync::atomic::AtomicBool::new(false),
+        indents: Mutex::new(HashMap::new()),
+    };
+    register_client_request("test/echo", |p| match p.as_str() {
+        Some("bad") => Err("no".into()),
+        _ => Ok(json!({ "got": p })),
+    });
+    let (reply, replies) = std::sync::mpsc::channel();
+    for (id, arg) in [(3, "hi"), (4, "bad")] {
+        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": "test/echo", "params": arg });
+        assert!(handle(&msg, &shared, &reply, &Value::Null, &mut HashMap::new()).is_none());
+    }
+    let mut answers: Vec<Value> = (0..2)
+        .map(|_| {
+            replies
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        })
+        .collect();
+    answers.sort_by_key(|a| a["id"].as_i64());
+    assert_eq!(answers[0]["result"]["got"], "hi");
+    assert_eq!(answers[1]["error"]["message"], "no");
+}
+
 /// A document's indentation, for a server that asks for its
 /// `formattingOptions` (D-520); other sections and documents as before.
 #[test]

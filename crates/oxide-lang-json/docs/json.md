@@ -15,7 +15,7 @@ A schema says what a JSON file may contain. With one, keys and values are checke
 2. **Your project's mappings** (below).
 3. **SchemaStore's catalog:** the schemas of some 700 kinds of JSON file, by name: `package.json`, `tsconfig.json`, GitHub's workflows' JSON files, and many tools' configuration files. A copy comes with OxIDE and is refreshed from schemastore.org once a week.
 
-Schemas are downloaded when a file needs them. All of it can be turned off in **Settings ▸ Languages & Frameworks ▸ JSON**: **Validate against JSON schemas**, and **Use SchemaStore's catalog** for the catalog alone.
+Schemas are downloaded when a file needs them, through OxIDE's own connection (its proxy settings apply). Descriptions a schema writes in HTML for IntelliJ (`x-intellij-html-description`) are shown in hovers and completion with their formatting, links and lists, in place of the plain description. All of it can be turned off in **Settings ▸ Languages & Frameworks ▸ JSON**: **Validate against JSON schemas**, and **Use SchemaStore's catalog** for the catalog alone.
 
 ## The status bar's schema
 

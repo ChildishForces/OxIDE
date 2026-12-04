@@ -858,7 +858,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Generate tags from a dropped file (§5, L821, medium; D-1009): No drop-into-editor handling exists (no file-drop contribution in oxide-workbench/editor; only chat and terminal take drops)
 - [x] MDN docs with browser compatibility (§5, L822, medium; D-1010): Server hover with MDN text and link only; no compatibility/deprecation styling, and HTML/CSS contribute no External Documentation (the platform action exists, only Rust uses it: oxide-lang-rust/src/requests.rs)
 - [x] Images from references (§5, L823, medium; D-1009): Go to file opens the image viewer tab (D-532); no Ctrl+Shift+I image popup preview, no external image editor setting
-- [ ] HTML descriptions in schemas (§5, L815, medium; moved from S19, D-929): nothing reads `x-intellij-html-description`; hover is the JSON server's, which ignores it, so showing it needs OxIDE to resolve schemas itself
+- [x] HTML descriptions in schemas (§5, L815, medium; moved from S19, D-929; D-1011): nothing reads `x-intellij-html-description`; hover is the JSON server's, which ignores it, so showing it needs OxIDE to resolve schemas itself
 - [ ] Extract Include File (§5, L825, medium): No such refactoring in oxide-lang-html (src: editing.rs, lib.rs only)
 - [ ] Coding assistance inside code fences (§5, L841, large): Fences are highlighted (queries/injections.scm) and shell fences run (D-678); no completion, diagnostics or intentions in fences and no settings for them
 - [x] Drag and drop images or files to insert links (§5, L842, medium; D-1009): Insert ▸ Image… dialog with size and "Convert to HTML" exists (markdown.md "Inserting", commands.rs:128); dropping files into the editor and the image gutter action are missing

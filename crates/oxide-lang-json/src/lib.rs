@@ -21,6 +21,7 @@ use serde_json::json;
 
 const PAGE: &str = "Languages & Frameworks/JSON";
 
+mod content;
 mod schemas;
 
 /// The language's settings (Settings ▸ Languages & Frameworks ▸ JSON).
@@ -67,6 +68,8 @@ impl Language for Json {
     }
 
     fn contributions(&self) -> LanguageContributions {
+        // Schemas' text, read for the server (S25).
+        oxide_lsp::register_client_request(content::METHOD, content::answer);
         LanguageContributions {
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
@@ -94,10 +97,11 @@ impl Language for Json {
                 launch_for: None,
                 init_for: None,
                 install_hint: None,
-                // It downloads schemas itself and formats.
+                // It asks OxIDE for every schema (S25: `content`, so
+                // IntelliJ's HTML descriptions show), and formats.
                 init_options: Some(json!({
                     "provideFormatter": true,
-                    "handledSchemaProtocols": ["file", "http", "https"],
+                    "handledSchemaProtocols": [],
                 })),
                 settings: json!({
                     "json": {

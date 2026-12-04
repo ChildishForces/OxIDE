@@ -944,6 +944,30 @@ pub fn register_in_process(command: &'static str, serve: InProcessServer) {
     v.push((command, serve));
 }
 
+/// A request servers send the client that a language answers (S25: the
+/// JSON server's `vscode/content`, a schema's text): on a thread of its
+/// own (it may fetch), its result or an error message.
+pub type ClientRequestHandler = fn(&Value) -> Result<Value, String>;
+
+static CLIENT_REQUESTS: Mutex<Vec<(&'static str, ClientRequestHandler)>> = Mutex::new(Vec::new());
+
+/// Answer servers' `method` requests with `handler`. Registering it again
+/// replaces it.
+pub fn register_client_request(method: &'static str, handler: ClientRequestHandler) {
+    let mut v = CLIENT_REQUESTS.lock().unwrap();
+    v.retain(|(m, _)| *m != method);
+    v.push((method, handler));
+}
+
+fn client_request(method: &str) -> Option<ClientRequestHandler> {
+    CLIENT_REQUESTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map(|(_, h)| *h)
+}
+
 /// The in-process server `command` names, if any.
 pub fn in_process(command: &str) -> Option<InProcessServer> {
     IN_PROCESS
@@ -2091,6 +2115,24 @@ fn handle(
     match (method, id) {
         // A request from the server: answer it.
         (Some(method), Some(id)) => {
+            // A language's own answer, off the reader thread.
+            if let Some(handler) = client_request(method) {
+                let (params, id, reply) = (msg["params"].clone(), id.clone(), reply.clone());
+                let _ = std::thread::Builder::new()
+                    .name("lsp-client-request".into())
+                    .spawn(move || {
+                        let answer = match handler(&params) {
+                            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                            Err(message) => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32603, "message": message },
+                            }),
+                        };
+                        let _ = reply.send(answer);
+                    });
+                return None;
+            }
             let result = match method {
                 // Each item's section from the settings when they have it
                 // (`yaml`, `http`; D-329), else the settings whole (a

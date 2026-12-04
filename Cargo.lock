@@ -7779,6 +7779,7 @@ dependencies = [
 name = "oxide-lang-json"
 version = "0.1.0"
 dependencies = [
+ "oxide-lsp",
  "oxide-net",
  "oxide-syntax",
  "oxide-ui",
