@@ -1,9 +1,9 @@
 ---
 id: spelling
-title: Spelling
+title: Spelling and grammar
 group: Tool windows
 order: 45
-summary: The spellchecker: typos in comments, strings, declared names, documents and commit messages; changing a word, renaming a name, saving a word to your dictionary or the project's, and your own dictionaries.
+summary: The spellchecker and grammar checks: typos in comments, strings, declared names, documents and commit messages; grammar and style in comments and prose; fixes, your dictionaries, and the English dialect.
 ---
 OxIDE checks your spelling as you type, as IntelliJ does, against an American English dictionary, a list of common programming words, each of your languages' own words (their keywords, types and tools), and your own words and dictionaries. A misspelled word gets a green wavy underline; it's a problem of the **Typo** inspection (**Proofreading ▸ Typo** in [Inspections](doc:inspections)), listed in the [Problems](doc:problems) window with the typo icon.
 
@@ -28,6 +28,12 @@ Put the caret on the word and press {{action:editor.showIntentionActions}}:
 | **Save '…' to project-level dictionary** | Adds the word to the project's list, `.oxide/dictionary.txt`, which you can commit to share it |
 
 The same fixes appear in the commit message box. A fix's ▸ opens the Typo inspection's options (Disable inspection, Suppress…); see [Inspections](doc:inspections). There's no **Fix all** for typos, as in IntelliJ: each word's fix is your choice.
+
+## Grammar and style
+
+The **Grammar** inspection (**Proofreading ▸ Grammar**) checks the grammar and style of your comments and prose files, as IntelliJ's Grazie does: a wrong article (`an test`), a repeated word, a wrong word form, agreement and punctuation problems, among others. It reads the same places spelling does, apart from names and string literals; code in backticks and links in comments and documents are left alone. A problem is underlined like a grammar error, with its message at the end of the line, and {{action:editor.showIntentionActions}} offers its fixes (**Replace with '…'**, **Remove '…'**). Spelling is left to the Typo inspection.
+
+It checks English, as **Settings ▸ Editor ▸ Natural Languages ▸ Grammar ▸ English dialect** says: American (the default), British, Canadian, Australian or Indian. It works on your computer, with nothing sent anywhere. Turn it off, or change its severity, on the [Inspections](doc:inspections) page.
 
 ## Settings
 

@@ -6182,6 +6182,7 @@ impl Workbench {
         }
         self.sync_structure_switches(tree);
         self.sync_documentation_switch(tree);
+        spell::grammar::set_dialect(&self.settings.text(spell::grammar::DIALECT_KEY));
         oxide_editor::set_virtual_space(self.settings.bool(settings::VIRTUAL_SPACE));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
@@ -32351,6 +32352,8 @@ impl Workbench {
         // The Typo inspection (D-725); its files inspected again when the
         // dictionaries are read again (D-723).
         list.push(self.spelling.contribution());
+        // Grammar (S23, Harper), over the same comments and prose.
+        list.push(spell::grammar::contribution(&self.spelling));
         self.spelling
             .set_on_reload(self.local_runner.again_handle());
         self.language_inspections = list;

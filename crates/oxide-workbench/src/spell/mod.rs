@@ -27,6 +27,7 @@
 //!   Rename to '…'** for a declared name (the language server's rename),
 //!   and **Save '…' to dictionary** / **to project-level dictionary**.
 
+pub mod grammar;
 pub mod hunspell;
 
 use std::collections::{HashMap, HashSet};

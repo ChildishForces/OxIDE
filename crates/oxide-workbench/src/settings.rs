@@ -2769,6 +2769,8 @@ pub fn platform() -> Vec<SettingDef> {
         .chain(crate::reload::settings())
         // Copyright (S23).
         .chain(crate::copyright::settings())
+        // Grammar (S23).
+        .chain(crate::spell::grammar::settings())
         .collect()
 }
 

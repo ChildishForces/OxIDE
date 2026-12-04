@@ -1,0 +1,317 @@
+//! Grammar and style checks (S23, Chris's choice: Harper, pure Rust,
+//! in-process, English), as IntelliJ's Grazie: the **Grammar** inspection
+//! ("Proofreading ▸ Grammar") over the same places spelling reads as
+//! prose: comments and prose files (not code, names or string literals).
+//! Comment markers are blanked first, and the text is read as Markdown, so
+//! code spans and links in doc comments aren't checked. Harper's own
+//! spellchecker is off (the Typo inspection checks spelling). Each
+//! problem's fixes are Harper's suggestions; the dialect (American,
+//! British, Canadian, Australian, Indian) is a setting.
+
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+use harper_core::linting::{LintGroup, Linter, Suggestion};
+use harper_core::spell::FstDictionary;
+use harper_core::{Dialect, Document};
+
+use super::{Region, Spelling};
+use crate::inspections::{
+    Fix, FixAction, Found, InspectionContribution, InspectionDef, Level, LocalRequest,
+};
+use crate::settings::SettingDef;
+
+/// The Grammar inspection's id (IntelliJ's Grazie).
+pub const GRAMMAR: &str = "GrazieInspection";
+/// Its problems' source.
+pub const SOURCE: &str = "Grammar";
+/// The dialect, on Settings ▸ Editor ▸ Natural Languages ▸ Grammar.
+pub const PAGE: &str = "Editor/Natural Languages/Grammar";
+pub const DIALECT_KEY: &str = "grammar.dialect";
+
+/// The dialects Harper knows.
+const DIALECTS: [(&str, &str); 5] = [
+    ("american", "American English"),
+    ("british", "British English"),
+    ("canadian", "Canadian English"),
+    ("australian", "Australian English"),
+    ("indian", "Indian English"),
+];
+
+/// Harper's rules left off: spelling is the Typo inspection's; comments
+/// often start lower case; title case in headings is a house style; runs
+/// of spaces are how comments align text (and what blanking markers
+/// leaves).
+const OFF: &[&str] = &[
+    "SpellCheck",
+    "SentenceCapitalization",
+    "UseTitleCase",
+    "NoFrenchSpaces",
+];
+
+pub fn settings() -> Vec<SettingDef> {
+    vec![
+        SettingDef::choice(DIALECT_KEY, "English dialect", PAGE, &DIALECTS, "american")
+            .help("The English the Grammar inspection expects: its spellings and usage (colour or color, practise or practice)."),
+    ]
+}
+
+fn dialect_of(key: &str) -> Dialect {
+    match key {
+        "british" => Dialect::British,
+        "canadian" => Dialect::Canadian,
+        "australian" => Dialect::Australian,
+        "indian" => Dialect::Indian,
+        _ => Dialect::American,
+    }
+}
+
+/// The linter, made once per dialect (its rules and dictionary take a
+/// moment), shared by the workers.
+static LINTER: Mutex<Option<(String, LintGroup)>> = Mutex::new(None);
+/// The dialect chosen.
+static DIALECT: Mutex<String> = Mutex::new(String::new());
+
+/// The dialect from the settings.
+pub fn set_dialect(key: &str) {
+    if let Ok(mut d) = DIALECT.lock() {
+        *d = key.to_string();
+    }
+}
+
+fn linter_for(key: &str) -> LintGroup {
+    let mut g = LintGroup::new_curated(FstDictionary::curated(), dialect_of(key));
+    for r in OFF {
+        g.config.set_rule_enabled(*r, false);
+    }
+    g
+}
+
+/// A problem in a piece of text: where (bytes), what, and its
+/// replacements (bytes, text, the fix's title).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    pub range: Range<usize>,
+    pub message: String,
+    pub fixes: Vec<(Range<usize>, String, String)>,
+}
+
+/// `text` with comment markers blanked (same bytes, spaces): a line's
+/// leading `///`, `//!`, `//`, `/*`, `*`, `#`, `--`, `;`, and a closing
+/// `*/` or `-->`, so they aren't read as prose.
+pub fn blank_markers(text: &str) -> String {
+    const LEADS: [&str; 12] = [
+        "///", "//!", "//", "/**", "/*", "<!--", "*", "#", "--", ";;", ";", "\"\"\"",
+    ];
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start().len();
+        let rest = &line[indent..];
+        let lead = LEADS
+            .iter()
+            .find(|l| rest.starts_with(**l))
+            .map_or(0, |l| l.len());
+        let mut l = format!("{}{}", " ".repeat(indent + lead), &rest[lead..]);
+        for close in ["*/", "-->", "\"\"\""] {
+            if let Some(i) = l.rfind(close)
+                && l[i + close.len()..].trim().is_empty()
+            {
+                l.replace_range(i..i + close.len(), &" ".repeat(close.len()));
+            }
+        }
+        out.push_str(&l);
+    }
+    out
+}
+
+/// What Harper finds in `text` (Markdown), in the dialect chosen.
+pub fn check(text: &str) -> Vec<Problem> {
+    check_as(text, true)
+}
+
+/// `text` without suppression comments (`noinspection …`): same bytes,
+/// those lines blank.
+fn without_suppressions(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|l| {
+            if l.contains("noinspection") {
+                let end = l.trim_end_matches(['\n', '\r']).len();
+                format!("{}{}", " ".repeat(end), &l[end..])
+            } else {
+                l.to_string()
+            }
+        })
+        .collect()
+}
+
+/// What Harper finds in `text`, read as Markdown or as plain English.
+pub fn check_as(text: &str, markdown: bool) -> Vec<Problem> {
+    let owned = without_suppressions(text);
+    let text = owned.as_str();
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let key = DIALECT.lock().map(|d| d.clone()).unwrap_or_default();
+    let Ok(mut slot) = LINTER.lock() else {
+        return Vec::new();
+    };
+    if slot.as_ref().is_none_or(|(k, _)| *k != key) {
+        *slot = Some((key.clone(), linter_for(&key)));
+    }
+    let Some((_, linter)) = slot.as_mut() else {
+        return Vec::new();
+    };
+    let doc = if markdown {
+        Document::new_markdown_default_curated(text)
+    } else {
+        Document::new_plain_english_curated(text)
+    };
+    // Chars to bytes.
+    let mut bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+    bytes.push(text.len());
+    let at = |c: usize| bytes.get(c).copied().unwrap_or(text.len());
+    let mut out: Vec<Problem> = linter
+        .lint(&doc)
+        .into_iter()
+        .map(|lint| {
+            let range = at(lint.span.start)..at(lint.span.end);
+            let fixes = lint
+                .suggestions
+                .iter()
+                .take(5)
+                .map(|s| match s {
+                    Suggestion::ReplaceWith(chars) => {
+                        let t: String = chars.iter().collect();
+                        (range.clone(), t.clone(), format!("Replace with '{t}'"))
+                    }
+                    Suggestion::InsertAfter(chars) => {
+                        let t: String = chars.iter().collect();
+                        (range.end..range.end, t.clone(), format!("Insert '{t}'"))
+                    }
+                    Suggestion::Remove => (
+                        range.clone(),
+                        String::new(),
+                        format!("Remove '{}'", &text[range.clone()]),
+                    ),
+                })
+                .collect();
+            Problem {
+                range,
+                message: lint.message,
+                fixes,
+            }
+        })
+        .collect();
+    out.sort_by_key(|p| p.range.start);
+    out
+}
+
+fn catalogue() -> Vec<InspectionDef> {
+    vec![InspectionDef {
+        description: "Finds grammar and style problems in comments and prose (Harper's English rules: articles, agreement, repeated words, wrong word forms, punctuation), in the English chosen on Settings ▸ Editor ▸ Natural Languages ▸ Grammar.".into(),
+        level: Level::GrammarError,
+        batch: false,
+        ..InspectionDef::new(GRAMMAR, "Grammar", &["Proofreading"])
+    }]
+}
+
+/// The Grammar inspection: its catalogue entry and its pass, over what
+/// `spelling` reads as comments and prose.
+pub fn contribution(spelling: &Spelling) -> InspectionContribution {
+    let me = spelling.clone();
+    InspectionContribution {
+        catalogue: Some(catalogue),
+        local: Some((
+            SOURCE,
+            Arc::new(move |req: &LocalRequest| {
+                if (req.enabled)(GRAMMAR) {
+                    inspect(&me, req)
+                } else {
+                    Vec::new()
+                }
+            }),
+        )),
+        ..Default::default()
+    }
+}
+
+/// A file's grammar problems with their fixes.
+pub fn inspect(spelling: &Spelling, req: &LocalRequest) -> Vec<Found> {
+    let mut out = Vec::new();
+    for (range, region) in spelling.regions(req.path, req.text) {
+        if !matches!(region, Region::Comment | Region::Prose) {
+            continue;
+        }
+        let Some(part) = req.text.get(range.clone()) else {
+            continue;
+        };
+        // Comments (doc comments are Markdown) and documents with a
+        // grammar as Markdown; a plain text file as plain English.
+        let plain = region == Region::Prose
+            && req
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+        let part = if region == Region::Comment {
+            blank_markers(part)
+        } else {
+            part.to_string()
+        };
+        for p in check_as(&part, !plain) {
+            let shift = |r: &Range<usize>| range.start + r.start..range.start + r.end;
+            out.push(Found {
+                range: shift(&p.range),
+                id: GRAMMAR.into(),
+                message: p.message,
+                fixes: p
+                    .fixes
+                    .iter()
+                    .map(|(r, t, title)| Fix {
+                        title: title.clone(),
+                        action: FixAction::Edits(vec![(shift(r), t.clone())]),
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harper_finds_grammar_and_offers_fixes() {
+        set_dialect("american");
+        let found = check("This is an test of the the checker.");
+        let messages: Vec<&str> = found.iter().map(|p| p.message.as_str()).collect();
+        assert!(found.len() >= 2, "{messages:?}");
+        // "an test": an article fix; "the the": a repeated word.
+        let an = found
+            .iter()
+            .find(|p| &"This is an test of the the checker."[p.range.clone()] == "an")
+            .expect("the article");
+        assert!(an.fixes.iter().any(|f| f.1 == "a"), "{:?}", an.fixes);
+        // "the the": one "the" for both.
+        let twice = found
+            .iter()
+            .find(|p| p.message.contains("repeat"))
+            .expect("the repeated word");
+        assert_eq!(twice.fixes[0].1, "the");
+        // Spelling is the Typo inspection's.
+        assert!(check("A sentense with a typo in it.").is_empty());
+        // Code spans aren't prose, nor suppression comments.
+        assert!(check("Call `an test the the` here.").is_empty());
+        let left = check_as("# noinspection shout\nalpha and beta\n", false);
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn comment_markers_are_blanked() {
+        let c = "/// The docs.\n    // A line\n/* block */\n# hash\n";
+        let b = blank_markers(c);
+        assert_eq!(b.len(), c.len());
+        assert_eq!(b, "    The docs.\n       A line\n   block   \n  hash\n");
+    }
+}
