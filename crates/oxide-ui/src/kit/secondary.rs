@@ -217,12 +217,19 @@ impl WindowFrame {
     }
 }
 
-/// The window's content origin and size on screen (logical px).
+/// The window's content origin and size on screen, in UI units (the OS's
+/// points divided by the zoom), as the pointer's positions are.
 fn screen_frame(w: &winit::window::Window) -> Option<Rect> {
     let s = w.scale_factor();
-    let p = w.inner_position().ok()?.to_logical::<f32>(s);
-    let size = w.inner_size().to_logical::<f32>(s);
-    Some(Rect::new(p.x, p.y, size.width, size.height))
+    let p = w.inner_position().ok()?.to_logical::<f64>(s);
+    let size = w.inner_size().to_logical::<f64>(s);
+    use crate::zoom::from_os;
+    Some(Rect::new(
+        from_os(p.x),
+        from_os(p.y),
+        from_os(size.width),
+        from_os(size.height),
+    ))
 }
 
 impl super::Widget for WindowFrame {
@@ -317,11 +324,16 @@ impl super::Widget for WindowFrame {
                     f.y = from.y + from.h - f.h;
                 }
                 if (f.x, f.y) != (now.x, now.y) {
-                    w.set_outer_position(winit::dpi::LogicalPosition::new(f.x as f64, f.y as f64));
+                    w.set_outer_position(winit::dpi::LogicalPosition::new(
+                        crate::zoom::to_os(f.x),
+                        crate::zoom::to_os(f.y),
+                    ));
                 }
                 if (f.w, f.h) != (now.w, now.h) {
-                    let _ =
-                        w.request_inner_size(winit::dpi::LogicalSize::new(f.w as f64, f.h as f64));
+                    let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                        crate::zoom::to_os(f.w),
+                        crate::zoom::to_os(f.h),
+                    ));
                 }
                 true
             }

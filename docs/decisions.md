@@ -13134,6 +13134,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **For now:** the mark is still 0.x's (ADR 0001 is open) and the palette still waits on Chris's image (B-004). Not yet in a shipped build: `dist/` and the site's download keep 0.1.0's icon until the next `make-app.sh`.
 - **Not checked:** the icon in Icon Composer itself, and macOS 26's tinted and clear appearances.
 
+### D-1050 · Windows' screen positions in UI units: context menus and popups in the right place at any zoom
+
+- **The bug (Chris):** "Context menus appear in the wrong place when zoom is not 100%."
+- **Why:** an overlay's window (D-427) is placed at the main window's screen origin plus the overlay's place in it, and the sum goes to the OS through `zoom::to_os` (times the zoom). The overlay's place was in UI units, but `WidgetTree::screen_origin` gave the origin in the OS's points, so the origin was multiplied by the zoom too: the menu landed off by the window's own screen position × (zoom − 1). At 150% with a window at x = 1000, that's 500 points to the right. The Inspect window, Documentation, Find in Files and Settings place their windows from `screen_origin` too, and were off the same way.
+- **Fix:** `screen_origin` gives UI units (the OS's points divided by the zoom, as D-591 has windows' frames). The same mix was in secondary windows' edge resizing (`secondary.rs`, `screen_frame`): the window's frame in points plus the pointer's place in UI units, written back without `to_os`. It's in UI units now and goes through `to_os`.
+- **Not verified live:** this session couldn't capture the screen or use Accessibility. A scripted run at 150% opened the menu (the action was handled) but its window didn't show in the window server's list to measure. Checked by reading every path a window's frame takes: each is in UI units into `to_os` now.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

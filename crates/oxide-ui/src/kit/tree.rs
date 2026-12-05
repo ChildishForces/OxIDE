@@ -721,16 +721,17 @@ impl WidgetTree {
         self.windows.iter().map(|w| w.id).collect()
     }
 
-    /// Where this tree's window's content starts on screen (logical px),
-    /// to place secondary windows relative to it ((0, 0) without one).
+    /// Where this tree's window's content starts on screen, in UI units
+    /// (the OS's points divided by the zoom, as windows' frames are), to
+    /// place secondary windows relative to it ((0, 0) without one).
     pub fn screen_origin(&self) -> (f32, f32) {
         let Some(w) = &self.window else {
             return (0.0, 0.0);
         };
         let s = w.scale_factor();
         w.inner_position().map_or((0.0, 0.0), |p| {
-            let p = p.to_logical::<f32>(s);
-            (p.x, p.y)
+            let p = p.to_logical::<f64>(s);
+            (crate::zoom::from_os(p.x), crate::zoom::from_os(p.y))
         })
     }
 
