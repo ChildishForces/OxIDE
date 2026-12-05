@@ -1042,34 +1042,27 @@ impl RunConfigs {
     /// `$PROJECT_DIR$`.
     pub fn shared_toml(&self, root: &Path) -> String {
         let root_s = root.to_string_lossy().to_string();
-        let mut tables = Vec::new();
-        for c in self
+        // A string as TOML writes it (literal when that reads better).
+        let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
+        let mut out = String::from(
+            "# OxIDE run configurations shared with the project (Edit Configurations…).\n",
+        );
+        for (i, c) in self
             .list
             .iter()
             .filter(|c| c.shared && !c.temporary && !c.detected)
+            .enumerate()
         {
+            // Its name and type first, its values, then a pipeline's
+            // steps as an array of inline tables, one a line (D-1060).
             let mut t = toml::Table::new();
-            t.insert("name".into(), c.name.clone().into());
-            t.insert("type".into(), c.kind.clone().into());
+            let mut steps = None;
             for (k, v) in &c.values {
                 if NOT_VALUES.contains(&k.as_str()) {
                     continue;
                 }
-                // A pipeline's steps: an array of tables (D-1059).
                 if c.kind == PIPELINE && k == STEPS {
-                    let steps = pipeline_steps(&c.values)
-                        .into_iter()
-                        .map(|s| {
-                            let mut st = toml::Table::new();
-                            st.insert("name".into(), s.name.into());
-                            st.insert(
-                                "command".into(),
-                                s.command.replace(&root_s, PROJECT_DIR).into(),
-                            );
-                            toml::Value::Table(st)
-                        })
-                        .collect();
-                    t.insert(k.clone(), toml::Value::Array(steps));
+                    steps = Some(pipeline_steps(&c.values));
                     continue;
                 }
                 t.insert(k.clone(), v.replace(&root_s, PROJECT_DIR).into());
@@ -1086,14 +1079,33 @@ impl RunConfigs {
             for (k, on) in c.options.pairs() {
                 t.insert(k.into(), on.into());
             }
-            tables.push(toml::Value::Table(t));
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str("[[configuration]]\n");
+            out.push_str(&format!(
+                "name = {}\ntype = {}\n",
+                quote(&c.name),
+                quote(&c.kind)
+            ));
+            out.push_str(&toml::to_string(&t).unwrap_or_default());
+            if let Some(steps) = steps {
+                if steps.is_empty() {
+                    out.push_str("steps = []\n");
+                } else {
+                    out.push_str("steps = [\n");
+                    for st in steps {
+                        out.push_str(&format!(
+                            "  {{ name = {}, command = {} }},\n",
+                            quote(&st.name),
+                            quote(&st.command.replace(&root_s, PROJECT_DIR))
+                        ));
+                    }
+                    out.push_str("]\n");
+                }
+            }
         }
-        let mut doc = toml::Table::new();
-        doc.insert("configuration".into(), toml::Value::Array(tables));
-        format!(
-            "# OxIDE run configurations shared with the project (Edit Configurations…).\n{}",
-            toml::to_string_pretty(&doc).unwrap_or_default()
-        )
+        out
     }
 
     /// Configurations from `.oxide/run.toml`'s text.
@@ -1572,9 +1584,9 @@ mod tests {
         assert!(c.build_command(Path::new("/p"), &empty).is_err());
     }
 
-    /// A pipeline's steps in `.oxide/run.toml` (D-1059): an array of
-    /// tables, each a name and a command (paths in the project as
-    /// `$PROJECT_DIR$`), read back as they were.
+    /// A pipeline's steps in `.oxide/run.toml` (D-1059, D-1060): an
+    /// array of inline tables, one a line, each a name and a command
+    /// (paths in the project as `$PROJECT_DIR$`), read back as they were.
     #[test]
     fn a_pipelines_steps_are_tables_in_the_project_file() {
         let root = Path::new("/work/app");
@@ -1602,11 +1614,34 @@ mod tests {
             ..Default::default()
         };
         let text = c.shared_toml(root);
-        assert!(text.contains("[[configuration.steps]]"), "{text}");
-        assert!(text.contains("name = \"Build: release\""), "{text}");
+        assert!(
+            text.contains(
+                "steps = [\n  { name = \"Build: release\", command = \"make release\" },\n"
+            ),
+            "{text}"
+        );
         assert!(text.contains("$PROJECT_DIR$/tools/package.sh"), "{text}");
         let back = RunConfigs::parse_shared(&text, root).unwrap();
         assert_eq!(pipeline_steps(&back[0].values), steps);
+    }
+
+    /// The project's `.oxide/run.toml` is as OxIDE writes it (D-1060):
+    /// saving from Edit Configurations leaves it as it is. Set
+    /// `OXIDE_WRITE_RUN_TOML` to write the expected text out instead.
+    #[test]
+    fn the_projects_run_toml_is_as_oxide_writes_it() {
+        let text = include_str!("../../../.oxide/run.toml");
+        let root = Path::new("/my projects/OxIDE");
+        let c = RunConfigs {
+            types: Rc::new(vec![program_type(), pipeline_type()]),
+            list: RunConfigs::parse_shared(text, root).unwrap(),
+            ..Default::default()
+        };
+        let written = c.shared_toml(root);
+        if let Some(out) = std::env::var_os("OXIDE_WRITE_RUN_TOML") {
+            std::fs::write(out, &written).unwrap();
+        }
+        assert_eq!(written, text);
     }
 
     /// The project's own pipelines (`.oxide/run.toml`): they load, and

@@ -13208,6 +13208,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **The dialog too:** the one-text-row editor couldn't round-trip a name with a colon in it. With the new format, merely opening such a pipeline changed it ("Build: release: …" read back as the step "Build"). Each step is now a row of a **Name** and a **Command line** field, with ↑, ↓ and − beside it and **Add Step** under them, as wide as the form. The fields' state is a pool made after all the form's other state (so more steps only add hooks at the end), with a spare row that Add Step clears and takes. A removal shifts the rows below it up. The `list_editor` view keeps the `reorderable()` it gained for D-1057.
 - **Checked:** tests of the value (a colon in a name survives, a missing name is the command's, the old format still reads), the round trip through `run.toml` as tables with `$PROJECT_DIR$`, and the project's two pipelines loading in the new format. In the dialog on a demo project: a step named "Build: release" shows whole and Apply stays off. ↓, Add Step and − do what they say. Apply writes `[[configuration.steps]]` tables in the new order.
 
+### D-1060 · run.toml writes a pipeline's steps as inline tables, one a line (user)
+
+- **The ask (Chris):** `steps = [ { name = …, command = … }, … ]` in `.oxide/run.toml` instead of `[[configuration.steps]]` blocks.
+- **Done:** both layouts always read the same, since they're the same TOML. OxIDE now writes this one too, so saving from Edit Configurations keeps it. The `toml` crate writes an array of tables only as `[[…]]` blocks, so `shared_toml` writes each configuration itself. First its `name` and `type`, then its other values through `toml` as before (alphabetical), then a pipeline's steps, an inline table a line, with `toml`'s own quoting (a command with double quotes in it comes out as a literal string).
+- **Checked:** the project's `.oxide/run.toml` is now exactly what OxIDE writes for it, and a test keeps it so (`OXIDE_WRITE_RUN_TOML=path` writes the expected text). An inline-table file loaded and ran in a throwaway project.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
