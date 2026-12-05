@@ -13141,6 +13141,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** `screen_origin` gives UI units (the OS's points divided by the zoom, as D-591 has windows' frames). The same mix was in secondary windows' edge resizing (`secondary.rs`, `screen_frame`): the window's frame in points plus the pointer's place in UI units, written back without `to_os`. It's in UI units now and goes through `to_os`.
 - **Not verified live:** this session couldn't capture the screen or use Accessibility. A scripted run at 150% opened the menu (the action was handled) but its window didn't show in the window server's list to measure. Checked by reading every path a window's frame takes: each is in UI units into `to_os` now.
 
+### D-1051 · Version 0.2.0 (user)
+
+- **What (Chris):** "Let's also bump to 0.2.0." The workspace's version (`Cargo.toml`, which every crate inherits and `tools/make-app.sh` reads for the bundle's `CFBundleShortVersionString` and the disk image's name) is 0.2.0. It goes with 0.2's icon (D-1049).
+- **Also:** a split view's divider limit (its window's size) was in the OS's points, not UI units, so at 80% zoom a divider couldn't drag as far as it should, and at 150% it could go further. It's in UI units now (D-591).
+- **Not yet:** no 0.2.0 build was made; `dist/` and the site's download are still 0.1.0's until `make-app.sh` and the site's `npm run release`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

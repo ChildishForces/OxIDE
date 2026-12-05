@@ -286,7 +286,8 @@ impl Widget for Divider {
                             Axis::Horizontal => s.width,
                             Axis::Vertical => s.height,
                         };
-                        px as f32 / w.scale_factor() as f32
+                        // In UI units, as `pos` is (D-591).
+                        px as f32 / crate::zoom::ui_scale(w)
                     });
                     let max = (extent * self.max_fraction).max(self.min);
                     let delta = self.coord(*pos) - p0;
