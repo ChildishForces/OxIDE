@@ -43,6 +43,16 @@ struct Step {
     ms: Option<f32>,
     /// When it started, then when it ended (local, D-253).
     at: String,
+    /// Its own output (D-1057), shown when it's selected.
+    output: Vec<(String, Kind)>,
+}
+
+/// What a node of a run's tree shows in the output side when selected
+/// (D-635, D-1057): a compiler message's text, or a step's output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Detail {
+    Message(usize),
+    Step(usize),
 }
 
 /// A view's widgets: its row, the steps' tree, the output, the output's
@@ -98,13 +108,13 @@ struct ViewRun {
     /// What runs it again and stops it (D-254).
     rerun: Option<Action>,
     stop: Option<Action>,
-    /// A build's compiler messages (D-614), and the tree's node for each
-    /// row that is one.
+    /// A build's compiler messages (D-614), and what each node of the
+    /// tree shows when selected (a message's text, a step's output).
     messages: Vec<BuildMessage>,
-    node_messages: Vec<Option<usize>>,
-    /// The message whose text the output shows (D-635), if one is
-    /// selected.
-    detail: Option<usize>,
+    node_messages: Vec<Option<Detail>>,
+    /// The message or step whose text the output shows (D-635), if one
+    /// is selected.
+    detail: Option<Detail>,
 }
 
 /// The tool window's own widgets: its tab bar, where views go, and the
@@ -306,6 +316,7 @@ impl Build {
                             state: State::Running,
                             ms: None,
                             at: clock(),
+                            output: Vec::new(),
                         }),
                         BuildEvent::StepDone { id, ok, ms } => {
                             if let Some(s) = run.steps.iter_mut().find(|s| s.id == id) {
@@ -321,6 +332,18 @@ impl Build {
                                 OutputKind::Command => Kind::Command,
                             };
                             run.doc.borrow_mut().write(&text, kind);
+                            // The step running's own (the last that is),
+                            // and the output side's while it's shown.
+                            if let Some(k) =
+                                run.steps.iter().rposition(|s| s.state == State::Running)
+                            {
+                                run.steps[k].output.push((text.clone(), kind));
+                                if run.detail == Some(Detail::Step(k))
+                                    && let Some(w) = &run.widgets
+                                {
+                                    w.detail_doc.borrow_mut().write(&text, kind);
+                                }
+                            }
                         }
                         BuildEvent::Finished { ok, message } => {
                             run.state = if ok { State::Ok } else { State::Failed };
@@ -468,18 +491,33 @@ impl Build {
     fn show_detail(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets) {
         let detail = w.selected_node.get().and_then(|n| {
             let run = &self.runs[i];
-            (*run.node_messages.get(n as usize)?).filter(|m| *m < run.messages.len())
+            (*run.node_messages.get(n as usize)?).filter(|d| match d {
+                Detail::Message(m) => *m < run.messages.len(),
+                Detail::Step(k) => *k < run.steps.len(),
+            })
         });
         if detail == self.runs[i].detail {
+            // A running step's output as it comes (D-1057).
+            crate::run::show_changes(tree, w.detail_editor, &w.detail_doc);
             return;
         }
         self.runs[i].detail = detail;
-        if let Some(m) = detail {
-            let mut doc = w.detail_doc.borrow_mut();
-            doc.clear();
-            let text = &self.runs[i].messages[m].rendered;
-            doc.write_bytes(text.trim_end().as_bytes(), Kind::Out);
-            doc.write("\n", Kind::Out);
+        match detail {
+            Some(Detail::Message(m)) => {
+                let mut doc = w.detail_doc.borrow_mut();
+                doc.clear();
+                let text = &self.runs[i].messages[m].rendered;
+                doc.write_bytes(text.trim_end().as_bytes(), Kind::Out);
+                doc.write("\n", Kind::Out);
+            }
+            Some(Detail::Step(k)) => {
+                let mut doc = w.detail_doc.borrow_mut();
+                doc.clear();
+                for (text, kind) in &self.runs[i].steps[k].output {
+                    doc.write(text, *kind);
+                }
+            }
+            None => {}
         }
         crate::run::show_changes(tree, w.detail_editor, &w.detail_doc);
         let (show, hide) = match detail {
@@ -536,8 +574,10 @@ impl Build {
     /// The message run `i`'s tree shows at `node`, if it's one.
     fn message_at(&self, i: usize, node: u32) -> Option<&BuildMessage> {
         let run = self.runs.get(i)?;
-        let m = (*run.node_messages.get(node as usize)?)?;
-        run.messages.get(m)
+        match (*run.node_messages.get(node as usize)?)? {
+            Detail::Message(m) => run.messages.get(m),
+            Detail::Step(_) => None,
+        }
     }
 
     /// The run's controls (D-254): Rerun and Stop (the profile's actions),
@@ -851,7 +891,7 @@ fn show_tree(
     list: WidgetId,
     run: &ViewRun,
     icon_for: Option<&dyn Fn(&str) -> oxide_render::Icon>,
-) -> Option<Vec<Option<usize>>> {
+) -> Option<Vec<Option<Detail>>> {
     let headline = match (&run.ended, run.state) {
         (Some(_), State::Ok) => format!("{}: finished", run.title),
         (Some(_), _) => match &run.message {
@@ -882,13 +922,13 @@ fn show_tree(
     let mut nodes = vec![root_node(vec![1])];
     let mut icons = vec![None];
     let mut details = vec![None];
-    let mut messages: Vec<Option<usize>> = vec![None];
+    let mut messages: Vec<Option<Detail>> = vec![None];
     let mut add = |nodes: &mut Vec<Node>,
                    parent: u32,
                    name: String,
                    icon: oxide_render::Icon,
                    cols: Vec<String>,
-                   message: Option<usize>|
+                   message: Option<Detail>|
      -> u32 {
         let id = nodes.len() as u32;
         let depth = nodes[parent as usize].depth + 1;
@@ -921,7 +961,7 @@ fn show_tree(
         None,
     );
     nodes[head as usize].is_dir = true;
-    for s in &run.steps {
+    for (k, s) in run.steps.iter().enumerate() {
         let time = s.ms.map(duration).unwrap_or_default();
         add(
             &mut nodes,
@@ -929,7 +969,7 @@ fn show_tree(
             s.title.clone(),
             state_icon(s.state),
             vec![s.at.clone(), time],
-            None,
+            Some(Detail::Step(k)),
         );
     }
     // Files in the order their first message came, then messages with no
@@ -973,7 +1013,7 @@ fn show_tree(
             m.title.clone(),
             severity_icon(m.severity),
             vec![String::new(), at],
-            Some(k),
+            Some(Detail::Message(k)),
         );
     }
     // A file's count of messages after its name.
@@ -1017,6 +1057,80 @@ fn show_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step selected shows its own output (D-1057), as IntelliJ's
+    /// build view shows a task's, and keeps up with it while it runs;
+    /// the headline shows the whole output again.
+    #[test]
+    fn a_selected_step_shows_its_own_output() {
+        let mut tree = WidgetTree::new();
+        let mut b = Build::default();
+        let w = b.tool_window();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((900.0, 300.0), 1.0, &mut text);
+        let out = |t: &str| BuildEvent::Output {
+            text: t.into(),
+            kind: OutputKind::Out,
+        };
+        b.apply(
+            &mut tree,
+            vec![
+                BuildEvent::Started {
+                    view: crate::builds::VIEW.into(),
+                    title: "Release".into(),
+                    rerun: None,
+                    stop: None,
+                },
+                BuildEvent::Step {
+                    id: 0,
+                    title: "Build".into(),
+                },
+                out("compiling\n"),
+                BuildEvent::StepDone {
+                    id: 0,
+                    ok: true,
+                    ms: 1200.0,
+                },
+                BuildEvent::Step {
+                    id: 1,
+                    title: "Sign".into(),
+                },
+                out("signing\n"),
+            ],
+        );
+        assert_eq!(b.rows(&mut tree), ["Release: running…", "Build", "Sign"]);
+        let w = b.runs[0].widgets.clone().unwrap();
+        let node = |tree: &mut WidgetTree, r: usize| {
+            tree.get_mut_quiet::<TreeView>(w.list).unwrap().node_at(r)
+        };
+        let shown = |tree: &mut WidgetTree, id| {
+            tree.get_mut_quiet::<oxide_editor::EditorView>(id)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        let sign = node(&mut tree, 2);
+        w.selected_node.set(Some(sign));
+        b.sync(&mut tree);
+        assert!(!tree.is_hidden(w.detail_editor) && tree.is_hidden(w.editor));
+        assert_eq!(shown(&mut tree, w.detail_editor), "signing\n");
+        // More of it while it's shown.
+        b.apply(&mut tree, vec![out("signed\n")]);
+        assert_eq!(shown(&mut tree, w.detail_editor), "signing\nsigned\n");
+        // The other step: its own.
+        let build = node(&mut tree, 1);
+        w.selected_node.set(Some(build));
+        b.sync(&mut tree);
+        assert_eq!(shown(&mut tree, w.detail_editor), "compiling\n");
+        // The headline: everything.
+        let head = node(&mut tree, 0);
+        w.selected_node.set(Some(head));
+        b.sync(&mut tree);
+        assert!(tree.is_hidden(w.detail_editor) && !tree.is_hidden(w.editor));
+        assert_eq!(shown(&mut tree, w.editor), "compiling\nsigning\nsigned\n");
+    }
 
     /// A run's events (D-252): its headline running, then each step with
     /// its time, then finished; output in the console; a failure says so;

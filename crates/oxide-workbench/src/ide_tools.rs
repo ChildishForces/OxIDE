@@ -4279,6 +4279,7 @@ mod tests {
                     ..Default::default()
                 },
                 reader: None,
+                steps: Vec::new(),
             })
         })];
         assert!(call(&mut wb, &mut tree, "build_project", json!({}), 0).is_none());

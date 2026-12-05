@@ -2114,6 +2114,7 @@ pub fn build_command(root: &Path, values: &Values) -> Result<BuildCommand, Strin
             ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
+        steps: Vec::new(),
     })
 }
 
@@ -2140,6 +2141,7 @@ pub fn project_build(root: &Path, profile: &str) -> BuildCommand {
             ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
+        steps: Vec::new(),
     }
 }
 
@@ -2175,6 +2177,7 @@ pub fn lint_build(
             ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
+        steps: Vec::new(),
     }
 }
 

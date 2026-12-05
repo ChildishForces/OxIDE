@@ -117,6 +117,23 @@ The Program type can't be debugged.
 
 A **Compound** configuration runs several others together, as IntelliJ's does: a server and its client, say, or a program and a watcher. Add one with **Add New Configuration ▸ Compound**, then add the configurations it runs under **Run together** (each with **Remove**). Running it runs each one in its own Run tab, after that configuration's own steps before launch, and leaves the compound selected in the title bar. A compound has no command, environment or steps of its own, and can't be debugged yet. In `.oxide/run.toml` its `configurations` holds the names, one a line.
 
+### Build pipelines
+
+A **Build Pipeline** configuration runs several commands one after another as one build in the **Build** tool window: build a program, then package it, sign it and check it, say. Add one with **Add New Configuration ▸ Build Pipeline**. Under **Steps**, add a row for each step as its name, a colon and a command line (`Sign the app: codesign --sign "My ID" dist/App.app`). Use the list's toolbar to add, remove, edit and reorder rows; rows run from the top. Quote an argument that has spaces in it. A step's command isn't run by a shell, so to use pipes or variables, make it `sh -c '…'`. **Working directory** and **Environment variables** apply to every step. The form's **Steps** box shows what each step will run.
+
+Run it from the title bar, or build it with {{action:build.buildConfiguration}}: either runs the pipeline in the Build window's **Build Output** tab. Each step is a row under the headline, showing whether it's running, finished or failed, when it ended and how long it took. A step that fails stops the pipeline, and the headline says which step it was. Select a step to see only its output (it keeps up while the step runs); select the headline to see the whole output. **Rerun** runs the pipeline again from its first step, and **Stop** stops the step that's running. A pipeline has no **Build** step before launch of its own (running it is building it). As another configuration's **Run Another Configuration** step, it runs and is waited for, and the configuration launches only if every step succeeded. It can't be debugged. In `.oxide/run.toml` its `steps` holds the rows, one a line:
+
+```toml
+[[configuration]]
+name = "Release"
+type = "pipeline"
+steps = """
+Build: make release
+Package: "$PROJECT_DIR$/tools/package.sh"
+Check: "$PROJECT_DIR$/tools/check.sh"
+"""
+```
+
 ## Shared configurations: .oxide/run.toml
 
 A configuration with **Store as project file** turned on is saved in the project, in `.oxide/run.toml`, so you can commit it and share it with everyone working on the project. Other configurations are kept in OxIDE's own state for the project, outside the project folder.
@@ -190,7 +207,7 @@ Each configuration has a **Before launch** list in Edit Configurations: steps th
 
 - **Build**: builds the configuration without running it, as **Build Selected Configuration** does (see below). Configurations whose type can build start with this step, so a compile error shows in the Build window, with the first error in the editor, instead of in the Run window's output.
 - **Build Project**: builds the whole project, as **Build ▸ Build Project** does (offered when the project has a build).
-- **Run Another Configuration**: launches that configuration, after its own steps before launch, and waits until its program ends; it must end with exit code 0. A compound runs all of its configurations. OxIDE won't add a configuration that already launches this one before itself (such cycles aren't allowed, as in IntelliJ), and skips one that would launch a configuration already being launched.
+- **Run Another Configuration**: launches that configuration, after its own steps before launch, and waits until its program ends; it must end with exit code 0. A compound runs all of its configurations. A build pipeline runs as a build, and every one of its steps must succeed. OxIDE won't add a configuration that already launches this one before itself (such cycles aren't allowed, as in IntelliJ), and skips one that would launch a configuration already being launched.
 - **Run External Command**: runs a command line in the project's folder, in a Run tab of its own named after it, and waits for it to end with exit code 0.
 - **Launch Web Browser**: opens a web address in your browser (a server's page, say) and goes on without waiting.
 
@@ -220,7 +237,7 @@ When a build fails, OxIDE opens its first error in the editor. Turn this off wit
 
 ## The Build tool window
 
-Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output. Builds have the **Build Output** tab (see [Building](doc:run-configurations#building)).
+Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output. Select a step to see only its output. Builds, and [build pipelines](doc:run-configurations#build-pipelines), have the **Build Output** tab (see [Building](doc:run-configurations#building)).
 
 ## Background tasks
 

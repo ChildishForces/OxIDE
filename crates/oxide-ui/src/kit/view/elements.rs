@@ -652,6 +652,7 @@ pub struct ListEditorView {
     label: String,
     empty: String,
     min_rows: usize,
+    reorderable: bool,
 }
 
 /// A list of folders or text bound to `items`: rows under a toolbar that
@@ -664,6 +665,7 @@ pub fn list_editor(items: State<Vec<String>>, kind: ListItems) -> ListEditorView
         label: String::new(),
         empty: "Nothing added".into(),
         min_rows: 4,
+        reorderable: false,
     }
 }
 
@@ -685,6 +687,12 @@ impl ListEditorView {
         self.min_rows = rows;
         self
     }
+
+    /// The order matters: Move Up and Move Down.
+    pub fn reorderable(mut self) -> Self {
+        self.reorderable = true;
+        self
+    }
 }
 
 impl View for ListEditorView {
@@ -692,13 +700,13 @@ impl View for ListEditorView {
 
     fn build(&self, cx: &mut BuildCx) -> WidgetId {
         let items = self.items;
-        cx.insert(
-            ListEditor::new(items.get(), self.kind)
-                .labeled(self.label.clone())
-                .empty_text(self.empty.clone())
-                .min_rows(self.min_rows)
-                .on_change(move |v| items.set(v.to_vec())),
-        )
+        let mut l = ListEditor::new(items.get(), self.kind)
+            .labeled(self.label.clone())
+            .empty_text(self.empty.clone())
+            .min_rows(self.min_rows)
+            .on_change(move |v| items.set(v.to_vec()));
+        l.set_reorderable(self.reorderable);
+        cx.insert(l)
     }
 
     fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
@@ -713,9 +721,11 @@ impl View for ListEditorView {
             || self.kind != prev.kind
             || self.label != prev.label
             || self.empty != prev.empty
-            || self.min_rows != prev.min_rows)
+            || self.min_rows != prev.min_rows
+            || self.reorderable != prev.reorderable)
             && let Some(l) = cx.tree.get_mut::<ListEditor>(*id)
         {
+            l.set_reorderable(self.reorderable);
             l.set_items(value);
             l.set_kind(self.kind);
             l.set_label(self.label.clone());

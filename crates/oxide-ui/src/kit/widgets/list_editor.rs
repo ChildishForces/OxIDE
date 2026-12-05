@@ -221,6 +221,12 @@ impl ListEditor {
         self.min_rows = rows;
     }
 
+    /// Whether the order matters (Move Up and Move Down on the toolbar).
+    /// Reach it through `tree.get_mut`: the toolbar changes.
+    pub fn set_reorderable(&mut self, on: bool) {
+        self.reorder = on;
+    }
+
     /// The selected rows, in order.
     pub fn selected(&self) -> Vec<usize> {
         self.selected.iter().copied().collect()

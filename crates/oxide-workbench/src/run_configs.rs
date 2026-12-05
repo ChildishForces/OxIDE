@@ -32,6 +32,8 @@ pub enum FieldKind {
     Toggle,
     /// Other configurations, by name, one a line (D-617: a compound's).
     Configurations,
+    /// A pipeline's steps (D-1057), one a line: `Name: command line`.
+    Steps,
 }
 
 /// A field of a type's form.
@@ -227,6 +229,110 @@ pub fn compound_type() -> ConfigType {
         build: None,
         coverage: None,
     }
+}
+
+/// The platform's build pipeline type's id (D-1057).
+pub const PIPELINE: &str = "pipeline";
+/// Its field: the steps, one a line.
+pub const STEPS: &str = "steps";
+
+/// A build pipeline (D-1057): named steps, each a command line, run one
+/// after another in the Build window, each a step there with its state,
+/// time and output; one that fails stops the rest. Running it builds it;
+/// Build Selected Configuration does too.
+pub fn pipeline_type() -> ConfigType {
+    ConfigType {
+        id: PIPELINE,
+        name: "Build Pipeline",
+        icon: Some(oxide_ui::icons::tool_window_build().clone()),
+        fields: vec![
+            ConfigField {
+                key: STEPS,
+                title: "Steps",
+                kind: FieldKind::Steps,
+                default: "",
+                placeholder: "Name: command line",
+                help: "A step a row, as Name: command line. One that fails stops the rest.",
+            },
+            ConfigField {
+                key: CWD,
+                title: "Working directory",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "Project root",
+                help: "",
+            },
+        ],
+        command: Box::new(|_, v| {
+            Err(match pipeline_steps(v).len() {
+                0 => "Add the steps to run".to_string(),
+                1 => "Runs 1 step in the Build window".to_string(),
+                n => format!("Runs {n} steps in the Build window"),
+            })
+        }),
+        debug: None,
+        runnables: None,
+        upgrade: None,
+        destination: None,
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        build: Some(Box::new(|root, v| {
+            let cwd = folder(root, v.get(CWD));
+            let steps: Vec<crate::builds::BuildStep> = pipeline_steps(v)
+                .into_iter()
+                .filter_map(|(title, line)| {
+                    let mut args = split_args(&line);
+                    if args.is_empty() {
+                        return None;
+                    }
+                    let program = args.remove(0);
+                    Some(crate::builds::BuildStep {
+                        title,
+                        config: RunConfig {
+                            name: String::new(),
+                            program,
+                            args,
+                            cwd: cwd.clone(),
+                            env: Vec::new(),
+                            ..Default::default()
+                        },
+                    })
+                })
+                .collect();
+            if steps.is_empty() {
+                return Err("Add the steps to run".into());
+            }
+            Ok(crate::builds::BuildCommand {
+                title: String::new(),
+                config: RunConfig::default(),
+                reader: None,
+                steps,
+            })
+        })),
+        coverage: None,
+    }
+}
+
+/// A pipeline's steps (D-1057), in order: each line's name and command
+/// line (`Name: command`; a line without a name is named by its command).
+pub fn pipeline_steps(values: &Values) -> Vec<(String, String)> {
+    values
+        .get(STEPS)
+        .map(|v| {
+            v.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| match l.split_once(": ") {
+                    Some((name, cmd)) if !name.trim().is_empty() && !cmd.trim().is_empty() => {
+                        (name.trim().to_string(), cmd.trim().to_string())
+                    }
+                    _ => (l.to_string(), l.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A compound's configurations (D-617), in order.
@@ -654,7 +760,8 @@ impl RunConfigs {
     /// default (Build, when the type builds).
     pub fn before_launch(&self, c: &RunConfiguration) -> Vec<BeforeLaunch> {
         c.before.clone().unwrap_or_else(|| {
-            if self.kind(&c.kind).is_some_and(|t| t.build.is_some()) {
+            // A pipeline's run is its build: not twice (D-1057).
+            if c.kind != PIPELINE && self.kind(&c.kind).is_some_and(|t| t.build.is_some()) {
                 vec![BeforeLaunch::Build]
             } else {
                 Vec::new()
@@ -707,7 +814,11 @@ impl RunConfigs {
             .as_ref()
             .ok_or_else(|| format!("{} configurations don't build", t.name))?;
         let mut b = build(root, &c.values)?;
-        b.config.env.extend(parse_env(&c.env));
+        b.add_env(&parse_env(&c.env));
+        // A pipeline's headline is its name (D-1057).
+        if b.title.is_empty() {
+            b.title = c.name.clone();
+        }
         Ok(b)
     }
 
@@ -1289,6 +1400,79 @@ mod tests {
         );
         assert!(c.before_launch(&compound).is_empty());
         assert!(c.debug_plan(Path::new("/p"), &compound).is_err());
+    }
+
+    /// A build pipeline (D-1057): its steps from `Name: command` lines,
+    /// built as a build of those steps (named after the configuration,
+    /// each in its folder with its environment), with no Build step of
+    /// its own before it.
+    #[test]
+    fn a_pipeline_builds_its_steps() {
+        let c = RunConfigs {
+            types: Rc::new(vec![program_type(), pipeline_type()]),
+            ..Default::default()
+        };
+        let mut v = Values::new();
+        v.insert(
+            STEPS.into(),
+            "Build: make release\n\n Sign it:  codesign -s \"My ID\" app \nmake dmg\n".into(),
+        );
+        v.insert(CWD.into(), "dist".into());
+        assert_eq!(
+            pipeline_steps(&v),
+            [
+                ("Build".to_string(), "make release".to_string()),
+                ("Sign it".into(), "codesign -s \"My ID\" app".into()),
+                ("make dmg".into(), "make dmg".into()),
+            ]
+        );
+        let p = RunConfiguration {
+            name: "Release".into(),
+            kind: PIPELINE.into(),
+            values: v,
+            env: "MODE=ship".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.command(Path::new("/p"), &p).unwrap_err(),
+            "Runs 3 steps in the Build window"
+        );
+        assert!(c.before_launch(&p).is_empty());
+        let b = c.build_command(Path::new("/p"), &p).unwrap();
+        assert_eq!(b.title, "Release");
+        let s = &b.steps[1];
+        assert_eq!(s.title, "Sign it");
+        assert_eq!(s.config.program, "codesign");
+        assert_eq!(s.config.args, ["-s", "My ID", "app"]);
+        assert_eq!(s.config.cwd, Path::new("/p/dist"));
+        assert_eq!(s.config.env, [("MODE".to_string(), "ship".to_string())]);
+        // None: nothing to build.
+        let empty = RunConfiguration {
+            values: Values::new(),
+            ..p
+        };
+        assert!(c.build_command(Path::new("/p"), &empty).is_err());
+    }
+
+    /// The project's own pipelines (`.oxide/run.toml`): they load, and
+    /// make-app.sh's steps run from the project, its path quoted.
+    #[test]
+    fn the_projects_app_pipelines_load() {
+        let text = include_str!("../../../.oxide/run.toml");
+        let c = RunConfigs {
+            types: Rc::new(vec![program_type(), pipeline_type()]),
+            list: RunConfigs::parse_shared(text, Path::new("/my projects/OxIDE")).unwrap(),
+            ..Default::default()
+        };
+        for (name, n) in [("OxIDE.app (signed)", 6), ("OxIDE.app (release)", 8)] {
+            let p = c.get(name).unwrap();
+            let b = c.build_command(Path::new("/my projects/OxIDE"), p).unwrap();
+            assert_eq!(b.steps.len(), n, "{name}");
+            let first = &b.steps[0];
+            assert_eq!(first.config.program, "/my projects/OxIDE/tools/make-app.sh");
+            assert_eq!(first.config.args, ["build"]);
+            assert_eq!(b.steps.last().unwrap().config.args, ["check"]);
+        }
     }
 
     #[test]

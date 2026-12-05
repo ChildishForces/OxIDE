@@ -459,6 +459,7 @@ mod tests {
             &[
                 oxide_workbench::run_configs::program_type(),
                 oxide_workbench::run_configs::compound_type(),
+                oxide_workbench::run_configs::pipeline_type(),
             ],
         );
         let made = t.elapsed();

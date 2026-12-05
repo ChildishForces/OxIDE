@@ -24,11 +24,11 @@ use oxide_ui::kit::taffy::{
     Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, divider, label, picker,
-    text_field, toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, divider, label, list_editor,
+    picker, text_field, toggle,
 };
 use oxide_ui::kit::widgets::{
-    Button, IconBar, Label, Panel, Popup, PopupItem, scroll_view, ui_style,
+    Button, IconBar, Label, ListItems, Panel, Popup, PopupItem, scroll_view, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
@@ -37,7 +37,7 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 
 use crate::run_configs::{
-    ADAPTER, BeforeLaunch, COMPOUND, ConfigField, ConfigType, FieldKind, RunConfigs,
+    ADAPTER, BeforeLaunch, COMPOUND, ConfigField, ConfigType, FieldKind, PIPELINE, RunConfigs,
     RunConfiguration, join_args,
 };
 use crate::settings_dialog::{self, Scrim};
@@ -193,6 +193,25 @@ impl Component for Form {
                 cx.state(move || v)
             })
             .collect();
+        // A pipeline's steps (D-1057): a row each.
+        let lists: Vec<State<Vec<String>>> = fields
+            .iter()
+            .map(|f| {
+                let rows: Vec<String> = c
+                    .values
+                    .get(f.key)
+                    .map(|v| {
+                        v.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                cx.state(move || rows)
+            })
+            .collect();
+        let pipeline = c.kind == PIPELINE;
         let flags: Vec<State<bool>> = fields
             .iter()
             .map(|f| {
@@ -220,6 +239,7 @@ impl Component for Form {
                     FieldKind::Toggle => flags[i].get().to_string(),
                     // Edited in the draft itself (its rows' buttons).
                     FieldKind::Configurations => continue,
+                    FieldKind::Steps => lists[i].get().join("\n"),
                     _ => texts[i].get(),
                 };
                 e.values.insert(f.key.to_string(), v);
@@ -308,6 +328,16 @@ impl Component for Form {
                 FieldKind::Configurations => {
                     items.extend(self.members(&c, f, (steps_changed, add_member)))
                 }
+                FieldKind::Steps => items.push(row(
+                    f.title,
+                    list_editor(lists[i], ListItems::Text)
+                        .reorderable()
+                        .label(f.title)
+                        .empty_text(format!("No steps: add one as {}", f.placeholder))
+                        .min_rows(4)
+                        .frame(Some(FIELD_W), None)
+                        .boxed(),
+                )),
                 FieldKind::Choice(options) => items.push(row(
                     f.title,
                     picker(
@@ -325,8 +355,9 @@ impl Component for Form {
                 items.push(help(f.help));
             }
         }
-        // IntelliJ's Modify options ▸ Operating System (D-637).
-        if !compound {
+        // IntelliJ's Modify options ▸ Operating System (D-637); a
+        // pipeline is a build, one at a time.
+        if !compound && !pipeline {
             items.push(
                 oxide_ui::hstack![
                     label("").width(LABEL_W),
@@ -375,15 +406,20 @@ impl Component for Form {
             kind,
             (steps_changed, add_step, add_command, step_warning),
         ));
-        // IntelliJ's Before Launch options (D-637).
-        for (title, state) in [
+        // IntelliJ's Before Launch options (D-637); a pipeline's output
+        // goes to the Build window, not the Run window.
+        let mut options = vec![
             ("Open run/debug tool window when started", activate),
             ("Focus run/debug tool window when started", focus),
             (
                 "Show the run/debug configuration settings before start",
                 show_page,
             ),
-        ] {
+        ];
+        if pipeline {
+            options.drain(..2);
+        }
+        for (title, state) in options {
             items.push(
                 oxide_ui::hstack![label("").width(LABEL_W), toggle(title, state)]
                     .spacing(GAP)
@@ -396,21 +432,43 @@ impl Component for Form {
             root: self.cx.root.clone(),
             ..Default::default()
         };
-        let (line, ok) = match configs.command(&self.cx.root, &now) {
-            Ok(cmd) => {
-                let mut all = vec![cmd.program.clone()];
-                all.extend(cmd.args.iter().cloned());
-                (join_args(&all), true)
+        // A pipeline's: each step's (D-1057).
+        let (heading, shown, ok) = if pipeline {
+            match configs.build_command(&self.cx.root, &now) {
+                Ok(b) => (
+                    "Steps",
+                    b.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(k, st)| {
+                            let mut all = vec![st.config.program.clone()];
+                            all.extend(st.config.args.iter().cloned());
+                            format!("{}. {}: {}", k + 1, st.title, join_args(&all))
+                        })
+                        .collect(),
+                    true,
+                ),
+                Err(e) => ("Steps", vec![e], false),
             }
-            Err(e) => (e, false),
+        } else {
+            match configs.command(&self.cx.root, &now) {
+                Ok(cmd) => {
+                    let mut all = vec![cmd.program.clone()];
+                    all.extend(cmd.args.iter().cloned());
+                    ("Command line", vec![join_args(&all)], true)
+                }
+                Err(e) => ("Command line", vec![e], false),
+            }
         };
-        let mut lines: Vec<AnyView> = vec![label("Command line").secondary().size(12.0).boxed()];
-        for l in wrap(&line, COMMAND_COLUMNS) {
-            lines.push(if ok {
-                label(l).mono().size(12.0).boxed()
-            } else {
-                label(l).size(12.0).color(oxide_ui::theme::ERROR).boxed()
-            });
+        let mut lines: Vec<AnyView> = vec![label(heading).secondary().size(12.0).boxed()];
+        for line in &shown {
+            for l in wrap(line, COMMAND_COLUMNS) {
+                lines.push(if ok {
+                    label(l).mono().size(12.0).boxed()
+                } else {
+                    label(l).size(12.0).color(oxide_ui::theme::ERROR).boxed()
+                });
+            }
         }
         items.push(
             view::vstack(lines)
@@ -531,7 +589,8 @@ impl Form {
             State<String>,
         ),
     ) -> Vec<AnyView> {
-        let builds = kind.is_some_and(|t| t.build.is_some());
+        // A pipeline's run is its build (D-1057): no Build step before it.
+        let builds = c.kind != PIPELINE && kind.is_some_and(|t| t.build.is_some());
         let defaults = if builds {
             vec![BeforeLaunch::Build]
         } else {

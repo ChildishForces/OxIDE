@@ -14095,6 +14095,21 @@ impl Workbench {
                     if chain.contains(&o.name) {
                         continue;
                     }
+                    // A build pipeline (D-1057): its build, waited for
+                    // as a Build step is.
+                    if o.kind == run_configs::PIPELINE {
+                        match self.run_configs.build_command(&self.root_dir, &o) {
+                            Ok(b) => {
+                                self.start_build(b, purpose);
+                                self.launching[k].waiting = Some(LaunchWait::Build);
+                            }
+                            Err(e) => {
+                                self.fail_launch(id, &e);
+                                return true;
+                            }
+                        }
+                        continue;
+                    }
                     let names = if o.kind == run_configs::COMPOUND {
                         run_configs::members(&o.values)
                             .into_iter()
@@ -14455,6 +14470,15 @@ impl Workbench {
             return;
         };
         self.run_configs.selected = Some(c.name.clone());
+        // A build pipeline runs as its build, in the Build window
+        // (D-1057).
+        if c.kind == run_configs::PIPELINE {
+            match self.run_configs.build_command(&self.root_dir, &c) {
+                Ok(b) => self.start_build(b, builds::Purpose::Asked),
+                Err(e) => self.notice = Some(e),
+            }
+            return;
+        }
         // A test run reads its output into the test tree (D-185).
         let format = self
             .run_configs
@@ -14694,10 +14718,9 @@ impl Workbench {
         let Some(w) = self.waker.clone() else {
             return;
         };
-        // The project's environment first (D-751): the build's wins.
-        let mut env = self.project_env();
-        env.append(&mut b.config.env);
-        b.config.env = env;
+        // The project's environment first (D-751): the build's (each
+        // step's, D-1057) wins.
+        b.env_under(&self.project_env());
         self.build_shown = false;
         self.builder
             .start(b, purpose, std::sync::Arc::new(move || w.wake()));

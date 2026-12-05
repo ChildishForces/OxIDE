@@ -136,6 +136,7 @@ pub fn build(root: &Path) -> Option<BuildCommand> {
         reader: Some(std::rc::Rc::new(move || {
             Box::new(Reader { root: r.clone() })
         })),
+        steps: Vec::new(),
     })
 }
 

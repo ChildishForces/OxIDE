@@ -5,3 +5,27 @@ type = "cargo"
 command = "cargo"
 args = "run --release -p oxide-ui --example kitchen-sink"
 cwd = "$PROJECT_DIR$"
+
+[[configuration]]
+name = "OxIDE.app (signed)"
+type = "pipeline"
+steps = """
+Build for Apple Silicon: "$PROJECT_DIR$/tools/make-app.sh" build
+Compile the icon: "$PROJECT_DIR$/tools/make-app.sh" icon
+Assemble OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" assemble
+Sign OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" sign
+Make the DMG: "$PROJECT_DIR$/tools/make-app.sh" dmg
+Check with Gatekeeper: "$PROJECT_DIR$/tools/make-app.sh" check"""
+
+[[configuration]]
+name = "OxIDE.app (release)"
+type = "pipeline"
+steps = """
+Build for Apple Silicon: "$PROJECT_DIR$/tools/make-app.sh" build
+Compile the icon: "$PROJECT_DIR$/tools/make-app.sh" icon
+Assemble OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" assemble
+Sign OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" sign
+Notarize OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" notarize-app
+Make the DMG: "$PROJECT_DIR$/tools/make-app.sh" dmg
+Notarize the DMG: "$PROJECT_DIR$/tools/make-app.sh" notarize-dmg
+Check with Gatekeeper: "$PROJECT_DIR$/tools/make-app.sh" check"""
