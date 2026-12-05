@@ -64,13 +64,25 @@ pub fn layer_styles(
     layers: Vec<oxide_syntax::Layer>,
     rows: usize,
 ) -> Vec<Vec<(std::ops::Range<usize>, Highlight)>> {
+    layer_styles_in(theme::current(), layers, rows)
+}
+
+/// [`layer_styles`] in `theme`, not the current one (the documentation's
+/// code exported in both themes, D-1046).
+pub fn layer_styles_in(
+    theme: &theme::Theme,
+    layers: Vec<oxide_syntax::Layer>,
+    rows: usize,
+) -> Vec<Vec<(std::ops::Range<usize>, Highlight)>> {
     let mut out = vec![Vec::new(); rows];
     for (n, layer) in layers.into_iter().enumerate() {
         let names = layer.grammar.capture_names();
         for (line, spans) in out.iter_mut().zip(layer.rows) {
             let styled: Vec<_> = spans
                 .into_iter()
-                .filter_map(|s| capture_style(names[s.capture as usize]).map(|h| (s.bytes, h)))
+                .filter_map(|s| {
+                    capture_style_in(theme, names[s.capture as usize]).map(|h| (s.bytes, h))
+                })
                 .collect();
             *line = if n == 0 {
                 styled
@@ -108,9 +120,14 @@ pub fn rainbow(name: &str) -> Color {
 
 /// The capture's style; `None` for names with no style (default text).
 pub fn capture_style(name: &str) -> Option<Highlight> {
+    capture_style_in(theme::current(), name)
+}
+
+/// [`capture_style`] in `theme`.
+pub fn capture_style_in(theme: &theme::Theme, name: &str) -> Option<Highlight> {
     let mut n = name;
     loop {
-        if let Some(s) = theme::syntax(n) {
+        if let Some(s) = theme.syntax(n) {
             return s.map(|s| Highlight {
                 color: s.color,
                 bold: s.bold,

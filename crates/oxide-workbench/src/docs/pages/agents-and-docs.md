@@ -23,7 +23,7 @@ An agent session started in OxIDE ({{action:agents.newSession}}) gets the IDE's 
 
 An agent that runs outside OxIDE (in a terminal, or in another editor) reaches the documentation through `oxide mcp`. It's the same binary as the IDE, run as an MCP server over standard input and output. Add it to your agent's MCP servers once, with this command and argument:
 
-```text
+```sh
 "{{oxide}}" mcp
 ```
 

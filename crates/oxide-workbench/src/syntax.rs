@@ -657,6 +657,22 @@ impl Syntax {
         })
     }
 
+    /// A snippet's highlight layers (its grammar's, then injections') and
+    /// its row count, for the grammar answering to `lang`; `None` without
+    /// one. The documentation's export colours its code with them
+    /// (D-1046).
+    pub fn snippet_layers(
+        &self,
+        lang: &str,
+        code: &str,
+    ) -> Option<(Vec<oxide_syntax::Layer>, usize)> {
+        let grammar = self.languages.get(lang)?;
+        let rope = Rope::from_str(code);
+        let doc = oxide_syntax::SyntaxDoc::new(grammar, &self.languages, &rope);
+        let rows = rope.len_lines();
+        Some((doc.highlight_layers(&rope, 0..rows), rows))
+    }
+
     pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
         let languages = self.languages.clone();
         Rc::new(move |lang: &str, code: &str| {

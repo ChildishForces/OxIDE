@@ -8274,6 +8274,7 @@ dependencies = [
  "oxide-text",
  "oxide-ui",
  "oxide-voice",
+ "pulldown-cmark 0.13.6",
  "regex",
  "ropey",
  "roxmltree",

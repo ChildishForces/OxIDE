@@ -21,6 +21,7 @@
 //!   `oxide mcp`, a stdio server for agents outside the IDE, which serves
 //!   the set the IDE last [`export`]ed.
 
+pub mod code;
 pub mod reference;
 pub mod screenshot;
 mod shots;

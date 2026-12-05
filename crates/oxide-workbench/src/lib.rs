@@ -10646,7 +10646,10 @@ impl Workbench {
                     self.end_batch(1);
                     return;
                 }
-                let text = serde_json::to_string_pretty(&self.docs.to_json()).unwrap_or_default();
+                // Its code coloured by OxIDE's grammars, in both themes (D-1046).
+                let mut export = self.docs.to_json();
+                docs::code::colour(&mut export, &self.syntax);
+                let text = serde_json::to_string_pretty(&export).unwrap_or_default();
                 let shots = self.docs.screenshots();
                 let written = std::fs::write(&output, text).and_then(|()| {
                     if shots.is_empty() {

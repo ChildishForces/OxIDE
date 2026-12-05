@@ -549,6 +549,64 @@ mod tests {
         assert!(names.len() >= 20, "{} screenshots", names.len());
     }
 
+    /// The documentation's code, coloured for the website (D-1046): a
+    /// fence's language finds its grammar, its tokens get each theme's
+    /// look, a `text` block stays plain, and every fenced block in the
+    /// real pages that names a language is coloured.
+    #[test]
+    fn the_docs_code_is_coloured_in_both_themes() {
+        use oxide_workbench::docs::code;
+        let grammars = oxide_workbench::language::contributions(&crate::languages()).grammars;
+        let syntax = oxide_workbench::syntax::Syntax::new(grammars);
+        let mut export = json!({ "pages": [{ "id": "p", "body":
+            "```wit\ninterface lang {\n  parse: func(text: string) -> list<u8>;\n}\n```\n\n```text\nplain\n```\n" }] });
+        code::colour(&mut export, &syntax);
+        let blocks = &export["pages"][0]["code"];
+        assert!(blocks[1].is_null(), "text is plain");
+        let first = blocks[0]["lines"][0].as_array().unwrap();
+        assert_eq!(first[0][0], "interface");
+        let class = first[0][1].as_str().expect("a keyword is coloured");
+        let look = &export["code_styles"][class];
+        assert!(
+            look["light"]["color"].is_string() && look["light"] != look["dark"],
+            "{look}"
+        );
+        // The lines put back together are the code.
+        let text: Vec<String> = blocks[0]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                l.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t[0].as_str().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            text.join("\n"),
+            "interface lang {\n  parse: func(text: string) -> list<u8>;\n}"
+        );
+
+        // Every page's fences that name a language have its grammar.
+        let mut pages = docs::platform_pages();
+        pages.extend(pages_of_languages());
+        pages.extend(plugin_pages());
+        let mut missing = Vec::new();
+        for p in &pages {
+            for (lang, body) in code::fenced_blocks(&p.body) {
+                if lang.is_empty() || lang == "text" {
+                    continue;
+                }
+                if syntax.snippet_layers(&lang, &body).is_none() {
+                    missing.push(format!("{}: ```{lang}", p.id));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no grammar for: {missing:?}");
+    }
+
     /// Languages' and profiles' own pages.
     fn pages_of_languages() -> Vec<DocPage> {
         let mut out = Vec::new();

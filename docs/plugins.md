@@ -12,7 +12,7 @@ There are two examples in the repository:
 
 ## A plugin is a folder
 
-```
+```text
 my-plugin/
   plugin.toml          what it is and what it contributes
   grammar/lang.wasm    a language's grammar (tree-sitter build --wasm)
