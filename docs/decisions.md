@@ -13161,6 +13161,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** its pointer and scroll events take the window's scale now (`zoom::ui_scale`), as overlays' windows already did, and a paint at a scale other than the one it has re-reads its frame.
 - **Checked:** by Chris, live. Headless runs have no native windows, so no test reaches this path.
 
+### D-1054 · A hairline is never thinner than a device pixel (user)
+
+- **The bug (Chris):** the Build window's divider didn't show at 80% zoom on a 1× screen until it was dragged. "As hairline is already as small as can be, doesn't make sense to shrink it any more."
+- **Why:** a 1 px divider at a scale of 0.8 is 0.8 of a device pixel; where it fell between two pixels it was blended faintly into both. A drag snaps the pane's size to device pixels, which is why it appeared then. Every 1 px line and border at that scale had the same problem.
+- **Fix:** in the renderer, for everything: `Scene::quad` draws a plain fill thinner than a device pixel as one device pixel, on the whole pixel its centre is in, and a border thinner than one as one (`rendering.md`, Hairlines). Rounded and blurred quads keep their size. Layout is unchanged: only what's drawn is a whole pixel.
+- **Checked:** a test of the rule; the Build window at 80% headless (a scale of 0.8): the divider is one pixel of `ui.shell` with the panel's colour either side. The verifiers: 0 differing pixels.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

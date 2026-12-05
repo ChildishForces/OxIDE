@@ -107,6 +107,8 @@ The cost is at most **3 draw calls per non-empty layer**: quads, mask glyphs, th
 
 `Rect::UNCLIPPED` is the "no clip" sentinel: ±1,000,000 px.
 
+**Hairlines (D-1054).** A quad is never thinner than a device pixel. `Scene::quad` draws a plain fill (no corner radius, no blur) that's thinner than one on an axis as one device pixel there, on the whole pixel its centre is in, and widens a border thinner than one to one. Below a scale of 1 (80% zoom on a 1× screen is 0.8) a 1 px divider or border would otherwise smear faintly over two pixels, or show only once a drag snapped it. The pixel it takes is one the thin quad already touched, so damage, which rounds out to device pixels, still covers it.
+
 **Origin (D-427).** `Scene::set_origin(o)` moves everything drawn after it by `o` (logical px, whole device pixels): quads and their own clips, pushed clips, backdrops, surfaces and groups in `Scene`'s methods, and sprites (text, icons) as they're added, by `o` in device pixels. `UNCLIPPED` stays unclipped. It lets a part of one window's tree draw in another window: an overlay painted in its own window at that window's top left. `paint_line`'s per-glyph clip test compares against the moved x. `clear` resets it.
 
 ### 2.4 Culling by damage (D-366)

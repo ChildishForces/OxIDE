@@ -63,6 +63,34 @@ impl Color {
     }
 }
 
+/// Never thinner than a device pixel (D-1054): a plain fill thinner than
+/// one on an axis (a 1 px divider at a scale of 0.8, 80% zoom on a 1×
+/// screen) is one device pixel there, on whole pixels, rather than smeared
+/// faintly over two; a border thinner than one is one. The pixel is the
+/// one the line's centre is in, so it stays inside the pixels the line
+/// touched (damage rounds out to those).
+fn hairline(quad: &mut Quad, scale: f32) {
+    if scale <= 0.0 {
+        return;
+    }
+    let px = 1.0 / scale;
+    if quad.border_width > 0.0 && quad.border_width < px {
+        quad.border_width = px;
+    }
+    if quad.blur > 0.0 || quad.corner_radius > 0.0 {
+        return;
+    }
+    let b = &mut quad.bounds;
+    if b.w > 0.0 && b.w < px {
+        b.x = ((b.x + b.w / 2.0) * scale).floor() / scale;
+        b.w = px;
+    }
+    if b.h > 0.0 && b.h < px {
+        b.y = ((b.y + b.h / 2.0) * scale).floor() / scale;
+        b.h = px;
+    }
+}
+
 /// A rounded, optionally bordered rectangle. With `blur > 0` it renders as a
 /// soft shadow whose falloff spans `blur` pixels either side of the edge.
 #[repr(C)]
@@ -383,6 +411,7 @@ impl Scene {
     }
 
     pub fn quad(&mut self, mut quad: Quad) {
+        hairline(&mut quad, self.scale);
         quad.bounds = self.moved(quad.bounds);
         quad.clip = self.moved(quad.clip).intersect(&self.current_clip());
         if self.culls() {
@@ -465,6 +494,38 @@ impl Scene {
 
 #[cfg(test)]
 mod tests {
+    /// D-1054: below a device pixel, a line is one, on whole pixels.
+    #[test]
+    fn hairlines_are_never_thinner_than_a_device_pixel() {
+        let mut q = Quad::fill(
+            Rect::new(10.3, 0.0, 1.0, 50.0),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        );
+        super::hairline(&mut q, 0.8);
+        assert_eq!(q.bounds.w, 1.25);
+        assert_eq!(
+            q.bounds.x * 0.8,
+            (q.bounds.x * 0.8).round(),
+            "on a whole pixel"
+        );
+        assert_eq!(q.bounds.h, 50.0, "the long axis untouched");
+        // Already a device pixel or more: unchanged.
+        let mut q = Quad::fill(
+            Rect::new(10.3, 0.0, 1.0, 50.0),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        );
+        super::hairline(&mut q, 2.0);
+        assert_eq!(q.bounds, Rect::new(10.3, 0.0, 1.0, 50.0));
+        // A border: one device pixel at least.
+        let mut q = Quad::fill(
+            Rect::new(0.0, 0.0, 40.0, 20.0),
+            Color::rgba(0.0, 0.0, 0.0, 0.0),
+        )
+        .border(1.0, Color::rgba(1.0, 1.0, 1.0, 1.0));
+        super::hairline(&mut q, 0.8);
+        assert_eq!(q.border_width, 1.25);
+    }
+
     use super::*;
 
     /// An origin (D-427) moves quads, their clips and pushed clips; the
