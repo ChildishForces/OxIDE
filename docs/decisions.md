@@ -13117,6 +13117,15 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Found on the way:** C and C++'s code style page was `Editor/Code Style/C/C++`. A page's path splits at `/`, so the Settings window showed a page "C" with a page "C++" inside. Code style pages now write a `/` in a language's name as " and " (`C and C++`, as "HCL and Terraform"); the settings' keys (by the language's id) don't change.
 - **Verified:** tests (the tree's headings and order; repeated anchors in the docs and in `DocPopup`; Help finding a repeated name by its path; the existing contextual help test); the website.
 
+### D-1048 · The brand lives in `../oxide-brand`, and each major release gets a new icon gradient (user)
+
+- **What (Chris):** "We should establish a brand project in ../oxide-brand. It should codify our font choices, etc, colours, and we are going to have a mesh gradient generator that works very similar to colorflow.ls.graphics. We will use this to create a new gradient that will be used in the app icon with each major release."
+- **Where:** `../oxide-brand`, its own git repository (proprietary, as this one). It holds `BRAND.md` and `brand.toml` (type, colours, the icon system), the mark's artwork, each major release's gradient as a TOML spec, and the tools. Its decisions are its own log (`B-NNN` in its `docs/decisions.md`); this entry only points there.
+- **Chris's choices:** the generator in Rust with a studio built on `oxide-ui` and `oxide-render` (path dependencies from here); Inter and JetBrains Mono, as the app ships them; IntelliJ's accents for now, the palette to come from an image Chris will provide; the mark redesigned through an ADR (`oxide-brand/docs/adr/0001-the-mark.md`, open: 0.x's tile looks like JetBrains' product icons).
+- **For this repository:** nothing changes yet. A release's icon is an Icon Composer bundle that `oxide-brand icon` writes; it replaces `packaging/macos/OxideLogo.icon` under the same name, so `tools/make-app.sh` compiles it with `actool` as before (checked: `actool` compiles the bundle to `Assets.car` and an `.icns`).
+- **The brand studio is a second app on the kit:** a canvas drawing a `Surface` filled by a render thread (`Waker`), sliders, colour wells, toggles, a text field, undo through `actions::UNDO`. Nothing was added to `oxide-ui` for it.
+- **Revisit when:** the palette image arrives or ADR 0001 is decided (the icon in `packaging/macos` is replaced then, with its own entry).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
