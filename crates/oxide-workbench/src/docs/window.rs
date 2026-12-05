@@ -718,7 +718,7 @@ impl DocsWindow {
         let sections: Vec<(String, u8, String)> = o
             .docs
             .sections(i)
-            .filter(|s| (2..=3).contains(&s.level) && !s.anchor.is_empty())
+            .filter(|s| (2..=4).contains(&s.level) && !s.anchor.is_empty())
             .map(|s| (s.heading.clone(), s.level, s.anchor.clone()))
             .collect();
         fill_outline(tree, o, &sections);

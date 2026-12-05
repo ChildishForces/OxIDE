@@ -13106,6 +13106,17 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fences:** every fence that names a language has a grammar (a test over every crate's pages and the plugin guide); the agents page's `oxide mcp` command is now `sh` (it was `text`), and the plugin guide's folder listing is `text` (it named none). One-line shell commands like `oxide ~/code/my-service` stay mostly plain: OxIDE's Bash highlighting doesn't colour plain command words, in the IDE either.
 - **Verified:** tests (fences found in order; classes as pairs of looks; WIT coloured differently in the two themes, its tokens spelling the code; every named language has a grammar); the site: 89 coloured tokens in the plugin interface, HTTP with its JSON, TOML, Rust, shell, in both themes, seen in a browser. The site renders a block plain if the export's tokens no longer spell its code.
 
+### D-1047 · The settings reference as the Settings window's tree (user)
+
+- **What (Chris):** "have the settings page in reference use hierarchical titles, instead of normalising the entire hierarchy in every title." Each Settings page was one `##` heading spelling its whole path (`Editor ▸ Code Style ▸ Rust`); now each part of the path is a heading once, a level deeper than its parent (`## Editor`, `### Code Style`, `#### Rust`), a page's own settings before the pages inside it, pages sorted part by part.
+- **What that needed:**
+  - **Sections to `#####`** (`docs::SECTION_DEPTH`; the tree is up to four deep), each with the headings it's under (`Section::parents`). The Documentation window's outline shows down to `####`.
+  - **Search keeps the path:** a section's parents count as its context (as a page's title does), so Settings' Help for "Languages & Frameworks ▸ Rust" still finds that `Rust`, not Code Style's.
+  - **Unique anchors:** names repeat in the tree (Rust three times, Markdown three times), so a repeated heading's anchor counts up as GitHub's do (`rust`, `rust-1`): in `sections_of` (`Anchors`), in `DocPopup::heading_top` (for the docs and Markdown previews alike), and on the website.
+  - **An empty heading with pages inside** (Tools, Editor) is kept as a section: the tree's node.
+- **Found on the way:** C and C++'s code style page was `Editor/Code Style/C/C++`. A page's path splits at `/`, so the Settings window showed a page "C" with a page "C++" inside. Code style pages now write a `/` in a language's name as " and " (`C and C++`, as "HCL and Terraform"); the settings' keys (by the language's id) don't change.
+- **Verified:** tests (the tree's headings and order; repeated anchors in the docs and in `DocPopup`; Help finding a repeated name by its path; the existing contextual help test); the website.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

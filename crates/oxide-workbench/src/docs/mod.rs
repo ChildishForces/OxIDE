@@ -379,6 +379,9 @@ pub struct Section {
     pub level: u8,
     pub anchor: String,
     pub text: String,
+    /// The headings it's under, outermost first (a settings page's place
+    /// in the tree): searched as its own heading's context (D-1047).
+    pub parents: Vec<String>,
 }
 
 /// The documentation: every page, in order, with its placeholders filled.
@@ -492,10 +495,15 @@ impl Docs {
             let head = &self.heads[p];
             for (s, (sec, body)) in secs.iter().enumerate() {
                 let heading = Words::of(&sec.heading);
+                let parents = Words::of(&sec.parents.join(" "));
                 let mut score = 0.0;
                 let mut all = true;
                 for t in &terms {
-                    let (h, ph, b) = (heading.has(t), head.has(t), body.count(t));
+                    let (h, ph, b) = (
+                        heading.has(t),
+                        head.has(t).max(parents.has(t)),
+                        body.count(t),
+                    );
                     if h + ph + b == 0.0 {
                         all = false;
                         break;
@@ -722,29 +730,43 @@ pub fn slug(heading: &str) -> String {
     oxide_ui::kit::widgets::doc_popup::anchor_of(heading)
 }
 
-/// A page cut at its `##` and `###` headings (outside code blocks).
+/// The deepest heading that's a section of its own (`#####`, a settings
+/// page four deep in the reference, D-1047).
+pub const SECTION_DEPTH: usize = 5;
+
+/// A page cut at its `##` to `#####` headings (outside code blocks), each
+/// with its anchor (unique in the page: a repeated heading's gets `-1`,
+/// `-2`…, as GitHub's) and the headings it's under.
 pub fn sections_of(page: &DocPage) -> Vec<Section> {
     let mut out = vec![Section {
         heading: page.title.clone(),
         level: 1,
         anchor: String::new(),
         text: String::new(),
+        parents: Vec::new(),
     }];
     let mut fence = false;
+    let mut anchors = Anchors::default();
+    // The headings above the current one, by level.
+    let mut above: Vec<(usize, String)> = Vec::new();
     for line in page.body.lines() {
         let t = line.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
             fence = !fence;
         }
         let level = t.bytes().take_while(|b| *b == b'#').count();
-        if !fence && (2..=3).contains(&level) && t.as_bytes().get(level) == Some(&b' ') {
+        if !fence && (2..=SECTION_DEPTH).contains(&level) && t.as_bytes().get(level) == Some(&b' ')
+        {
             let heading = t[level..].trim().to_string();
+            above.retain(|(l, _)| *l < level);
             out.push(Section {
-                anchor: slug(&heading),
-                heading,
+                anchor: anchors.next(&slug(&heading)),
+                parents: above.iter().map(|(_, h)| h.clone()).collect(),
                 level: level as u8,
+                heading: heading.clone(),
                 text: String::new(),
             });
+            above.push((level, heading));
             continue;
         }
         let s = out.last_mut().expect("the intro");
@@ -755,10 +777,36 @@ pub fn sections_of(page: &DocPage) -> Vec<Section> {
         s.text = s.text.trim().to_string();
     }
     // An empty intro (a page that starts with a heading) is still the
-    // page's own entry; empty sections are dropped.
-    let mut first = true;
-    out.retain(|s| std::mem::take(&mut first) || !s.text.is_empty());
+    // page's own entry; empty sections are dropped, unless sections under
+    // them follow (a settings group with only pages inside).
+    let keep: Vec<bool> = (0..out.len())
+        .map(|i| {
+            i == 0
+                || !out[i].text.is_empty()
+                || out.get(i + 1).is_some_and(|n| n.level > out[i].level)
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    out.retain(|_| keep.next().unwrap_or(false));
     out
+}
+
+/// Anchors made unique in a page as GitHub makes them: a heading's anchor
+/// the first time, then `-1`, `-2`… (`rust`, `rust-1`).
+#[derive(Default)]
+pub struct Anchors(HashMap<String, usize>);
+
+impl Anchors {
+    pub fn next(&mut self, anchor: &str) -> String {
+        let n = self.0.entry(anchor.to_string()).or_insert(0);
+        let out = if *n == 0 {
+            anchor.to_string()
+        } else {
+            format!("{anchor}-{n}")
+        };
+        *n += 1;
+        out
+    }
 }
 
 /// Words too common to search by.

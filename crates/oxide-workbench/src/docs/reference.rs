@@ -56,7 +56,9 @@ pub fn actions(table: &ActionTable) -> DocPage {
 }
 
 /// Every setting by the Settings page it's on: title, key, what it does,
-/// its default and values.
+/// its default and values. The pages are headings in the Settings window's
+/// tree (D-1047): `## Editor`, then `### Code Style`, then `#### Rust`; a
+/// page's own settings come before the pages inside it.
 pub fn settings(defs: &[SettingDef]) -> DocPage {
     let mut pages: Vec<&str> = Vec::new();
     for d in defs {
@@ -64,14 +66,24 @@ pub fn settings(defs: &[SettingDef]) -> DocPage {
             pages.push(d.page);
         }
     }
-    pages.sort();
+    // By the tree's names, part by part (`Editor` before `Editor/General`).
+    pages.sort_by(|a, b| a.split('/').cmp(b.split('/')));
     let mut body = String::from(
-        "Every setting, by the page of the Settings window it's on ({{action:ide.settings}}). \
-         Each one's key is its name in `settings.toml`; those marked *per project* can be set \
-         for this project alone. See [Settings](doc:settings).\n",
+        "Every setting, by the page of the Settings window it's on ({{action:ide.settings}}), \
+         under its place in the window's tree. Each one's key is its name in `settings.toml`; \
+         those marked *per project* can be set for this project alone. See [Settings](doc:settings).\n",
     );
+    // The headings written so far, as the path down to the last one.
+    let mut open: Vec<&str> = Vec::new();
     for page in pages {
-        body += &format!("\n## {}\n\n", page.replace('/', " ▸ "));
+        let parts: Vec<&str> = page.split('/').collect();
+        let same = open.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+        // The parts not yet headed, each a level deeper (`##` for the top).
+        for (depth, part) in parts.iter().enumerate().skip(same) {
+            let hashes = "#".repeat((depth + 2).min(super::SECTION_DEPTH));
+            body += &format!("\n{hashes} {part}\n\n");
+        }
+        open = parts;
         for d in defs.iter().filter(|d| d.page == page) {
             body += &format!("- **{}** (`{}`)", d.title, d.key);
             if !d.help.is_empty() {

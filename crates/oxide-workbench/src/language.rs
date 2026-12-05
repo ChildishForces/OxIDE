@@ -2157,7 +2157,9 @@ pub fn code_style_settings(
         }
         all.push((prefix, exts));
     }
-    let page = leak(format!("Editor/Code Style/{name}"));
+    // A page's path is split at `/`: a name with one ("C/C++") would make a
+    // page inside a page (D-1047).
+    let page = leak(format!("Editor/Code Style/{}", name.replace('/', " and ")));
     vec![
         SettingDef::choice(
             leak(format!("{prefix}.indent")),

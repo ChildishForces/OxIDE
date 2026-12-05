@@ -2027,17 +2027,26 @@ impl DocPopup {
         if self.bounds.w <= 0.0 || self.max_w < self.bounds.w - 1.0 || self.max_w > self.bounds.w {
             return None;
         }
-        let mut seen = std::collections::HashSet::new();
+        // Each heading's anchors, in order: a repeated heading's get `-1`,
+        // `-2`… as GitHub's (D-1047).
+        // Each style of anchor counts its own repeats.
+        fn unique(counts: &mut std::collections::HashMap<String, usize>, base: String) -> String {
+            let n = counts.entry(base.clone()).or_insert(0);
+            let out = if *n == 0 { base } else { format!("{base}-{n}") };
+            *n += 1;
+            out
+        }
+        let (mut ours_seen, mut github_seen) = (Default::default(), Default::default());
+        let target = self.blocks.iter().enumerate().find_map(|(i, b)| match b {
+            Block::Text { heading, text, .. } if *heading > 0 => {
+                let ours = unique(&mut ours_seen, anchor_of(text));
+                let github = unique(&mut github_seen, github_anchor(text));
+                (ours == anchor || github == anchor).then_some(i)
+            }
+            _ => None,
+        })?;
         self.laid.iter().find_map(|l| match l {
-            Laid::Text { y, block, .. } if seen.insert(*block) => match self.blocks.get(*block) {
-                Some(Block::Text { heading, text, .. })
-                    if *heading > 0
-                        && (anchor_of(text) == anchor || github_anchor(text) == anchor) =>
-                {
-                    Some(*y + self.pad())
-                }
-                _ => None,
-            },
+            Laid::Text { y, block, .. } if *block == target => Some(*y + self.pad()),
             _ => None,
         })
     }
@@ -4041,6 +4050,25 @@ mod tests {
         };
         assert_eq!(DocImage::Scaled(frame.clone(), 2.0).size(), (100.0, 50.0));
         assert_eq!(DocImage::Pixels(frame).size(), (200.0, 100.0));
+    }
+
+    /// A repeated heading's anchor counts up, as GitHub's (D-1047): a
+    /// link to the second finds the second.
+    #[test]
+    fn repeated_headings_have_their_own_anchors() {
+        let mut doc = DocPopup::embedded(
+            "## Rust\n\nOne.\n\n## JSON\n\nTwo.\n\n## Rust\n\nThree.\n",
+            None,
+        )
+        .document();
+        let mut text = oxide_render::TextSystem::new();
+        doc.lay_out(&mut text, 1.0);
+        doc.bounds = Rect::new(0.0, 0.0, 400.0, 400.0);
+        doc.max_w = 400.0;
+        let (first, second) = (doc.heading_top("rust"), doc.heading_top("rust-1"));
+        assert!(first.is_some() && second.is_some(), "{first:?} {second:?}");
+        assert!(second > first);
+        assert_eq!(doc.heading_top("rust-2"), None);
     }
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";

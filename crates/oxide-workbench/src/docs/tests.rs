@@ -255,3 +255,82 @@ fn the_platform_pages_hold_together() {
         }
     }
 }
+
+/// The settings reference (D-1047): its pages are headings in the Settings
+/// window's tree, each part once, a page's own settings before the pages
+/// inside it; a repeated name gets its own anchor; a page's place in the
+/// tree is searched with it.
+#[test]
+fn the_settings_reference_is_a_tree() {
+    use crate::settings::SettingDef;
+    let defs = vec![
+        SettingDef::bool("e.a", "Wrap", "Editor", false),
+        SettingDef::bool("e.c.r", "Rust tabs", "Editor/Code Style/Rust", false),
+        SettingDef::bool("e.c", "Hard wrap", "Editor/Code Style", false),
+        SettingDef::bool("l.r", "Rust server", "Languages & Frameworks/Rust", false),
+        SettingDef::bool("t", "Terminal", "Tools/Terminal", false),
+    ];
+    let page = reference::settings(&defs);
+    let heads: Vec<&str> = page.body.lines().filter(|l| l.starts_with('#')).collect();
+    assert_eq!(
+        heads,
+        [
+            "## Editor",
+            "### Code Style",
+            "#### Rust",
+            "## Languages & Frameworks",
+            "### Rust",
+            "## Tools",
+            "### Terminal",
+        ]
+    );
+    // Editor's own setting under its heading, before Code Style.
+    let at = |s: &str| page.body.find(s).unwrap();
+    assert!(at("## Editor") < at("`e.a`") && at("`e.a`") < at("### Code Style"));
+    assert!(at("### Code Style") < at("`e.c`") && at("`e.c`") < at("#### Rust"));
+    assert!(
+        !page.body.contains('▸'),
+        "no page's whole path in a heading"
+    );
+
+    let t = table();
+    let d = Docs::build(vec![page], &cx(&t));
+    let i = d.find("reference-settings").unwrap();
+    let anchors: Vec<(&str, &str, Vec<String>)> = d
+        .sections(i)
+        .map(|s| (s.heading.as_str(), s.anchor.as_str(), s.parents.clone()))
+        .collect();
+    assert!(
+        anchors.contains(&("Rust", "rust", vec!["Editor".into(), "Code Style".into()])),
+        "{anchors:?}"
+    );
+    assert!(
+        anchors.contains(&("Rust", "rust-1", vec!["Languages & Frameworks".into()])),
+        "{anchors:?}"
+    );
+    // Tools has only a page inside: kept, as the tree's node.
+    assert!(anchors.iter().any(|a| a.0 == "Tools"), "{anchors:?}");
+    // Settings' Help for a page finds its heading by the path's words.
+    assert_eq!(
+        d.best("Languages & Frameworks Rust").as_deref(),
+        Some("reference-settings#rust-1")
+    );
+    assert_eq!(
+        d.best("Editor Code Style Rust").as_deref(),
+        Some("reference-settings#rust")
+    );
+}
+
+#[test]
+fn repeated_anchors_count_up() {
+    let mut a = Anchors::default();
+    assert_eq!(
+        [
+            a.next("rust"),
+            a.next("json"),
+            a.next("rust"),
+            a.next("rust")
+        ],
+        ["rust", "json", "rust-1", "rust-2"]
+    );
+}
