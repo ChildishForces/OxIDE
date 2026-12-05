@@ -13126,6 +13126,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **The brand studio is a second app on the kit:** a canvas drawing a `Surface` filled by a render thread (`Waker`), sliders, colour wells, toggles, a text field, undo through `actions::UNDO`. Nothing was added to `oxide-ui` for it.
 - **Revisit when:** the palette image arrives or ADR 0001 is decided (the icon in `packaging/macos` is replaced then, with its own entry).
 
+### D-1049 · The app icon is 0.2's: Chris's gradient behind 0.x's mark, for now (user)
+
+- **What (Chris):** "set /Users/chris/Development/oxide-brand/releases/0.2.icon as the app icon for now. Please update the doc site + app as appropriate."
+- **The app:** `packaging/macos/OxideLogo.icon` is now `oxide-brand`'s `releases/0.2.icon`, under the same name, so `tools/make-app.sh` and `Info.plist` are unchanged. It has two groups where 0.x's had one: the gradient (`gradient.png`, 1024 px, rendered from `releases/0.2.toml`) at the back, and 0.x's tile and cut-out wordmark (`mark.svg`) in front. Chris finished it in Icon Composer: the mark at the size 0.x's had, baked into the SVG (scale 1), blended with Darken and without glass; glass on the gradient instead. `actool` compiles it as `make-app.sh` runs it (checked: `Assets.car` and `OxideLogo.icns`, and the `.icns` looked at from 16 to 256 px). Nothing in the app draws the icon itself; macOS takes it from the bundle.
+- **The site** (`../oxide-site`): its favicon, touch icon, header and footer icons and the hero's and share image's artwork are the new icon, made by its new `npm run brand` (`scripts/brand.sh`): the shaped icons compiled from this bundle by `actool`, the square artwork rendered from the spec by `oxide-brand preview --square`.
+- **For now:** the mark is still 0.x's (ADR 0001 is open) and the palette still waits on Chris's image (B-004). Not yet in a shipped build: `dist/` and the site's download keep 0.1.0's icon until the next `make-app.sh`.
+- **Not checked:** the icon in Icon Composer itself, and macOS 26's tinted and clear appearances.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
