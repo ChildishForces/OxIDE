@@ -1,40 +1,29 @@
 //! The Git window's Console (D-428), IntelliJ's: each `git` command OxIDE
 //! ran (`oxide_git::console`), when and where, and what git answered,
-//! oldest first, newest at the bottom. It follows new commands while it's
-//! scrolled to the end. A toolbar on its left clears it.
+//! oldest first, newest at the bottom, in the Run and Build windows'
+//! console editor (selectable, copyable). It follows new commands while
+//! it's scrolled to the end. A toolbar on its left: Soft-Wrap, Scroll to
+//! End and Clear All, as the Build window's console's (D-1056).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
-use oxide_ui::kit::taffy::{Dimension, FlexDirection, Style};
-use oxide_ui::kit::widgets::{IconBar, Panel, scroll_view};
-use oxide_ui::kit::{AccessCx, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
-use oxide_ui::theme;
+use oxide_ui::kit::taffy::{FlexDirection, LengthPercentageAuto, Style};
+use oxide_ui::kit::widgets::{IconBar, Panel};
+use oxide_ui::kit::{WidgetId, WidgetTree};
 
-const LINE: f32 = 18.0;
-const PAD: f32 = 8.0;
+use crate::console::{ConsoleDoc, ConsoleStyles, Kind};
+use oxide_terminal::LinkTarget;
 
-/// What a line of the console is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    /// The time, folder and command.
-    Command,
-    Output,
-    /// Output of a command that failed.
-    Error,
-}
+/// The toolbar's buttons.
+pub const SOFT_WRAP: usize = 0;
+pub const SCROLL_TO_END: usize = 1;
+pub const CLEAR_ALL: usize = 2;
 
-/// The console's lines.
-pub struct ConsoleView {
-    lines: Vec<(Kind, String)>,
-    /// The console generation shown.
-    generation: u64,
-    /// Lines shaped at a scale (by index; dropped when the lines change).
-    /// Lines wider than the view are cut at its edge.
-    shaped: Vec<Option<(f32, ShapedLine)>>,
-}
+/// Shown while there's nothing yet.
+const EMPTY: &str = "Git commands OxIDE runs show here";
 
 /// `at` as the local time of day, `HH:MM:SS.mmm` (IntelliJ's console),
 /// from seconds since the epoch and the zone's offset (seconds east).
@@ -51,7 +40,9 @@ pub fn clock(at: SystemTime, offset: i64) -> String {
     )
 }
 
-/// The lines for `entries`: a command line, then its output.
+/// The lines for `entries`, each with its kind: a command line (the
+/// console's text colour), then its output (grey, or red when the command
+/// failed).
 fn lines_of(entries: &[oxide_git::console::Entry], offset: i64) -> Vec<(Kind, String)> {
     let mut out = Vec::new();
     for e in entries {
@@ -60,10 +51,10 @@ fn lines_of(entries: &[oxide_git::console::Entry], offset: i64) -> Vec<(Kind, St
             |n| n.to_string_lossy().into_owned(),
         );
         out.push((
-            Kind::Command,
+            Kind::Out,
             format!("{}: [{dir}] {}", clock(e.at, offset), e.command),
         ));
-        let kind = if e.ok { Kind::Output } else { Kind::Error };
+        let kind = if e.ok { Kind::System } else { Kind::Err };
         for l in e.output.lines() {
             out.push((kind, l.to_string()));
         }
@@ -71,157 +62,207 @@ fn lines_of(entries: &[oxide_git::console::Entry], offset: i64) -> Vec<(Kind, St
     out
 }
 
-impl ConsoleView {
-    pub fn new() -> Self {
+/// What identifies an entry already written (entries have no id).
+type Mark = (SystemTime, PathBuf, String);
+
+fn mark(e: &oxide_git::console::Entry) -> Mark {
+    (e.at, e.dir.clone(), e.command.clone())
+}
+
+/// The console's document and what's been written to it; the toolbar's
+/// clicks.
+pub struct GitConsole {
+    pub doc: Rc<RefCell<ConsoleDoc>>,
+    clicks: Rc<RefCell<Vec<usize>>>,
+    /// The `oxide_git::console` generation written.
+    generation: Cell<u64>,
+    /// The last entry written: newer ones are appended after it.
+    last: RefCell<Option<Mark>>,
+    /// The document holds `EMPTY`, not commands.
+    placeholder: Cell<bool>,
+    /// The editor's styles: its links, resolved in the repository.
+    styles: RefCell<Option<Rc<ConsoleStyles>>>,
+}
+
+impl Default for GitConsole {
+    fn default() -> Self {
         Self {
-            lines: Vec::new(),
-            generation: u64::MAX,
-            shaped: Vec::new(),
+            doc: Rc::default(),
+            clicks: Rc::default(),
+            generation: Cell::new(u64::MAX),
+            last: RefCell::default(),
+            placeholder: Cell::new(false),
+            styles: RefCell::default(),
         }
     }
+}
 
-    /// Catch up with the console; whether there was anything new.
-    pub fn update(&mut self, offset: i64) -> bool {
-        let g = oxide_git::console::generation();
-        if g == self.generation {
+impl GitConsole {
+    /// Catch the document up with `entries` (generation `g`): only the
+    /// new ones appended, or everything again after a Clear All (the last
+    /// one written is gone). Whether it changed.
+    fn catch_up(&self, g: u64, entries: &[oxide_git::console::Entry], offset: i64) -> bool {
+        if g == self.generation.get() {
             return false;
         }
-        self.generation = g;
-        self.lines = lines_of(&oxide_git::console::entries(), offset);
-        self.shaped = vec![None; self.lines.len()];
+        self.generation.set(g);
+        let last = self.last.borrow().clone();
+        let from = match &last {
+            None => Some(0),
+            Some(m) => entries.iter().rposition(|e| mark(e) == *m).map(|i| i + 1),
+        };
+        let mut doc = self.doc.borrow_mut();
+        let from = match from {
+            Some(f) if !self.placeholder.get() => f,
+            _ => {
+                doc.clear();
+                self.placeholder.set(false);
+                0
+            }
+        };
+        if entries.is_empty() {
+            doc.write(EMPTY, Kind::System);
+            self.placeholder.set(true);
+            *self.last.borrow_mut() = None;
+            return true;
+        }
+        let new = &entries[from..];
+        if new.is_empty() {
+            return false;
+        }
+        for (kind, line) in lines_of(new, offset) {
+            doc.write(&format!("{line}\n"), kind);
+        }
+        *self.last.borrow_mut() = new.last().map(mark);
         true
     }
 
-    fn style() -> TextStyle {
-        TextStyle {
-            family: theme::MONO_FONT.into(),
-            size: 12.0,
-            line_height: 1.3,
-            cell_grid: false,
-            weight: 400.0,
-            ligatures: true,
-        }
-    }
-}
-
-impl Default for ConsoleView {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Widget for ConsoleView {
-    fn theme_changed(&mut self) {
-        self.shaped = vec![None; self.lines.len()];
-    }
-
-    fn style(&self) -> Style {
-        Style {
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::auto(),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        (0.0, self.lines.len() as f32 * LINE + 2.0 * PAD)
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        let s = cx.scale;
-        if self.lines.is_empty() {
-            let l = cx.text.shape_line(
-                "Git commands OxIDE runs show here",
-                &[],
-                theme::TEXT_MUTED.get(),
-                &oxide_ui::kit::widgets::ui_style(theme::UI_FONT_SIZE),
-                s,
-            );
-            cx.text.paint_line(cx.scene, &l, (b.x + PAD, b.y + PAD));
-            return;
-        }
-        // Only the lines in view: the clip is the scroll view's.
-        let clip = cx.scene.current_clip();
-        let first = (((clip.y - b.y - PAD) / LINE).floor().max(0.0)) as usize;
-        let last = (((clip.y + clip.h - b.y - PAD) / LINE).ceil().max(0.0)) as usize;
-        let style = Self::style();
-        for i in first..last.min(self.lines.len()) {
-            let (kind, text) = &self.lines[i];
-            if self.shaped[i].as_ref().is_none_or(|(sc, _)| *sc != s) {
-                let color = match kind {
-                    Kind::Command => theme::UI_TEXT,
-                    Kind::Output => theme::UI_TEXT_SECONDARY,
-                    Kind::Error => theme::ERROR_TEXT,
+    /// Follow `oxide_git::console` into the editor (keeping to its end if
+    /// it was there), and run the toolbar's clicks. Links clicked: a web
+    /// page opens; the files, with where in them (0-based), returned to
+    /// open.
+    pub fn sync(
+        &self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        bar: WidgetId,
+        offset: i64,
+    ) -> Vec<(PathBuf, Option<(u32, u32)>)> {
+        let mut open = Vec::new();
+        let clicked: Vec<(String, usize)> = tree
+            .get_mut_quiet::<oxide_editor::EditorView>(editor)
+            .map(|e| {
+                e.take_clicks()
+                    .into_iter()
+                    .map(|at| {
+                        let (line, col) = e.buffer.char_to_line_col(at);
+                        (e.buffer.line(line).to_string(), col)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(styles) = self.styles.borrow().as_ref() {
+            for (line, col) in clicked {
+                match styles.link_at(&line, col) {
+                    Some(LinkTarget::Url(u)) => {
+                        oxide_ui::open_url(&u);
+                    }
+                    Some(LinkTarget::File { path, line, col }) => open.push((
+                        styles.resolve(&path),
+                        line.map(|l| (l.saturating_sub(1), col.unwrap_or(1).saturating_sub(1))),
+                    )),
+                    None => {}
                 }
-                .get();
-                let l = cx.text.shape_line(text, &[], color, &style, s);
-                self.shaped[i] = Some((s, l));
             }
-            let y = b.y + PAD + i as f32 * LINE;
-            // A hairline above each command but the first.
-            if *kind == Kind::Command && i > 0 {
-                cx.scene.quad(Quad::fill(
-                    Rect::new(
-                        b.x + PAD,
-                        (y * s).round() / s - 1.0 / s,
-                        b.w - 2.0 * PAD,
-                        1.0 / s,
-                    ),
-                    theme::LINE.get(),
-                ));
-            }
-            let line = &self.shaped[i].as_ref().unwrap().1;
-            let ty = ((y + (LINE - line.height / s) / 2.0) * s).round() / s;
-            cx.text.paint_line(cx.scene, line, (b.x + PAD, ty));
         }
+        for c in std::mem::take(&mut *self.clicks.borrow_mut()) {
+            match c {
+                SOFT_WRAP => {
+                    let on = tree
+                        .get_mut_quiet::<oxide_editor::EditorView>(editor)
+                        .map(|e| {
+                            let on = !e.soft_wrap();
+                            e.set_soft_wrap(on);
+                            on
+                        })
+                        .unwrap_or(false);
+                    let f = tree.frame(editor);
+                    tree.invalidate(f);
+                    tree.set_needs_layout();
+                    if let Some(r) = tree
+                        .get_mut_quiet::<IconBar>(bar)
+                        .and_then(|b| b.set_on(SOFT_WRAP, on))
+                    {
+                        tree.invalidate(r);
+                    }
+                }
+                SCROLL_TO_END => crate::run::scroll_to_end(tree, editor),
+                CLEAR_ALL => oxide_git::console::clear(),
+                _ => {}
+            }
+        }
+        let g = oxide_git::console::generation();
+        if g != self.generation.get() && self.catch_up(g, &oxide_git::console::entries(), offset) {
+            crate::run::show_changes(tree, editor, &self.doc);
+        }
+        open
     }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Log);
-        cx.node.set_label("Git console");
-    }
-
-    oxide_ui::impl_as_any!();
 }
 
-/// The Console page: a toolbar (Clear) beside the console in a scroll
-/// view. Returns the page and the console view.
-pub fn page(tree: &mut WidgetTree, cleared: Rc<RefCell<bool>>) -> (WidgetId, WidgetId, WidgetId) {
+/// The Console page: a toolbar beside the console editor, with a
+/// hairline between them; relative paths in it are `root`'s. Returns the
+/// page, the editor and the toolbar.
+pub fn page(
+    tree: &mut WidgetTree,
+    console: &GitConsole,
+    root: PathBuf,
+) -> (WidgetId, WidgetId, WidgetId) {
     let page = tree.add(Panel::new(Style {
         flex_direction: FlexDirection::Row,
         flex_grow: 1.0,
         min_size: oxide_ui::kit::taffy::Size {
-            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
         },
         ..Default::default()
     }));
-    let c = cleared.clone();
+    let c = console.clicks.clone();
     let bar_box = crate::log::toolbar_box(tree, page);
-    tree.add_child(
+    let bar = tree.add_child(
         bar_box,
-        IconBar::new(vec![(
-            oxide_ui::icons::general_delete().clone(),
-            "Clear All".into(),
-        )])
+        IconBar::new(vec![
+            (oxide_ui::icons::soft_wrap().clone(), "Soft-Wrap".into()),
+            (
+                oxide_ui::icons::general_scroll_down().clone(),
+                "Scroll to End".into(),
+            ),
+            (
+                oxide_ui::icons::general_delete().clone(),
+                "Clear All".into(),
+            ),
+        ])
         .vertical()
         .small_hover()
-        .on_click(move |_, _| *c.borrow_mut() = true),
+        .groups(&[2, 1])
+        .on_click(move |_, i| c.borrow_mut().push(i)),
     );
     crate::build::hairline(tree, page, true);
-    let (scroll, doc) = scroll_view(
-        tree,
+    let output = tree.add_child(
         page,
-        Style {
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
             ..Default::default()
-        },
+        }),
     );
-    let view = tree.add_child(doc, ConsoleView::new());
-    (page, view, scroll)
+    let styles = Rc::new(ConsoleStyles::new(console.doc.clone(), root));
+    *console.styles.borrow_mut() = Some(styles.clone());
+    let editor = crate::run::console_editor(tree, output, styles);
+    (page, editor, bar)
 }
 
 #[cfg(test)]
@@ -244,11 +285,44 @@ mod tests {
             ok: false,
         }];
         let l = lines_of(&entries, 0);
-        assert_eq!(
-            l[0],
-            (Kind::Command, "01:02:03.045: [repo] git push".into())
-        );
-        assert_eq!(l[1], (Kind::Error, "rejected".into()));
+        assert_eq!(l[0], (Kind::Out, "01:02:03.045: [repo] git push".into()));
+        assert_eq!(l[1], (Kind::Err, "rejected".into()));
         assert_eq!(l.len(), 3);
+    }
+
+    fn entry(secs: u64, command: &str) -> oxide_git::console::Entry {
+        oxide_git::console::Entry {
+            at: UNIX_EPOCH + Duration::from_secs(secs),
+            dir: "/r".into(),
+            command: command.into(),
+            output: "ok".into(),
+            ok: true,
+        }
+    }
+
+    /// Nothing yet: a note. Commands: the note goes, and each new one is
+    /// appended (the oldest dropped upstream don't matter); a Clear All:
+    /// the note again.
+    #[test]
+    fn the_document_follows_the_commands() {
+        let c = GitConsole::default();
+        let text = |c: &GitConsole| c.doc.borrow().text_from(0);
+        assert!(c.catch_up(1, &[], 0));
+        assert_eq!(text(&c), EMPTY);
+        let mut entries = vec![entry(1, "git status"), entry(2, "git log")];
+        assert!(c.catch_up(2, &entries, 0));
+        let both = "00:00:01.000: [r] git status\nok\n00:00:02.000: [r] git log\nok\n";
+        assert_eq!(text(&c), both);
+        assert!(!c.catch_up(2, &entries, 0), "the same generation");
+        // The oldest dropped upstream, a new one run: appended.
+        entries.remove(0);
+        entries.push(entry(3, "git fetch"));
+        c.doc.borrow_mut().take_change();
+        assert!(c.catch_up(3, &entries, 0));
+        assert_eq!(text(&c), format!("{both}00:00:03.000: [r] git fetch\nok\n"));
+        // Only the new command's lines changed.
+        assert_eq!(c.doc.borrow_mut().take_change(), Some((0, 4)));
+        assert!(c.catch_up(4, &[], 0));
+        assert_eq!(text(&c), EMPTY);
     }
 }

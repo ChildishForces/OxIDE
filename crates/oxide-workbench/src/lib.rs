@@ -26649,6 +26649,10 @@ impl Workbench {
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
                 log::Request::Refresh => self.git.log(),
+                log::Request::Open { path, at } => match at {
+                    Some(at) => self.handle().open_at(path, at),
+                    None => self.handle().open(path),
+                },
                 log::Request::Branch(o) => {
                     self.branch_outcome(tree, o);
                     self.git_log

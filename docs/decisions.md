@@ -13175,6 +13175,15 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** the tabs sit in a 26 px row of their own, level with the toolbar on the left. Providers have a new `ServiceTab::Message`: a heading, text that wraps, buttons that perform the node's actions, then the raw detail (the error) in the monospace font, all in a scroll view. Docker's row now says why in a word ("Not running", "Not installed", "Permission denied", "No such context", "Can't connect"). Its Connection tab is a message: the heading ("Docker isn't running"), what to do, "OxIDE keeps trying", **Try Again** and **Docker Settings…**, then Docker's own error. **Try Again** (and Refresh) while not connected shows "Connecting…" until the answer comes, so you can see it tried.
 - **Checked:** snapshots with `DOCKER_HOST` pointing at a socket that doesn't exist, at 1400×700 and 900×600 (it wraps, and scrolls when short). Tests: the tab row is 26 px with the body taking the rest (`OXIDE_VERIFY_LAYOUT=panic`), a message's button performs its action, and Docker's errors are classified. Not checked live: the click on **Try Again** goes through the same path as the test, but its "Connecting…" shows only until the error comes back (very quickly here).
 
+### D-1056 · The Git window's Console in the shared console editor: Soft-Wrap and Scroll to End (user)
+
+- **The ask (Chris):** the Git Console's toolbar lacked Soft-Wrap and Scroll to End.
+- **Why they were missing:** the Console was its own hand-drawn widget (`ConsoleView`: fixed-height rows, lines cut at the edge, nothing selectable), not the console editor the Run and Build windows use.
+- **Decided (Chris, of two options):** move it to the shared console editor rather than teach the old widget to wrap. It gets Soft-Wrap (a toggle), Scroll to End and Clear All as Build's console has them, plus selection, copying and file links (resolved in the repository, opened in the editor). What changes: the hairline between commands is gone. Commands are in the console's text colour, output grey and failures red, as before.
+- **How:** `GitConsole` appends only the commands after the last one it wrote (an entry is known by its time, folder and command), so a new command doesn't rewrite up to 500 commands' output. When that entry is gone (a Clear All), it starts again.
+- **Also fixed:** console links (Run, Build, Git) only link files now. A folder (`.git/hooks` in `git rev-parse` output) was a link, and clicking it tried to open the folder as a file and showed an error.
+- **Checked:** snapshots at 700 px wide: Soft-Wrap off and on (lines wrap, the button shows on), Scroll to End after scrolling up, the hairline and the toolbar where the Log's is. A test of appending and clearing. Not checked: clicking a file link in it, since no git output in the snapshots names a file. It uses the same path as the Run console's links.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

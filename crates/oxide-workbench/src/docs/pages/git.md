@@ -504,7 +504,7 @@ Filters combine, and they search the whole history, not just the commits loaded.
 
 ### The Console
 
-The Console tab shows every `git` command OxIDE has run this session (the last 500), with its time, folder and output. Failures are in red. It follows new output while you're scrolled to the end; **Clear All** empties it. Reads OxIDE does without running `git` aren't listed.
+The Console tab shows every `git` command OxIDE has run this session (the last 500), with its time, folder and output. Failures are in red. It follows new output while you're scrolled to the end. You can select and copy its text, and click a file it names to open it. Its toolbar has **Soft-Wrap** (long lines wrap to the window), **Scroll to End** and **Clear All**, as the Run and Build consoles do. Reads OxIDE does without running `git` aren't listed.
 
 ### Worktrees
 

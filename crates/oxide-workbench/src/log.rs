@@ -53,6 +53,12 @@ pub enum Request {
     Worktree(crate::git_worktrees::Request),
     /// Load the log again (the toolbar's Refresh).
     Refresh,
+    /// A file named in the Console clicked: opened, at a line and column
+    /// (0-based) when it names them.
+    Open {
+        path: PathBuf,
+        at: Option<(u32, u32)>,
+    },
     /// A commit's context menu (D-658).
     Commit(CommitOp),
     /// A commit selected in History tab `history` (D-659): load its files.
@@ -1910,7 +1916,7 @@ struct Ids {
     details_split: WidgetId,
     toolbar: WidgetId,
     console: WidgetId,
-    console_scroll: WidgetId,
+    console_bar: WidgetId,
     worktrees: WidgetId,
 }
 
@@ -2333,7 +2339,7 @@ pub struct Log {
     worktree_requests: crate::git_worktrees::Requests,
     /// The Worktrees page has asked for its list.
     worktrees_asked: std::cell::Cell<bool>,
-    console_cleared: Rc<RefCell<bool>>,
+    console: Rc<crate::git_console::GitConsole>,
     /// The toolbar's Show Details, clicked.
     details_toggle: Rc<std::cell::Cell<bool>>,
     /// The History tabs open (D-659), the next one's id, and the icons
@@ -2399,7 +2405,7 @@ impl Log {
             tabs_dirty: std::cell::Cell::new(true),
             worktree_requests: Rc::default(),
             worktrees_asked: Default::default(),
-            console_cleared: Rc::default(),
+            console: Rc::default(),
             details_toggle: Rc::default(),
             histories: RefCell::default(),
             next_history: Default::default(),
@@ -2430,8 +2436,10 @@ impl Log {
         let pane = self.pane.clone();
         let changes = self.changes.clone();
         let (tab_events, tab_bar) = (self.tab_events.clone(), self.tab_bar.clone());
-        let (worktree_requests, console_cleared) =
-            (self.worktree_requests.clone(), self.console_cleared.clone());
+        let (worktree_requests, git_console) =
+            (self.worktree_requests.clone(), self.console.clone());
+        // Where the Console's relative paths resolve.
+        let console_root = root.clone();
         let details_toggle = self.details_toggle.clone();
         ToolWindow {
             controls: crate::Controls::default(),
@@ -2755,8 +2763,8 @@ impl Log {
                 );
 
                 // ── The Console and Worktrees pages (D-428).
-                let (console_page, console, console_scroll) =
-                    crate::git_console::page(tree, console_cleared.clone());
+                let (console_page, console, console_bar) =
+                    crate::git_console::page(tree, &git_console, console_root.clone());
                 tree.append(deck, console_page);
                 tree.set_hidden(console_page, true);
                 let (worktrees_page, worktrees) =
@@ -2794,7 +2802,7 @@ impl Log {
                     details_split,
                     toolbar,
                     console,
-                    console_scroll,
+                    console_bar,
                     worktrees,
                 });
                 column
@@ -4067,33 +4075,20 @@ impl Log {
     }
 
     /// The console caught up with the commands run (following the end if
-    /// it was there); Clear All.
+    /// it was there), and its toolbar's clicks run.
     fn sync_console(&self, tree: &mut WidgetTree, ids: &Ids) {
-        if std::mem::take(&mut *self.console_cleared.borrow_mut()) {
-            oxide_git::console::clear();
-        }
         if tree.is_hidden(ids.pages[Page::Console.index()]) {
             return;
         }
         let offset = i64::from(oxide_ui::local_utc_offset());
-        let changed = tree
-            .get_mut_quiet::<crate::git_console::ConsoleView>(ids.console)
-            .is_some_and(|c| c.update(offset));
-        if changed {
-            let at_end = {
-                let v = tree.frame(ids.console);
-                let s = tree.frame(ids.console_scroll);
-                v.y + v.h <= s.y + s.h + 24.0
-            };
-            // Measured again: more lines.
-            let _ = tree.get_mut::<crate::git_console::ConsoleView>(ids.console);
-            let f = tree.frame(ids.console);
-            tree.invalidate(f);
-            if at_end {
-                let end = Rect::new(f.x, f.y + f.h.max(1.0) - 1.0, f.w, 1.0);
-                tree.reveal_rect(ids.console, end);
-            }
-        }
+        let opened = self
+            .console
+            .sync(tree, ids.console, ids.console_bar, offset);
+        self.requests.borrow_mut().extend(
+            opened
+                .into_iter()
+                .map(|(path, at)| Request::Open { path, at }),
+        );
     }
 
     /// The Branch filter back to All.

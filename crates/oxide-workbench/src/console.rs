@@ -963,12 +963,14 @@ impl ConsoleStyles {
         }
     }
 
+    /// Whether `path` is a file (a folder isn't a link: opening one as
+    /// a file fails).
     fn exists(&self, path: &str) -> bool {
         *self
             .exists
             .borrow_mut()
             .entry(path.to_string())
-            .or_insert_with(|| self.cwd.join(path).exists())
+            .or_insert_with(|| self.cwd.join(path).is_file())
     }
 
     /// The links in a line: their char ranges and targets.
