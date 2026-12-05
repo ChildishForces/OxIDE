@@ -9,6 +9,8 @@ OxIDE's settings live in one window, laid out as IntelliJ's: a searchable tree o
 
 ## Opening the Settings window
 
+![The Settings window on Appearance: pages on the left, the page's settings on the right](screenshot:settings)
+
 - Choose **OxIDE ▸ Settings…** or press {{action:ide.settings}}.
 - Or click the gear at the right of the title bar ("IDE and Project Settings") and choose **Settings…**. Its **Theme ▸ Appearance…** and **Keymap ▸ Configure Keymap…** rows open the window at the Appearance and Keymap pages.
 
@@ -28,6 +30,8 @@ Pages for a language or a language's profile appear under **Languages & Framewor
 ## Searching settings
 
 Type in the search field at the top of the sidebar. The tree keeps only the pages whose text contains every word you typed (their titles, settings, help text and sections), with their groups open and the matching words highlighted. On the page, the settings the search found are tinted.
+
+![Settings with "font" searched: the pages that match, and their matching settings highlighted](screenshot:settings-search)
 
 - The window picks a page for you: one titled exactly as your search, else one whose title starts with it, else the page you were on if it matched, else the first match.
 - ↑ and ↓ in the search field move through the tree, so you can search and pick without the mouse.

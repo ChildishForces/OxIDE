@@ -87,16 +87,13 @@ oxide inspect ~/code/my-service /tmp/results -d src
 
 - **`oxide format [-r] [-m MASKS] PATH…`** reformats each file as Code ▸ Reformat Code does (its language server or formatter, the project's settings and `.editorconfig`) and saves it. A folder needs `-r`; `-m` takes the file name patterns to include, separated by commas. Each file's outcome is printed, and the exit status is 1 if any couldn't be formatted.
 - **`oxide inspect PROJECT OUTPUT [-d FOLDER]`** runs Inspect Code with the project's default inspection profile, over the project or a folder in it, waiting for its language servers, and writes the problems to `OUTPUT/inspections.json` (each with its file, line, column, level, inspection and message). **Code ▸ View Offline Inspection Results…** opens such a file in the Problems window.
-- **`oxide docs export FILE`** writes this documentation to `FILE` as JSON: every page, as a fresh install shows it (the default shortcuts, no plugins). Each page has its id, title, group, order, summary and Markdown.
+- **`oxide docs export FILE [IMAGES]`** writes this documentation to `FILE` as JSON: every page, as a fresh install shows it (the default shortcuts, no plugins). Each page has its id, title, group, order, summary, Markdown and the screenshots it shows, whose pictures go in `IMAGES` (`screenshots` beside `FILE` if not given), each as `NAME.light.png` and `NAME.dark.png`.
 
 ## The welcome screen
 
-**Customize**, beside **Projects** on the welcome screen's left, has the settings a new install wants first, without opening a project: the **Color theme** (and **Sync with OS**), **Accessibility** (**Zoom IDE**, red-green colours, contrast scrollbars, screen reader support), the **Keymap**, then **Import Settings…** and **All settings…**, which opens the Settings window. Changes are saved at once and apply to every window. The Settings window's Keymap, Plugins and Color Scheme pages need a project's window.
-
-To bring your settings over from another editor (its theme, font, editor options and shortcuts), click **Import Settings…** at the bottom of the welcome screen, or choose **File ▸ Manage IDE Settings ▸ Import Settings…** ({{action:ide.importSettings}}) in a project's window. It lists the editors whose settings it finds on this computer; which editors it knows, and what it brings over, is on a page of its own in this documentation (search for "import").
-
-
 The welcome screen is the window OxIDE shows when no project is open. It lists your recent projects, newest first, each with an icon made of its initials, its name and its folder.
+
+![The welcome screen: search for a project, New Project, Open and Clone Repository, and the recent projects](screenshot:welcome-screen)
 
 - **Open a recent project:** double-click it, or select it and press Enter.
 - **Find one:** type in **Search projects** to filter the list by name or folder.
@@ -105,6 +102,10 @@ The welcome screen is the window OxIDE shows when no project is open. It lists y
 - A project whose folder has gone is marked **Not found** and can't be opened; remove it from the list.
 
 The buttons at the top are **New Project**, **Open** and **Clone Repository**. Opening or creating a project closes the welcome screen and opens the project's window.
+
+**Customize**, beside **Projects** on the welcome screen's left, has the settings a new install wants first, without opening a project: the **Color theme** (and **Sync with OS**), **Accessibility** (**Zoom IDE**, red-green colours, contrast scrollbars, screen reader support), the **Keymap**, then **Import Settings…** and **All settings…**, which opens the Settings window. Changes are saved at once and apply to every window. The Settings window's Keymap, Plugins and Color Scheme pages need a project's window.
+
+To bring your settings over from another editor (its theme, font, editor options and shortcuts), click **Import Settings…** at the bottom of the welcome screen, or choose **File ▸ Manage IDE Settings ▸ Import Settings…** ({{action:ide.importSettings}}) in a project's window. It lists the editors whose settings it finds on this computer; which editors it knows, and what it brings over, is on a page of its own in this documentation (search for "import").
 
 OxIDE is one app with a window per open project. When you open another project from a project's window (the title bar's project popup, **File ▸ Open…**, **New Project** or **Clone Repository**), OxIDE asks where:
 
@@ -150,6 +151,8 @@ A project window has these parts:
 | **Editor area** | centre | your open files as tabs; split it to see several at once |
 | **Tool windows** | left, right and bottom, around the editor | panels such as the Project tree, Problems, Terminal and Run |
 | **Status bar** | bottom | breadcrumbs on the left; background work, problems, the caret's position and the file's format on the right |
+
+![OxIDE's window: the title bar, the tool window stripes on both sides, the Project view, the editor and the status bar](screenshot:main-window)
 
 ### The title bar
 
@@ -205,6 +208,8 @@ You don't have to remember where a command lives:
 
 - **Find Action** ({{action:ide.findAction}}, also **Help ▸ Find Action…**) finds any command by name. Type part of its title and press Enter to run it. The list shows each command's shortcut, so it's also a good way to learn them.
 - **Search Everywhere**: press Shift twice to open {{action:ide.searchEverywhere}}. It searches classes, files, symbols and actions together, with a tab for each. See [Search Everywhere](doc:search-everywhere).
+
+![Find Action with "reformat" typed: actions and settings that match, with their shortcuts](screenshot:find-action)
 
 ## Your settings on another computer
 

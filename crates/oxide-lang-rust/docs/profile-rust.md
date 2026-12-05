@@ -154,6 +154,8 @@ The Cargo tool window is on the right-hand side of the window. Open it from its 
 - under each package, its **targets**, each with an icon and a label for its kind: binary, library, test, bench, example, proc macro or build script;
 - then a **Dependencies** folder, with the number of dependencies on the right. Normal dependencies come first, then build dependencies, then dev dependencies, each group sorted by name. Each dependency shows the version `Cargo.lock` resolved it to, or its version requirement if the lock file doesn't say. A path dependency shows `path`. A build, dev or optional dependency is labelled as such, for example `^1 · dev` or `2.0.1 · build, optional`.
 
+![The Cargo tool window: the package, its binary and its dependencies with their versions](screenshot:cargo-window)
+
 The window shows "Syncing…" until the first sync finishes. If the sync fails, the window shows why. With several [Cargo projects](#cargo-projects-attach-and-detach), each is a node with its packages under it (a project whose sync failed says why on its row).
 
 ## Cargo projects: attach and detach

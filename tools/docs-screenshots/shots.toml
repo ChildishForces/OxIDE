@@ -1,0 +1,296 @@
+# The documentation's screenshots (D-1045): how each is taken.
+# `python3 tools/docs-screenshots/shoot.py` takes them (README.md).
+#
+# A shot:
+#   name      its file name (images/NAME.light.png, .dark.png) and what a page
+#             writes to show it: ![What it shows](screenshot:NAME)
+#   page      the page that shows it (its id), and `section`, where
+#   crate     the crate whose pages show it, `images` the folder there
+#   project   the prepared project it opens (shoot.py's PROJECTS), and `open`,
+#             files to open (`path:line:column` puts the caret)
+#   input     OXIDE_SNAPSHOT_INPUT: what's done once the window is up
+#             (action:ID, text:…, key:cmd+k, click:x,y, wait:ms; CLAUDE.md)
+#   settle    seconds the project gets before the input (its language
+#             server's answers); the snapshot's wait is worked out from it
+#   window    "dialog": the newest dialog (a window of its own), not the main
+#             window; "top": the newest other top-level window
+#   size      the window, logical px; `crop` the part kept: [x, y, w, h]
+#   settings  more settings.toml for the shot (the theme is set for you)
+#   trust     OXIDE_SNAPSHOT_TRUST (`ask` shows the trust dialog)
+#   recent    recent projects to make and list (`name` or `name@branch`)
+
+[defaults]
+crate = "crates/oxide-workbench"
+images = "src/docs/images"
+project = "todo-service"
+open = ["src/routes/todos.rs"]
+size = "1200x760"
+settle = 11
+
+# ── Start ──────────────────────────────────────────────────────────────
+
+[[shot]]
+name = "welcome-screen"
+recent = ["todo-service", "billing-api@feature/invoices", "notes-cli", "design-tokens@release/2.0"]
+page = "getting-started"
+section = "the-welcome-screen"
+project = ""
+open = []
+settle = 3
+
+[[shot]]
+name = "main-window"
+page = "getting-started"
+section = "the-window-at-a-glance"
+input = "wait:500"
+
+[[shot]]
+name = "find-action"
+crop = [240, 44, 720, 480]
+page = "getting-started"
+section = "finding-any-command"
+settle = 11
+input = "action:ide.findAction;wait:300;text:reformat;wait:1200"
+
+[[shot]]
+name = "safe-mode-prompt"
+crop = [300, 0, 900, 560]
+page = "project-security"
+section = "trust-and-open-project"
+trust = "ask"
+settle = 4
+
+# ── Editing ────────────────────────────────────────────────────────────
+
+[[shot]]
+name = "completion"
+crop = [300, 300, 840, 330]
+page = "completion"
+section = "code-completion"
+open = ["src/routes/todos.rs:19:16"]
+settle = 11
+input = "key:escape;wait:200;action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "quick-documentation"
+crop = [300, 180, 850, 260]
+page = "completion"
+section = "hover-and-quick-documentation"
+open = ["src/routes/todos.rs:12:20"]
+settle = 11
+input = "action:editor.quickDocumentation;wait:2500"
+
+[[shot]]
+name = "parameter-info"
+crop = [300, 290, 700, 110]
+page = "completion"
+section = "parameter-info"
+open = ["src/routes/todos.rs:19:21"]
+settle = 11
+input = "action:editor.parameterInfo;wait:2000"
+
+[[shot]]
+name = "context-actions"
+crop = [300, 290, 700, 190]
+page = "code-actions"
+section = "context-actions-and-quick-fixes"
+open = ["src/routes/todos.rs:18:10"]
+settle = 11
+input = "action:editor.showIntentionActions;wait:2500"
+
+[[shot]]
+name = "find-bar"
+crop = [300, 60, 720, 320]
+page = "find-replace"
+section = "finding-in-the-current-file"
+settle = 5
+input = "action:editor.find;wait:300;text:state;wait:1000"
+
+[[shot]]
+name = "find-in-files"
+crop = [240, 50, 720, 590]
+page = "find-replace"
+section = "finding-in-files"
+settle = 5
+input = "action:ide.findInPath;wait:300;text:AppState;wait:2000"
+
+# ── Navigation ─────────────────────────────────────────────────────────
+
+[[shot]]
+name = "search-everywhere"
+crop = [240, 44, 720, 480]
+page = "search-everywhere"
+section = "using-the-popup"
+settle = 11
+input = "action:ide.searchEverywhere;wait:300;text:todo;wait:1500"
+
+[[shot]]
+name = "file-structure"
+crop = [320, 60, 570, 490]
+page = "navigation"
+section = "file-structure-popup"
+settle = 11
+input = "action:ide.fileStructure;wait:1500"
+
+[[shot]]
+name = "find-usages"
+crop = [0, 500, 1200, 260]
+page = "navigation"
+section = "find-usages-and-the-find-tool-window"
+open = ["src/state.rs:11:12"]
+settle = 11
+input = "action:editor.findUsages;wait:3000"
+
+[[shot]]
+name = "recent-files"
+crop = [300, 44, 600, 220]
+page = "search-everywhere"
+section = "recent-files"
+open = ["src/main.rs", "src/state.rs", "src/models.rs", "src/routes/todos.rs"]
+settle = 5
+input = "action:ide.recentFiles;wait:1000"
+
+# ── Tool windows ───────────────────────────────────────────────────────
+
+[[shot]]
+name = "project-view"
+crop = [0, 0, 560, 500]
+page = "project-view"
+section = "opening-files-from-the-tree"
+settle = 5
+input = "click:140,85;wait:200;action:tree.expandAll;wait:800"
+
+[[shot]]
+name = "problems-window"
+crop = [0, 300, 1200, 460]
+page = "problems"
+section = "reading-the-list"
+# A call missing its argument, typed into `list`: rust-analyzer's errors.
+open = ["src/routes/todos.rs:18:94"]
+settle = 11
+input = "key:escape;wait:200;action:insertNewline;text:let count = state.list();wait:4000;action:toolwindow.problems;wait:2000"
+
+[[shot]]
+name = "structure-window"
+crop = [0, 360, 560, 400]
+page = "navigation"
+section = "the-structure-tool-window"
+settle = 11
+input = "action:toolwindow.structure;wait:1500"
+
+# ── Version control ────────────────────────────────────────────────────
+
+[[shot]]
+name = "vcs-operations"
+crop = [300, 80, 380, 320]
+page = "git"
+section = "the-vcs-operations-popup"
+settle = 5
+input = "action:ide.vcsOperations;wait:1000"
+
+[[shot]]
+name = "commit-window"
+crop = [0, 0, 660, 760]
+page = "git"
+section = "the-commit-tool-window"
+settle = 5
+input = "action:toolwindow.commit;wait:2000"
+
+[[shot]]
+name = "git-log"
+crop = [0, 500, 1200, 260]
+page = "git"
+section = "the-log"
+settle = 5
+input = "action:toolwindow.git;wait:2000;click:415,615;wait:1500"
+
+[[shot]]
+name = "branches-popup"
+crop = [0, 0, 640, 360]
+page = "git"
+section = "the-branches-popup"
+settle = 5
+input = "action:git.branches;wait:1200"
+
+[[shot]]
+name = "show-diff"
+crop = [300, 60, 870, 340]
+page = "git"
+section = "comparing-with-the-diff-viewer"
+settle = 5
+input = "action:git.showDiff;wait:2500"
+
+[[shot]]
+name = "blame"
+crop = [300, 60, 760, 460]
+page = "git"
+section = "annotate-with-git-blame"
+settle = 5
+input = "action:git.annotate;wait:2500"
+
+# ── Run and debug ──────────────────────────────────────────────────────
+
+[[shot]]
+name = "edit-configurations"
+crop = [140, 60, 920, 650]
+page = "run-configurations"
+section = "edit-configurations"
+settle = 11
+input = "action:run.editConfigurations;wait:1500"
+
+[[shot]]
+name = "run-anything"
+crop = [420, 150, 470, 340]
+page = "run-configurations"
+section = "run-anything"
+settle = 11
+input = "action:ide.runAnything;wait:300;text:cargo;wait:1200"
+
+[[shot]]
+name = "breakpoint"
+crop = [300, 280, 560, 160]
+page = "debugger"
+section = "breakpoints"
+open = ["src/routes/todos.rs:19:5"]
+settle = 11
+input = "key:escape;wait:200;action:debug.toggleBreakpoint;wait:800"
+
+# ── Agents ─────────────────────────────────────────────────────────────
+
+[[shot]]
+name = "agent-sessions"
+crop = [560, 0, 640, 760]
+page = "coding-agents"
+section = "the-agent-sessions-window"
+settle = 5
+input = "action:toolwindow.agents;wait:1500"
+
+# ── Customizing ────────────────────────────────────────────────────────
+
+[[shot]]
+name = "settings"
+window = "dialog"
+page = "settings"
+section = "opening-the-settings-window"
+settle = 5
+input = "action:ide.settings;wait:1500"
+
+[[shot]]
+name = "settings-search"
+window = "dialog"
+page = "settings"
+section = "searching-settings"
+settle = 5
+input = "action:ide.settings;wait:1000;text:font;wait:1200"
+
+# ── Languages (their crates keep their own) ────────────────────────────
+
+[[shot]]
+name = "cargo-window"
+crop = [846, 40, 354, 420]
+page = "profile-rust"
+section = "the-cargo-tool-window"
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+settle = 11
+input = "action:toolwindow.cargo;wait:2500;click:960,122;wait:300;action:tree.expandAll;wait:1200"

@@ -114,6 +114,11 @@ struct Open {
     outline_active: Option<usize>,
     outline_at: Option<(f32, WidgetId, f32)>,
     stage: WidgetId,
+    /// The pages' screenshots, decoded as they're shown (D-1045), and the
+    /// theme the page shown was laid out for (its pictures are that
+    /// theme's).
+    shots: Rc<super::screenshot::Loader>,
+    dark: bool,
 }
 
 /// The window, open or not, and where it was.
@@ -127,6 +132,8 @@ pub struct DocsWindow {
     /// The icon for a file of this name (the languages'; none in tests):
     /// a page's own icon (`DocPage::icon`, D-469).
     pub file_icon: Option<FileIconFn>,
+    /// Brings a frame when a screenshot has been decoded (D-1045).
+    pub wake: Option<crate::live_preview::Wake>,
 }
 
 /// The icon for a file of a name (`DocsWindow::file_icon`).
@@ -210,6 +217,8 @@ impl DocsWindow {
             outline_active: None,
             outline_at: None,
             stage: parts.stage,
+            shots: super::screenshot::Loader::new(docs.screenshots(), self.wake.clone()),
+            dark: theme::is_dark(),
         });
         self.fill_nav(main);
         self.go(main, page.unwrap_or("welcome"), false);
@@ -226,6 +235,7 @@ impl DocsWindow {
             _ => None,
         };
         o.docs = docs.clone();
+        o.shots = super::screenshot::Loader::new(docs.screenshots(), self.wake.clone());
         o.back.clear();
         o.forward.clear();
         o.shown = None;
@@ -265,9 +275,55 @@ impl DocsWindow {
         };
         self.frame = Some(w.frame);
         let win = o.win;
+        // The theme changed: the page again, with that theme's pictures.
+        if o.dark != theme::is_dark()
+            && let Some(Shown::Page(i)) = o.shown
+        {
+            let offset = main.window_tree(win).and_then(|t| {
+                t.get_mut_quiet::<ScrollView>(o.scroll)
+                    .map(|s| s.offset().1)
+            });
+            self.show_page(main, i, None, false);
+            let Some(o) = &mut self.open else {
+                return perform;
+            };
+            if let (Some(y), Some(t)) = (offset, main.window_tree(o.win))
+                && let Some(s) = t.get_mut::<ScrollView>(o.scroll)
+            {
+                s.set_offset_y(y);
+            }
+        }
+        let Some(o) = &mut self.open else {
+            return perform;
+        };
         let Some(tree) = main.window_tree(win) else {
             return perform;
         };
+        // Screenshots decoded since: taken in without parsing the page
+        // again; only their own rects painted when they fit their places,
+        // else laid out again (as a preview's images, D-768).
+        if o.shots.take_done()
+            && let Some(body) = o.body
+        {
+            let arrived = tree
+                .get_mut_quiet::<DocPopup>(body)
+                .map(|d| d.images_arrived());
+            match arrived {
+                Some(oxide_ui::kit::widgets::ImagesArrived::Repaint(rects)) => {
+                    let (f, clip) = (tree.frame(body), tree.frame(o.scroll));
+                    for r in rects {
+                        let r = Rect::new(f.x + r.x, f.y + r.y, r.w, r.h).intersect(&clip);
+                        if r.w > 0.0 && r.h > 0.0 {
+                            tree.invalidate(r);
+                        }
+                    }
+                }
+                Some(oxide_ui::kit::widgets::ImagesArrived::Relayout) => {
+                    let _ = tree.get_mut::<DocPopup>(body);
+                }
+                _ => {}
+            }
+        }
         // The hairline under the search while the pages are scrolled.
         let scrolled = tree
             .get_mut_quiet::<ScrollView>(o.nav_scroll)
@@ -604,12 +660,14 @@ impl DocsWindow {
         holder.size.width = Dimension::percent(1.0);
         let holder = tree.add_child(doc, Panel::new(holder));
         let r = o.reqs.clone();
-        let body = tree.add_child(
-            holder,
-            DocPopup::embedded(&page.body, styler.as_ref())
-                .document()
-                .on_link(move |url| push(&r, Req::Link(url.to_string()))),
-        );
+        // Its screenshots in this theme's pictures (D-1045).
+        let mut popup = DocPopup::embedded("", styler.as_ref())
+            .document()
+            .on_link(move |url| push(&r, Req::Link(url.to_string())));
+        popup.set_images(Some(o.shots.image_loader()));
+        popup.set_markdown(&page.body, styler.as_ref());
+        o.dark = theme::is_dark();
+        let body = tree.add_child(holder, popup);
         o.body = Some(body);
         // The start page: every group and its pages, as cards.
         if page.id == "welcome" {

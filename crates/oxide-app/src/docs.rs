@@ -509,6 +509,57 @@ mod tests {
             }
         }
     }
+
+    /// The documentation's screenshots (D-1045), across every crate's
+    /// pages: each `screenshot:` a page names is one of its own, each one
+    /// a page has is named by it, names are unique, and both themes'
+    /// pictures are PNGs of the same size, at 2x (even sides).
+    #[test]
+    fn every_screenshot_is_named_and_whole() {
+        use oxide_workbench::docs::screenshot;
+        let mut pages = docs::platform_pages();
+        pages.extend(pages_of_languages());
+        let mut names = std::collections::HashSet::new();
+        let mut problems = Vec::new();
+        for p in &pages {
+            let named = screenshot::named_in(&p.body);
+            for n in &named {
+                if !p.screenshots.iter().any(|s| s.name == n) {
+                    problems.push(format!("{}: names {n}, which it doesn't have", p.id));
+                }
+            }
+            for s in &p.screenshots {
+                if !names.insert(s.name) {
+                    problems.push(format!("{}: {} is another page's name too", p.id, s.name));
+                }
+                if !named.iter().any(|n| n == s.name) {
+                    problems.push(format!("{}: has {}, never shown", p.id, s.name));
+                }
+                let (light, dark) = (screenshot::png_size(s.light), screenshot::png_size(s.dark));
+                match (light, dark) {
+                    (Some(l), Some(d)) if l == d && l.0 % 2 == 0 && l.1 % 2 == 0 => {}
+                    _ => problems.push(format!(
+                        "{}: {}: light {light:?}, dark {dark:?}",
+                        p.id, s.name
+                    )),
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(names.len() >= 20, "{} screenshots", names.len());
+    }
+
+    /// Languages' and profiles' own pages.
+    fn pages_of_languages() -> Vec<DocPage> {
+        let mut out = Vec::new();
+        for l in crate::languages() {
+            out.extend(l.contributions().docs);
+        }
+        for p in crate::profiles() {
+            out.extend(p.docs());
+        }
+        out
+    }
 }
 
 /// Other editors' keymaps (D-902) name only OxIDE's actions (a tool

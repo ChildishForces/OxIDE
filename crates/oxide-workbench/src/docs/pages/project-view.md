@@ -9,6 +9,8 @@ The Project tool window shows your project's files and folders as a tree. It ope
 
 ## Opening files from the tree
 
+![The Project view: the project's folders and files, expanded, with changed files coloured](screenshot:project-view)
+
 - Press Enter or double-click a file to open it in the editor. If it's already open, its tab is selected.
 - Press Space to preview the selected file in the editor's preview tab without leaving the tree. With **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, clicking a file once previews it too (see [Editor tabs](doc:editor#editor-tabs)).
 - With **Open Files with Single Click** on (see [Options](#options)), clicking a file once opens it, and the focus stays in the tree.

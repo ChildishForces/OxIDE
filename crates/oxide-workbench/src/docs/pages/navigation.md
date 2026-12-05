@@ -77,6 +77,8 @@ When the symbol at the caret is a local variable (or a parameter) in a language 
 
 {{action:editor.findUsages}} (**Edit ▸ Find Usages**, or **Find Usages** in the editor's right-click menu) finds every usage of the symbol at the caret and shows them in the **Find** tool window at the bottom ({{action:toolwindow.find}}).
 
+![The Find tool window: usages of AppState grouped by folder and file, with a preview](screenshot:find-usages)
+
 The results are a tree:
 
 - **Targets**: what was searched for, such as "Usages of 'router' in Project".
@@ -138,6 +140,8 @@ Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result
 
 {{action:ide.fileStructure}} (**Navigate ▸ File Structure**) opens a popup near the top of the window with the current file's structure as a tree: its types with their fields, functions, methods, constants, modules and so on, nested as they are in the file. The symbol around the caret is selected.
 
+![The File Structure popup: the file's functions, to filter and jump to](screenshot:file-structure)
+
 - Type to narrow the tree to the symbols that match and those around them (turn **Settings ▸ Editor ▸ General ▸ File Structure ▸ Narrow down the File Structure popup as you type** off to highlight matches in the whole tree instead).
 - Press Enter or double-click to go to a symbol.
 - Press Escape or click outside to close it.
@@ -147,6 +151,8 @@ Each symbol has its kind's icon and, where the language has visibility, a padloc
 ## The Structure tool window
 
 The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Symbols changed since the last commit are named in version control's colours: added ones green, ones with changes in them blue. Press Enter or double-click a symbol to go to it.
+
+![The Structure tool window: the current file's items, with sorting and filters in its header](screenshot:structure-window)
 
 Its header's buttons, as IntelliJ's, change how both show the structure (they're remembered):
 

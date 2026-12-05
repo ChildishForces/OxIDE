@@ -11,6 +11,8 @@ OxIDE has IntelliJ's two ways to search text: the find bar, for the file you're 
 
 Press {{action:editor.find}} (**Edit ▸ Find…**). The find bar opens at the top of the editor, filled in with the selected text if you've selected part of a line.
 
+![The find bar over the editor, its matches highlighted in the file](screenshot:find-bar)
+
 - **Search as you type:** every match in the file is highlighted, and the first one from the caret is selected. The bar shows which match you're on and how many there are, such as `3/12`.
 - **Next and previous:** Enter or {{action:editor.findNext}} goes to the next match; ⇧Enter or {{action:editor.findPrevious}} to the previous. Both wrap round the ends of the file.
 - **Select every match:** {{action:editor.selectAllOccurrences}} in the bar selects all the matches in the editor, with a caret at each, and moves the focus there to edit them at once.
@@ -43,6 +45,8 @@ With **Regex** on, `$1`, `$2` and so on in the replacement insert the matching g
 ## Finding in files
 
 Press {{action:ide.findInPath}} (**Edit ▸ Find in Files…**). The popup opens filled in with the selected text, if you've selected part of a line. Type, and matches from across the project stream in as they're found.
+
+![Find in Files: the query, In Project, Directory and Scope, the matching lines and a preview of the selected one](screenshot:find-in-files)
 
 - **The matches** are listed one a row: the line, with the match highlighted, and the file and line number at the right.
 - **The preview** shows the selected match's file, coloured as in the editor, with every match highlighted.

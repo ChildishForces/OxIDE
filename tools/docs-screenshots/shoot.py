@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Takes the documentation's screenshots (D-1045).
+
+Each shot in shots.toml is OxIDE run headless (`--snapshot`) on a prepared
+project, driven by `OXIDE_SNAPSHOT_INPUT`, once in the light theme and once in
+the dark, each with a data folder of its own (so nothing of yours shows and
+nothing of yours is touched). The picture is cropped to the part the page is
+about, the window's traffic lights drawn on where the crop shows them, and
+saved beside the page's source:
+
+    <crate>/<images>/<name>.light.png   <crate>/<images>/<name>.dark.png
+
+Then each crate's shots.rs (the list its pages take theirs from) is written
+again from the pictures that are there.
+
+    python3 tools/docs-screenshots/shoot.py                # every shot
+    python3 tools/docs-screenshots/shoot.py commit-window  # some of them
+    python3 tools/docs-screenshots/shoot.py --raw DIR ...  # uncropped frames to DIR, to find crops
+    python3 tools/docs-screenshots/shoot.py --list
+
+It runs the release build (`cargo build --release -p oxide-app` first).
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+SCALE = 2
+THEMES = {"light": "Light", "dark": "Dark"}
+
+# Fixed so the history and dates in the pictures never change.
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "Sam Rivera",
+    "GIT_AUTHOR_EMAIL": "sam@example.com",
+    "GIT_COMMITTER_NAME": "Sam Rivera",
+    "GIT_COMMITTER_EMAIL": "sam@example.com",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+}
+
+
+def git(cwd, *args, date=None):
+    env = dict(os.environ, **GIT_ENV)
+    if date:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
+    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL)
+
+
+def edit(path, old, new):
+    text = path.read_text()
+    if old not in text:
+        sys.exit(f"shoot: {path}: anchor not found: {old!r}")
+    path.write_text(text.replace(old, new, 1))
+
+
+def prepare_todo_service(dest):
+    """The axum-service fixture as a project with a history: a few commits,
+    a branch, and work in progress (two changed files and a new one)."""
+    src = REPO / "fixtures" / "axum-service"
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("target"))
+    readme = dest / "README.md"
+    full_readme = readme.read_text()
+    todos = dest / "src" / "routes" / "todos.rs"
+    full_todos = todos.read_text()
+    (dest / ".gitignore").write_text("/target\n")
+    git(dest, "init", "-q", "-b", "main")
+    # 1: the service without its README's last part.
+    readme.write_text(full_readme.split("\n## ")[0] + "\n")
+    git(dest, "add", "-A")
+    git(dest, "commit", "-q", "-m", "Todo service: list, create, update and delete", date="2026-10-28T10:12:00+01:00")
+    # 2: the README in full.
+    readme.write_text(full_readme)
+    git(dest, "commit", "-q", "-am", "Document running and measuring the service", date="2026-11-03T16:40:00+01:00")
+    # 3: a branch with work of its own.
+    git(dest, "branch", "feature/pagination")
+    git(dest, "commit", "-q", "--allow-empty", "-m", "Tidy the router's routes", date="2026-11-12T09:05:00+01:00")
+    # Work in progress: changed files and a new one, for Commit and the gutter.
+    edit(todos, "pub fn router()", "/// The todo routes, mounted at `/todos`.\npub fn router()")
+    models = dest / "src" / "models.rs"
+    edit(models, "pub struct", "/// A todo as the API returns it.\npub struct")
+    (dest / "src" / "routes" / "health.rs").write_text(
+        "use axum::http::StatusCode;\n\n/// Whether the service is up.\npub async fn health() -> StatusCode {\n    StatusCode::OK\n}\n"
+    )
+    assert full_todos != todos.read_text()
+
+
+PROJECTS = {"todo-service": prepare_todo_service}
+
+
+def input_ms(script):
+    """How long a snapshot input script takes: its waits, and a frame or
+    two a step."""
+    steps = [x for x in script.split(";") if x.strip()]
+    waits = sum(int(x[5:]) for x in steps if x.startswith("wait:"))
+    return waits + 50 * len(steps)
+
+
+def snapshot_wait(shot):
+    """OXIDE_SNAPSHOT_WAIT for a shot: the input starts halfway through it,
+    so the first half lets the project settle (`settle` seconds: its
+    language server's answers) and the second holds the input and a moment
+    after it."""
+    half = max(float(shot["settle"]), input_ms(shot.get("input", "")) / 1000 + 1.5)
+    return round(2 * half, 1)
+
+
+def crates_with_images():
+    """(crate dir, images dir, shots.rs) for every crate that keeps screenshots."""
+    out = []
+    for crate in sorted((REPO / "crates").iterdir()):
+        for images, shots in [("src/docs/images", "src/docs/shots.rs"), ("docs/images", "docs/shots.rs")]:
+            if (crate / shots).exists():
+                out.append((crate, crate / images, crate / shots))
+    return out
+
+
+def write_shots_rs(crate, images, shots_rs, manifest):
+    """A crate's list of screenshots, from the pictures it has (both themes)."""
+    pages = {s["name"]: s["page"] for s in manifest}
+    names = sorted({p.name.split(".")[0] for p in images.glob("*.light.png")}) if images.exists() else []
+    rel = os.path.relpath(images, shots_rs.parent)
+    use = "super::screenshot::Screenshot" if crate.name == "oxide-workbench" else "oxide_workbench::docs::Screenshot"
+    lines = [
+        "// This crate's documentation screenshots (D-1045). Written by",
+        "// tools/docs-screenshots (`python3 tools/docs-screenshots/shoot.py`): don't",
+        "// edit by hand.",
+        "",
+        f"use {use};",
+        "",
+    ]
+    if not names:
+        lines.append("pub const SCREENSHOTS: &[Screenshot] = &[];")
+    else:
+        lines.append("pub const SCREENSHOTS: &[Screenshot] = &[")
+        for n in names:
+            if n not in pages:
+                sys.exit(f"shoot: {images}/{n}.light.png is in no shot of shots.toml")
+            if not (images / f"{n}.dark.png").exists():
+                sys.exit(f"shoot: {images}/{n}.dark.png is missing")
+            lines += [
+                "    Screenshot {",
+                f'        page: "{pages[n]}",',
+                f'        name: "{n}",',
+                f'        light: include_bytes!("{rel}/{n}.light.png"),',
+                f'        dark: include_bytes!("{rel}/{n}.dark.png"),',
+                "    },",
+            ]
+        lines.append("];")
+    shots_rs.write_text("\n".join(lines) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("names", nargs="*", help="shots to take (all if none)")
+    ap.add_argument("--raw", metavar="DIR", help="write uncropped frames here instead (finding crops)")
+    ap.add_argument("--theme", choices=["light", "dark", "both"], default="both")
+    ap.add_argument("--jobs", type=int, default=3, help="snapshots at once")
+    ap.add_argument("--list", action="store_true")
+    args = ap.parse_args()
+
+    manifest = tomllib.loads((HERE / "shots.toml").read_text())
+    defaults = manifest.get("defaults", {})
+    shots = [dict(defaults, **s) for s in manifest["shot"]]
+    names = [s["name"] for s in shots]
+    if len(set(names)) != len(names):
+        sys.exit("shoot: two shots have the same name")
+    if args.list:
+        for s in shots:
+            print(f'{s["name"]:32} {s["page"]}#{s.get("section", "")}')
+        return
+    unknown = set(args.names) - set(names)
+    if unknown:
+        sys.exit(f"shoot: no such shot: {', '.join(sorted(unknown))}")
+    todo = [s for s in shots if not args.names or s["name"] in args.names]
+
+    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
+    oxide = target / "release" / "oxide"
+    if not oxide.exists():
+        sys.exit(f"shoot: no {oxide}: cargo build --release -p oxide-app")
+
+    # Its real path (/private/var/…): OxIDE shows the projects' paths
+    # through the home folder there, as `~/code/…`.
+    work = Path(tempfile.mkdtemp(prefix="oxide-docs-shots-")).resolve()
+    try:
+        frame = work / "frame"
+        subprocess.run(["swiftc", "-O", "-o", str(frame), str(HERE / "frame.swift")], check=True)
+        # Each shot gets a fresh copy (the IDE saves what it touches); the
+        # language servers' builds are shared, so only the first waits.
+        pristine = {}
+        for p in sorted({s["project"] for s in todo if s.get("project")}):
+            pristine[p] = work / "pristine" / p
+            PROJECTS[p](pristine[p])
+        shared_target = work / "cargo-target"
+
+        themes = list(THEMES) if args.theme == "both" else [args.theme]
+
+        def take(shot, theme):
+            run = work / "runs" / f'{shot["name"]}-{theme}'
+            state = run / "state"
+            state.mkdir(parents=True)
+            settings = f'[appearance]\ntheme = "{THEMES[theme]}"\n' + shot.get("settings", "")
+            (state / "settings.toml").write_text(settings)
+            argv = [str(oxide), "--snapshot", str(run / "shot.png")]
+            # A home of its own, so paths read `~/code/todo-service` (OxIDE
+            # shows the home folder as `~`), not the temporary folder's.
+            home = run / "home"
+            home.mkdir()
+            # Recent projects for the welcome screen: folders under the home,
+            # each a Git repository on its branch (`name` or `name@branch`).
+            if shot.get("recent"):
+                listed = []
+                for entry in shot["recent"]:
+                    name, _, branch = entry.partition("@")
+                    folder = home / "code" / name
+                    folder.mkdir(parents=True)
+                    git(folder, "init", "-q", "-b", branch or "main")
+                    git(folder, "commit", "-q", "--allow-empty", "-m", "Start", date="2026-11-01T09:00:00+01:00")
+                    listed.append(str(folder))
+                (state / "recent.json").write_text(json.dumps({"version": 1, "projects": listed}))
+            if shot.get("project"):
+                project = home / "code" / shot["project"]
+                shutil.copytree(pristine[shot["project"]], project, symlinks=True)
+                argv.append(str(project))
+                argv += [str(project / f) for f in shot.get("open", [])]
+            else:
+                argv.append("--welcome")
+            env = dict(
+                os.environ,
+                OXIDE_STATE_DIR=str(state),
+                OXIDE_SNAPSHOT_SIZE=shot["size"],
+                OXIDE_SNAPSHOT_WAIT=str(snapshot_wait(shot)),
+                CARGO_TARGET_DIR=str(shared_target),
+                HOME=str(home),
+                # The real toolchains, wherever HOME is.
+                CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
+                RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
+                **GIT_ENV,
+            )
+            if shot.get("input"):
+                env["OXIDE_SNAPSHOT_INPUT"] = shot["input"]
+            if shot.get("trust"):
+                env["OXIDE_SNAPSHOT_TRUST"] = shot["trust"]
+            r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600)
+            png = run / "shot.png"
+            # A dialog in a window of its own (shot-window-N.png), or another
+            # top-level window (shot-top-N.png): the newest.
+            pattern = {"dialog": "shot-window-*.png", "top": "shot-top-*.png"}.get(shot.get("window", ""))
+            if pattern:
+                found = sorted(run.glob(pattern), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+                png = found[-1] if found else run / "no-window.png"
+            if not png.exists():
+                return f'{shot["name"]} ({theme}): no picture\n{r.stderr[-2000:]}'
+            if args.raw:
+                out = Path(args.raw) / f'{shot["name"]}.{theme}.png'
+                out.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run([str(frame), str(png), str(out), str(SCALE)], check=True)
+            else:
+                images = REPO / shot["crate"] / shot["images"]
+                images.mkdir(parents=True, exist_ok=True)
+                out = images / f'{shot["name"]}.{theme}.png'
+                crop = [str(v) for v in shot.get("crop", [])]
+                subprocess.run([str(frame), str(png), str(out), str(SCALE), *crop], check=True)
+            return None
+
+        # The first of each project alone: its language server's build fills
+        # the shared target before the rest start.
+        jobs = [(s, t) for s in todo for t in themes]
+        failed = []
+        if jobs:
+            first = take(*jobs[0])
+            if first:
+                failed.append(first)
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                for result in pool.map(lambda j: take(*j), jobs[1:]):
+                    if result:
+                        failed.append(result)
+        for f in failed:
+            print(f"shoot: {f}", file=sys.stderr)
+        print(f"{len(jobs) - len(failed)} of {len(jobs)} picture(s) taken")
+        if not args.raw:
+            for crate, images, shots_rs in crates_with_images():
+                write_shots_rs(crate, images, shots_rs, shots)
+        sys.exit(1 if failed else 0)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

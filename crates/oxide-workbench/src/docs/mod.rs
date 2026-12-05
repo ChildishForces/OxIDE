@@ -22,7 +22,11 @@
 //!   the set the IDE last [`export`]ed.
 
 pub mod reference;
+pub mod screenshot;
+mod shots;
 pub mod window;
+
+pub use screenshot::Screenshot;
 
 pub use window::DocsWindow;
 
@@ -66,6 +70,8 @@ pub struct DocPage {
     /// matter `icon: main.rs`): a language's page shows its files' icon
     /// without the platform naming it (D-469).
     pub icon: Option<String>,
+    /// The screenshots its body names (`screenshot:NAME`, D-1045).
+    pub screenshots: Vec<Screenshot>,
 }
 
 impl DocPage {
@@ -85,7 +91,16 @@ impl DocPage {
             summary: summary.into(),
             body: body.into(),
             icon: None,
+            screenshots: Vec::new(),
         }
+    }
+
+    /// With the screenshots of `all` that are this page's (D-1045): a
+    /// crate's pages take theirs from its own list.
+    pub fn with_screenshots(mut self, all: &[Screenshot]) -> Self {
+        self.screenshots
+            .extend(all.iter().filter(|s| s.page == self.id).copied());
+        self
     }
 
     /// A page from Markdown with front matter:
@@ -131,6 +146,7 @@ impl DocPage {
             summary: field("summary").unwrap_or_default(),
             body: body.trim().to_string(),
             icon: fields.get("icon").map(|v| v.to_string()),
+            screenshots: Vec::new(),
             id,
         })
     }
@@ -154,7 +170,8 @@ macro_rules! platform_pages {
     ($($name:literal),* $(,)?) => {
         /// The platform's own pages (`docs/pages/*.md`).
         pub fn platform_pages() -> Vec<DocPage> {
-            vec![$(page($name, include_str!(concat!("pages/", $name, ".md")))),*]
+            vec![$(page($name, include_str!(concat!("pages/", $name, ".md")))
+                .with_screenshots(shots::SCREENSHOTS)),*]
         }
     };
 }
@@ -427,6 +444,14 @@ impl Docs {
         }
     }
 
+    /// Every page's screenshots (D-1045).
+    pub fn screenshots(&self) -> Vec<Screenshot> {
+        self.pages
+            .iter()
+            .flat_map(|p| p.screenshots.iter().copied())
+            .collect()
+    }
+
     pub fn find(&self, id: &str) -> Option<usize> {
         self.pages.iter().position(|p| p.id == id)
     }
@@ -615,6 +640,11 @@ impl Docs {
                 "summary": p.summary,
                 "body": p.body,
                 "icon": p.icon,
+                // Their pictures, written beside the export (D-1045).
+                "screenshots": p.screenshots.iter().map(|s| {
+                    let (w, h) = s.pixels().unwrap_or((0, 0));
+                    json!({ "name": s.name, "width": w, "height": h, "scale": screenshot::SCALE })
+                }).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -636,6 +666,8 @@ impl Docs {
                     summary: s(p, "summary").unwrap_or_default(),
                     body: s(p, "body")?,
                     icon: s(p, "icon"),
+                    // The pictures stay in the binary that has them.
+                    screenshots: Vec::new(),
                 })
             })
             .collect::<Option<Vec<_>>>()?;

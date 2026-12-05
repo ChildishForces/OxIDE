@@ -569,12 +569,23 @@ fn run_batch(cmd: &str, rest: &[String]) -> i32 {
         };
     } else if cmd == "docs" {
         let (Some("export"), Some(output), None) =
-            (rest.first().map(String::as_str), rest.get(1), rest.get(2))
+            (rest.first().map(String::as_str), rest.get(1), rest.get(3))
         else {
-            eprintln!("usage: oxide docs export FILE");
+            eprintln!("usage: oxide docs export FILE [IMAGES]");
             return 2;
         };
         command.push(abs(output));
+        // Where the screenshots go (D-1045): IMAGES, else `screenshots/`
+        // beside FILE.
+        let images = rest.get(2).map(|d| abs(d)).unwrap_or_else(|| {
+            let file = PathBuf::from(abs(output));
+            file.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("screenshots")
+                .to_string_lossy()
+                .into_owned()
+        });
+        command.push(images);
         // A fresh install's: a data folder of its own (no settings, so the
         // default keys; no plugins) and an empty project.
         let scratch = std::env::temp_dir().join(format!("oxide-docs-{}", std::process::id()));
@@ -1273,12 +1284,29 @@ fn project_window(
         Box::new(window),
         HostOptions {
             title,
-            size: (1400.0, 900.0),
+            size: window_size(snapshot.is_some(), (1400.0, 900.0)),
             background: theme::SHELL.into(),
             snapshot,
             transparent_titlebar: true,
         },
     )
+}
+
+/// A window's size: `default`, or for a snapshot `OXIDE_SNAPSHOT_SIZE`
+/// (`WxH` in logical px: the documentation's screenshots, D-1045).
+fn window_size(snapshot: bool, default: (f64, f64)) -> (f64, f64) {
+    let asked = snapshot
+        .then(|| std::env::var("OXIDE_SNAPSHOT_SIZE").ok())
+        .flatten()
+        .and_then(|s| parse_size(&s));
+    asked.unwrap_or(default)
+}
+
+/// `1200x760` → (1200, 760); sizes under 200 px aren't windows.
+fn parse_size(s: &str) -> Option<(f64, f64)> {
+    let (w, h) = s.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?);
+    (w >= 200.0 && h >= 200.0).then_some((w, h))
 }
 
 /// The welcome screen (D-376): no project, the recent ones to choose from.
@@ -1319,6 +1347,17 @@ fn welcome_window(snapshot: Option<PathBuf>) -> (Box<dyn oxide_ui::View>, HostOp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `OXIDE_SNAPSHOT_SIZE` (D-1045).
+    #[test]
+    fn snapshot_sizes() {
+        assert_eq!(parse_size("1200x760"), Some((1200.0, 760.0)));
+        assert_eq!(parse_size(" 900 X 600 "), Some((900.0, 600.0)));
+        for bad in ["", "1200", "x", "100x100", "wide x tall"] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
+        assert_eq!(window_size(false, (1400.0, 900.0)), (1400.0, 900.0));
+    }
 
     /// `--line`, `--column` and `file:N:M` put a file's caret (stored
     /// 0-based); `--wait` and its token survive the trip to another copy.

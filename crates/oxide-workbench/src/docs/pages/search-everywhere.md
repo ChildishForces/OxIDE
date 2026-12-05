@@ -24,6 +24,8 @@ The Go to commands are in the **Navigate** menu; Find Action is also in the **He
 
 ## Using the popup
 
+![Search Everywhere with "todo" typed: classes, files, symbols and actions that match](screenshot:search-everywhere)
+
 - Type to search. Results update as you type; the previous results stay on screen until new ones arrive, so the list doesn't flicker.
 - Press Tab or Shift-Tab to move to the next or previous tab, or click a tab.
 - Press the Up and Down arrows (or Page Up and Page Down) to move through the results; the selection wraps around at the ends.
@@ -96,6 +98,8 @@ To give a command a shortcut, select it and press **⌥⏎** instead of Enter: S
 ## Recent Files
 
 {{action:ide.recentFiles}} (also **View ▸ Recent Files**) opens a list of the files you've looked at lately, most recent first, followed by any other open tabs. The file you were in before the current one is selected, so pressing the shortcut and then Enter flips back to the previous file.
+
+![Recent Files: the files opened most recently, newest first](screenshot:recent-files)
 
 - Each row shows the file's icon, its name and its folder.
 - Type to search the list, then press Enter or double-click to open a file.

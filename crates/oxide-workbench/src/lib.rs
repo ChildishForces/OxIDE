@@ -10512,11 +10512,18 @@ impl Workbench {
                 // `oxide docs export FILE` (D-1044): the documentation
                 // as this window builds it (a fresh data folder's: the
                 // default keys), written as JSON for the website.
-                "docs" if files.len() == 1 => {
+                "docs" if !files.is_empty() && files.len() <= 2 => {
                     self.docs_exe = Some(batch::DOCS_EXE.into());
                     self.docs_built = None;
+                    let images = files.get(1).cloned().unwrap_or_else(|| {
+                        files[0]
+                            .parent()
+                            .unwrap_or(Path::new("."))
+                            .join("screenshots")
+                    });
                     self.batch = Some(batch::Batch::Docs {
                         output: files[0].clone(),
+                        images,
                         frames: 0,
                     });
                 }
@@ -10617,7 +10624,11 @@ impl Workbench {
                     }
                 }
             }
-            batch::Batch::Docs { output, frames } => {
+            batch::Batch::Docs {
+                output,
+                images,
+                frames,
+            } => {
                 // Built (by `keymap`, each frame the actions change):
                 // a few frames more, so every tool window's action is in.
                 if self.docs_built.is_none() {
@@ -10627,7 +10638,7 @@ impl Workbench {
                 if *frames < batch::DOCS_SETTLE_FRAMES {
                     return;
                 }
-                let output = output.clone();
+                let (output, images) = (output.clone(), images.clone());
                 if !self.docs.unknown.is_empty() {
                     for (page, what) in &self.docs.unknown {
                         eprintln!("oxide docs export: {page}: no action for {{{{{what}}}}}");
@@ -10636,12 +10647,28 @@ impl Workbench {
                     return;
                 }
                 let text = serde_json::to_string_pretty(&self.docs.to_json()).unwrap_or_default();
-                match std::fs::write(&output, text) {
+                let shots = self.docs.screenshots();
+                let written = std::fs::write(&output, text).and_then(|()| {
+                    if shots.is_empty() {
+                        return Ok(());
+                    }
+                    std::fs::create_dir_all(&images)?;
+                    for s in &shots {
+                        for (theme, dark) in [("light", false), ("dark", true)] {
+                            let file = images.join(format!("{}.{theme}.png", s.name));
+                            std::fs::write(file, s.png(dark))?;
+                        }
+                    }
+                    Ok(())
+                });
+                match written {
                     Ok(()) => {
                         println!(
-                            "{} page(s) written to {}",
+                            "{} page(s) written to {}, {} screenshot(s) to {}",
                             self.docs.pages.len(),
-                            output.display()
+                            output.display(),
+                            shots.len(),
+                            images.display()
                         );
                         self.end_batch(0);
                     }
@@ -37426,6 +37453,12 @@ impl Workbench {
     }
 
     pub fn show_docs(&mut self, tree: &mut WidgetTree, page: Option<&str>) {
+        if self.docs_window.wake.is_none() {
+            self.docs_window.wake = self.waker.clone().map(|w| {
+                let wake: live_preview::Wake = std::sync::Arc::new(move || w.wake());
+                wake
+            });
+        }
         if self.docs_window.styler.is_none() {
             self.docs_window.styler = Some(self.syntax.code_styler());
         }
@@ -42603,6 +42636,42 @@ pub(crate) mod tests {
         wb.run_or_debug(&mut tree, false, false);
         wb.poll_rerun_ask(&mut tree);
         assert!(wb.rerun_ask.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file's notices (D-750) show over its editor, not over a view of
+    /// it in another tab: a diff of `todos.rs` (its tab named `Diff:
+    /// todos.rs` beside it) once said it wasn't in the module tree
+    /// (D-1045).
+    #[test]
+    fn file_notices_are_for_editors_not_diffs() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.editor_notices = vec![profile::EditorNotice {
+            notice: Rc::new(|p: &Path, _: &settings::Settings| {
+                Some(profile::Notice {
+                    text: format!("About {}", p.display()),
+                    links: Vec::new(),
+                    warning: false,
+                })
+            }),
+            generation: Rc::new(|| 0),
+        }];
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        wb.open(&mut tree, &file).unwrap();
+        wb.sync_banner(&mut tree);
+        let shown = |tree: &mut WidgetTree, wb: &Workbench| {
+            tree.get_mut_quiet::<safe_mode::Banner>(wb.banner)
+                .and_then(|b| b.notice().map(|n| n.text.clone()))
+        };
+        assert_eq!(
+            shown(&mut tree, &wb),
+            Some(format!("About {}", file.display())),
+            "the file's editor"
+        );
+        wb.open_diff(&mut tree, &file, "beta\n".into(), "HEAD (Read-only)");
+        wb.sync_banner(&mut tree);
+        assert_eq!(shown(&mut tree, &wb), None, "its diff");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

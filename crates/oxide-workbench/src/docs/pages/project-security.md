@@ -15,6 +15,8 @@ The question has three answers:
 - **Preview in Safe Mode** opens it to read, with none of its code run. See [Safe Mode](#safe-mode).
 - **Don't Open** closes its window.
 
+![Trust and Open Project? over a project opened in Safe Mode, with Don't Open, Preview in Safe Mode and Trust Project](screenshot:safe-mode-prompt)
+
 **Trust all projects in '…' folder** trusts the folder the project is in, and every project in it, as a [trusted location](#trusted-locations).
 
 A project you create with **New Project** is trusted. So is a Git worktree of a trusted repository (a coding agent's worktree, say): one Git made, whose repository's worktree list names it back. A `.git` file that only claims to be one isn't trusted.

@@ -12,7 +12,9 @@
 //! - **`oxide docs export FILE`** (D-1044): the documentation as the
 //!   Documentation window shows it on a fresh install (the default keys,
 //!   no plugins), its placeholders filled, written as JSON
-//!   ([`crate::docs::Docs::to_json`]) for OxIDE's website.
+//!   ([`crate::docs::Docs::to_json`]) for OxIDE's website; the pages'
+//!   screenshots into `IMAGES` (`screenshots/` beside FILE) as
+//!   `NAME.light.png` and `NAME.dark.png` (D-1045).
 //!
 //! The app runs the project's window headless and hands it the command;
 //! [`Batch`] drives it here, through the IDE's own tools, then ends the
@@ -38,6 +40,8 @@ pub enum Batch {
     },
     Docs {
         output: PathBuf,
+        /// Where the screenshots go (D-1045).
+        images: PathBuf,
         /// Frames since the docs were first built.
         frames: u32,
     },

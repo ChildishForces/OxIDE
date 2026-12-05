@@ -32,6 +32,8 @@ Two more come and go: **Code Analysis**, with what a commit's Analyze code found
 
 Problems are grouped by file. Each file shows its icon, its path and a count such as "2 errors, 1 warning"; under it, each problem has an error or warning icon, the first line of its message, and its `:line:column` at the right. Errors come first, then warnings, each in line order; files are sorted by path.
 
+![The Problems tool window: two errors in the current file, each with its line, beside the editor](screenshot:problems-window)
+
 When nothing is listed, a note in the middle of the window says why: "No file open", "No problems in notes.md", "No errors found in the project" or "Nothing matches".
 
 ## Going to a problem

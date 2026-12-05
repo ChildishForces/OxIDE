@@ -15,6 +15,9 @@
 //! Cargo (sync, the tool window, run commands, Clippy on save) is the
 //! Rust profile's (`oxide-lang-rust`'s tooling (`src/tooling/rust`)).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 pub mod endpoints;

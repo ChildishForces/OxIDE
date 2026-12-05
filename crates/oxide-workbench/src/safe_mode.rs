@@ -774,7 +774,18 @@ impl Workbench {
                 None => {}
             }
         }
-        let active = self.editors.active().map(|d| d.path.clone());
+        // A file's notices are for its editor: a diff, a merge or another
+        // view in a tab (named `Diff: todos.rs` beside the file) gets none
+        // (D-1045, found in the docs' screenshots: a diff of a Rust file
+        // said it wasn't in the module tree).
+        let active = self
+            .editors
+            .active()
+            .filter(|d| {
+                tree.get_mut_quiet::<oxide_editor::EditorView>(d.editor)
+                    .is_some()
+            })
+            .map(|d| d.path.clone());
         let generation = self
             .editor_notices
             .iter()

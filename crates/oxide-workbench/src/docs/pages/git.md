@@ -29,6 +29,8 @@ Most commands are in the **Git** menu:
 
 {{action:ide.vcsOperations}} opens a numbered list of the Git commands that apply now: committing, pushing, updating, pulling and fetching; branches, merging and rebasing; history, annotations and comparing; stashes and patches. Press a number or choose one. Without a repository, it offers to create one.
 
+![The VCS Operations popup: numbered Git commands that apply now](screenshot:vcs-operations)
+
 ## Without a repository
 
 If your project isn't in a Git repository, the Commit and Git tool windows say so and offer **Create Git Repository…**, which runs `git init` in the project folder (also {{action:git.init}} in the Git menu). As soon as a repository exists, however it was made, everything switches on: file colours, change markers, the windows and the branch widget.
@@ -64,6 +66,8 @@ The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the 
 
 - **Changes**: modified, added and deleted files Git already tracks, ticked by default;
 - **Unversioned Files**: new files Git doesn't track yet, not ticked.
+
+![The Commit tool window: changed files to tick, unversioned files, the message field and Commit](screenshot:commit-window)
 
 Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff, or, if **Double-click on a file** (Settings ▸ Version Control ▸ Commit) says so, to open its source.
 
@@ -352,6 +356,8 @@ The title bar's left side shows the current branch with a branch icon (or a comm
 
 {{action:git.branches}}, or a click on the branch widget, opens the Branches popup. Type to search branches and actions: the list narrows to matches, with the matched letters highlighted.
 
+![The Branches popup from the title bar: Git actions, then the local branches](screenshot:branches-popup)
+
 At the top are actions: **Update Project…**, **Commit…**, **Push…**, **Incoming and Outgoing Commits…**, **New Branch…** and **Checkout Tag or Revision…**. While a rebase, merge, cherry-pick or revert is stopped part way, its own actions come first: **Resolve Conflicts…**, and continue, skip or abort.
 
 Below them, the branches in groups: **Recent**, **Local**, **Remote** and **Tags**. The current branch comes first, then your favourites. Click the star beside a branch to make it a favourite. Branch names with `/` are grouped into folders.
@@ -394,6 +400,8 @@ The Git tool window ({{action:toolwindow.git}}) at the bottom is laid out as Rus
 ### The log
 
 The Log tab has a toolbar down its left side, then three panes: branches, the commits, and the selected commit's details.
+
+![The Git log: branches on the left, commits with their graph, author and date, and the selected commit's details](screenshot:git-log)
 
 The commits are every branch's history, newest first, with the commit graph on the left. Each shows its subject with its branch and tag labels (the current branch in bold), its author and its date ("Moments ago", "12 minutes ago", "Today 14:02", or the date). The current commit's dot is a ring. **Git ▸ Go to Tag or Branch…** lists the tags and branches (type to search them); the one you choose has its commit selected in the log.
 
@@ -515,6 +523,8 @@ A worktree whose branch has a pull request shows its number and title beside the
 
 {{action:git.showDiff}} compares the active file with its last committed version. You also get the diff viewer from the Commit window (double-click a file), from a change marker's **Show Diff**, from a commit's files in the log, and from the Branches popup.
 
+![The diff viewer: HEAD on the left, your version on the right, the change highlighted](screenshot:show-diff)
+
 The diff opens in a tab, the old version on the left (read-only) and yours on the right. When the right side is your working copy, it's editable: your edits go into the file, and the diff updates as you type. Changed lines are tinted (green added, blue modified, red removed) and the words that changed within a line are brighter. Both sides scroll together so each change stays level, and the scrollbar marks where the changes are. The diff opens at the first change.
 
 ### Moving between differences
@@ -599,6 +609,8 @@ After resolving, finish the operation from the notification, the Branches popup 
 ## Annotate with Git Blame
 
 {{action:git.annotate}} (in the Git menu and the editor's right-click menu under **Git**) slides open a column before the line numbers showing, for each line, the date and author of the commit that last changed it, in the line numbers' size. Lines you've changed since the last commit show nothing. The column follows your edits; choose the command again to hide it.
+
+![Annotate with Git Blame: each line's date and author beside the editor](screenshot:blame)
 
 Click an annotation to select its commit in the Git log.
 

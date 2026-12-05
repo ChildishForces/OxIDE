@@ -26,6 +26,8 @@ Press Control twice (Control pressed and released on its own, then again), or ch
 - every run configuration;
 - the projects you opened recently, to open one.
 
+![Run Anything with a command's first word typed: the commands that match, to run](screenshot:run-anything)
+
 Pick one with ↑↓ and Enter to run it, or Shift+Enter to debug it instead. To run a command line of your own, type it; when nothing in the list matches, Enter runs what you typed (the last row, **Run the command typed**, does too). A command line that starts with a tool's name runs as that tool's temporary configuration; any other runs as a **Program** configuration in the project's folder. Either way it's selected in the title bar and keeps its steps before launch. A tool's window may have a button that opens Run Anything with its name already typed.
 
 All of these are also in the **Run** menu, next to **Edit Configurations…** and **Stop**.
@@ -55,6 +57,8 @@ Files that define live previews also have a ▶ beside each preview; it shows th
 ## Edit Configurations
 
 {{action:run.editConfigurations}}, in the **Run** menu, opens the **Run/Debug Configurations** dialog. It's also the last row of the title bar's chooser and of the **Run…** and **Debug…** lists, and the gear in the Run tool window's toolbar opens it at that run's configuration.
+
+![Run/Debug Configurations: the configurations by type on the left, the selected one's settings on the right](screenshot:edit-configurations)
 
 On the left, a toolbar and a tree of configurations, grouped by type (click a group's chevron to open or close it; temporary configurations are dimmed):
 

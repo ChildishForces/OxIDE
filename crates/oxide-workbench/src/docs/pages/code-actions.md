@@ -11,6 +11,8 @@ The language server knows what can be fixed, rewritten or generated at any place
 
 Press {{action:editor.showIntentionActions}} (**Code** menu, or **Show Context Actions** at the top of the editor's right-click menu) to see what you can do at the caret, or with the selection.
 
+![The context actions for a function: Inline into all callers, Generate a documentation template and more](screenshot:context-actions)
+
 A list opens under the caret, with what the language server offers and what OxIDE itself can do there:
 
 - **Quick fixes** come first: fixes for a problem on those lines, the server's preferred fix leading.

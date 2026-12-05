@@ -24,6 +24,8 @@ The **Debug** tool window opens at the bottom ({{action:toolwindow.debug}}). Wit
 
 To add or remove a line breakpoint, click the line's number in the editor's gutter, or put the caret on the line and press {{action:debug.toggleBreakpoint}}. Breakpoints work in any file a language's debug adapter can debug. With the mouse over a line number, a faint dot shows where a breakpoint would go.
 
+![A line breakpoint: a red dot in the gutter](screenshot:breakpoint)
+
 Breakpoints are drawn in place of their line numbers:
 
 - **red**: a breakpoint;

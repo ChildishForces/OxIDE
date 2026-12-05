@@ -69,10 +69,13 @@ pub struct RustProfile;
 
 impl LanguageProfile for RustProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-rust",
-            include_str!("../../../docs/profile-rust.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-rust",
+                include_str!("../../../docs/profile-rust.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

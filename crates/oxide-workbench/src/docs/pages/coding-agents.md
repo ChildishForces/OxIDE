@@ -57,6 +57,8 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 The window lists the project's sessions, newest first, each with its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Right-click a session for **Rename…** and **Delete…** (deleting asks first).
 
+![The Agent Sessions tool window: New Session, and the sessions of this project](screenshot:agent-sessions)
+
 An open session's icon shows what it's doing: a spinner in its place while the agent starts, loads or works on it, and an orange dot on its corner while it waits for you to answer a question, review a plan or allow something. Rest the pointer on the icon to read the state (**Starting**, **Working** or **Needs input**). Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
 
 While a session is open, its subagents (helper agents it launched) are listed under it, each with its kind and what it was asked, and its state on its icon: a spinner while it runs, a red error icon if it failed, and a check once it's done. A subagent that launched its own has them under it. Double-click a subagent, or select it and press Enter, to open it in a tab of its own: what it was asked, its messages and steps, then its report once it's done. The tab follows the subagent while it works. It's for reading: you can't send a subagent a message. Subagents aren't listed for sessions that aren't open.

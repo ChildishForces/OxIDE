@@ -237,10 +237,12 @@ fn parse(
     parse_full(markdown, styler, diagrams, None).0
 }
 
-/// An image a document shows (D-672): pixels, or a picture rasterized at
-/// the size it's shown.
+/// An image a document shows (D-672): pixels, pixels made for a display
+/// `scale` times as dense (a screenshot at 2x is shown at half its pixels'
+/// size, D-1045), or a picture rasterized at the size it's shown.
 pub enum DocImage {
     Pixels(oxide_render::Frame),
+    Scaled(oxide_render::Frame, f32),
     Svg(Box<oxide_render::SvgImage>),
 }
 
@@ -249,6 +251,10 @@ impl DocImage {
     pub fn size(&self) -> (f32, f32) {
         match self {
             DocImage::Pixels(f) => (f.width as f32, f.height as f32),
+            DocImage::Scaled(f, scale) => {
+                let scale = scale.max(1.0);
+                (f.width as f32 / scale, f.height as f32 / scale)
+            }
             DocImage::Svg(s) => s.size(),
         }
     }
@@ -3656,12 +3662,14 @@ impl Widget for DocPopup {
                         let stale = match (&*image.0, raster.as_ref()) {
                             (_, None) => true,
                             (DocImage::Svg(_), Some((w, _))) => *w != px,
-                            (DocImage::Pixels(_), Some(_)) => false,
+                            (DocImage::Pixels(_) | DocImage::Scaled(..), Some(_)) => false,
                         };
                         if stale {
                             let surface = oxide_render::Surface::new();
                             match &*image.0 {
-                                DocImage::Pixels(f) => surface.set_frame(f.clone()),
+                                DocImage::Pixels(f) | DocImage::Scaled(f, _) => {
+                                    surface.set_frame(f.clone())
+                                }
                                 DocImage::Svg(svg) => {
                                     if let Some(frame) = svg.rasterize(px) {
                                         surface.set_frame(frame);
@@ -4021,6 +4029,19 @@ impl Widget for DocPopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screenshot made at 2x shows at half its pixels' size (D-1045).
+    #[test]
+    fn scaled_images_take_their_logical_size() {
+        let frame = oxide_render::Frame {
+            width: 200,
+            height: 100,
+            pixels: vec![0u8; 200 * 100 * 4].into(),
+            dirty: None,
+        };
+        assert_eq!(DocImage::Scaled(frame.clone(), 2.0).size(), (100.0, 50.0));
+        assert_eq!(DocImage::Pixels(frame).size(), (200.0, 100.0));
+    }
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
 
