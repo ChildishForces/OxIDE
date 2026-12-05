@@ -252,7 +252,7 @@ pub fn pipeline_type() -> ConfigType {
                 kind: FieldKind::Steps,
                 default: "",
                 placeholder: "",
-                help: "Run in order; one that fails stops the rest.",
+                help: "Run in order; one that fails stops the rest, unless it may fail.",
             },
             ConfigField {
                 key: CWD,
@@ -282,29 +282,33 @@ pub fn pipeline_type() -> ConfigType {
             let cwd = folder(root, v.get(CWD));
             let steps: Vec<crate::builds::BuildStep> = pipeline_steps(v)
                 .into_iter()
-                .filter_map(
-                    |PipelineStep {
-                         name: title,
-                         command,
-                     }| {
-                        let mut args = split_args(&command);
-                        if args.is_empty() {
-                            return None;
-                        }
-                        let program = args.remove(0);
-                        Some(crate::builds::BuildStep {
-                            title,
-                            config: RunConfig {
-                                name: String::new(),
-                                program,
-                                args,
-                                cwd: cwd.clone(),
-                                env: Vec::new(),
-                                ..Default::default()
-                            },
-                        })
-                    },
-                )
+                .filter_map(|s| {
+                    let mut args = split_args(&s.command);
+                    if args.is_empty() {
+                        return None;
+                    }
+                    let program = args.remove(0);
+                    // Its own folder and variables over the pipeline's
+                    // (D-1061).
+                    let dir = if s.cwd.trim().is_empty() {
+                        cwd.clone()
+                    } else {
+                        folder(root, Some(&s.cwd))
+                    };
+                    Some(crate::builds::BuildStep {
+                        title: s.name,
+                        config: RunConfig {
+                            name: String::new(),
+                            program,
+                            args,
+                            cwd: dir,
+                            env: parse_env(&s.env),
+                            ..Default::default()
+                        },
+                        skip: !s.enabled,
+                        continue_on_failure: s.continue_on_failure,
+                    })
+                })
                 .collect();
             if steps.is_empty() {
                 return Err("Add the steps to run".into());
@@ -320,13 +324,40 @@ pub fn pipeline_type() -> ConfigType {
     }
 }
 
-/// A step of a build pipeline (D-1057, D-1059): what the Build window
-/// calls it, and its command line.
+/// A step of a build pipeline (D-1057, D-1059, D-1061): what the Build
+/// window calls it, its command line, its own working directory
+/// (relative to the project; empty: the pipeline's) and environment
+/// variables (over the pipeline's), whether the pipeline goes on when it
+/// fails, and whether it runs at all (off: skipped).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PipelineStep {
     pub name: String,
     pub command: String,
+    pub cwd: String,
+    pub env: String,
+    pub continue_on_failure: bool,
+    pub enabled: bool,
 }
+
+impl Default for PipelineStep {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            cwd: String::new(),
+            env: String::new(),
+            continue_on_failure: false,
+            enabled: true,
+        }
+    }
+}
+
+/// A step's keys besides its name and command (D-1061), in the value and
+/// in `.oxide/run.toml`, written only when they differ from the defaults.
+const STEP_CWD: &str = "cwd";
+const STEP_ENV: &str = "env";
+const STEP_CONTINUE: &str = "continue_on_failure";
+const STEP_ENABLED: &str = "enabled";
 
 impl PipelineStep {
     /// A step from a line of a value saved before D-1059, `Name: command
@@ -337,10 +368,12 @@ impl PipelineStep {
             Some((name, cmd)) if !name.trim().is_empty() && !cmd.trim().is_empty() => Self {
                 name: name.trim().to_string(),
                 command: cmd.trim().to_string(),
+                ..Default::default()
             },
             _ => Self {
                 name: row.to_string(),
                 command: row.to_string(),
+                ..Default::default()
             },
         }
     }
@@ -364,6 +397,7 @@ pub fn pipeline_steps(values: &Values) -> Vec<PipelineStep> {
                     return None;
                 }
                 let name = s["name"].as_str().map(str::trim).unwrap_or("");
+                let text = |k: &str| s[k].as_str().unwrap_or("").trim().to_string();
                 Some(PipelineStep {
                     name: if name.is_empty() {
                         command.clone()
@@ -371,6 +405,10 @@ pub fn pipeline_steps(values: &Values) -> Vec<PipelineStep> {
                         name.to_string()
                     },
                     command,
+                    cwd: text(STEP_CWD),
+                    env: text(STEP_ENV),
+                    continue_on_failure: s[STEP_CONTINUE].as_bool().unwrap_or(false),
+                    enabled: s[STEP_ENABLED].as_bool().unwrap_or(true),
                 })
             })
             .collect(),
@@ -382,12 +420,28 @@ pub fn pipeline_steps(values: &Values) -> Vec<PipelineStep> {
     }
 }
 
-/// Steps as a pipeline's value (see [`pipeline_steps`]).
+/// Steps as a pipeline's value (see [`pipeline_steps`]): a step's other
+/// keys only where they differ from the defaults.
 pub fn steps_value(steps: &[PipelineStep]) -> String {
     Value::Array(
         steps
             .iter()
-            .map(|s| json!({ "name": s.name, "command": s.command }))
+            .map(|s| {
+                let mut o = json!({ "name": s.name, "command": s.command });
+                if !s.cwd.is_empty() {
+                    o[STEP_CWD] = s.cwd.clone().into();
+                }
+                if !s.env.is_empty() {
+                    o[STEP_ENV] = s.env.clone().into();
+                }
+                if s.continue_on_failure {
+                    o[STEP_CONTINUE] = true.into();
+                }
+                if !s.enabled {
+                    o[STEP_ENABLED] = false.into();
+                }
+                o
+            })
             .collect(),
     )
     .to_string()
@@ -1095,11 +1149,27 @@ impl RunConfigs {
                 } else {
                     out.push_str("steps = [\n");
                     for st in steps {
-                        out.push_str(&format!(
-                            "  {{ name = {}, command = {} }},\n",
-                            quote(&st.name),
-                            quote(&st.command.replace(&root_s, PROJECT_DIR))
-                        ));
+                        let mut keys = vec![
+                            format!("name = {}", quote(&st.name)),
+                            format!(
+                                "command = {}",
+                                quote(&st.command.replace(&root_s, PROJECT_DIR))
+                            ),
+                        ];
+                        if !st.cwd.is_empty() {
+                            let cwd = st.cwd.replace(&root_s, PROJECT_DIR);
+                            keys.push(format!("{STEP_CWD} = {}", quote(&cwd)));
+                        }
+                        if !st.env.is_empty() {
+                            keys.push(format!("{STEP_ENV} = {}", quote(&st.env)));
+                        }
+                        if st.continue_on_failure {
+                            keys.push(format!("{STEP_CONTINUE} = true"));
+                        }
+                        if !st.enabled {
+                            keys.push(format!("{STEP_ENABLED} = false"));
+                        }
+                        out.push_str(&format!("  {{ {} }},\n", keys.join(", ")));
                     }
                     out.push_str("]\n");
                 }
@@ -1143,8 +1213,14 @@ impl RunConfigs {
                                     Value::Object(
                                         t.iter()
                                             .filter_map(|(k, v)| {
-                                                let s = v.as_str()?.replace(PROJECT_DIR, &root_s);
-                                                Some((k.clone(), Value::String(s)))
+                                                let v = match v {
+                                                    toml::Value::String(s) => Value::String(
+                                                        s.replace(PROJECT_DIR, &root_s),
+                                                    ),
+                                                    toml::Value::Boolean(b) => Value::Bool(*b),
+                                                    _ => return None,
+                                                };
+                                                Some((k.clone(), v))
                                             })
                                             .collect(),
                                     )
@@ -1528,6 +1604,7 @@ mod tests {
         let step = |name: &str, command: &str| PipelineStep {
             name: name.into(),
             command: command.into(),
+            ..Default::default()
         };
         let steps = [
             step("Build: release", "make release"),
@@ -1594,10 +1671,15 @@ mod tests {
             PipelineStep {
                 name: "Build: release".into(),
                 command: "make release".into(),
+                ..Default::default()
             },
             PipelineStep {
                 name: "Package".into(),
                 command: "\"/work/app/tools/package.sh\" --fast".into(),
+                cwd: "/work/app/dist".into(),
+                env: "MODE=ship".into(),
+                continue_on_failure: true,
+                enabled: false,
             },
         ];
         let mut values = Values::new();

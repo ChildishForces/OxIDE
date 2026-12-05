@@ -201,21 +201,18 @@ impl Component for Form {
                 cx.state(move || on)
             })
             .collect();
-        // A pipeline's steps (D-1057, D-1059): how many, then a name and a
-        // command field each, plus a spare that Add Step clears and takes.
-        // Made last, so more steps only add hooks at the end; a slot
-        // reused after a removal is set before it shows.
+        // A pipeline's steps (D-1057, D-1059, D-1061): how many, then each
+        // one's fields and whether its section is open, plus a spare that
+        // Add Step resets and takes. Made last, so more steps only add
+        // hooks at the end; a slot reused after a removal is set before
+        // it shows.
         let initial = crate::run_configs::pipeline_steps(&c.values);
         let step_count: State<usize> = {
             let n = initial.len();
             cx.state(move || n)
         };
-        let step_rows: Vec<(State<String>, State<String>)> = (0..=step_count.get())
-            .map(|k| {
-                let s = initial.get(k).cloned();
-                let (name, command) = s.map_or_else(Default::default, |s| (s.name, s.command));
-                (cx.state(move || name), cx.state(move || command))
-            })
+        let step_rows: Vec<StepFields> = (0..=step_count.get())
+            .map(|k| StepFields::new(cx, initial.get(k).cloned().unwrap_or_default()))
             .collect();
         let debuggable = kind.is_some_and(|t| t.debug.is_some());
         // The controls' values go into the draft as they change.
@@ -240,10 +237,7 @@ impl Component for Form {
                     FieldKind::Steps => crate::run_configs::steps_value(
                         &step_rows[..step_count.get()]
                             .iter()
-                            .map(|(n, c)| crate::run_configs::PipelineStep {
-                                name: n.get().trim().to_string(),
-                                command: c.get().trim().to_string(),
-                            })
+                            .map(StepFields::step)
                             .collect::<Vec<_>>(),
                     ),
                     _ => texts[i].get(),
@@ -480,24 +474,75 @@ impl Component for Form {
     }
 }
 
-/// A pipeline's steps (D-1059): a row each with its name and command
-/// line, ↑ and ↓ to reorder and − to remove; Add Step under them. `rows`
-/// has a spare after the `count` shown.
-fn steps_editor(
-    f: &ConfigField,
-    count: State<usize>,
-    rows: &[(State<String>, State<String>)],
-) -> Vec<AnyView> {
-    const NAME_W: f32 = 170.0;
-    const BUTTONS_W: f32 = 3.0 * 28.0 + 2.0 * 4.0;
-    let command_w = FORM_W - NAME_W - BUTTONS_W - 2.0 * 8.0;
+/// A pipeline step's fields in the form (D-1061), and whether its
+/// section is open. `Copy`: the buttons' closures take them.
+#[derive(Clone, Copy)]
+struct StepFields {
+    name: State<String>,
+    command: State<String>,
+    cwd: State<String>,
+    env: State<String>,
+    continue_on_failure: State<bool>,
+    enabled: State<bool>,
+    open: State<bool>,
+}
+
+impl StepFields {
+    /// Its state hooks, made from `s` the first time.
+    fn new(cx: &mut ViewCx, s: crate::run_configs::PipelineStep) -> Self {
+        let crate::run_configs::PipelineStep {
+            name,
+            command,
+            cwd,
+            env,
+            continue_on_failure,
+            enabled,
+        } = s;
+        Self {
+            name: cx.state(move || name),
+            command: cx.state(move || command),
+            cwd: cx.state(move || cwd),
+            env: cx.state(move || env),
+            continue_on_failure: cx.state(move || continue_on_failure),
+            enabled: cx.state(move || enabled),
+            open: cx.state(|| false),
+        }
+    }
+
+    fn step(&self) -> crate::run_configs::PipelineStep {
+        crate::run_configs::PipelineStep {
+            name: self.name.get().trim().to_string(),
+            command: self.command.get().trim().to_string(),
+            cwd: self.cwd.get().trim().to_string(),
+            env: self.env.get().trim().to_string(),
+            continue_on_failure: self.continue_on_failure.get(),
+            enabled: self.enabled.get(),
+        }
+    }
+
+    /// Take `s`'s values, open as `open`.
+    fn set(&self, s: &crate::run_configs::PipelineStep, open: bool) {
+        self.name.set(s.name.clone());
+        self.command.set(s.command.clone());
+        self.cwd.set(s.cwd.clone());
+        self.env.set(s.env.clone());
+        self.continue_on_failure.set(s.continue_on_failure);
+        self.enabled.set(s.enabled);
+        self.open.set(open);
+    }
+}
+
+/// A pipeline's steps (D-1061): an accordion, a section a step, each
+/// opening on its own. A section's header has its name and command
+/// (or that it's off) with ↑ and ↓ to reorder and − to remove; open, its
+/// fields. Add Step adds one, open. `rows` has a spare after the `count`
+/// shown.
+fn steps_editor(f: &ConfigField, count: State<usize>, rows: &[StepFields]) -> Vec<AnyView> {
+    const INNER_LABEL_W: f32 = 140.0;
+    // Inside a section's box and its content's padding.
+    let inner_field_w = FORM_W - 16.0 - INNER_LABEL_W - GAP;
     let n = count.get();
-    let rows: Vec<(State<String>, State<String>)> = rows.to_vec();
-    // Row `a`'s fields take row `b`'s values.
-    let copy = |rows: &[(State<String>, State<String>)], a: usize, b: usize| {
-        rows[a].0.set(rows[b].0.get());
-        rows[a].1.set(rows[b].1.get());
-    };
+    let rows: Vec<StepFields> = rows.to_vec();
     let mut items: Vec<AnyView> = vec![label(f.title).bold().boxed()];
     if n == 0 {
         items.push(
@@ -506,75 +551,116 @@ fn steps_editor(
                 .size(12.0)
                 .boxed(),
         );
-    } else {
-        items.push(
-            oxide_ui::hstack![
-                label("Name").secondary().size(12.0).width(NAME_W),
-                label("Command line").secondary().size(12.0),
-            ]
-            .spacing(8.0)
-            .boxed(),
-        );
     }
+    let inner_row = |title: &str, control: AnyView| -> AnyView {
+        oxide_ui::hstack![label(title.to_string()).width(INNER_LABEL_W), control]
+            .spacing(GAP)
+            .alignment(view::Alignment::Center)
+            .boxed()
+    };
     for k in 0..n {
+        let r = rows[k];
         let (up, down, remove) = (rows.clone(), rows.clone(), rows.clone());
-        let mut buttons: Vec<AnyView> = Vec::new();
-        buttons.push(
+        let accessories = vec![
             button("↑")
                 .compact()
                 .on_click(move || {
                     if k > 0 {
-                        let (an, ac) = (up[k].0.get(), up[k].1.get());
-                        copy(&up, k, k - 1);
-                        up[k - 1].0.set(an);
-                        up[k - 1].1.set(ac);
+                        let (a, b) = (up[k], up[k - 1]);
+                        let (sa, oa) = (a.step(), a.open.get());
+                        a.set(&b.step(), b.open.get());
+                        b.set(&sa, oa);
                     }
                 })
                 .boxed(),
-        );
-        buttons.push(
             button("↓")
                 .compact()
                 .on_click(move || {
                     if k + 1 < count.get() {
-                        let b = down[k + 1];
-                        let (bn, bc) = (b.0.get(), b.1.get());
-                        copy(&down, k + 1, k);
-                        down[k].0.set(bn);
-                        down[k].1.set(bc);
+                        let (a, b) = (down[k], down[k + 1]);
+                        let (sa, oa) = (a.step(), a.open.get());
+                        a.set(&b.step(), b.open.get());
+                        b.set(&sa, oa);
                     }
                 })
                 .boxed(),
-        );
-        buttons.push(
             button("−")
                 .compact()
                 .on_click(move || {
                     let n = count.get();
                     for j in k..n.saturating_sub(1) {
-                        copy(&remove, j, j + 1);
+                        let next = remove[j + 1];
+                        remove[j].set(&next.step(), next.open.get());
                     }
                     count.set(n.saturating_sub(1));
                 })
                 .boxed(),
-        );
-        items.push(
-            oxide_ui::hstack![
-                text_field("Name", rows[k].0).width(NAME_W),
-                text_field("Command line", rows[k].1).width(command_w),
-                view::hstack(buttons).spacing(4.0),
-            ]
+        ];
+        let command = r.command.get();
+        let detail = if r.enabled.get() {
+            command
+        } else {
+            format!("Off · {command}")
+        };
+        let content = r.open.get().then(|| {
+            view::vstack(vec![
+                inner_row(
+                    "Name",
+                    text_field("What the Build window calls it", r.name)
+                        .width(inner_field_w)
+                        .boxed(),
+                ),
+                inner_row(
+                    "Command line",
+                    text_field("A program and its arguments", r.command)
+                        .width(inner_field_w)
+                        .boxed(),
+                ),
+                inner_row(
+                    "Working directory",
+                    text_field("The pipeline's", r.cwd)
+                        .width(inner_field_w)
+                        .boxed(),
+                ),
+                inner_row(
+                    "Environment variables",
+                    text_field("Over the pipeline's: VAR=value; VAR1=value1", r.env)
+                        .width(inner_field_w)
+                        .boxed(),
+                ),
+                oxide_ui::hstack![
+                    label("").width(INNER_LABEL_W),
+                    toggle(
+                        "Continue the pipeline if this step fails",
+                        r.continue_on_failure
+                    )
+                ]
+                .spacing(GAP)
+                .boxed(),
+                oxide_ui::hstack![
+                    label("").width(INNER_LABEL_W),
+                    toggle("Enabled (off: the step is skipped)", r.enabled)
+                ]
+                .spacing(GAP)
+                .boxed(),
+            ])
             .spacing(8.0)
-            .alignment(view::Alignment::Center)
-            .boxed(),
-        );
+            .boxed()
+        });
+        items.push(view::disclosure_section(
+            view::disclosure(r.name.get(), r.open)
+                .placeholder("Unnamed step")
+                .detail(detail),
+            accessories,
+            content,
+            FORM_W,
+        ));
     }
     let spare = rows[n];
     items.push(
         button("Add Step")
             .on_click(move || {
-                spare.0.set(String::new());
-                spare.1.set(String::new());
+                spare.set(&crate::run_configs::PipelineStep::default(), true);
                 count.set(count.get() + 1);
             })
             .boxed(),

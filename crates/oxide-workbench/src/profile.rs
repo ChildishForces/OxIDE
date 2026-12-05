@@ -727,6 +727,8 @@ pub enum BuildEvent {
     Step { id: u32, title: String },
     /// Step `id` ended, how, and how long it took.
     StepDone { id: u32, ok: bool, ms: f32 },
+    /// Step `id` didn't run: turned off (D-1061).
+    StepSkipped { id: u32, title: String },
     /// A tool's output (standard error if `err`), or a command line.
     Output { text: String, kind: OutputKind },
     /// The run ended: how, and a line about it if it failed.

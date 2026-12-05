@@ -119,9 +119,18 @@ A **Compound** configuration runs several others together, as IntelliJ's does: a
 
 ### Build pipelines
 
-A **Build Pipeline** configuration runs several commands one after another as one build in the **Build** tool window: build a program, then package it, sign it and check it, say. Add one with **Add New Configuration ▸ Build Pipeline**. Under **Steps**, click **Add Step** for each step, then give it a **Name** (what the Build window calls it) and a **Command line** (`codesign --sign "My ID" dist/App.app`). Steps run from the top: move one with ↑ and ↓, and remove it with −. Quote an argument that has spaces in it. A step's command isn't run by a shell, so to use pipes or variables, make it `sh -c '…'`. **Working directory** and **Environment variables** apply to every step. The form's **Steps** box shows what each step will run.
+A **Build Pipeline** configuration runs several commands one after another as one build in the **Build** tool window: build a program, then package it, sign it and check it, say. Add one with **Add New Configuration ▸ Build Pipeline**. Under **Steps**, each step is a section you open and close by clicking its header (or pressing Space or Enter on it). A closed section shows the step's name and command line. Click **Add Step** for a new step: its section opens, ready to fill in. In a step's section:
 
-Run it from the title bar, or build it with {{action:build.buildConfiguration}}: either runs the pipeline in the Build window's **Build Output** tab. Each step is a row under the headline, showing whether it's running, finished or failed, when it ended and how long it took. A step that fails stops the pipeline, and the headline says which step it was. Select a step to see only its output (it keeps up while the step runs); select the headline to see the whole output. **Rerun** runs the pipeline again from its first step, and **Stop** stops the step that's running. A pipeline has no **Build** step before launch of its own (running it is building it). As another configuration's **Run Another Configuration** step, it runs and is waited for, and the configuration launches only if every step succeeded. It can't be debugged. In `.oxide/run.toml` its `steps` are an array of tables, each with a `name` and a `command`, which OxIDE writes one a line:
+- **Name**: what the Build window calls it.
+- **Command line**: the program and its arguments (`codesign --sign "My ID" dist/App.app`). Quote an argument that has spaces in it. A step's command isn't run by a shell, so to use pipes or variables, make it `sh -c '…'`.
+- **Working directory**: where it runs, relative to the project. Leave it empty for the pipeline's.
+- **Environment variables**: added over the pipeline's, as `VAR=value; VAR1=value1`.
+- **Continue the pipeline if this step fails**: when it fails, the steps after it still run. The pipeline finishes without failing and says how many steps failed.
+- **Enabled**: turn it off to skip the step without removing it. The section's header says **Off**, and the Build window shows the step as skipped.
+
+Steps run from the top: move one with ↑ and ↓ at the right of its header, and remove it with −. The pipeline's own **Working directory** and **Environment variables** apply to every step. The form's **Steps** box shows what each step will run.
+
+Run it from the title bar, or build it with {{action:build.buildConfiguration}}: either runs the pipeline in the Build window's **Build Output** tab. Each step is a row under the headline, showing whether it's running, finished, failed or skipped, when it ended and how long it took. A step that fails stops the pipeline, and the headline says which step it was, unless the step may fail. Select a step to see only its output (it keeps up while the step runs); select the headline to see the whole output. **Rerun** runs the pipeline again from its first step, and **Stop** stops the step that's running. A pipeline has no **Build** step before launch of its own (running it is building it). As another configuration's **Run Another Configuration** step, it runs and is waited for, and the configuration launches only if every step succeeded. It can't be debugged. In `.oxide/run.toml` its `steps` are an array of tables, each with a `name` and a `command`, plus `cwd`, `env`, `continue_on_failure = true` and `enabled = false` when they're set. OxIDE writes them one a line:
 
 ```toml
 [[configuration]]
@@ -129,7 +138,8 @@ name = "Release"
 type = "pipeline"
 steps = [
   { name = "Build", command = "make release" },
-  { name = "Package", command = '"$PROJECT_DIR$/tools/package.sh" --sign' },
+  { name = "Lint", command = "make lint", continue_on_failure = true },
+  { name = "Package", command = '"$PROJECT_DIR$/tools/package.sh" --sign', cwd = "dist", env = "MODE=ship" },
 ]
 
 ```

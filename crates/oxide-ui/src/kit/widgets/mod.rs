@@ -5,6 +5,7 @@ mod button;
 mod color_picker;
 pub mod context_menu;
 mod dialog;
+mod disclosure;
 pub mod doc_popup;
 pub mod expansion;
 pub mod fade;
@@ -43,6 +44,7 @@ pub use button::{Button, ButtonSize};
 pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::{Dialog, DialogContent};
+pub use disclosure::{DISCLOSURE_ROW, Disclosure};
 pub use doc_popup::{
     CodeStyler, DiagramRenderer, DocImage, DocLook, DocPopup, DocRow, DocRowKind, ImageLoader,
     ImagesArrived, render_rows,

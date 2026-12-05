@@ -49,20 +49,27 @@ pub struct BuildCommand {
     pub steps: Vec<BuildStep>,
 }
 
-/// A step of a pipeline: what the Build window calls it, and its command.
-#[derive(Clone, Debug, PartialEq)]
+/// A step of a pipeline: what the Build window calls it, its command,
+/// whether it's skipped (turned off), and whether the pipeline goes on
+/// when it fails (D-1061).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildStep {
     pub title: String,
     pub config: RunConfig,
+    pub skip: bool,
+    pub continue_on_failure: bool,
 }
 
 impl BuildCommand {
-    /// Environment variables for its command, or each of its steps'
-    /// (the later ones win).
+    /// The configuration's environment variables: over its command's
+    /// own, under each of its steps' own (a step's are its own settings,
+    /// over its pipeline's; D-1061).
     pub fn add_env(&mut self, env: &[(String, String)]) {
         self.config.env.extend(env.iter().cloned());
         for s in &mut self.steps {
-            s.config.env.extend(env.iter().cloned());
+            let mut all = env.to_vec();
+            all.append(&mut s.config.env);
+            s.config.env = all;
         }
     }
 
@@ -194,6 +201,21 @@ struct Running {
     step: Option<(u32, String, std::time::Instant)>,
     rest: std::collections::VecDeque<BuildStep>,
     wake: crate::console::Wake,
+    /// Whether the pipeline goes on if this step fails, and how many
+    /// steps before it failed so (D-1061).
+    continue_on_failure: bool,
+    failed: u32,
+}
+
+/// What a pipeline's step runs with: its place, the steps after it,
+/// whether the pipeline goes on if it fails, and how many failed so
+/// before it (D-1061).
+struct StepRun {
+    id: u32,
+    title: String,
+    rest: std::collections::VecDeque<BuildStep>,
+    continue_on_failure: bool,
+    failed: u32,
 }
 
 /// Runs builds, one at a time: a new one stops the one under way, but
@@ -243,32 +265,81 @@ impl Builder {
             stop: Some(STOP_BUILD),
         });
         self.last = Some(command.clone());
-        let mut rest: std::collections::VecDeque<BuildStep> = command.steps.into();
-        let (config, step) = match rest.pop_front() {
-            Some(first) => (first.config, Some(first.title)),
-            None => (command.config, None),
-        };
-        let reader = command.reader.as_ref().map(|r| r());
-        self.spawn(config, step, 0, rest, reader, purpose, wake);
+        if command.steps.is_empty() {
+            let reader = command.reader.as_ref().map(|r| r());
+            self.spawn(command.config, None, reader, purpose, wake);
+        } else {
+            self.advance(command.steps.into(), 0, 0, Vec::new(), purpose, wake);
+        }
     }
 
-    /// Run `config` (a pipeline's step `id`, titled, if `step`), the
-    /// steps after it to follow; if it can't start, the build ends.
-    #[allow(clippy::too_many_arguments)]
+    /// A pipeline's next step from `rest` (as step `id`): the ones turned
+    /// off reported skipped, the first that isn't started; none left, the
+    /// pipeline finished well (`failed` steps failed and it went on;
+    /// D-1061). `messages`: the build's so far.
+    fn advance(
+        &mut self,
+        mut rest: std::collections::VecDeque<BuildStep>,
+        mut id: u32,
+        failed: u32,
+        messages: Vec<BuildMessage>,
+        purpose: Purpose,
+        wake: crate::console::Wake,
+    ) {
+        loop {
+            match rest.pop_front() {
+                Some(s) if s.skip => {
+                    self.events
+                        .push(BuildEvent::StepSkipped { id, title: s.title });
+                    id += 1;
+                }
+                Some(s) => {
+                    let run = StepRun {
+                        id,
+                        title: s.title,
+                        rest,
+                        continue_on_failure: s.continue_on_failure,
+                        failed,
+                    };
+                    self.spawn(s.config, Some(run), None, purpose, wake);
+                    // The build's messages so far stay with it.
+                    if let Some(r) = &mut self.running {
+                        r.messages = messages;
+                    }
+                    return;
+                }
+                None => {
+                    let message = match failed {
+                        0 => None,
+                        1 => Some("1 step failed".to_string()),
+                        n => Some(format!("{n} steps failed")),
+                    };
+                    self.events.push(BuildEvent::Finished { ok: true, message });
+                    self.ended.push(Finished {
+                        ok: true,
+                        messages,
+                        purpose,
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Run `config` (a pipeline's step, if `step`); if it can't start,
+    /// the build ends (or, for a step that may fail, goes on).
     fn spawn(
         &mut self,
         config: RunConfig,
-        step: Option<String>,
-        id: u32,
-        rest: std::collections::VecDeque<BuildStep>,
+        step: Option<StepRun>,
         reader: Option<Box<dyn BuildOutput>>,
         purpose: Purpose,
         wake: crate::console::Wake,
     ) {
-        if let Some(title) = &step {
+        if let Some(st) = &step {
             self.events.push(BuildEvent::Step {
-                id,
-                title: title.clone(),
+                id: st.id,
+                title: st.title.clone(),
             });
         }
         let mut line = vec![config.program.clone()];
@@ -279,15 +350,26 @@ impl Builder {
         });
         match Program::spawn(&config, wake.clone()) {
             Ok(program) => {
+                let (step, rest, continue_on_failure, failed) = match step {
+                    Some(st) => (
+                        Some((st.id, st.title, std::time::Instant::now())),
+                        st.rest,
+                        st.continue_on_failure,
+                        st.failed,
+                    ),
+                    None => (None, Default::default(), false, 0),
+                };
                 self.running = Some(Running {
                     reader,
                     program,
                     partial: String::new(),
                     messages: Vec::new(),
                     purpose,
-                    step: step.map(|t| (id, t, std::time::Instant::now())),
+                    step,
                     rest,
                     wake,
+                    continue_on_failure,
+                    failed,
                 });
             }
             Err(e) => {
@@ -295,20 +377,25 @@ impl Builder {
                     text: format!("Can't run {}: {e}\n", config.program),
                     kind: OutputKind::Err,
                 });
-                if step.is_some() {
+                if let Some(st) = &step {
                     self.events.push(BuildEvent::StepDone {
-                        id,
+                        id: st.id,
                         ok: false,
                         ms: 0.0,
                     });
                 }
                 let why = format!("can't run {}", config.program);
+                let message = match step {
+                    Some(st) if st.continue_on_failure => {
+                        self.advance(st.rest, st.id + 1, st.failed + 1, Vec::new(), purpose, wake);
+                        return;
+                    }
+                    Some(st) => format!("{}: {why}", st.title),
+                    None => why,
+                };
                 self.events.push(BuildEvent::Finished {
                     ok: false,
-                    message: Some(match &step {
-                        Some(t) => format!("{t}: {why}"),
-                        None => why,
-                    }),
+                    message: Some(message),
                 });
                 // Nothing to wait for: it ended now.
                 self.ended.push(Finished {
@@ -340,8 +427,9 @@ impl Builder {
     pub fn poll(&mut self) -> (Vec<BuildEvent>, Vec<Finished>) {
         let mut ended = std::mem::take(&mut self.ended);
         let mut done = None;
-        // A pipeline's next step to start (its id).
-        let mut next: Option<u32> = None;
+        // A pipeline's next step to start (its id), and how many have
+        // failed so far and it went on.
+        let mut next: Option<(u32, u32)> = None;
         if let Some(r) = &mut self.running {
             for chunk in r.program.poll() {
                 match chunk {
@@ -372,8 +460,9 @@ impl Builder {
                                 ok,
                                 ms: at.elapsed().as_secs_f32() * 1000.0,
                             });
-                            if ok && !r.rest.is_empty() {
-                                next = Some(*id + 1);
+                            // Well, or allowed to fail: on with the rest.
+                            if ok || r.continue_on_failure {
+                                next = Some((*id + 1, r.failed + u32::from(!ok)));
                                 continue;
                             }
                         }
@@ -427,26 +516,10 @@ impl Builder {
                 self.running = None;
             }
         }
-        if let Some(id) = next
-            && let Some(mut r) = self.running.take()
-            && let Some(step) = r.rest.pop_front()
+        if let Some((id, failed)) = next
+            && let Some(r) = self.running.take()
         {
-            let messages = std::mem::take(&mut r.messages);
-            self.spawn(
-                step.config,
-                Some(step.title),
-                id,
-                r.rest,
-                None,
-                r.purpose,
-                r.wake,
-            );
-            // The build's messages so far stay with it.
-            if let Some(n) = &mut self.running {
-                n.messages = messages;
-            } else if let Some(f) = self.ended.last_mut() {
-                f.messages = messages;
-            }
+            self.advance(r.rest, id, failed, r.messages, r.purpose, r.wake);
         }
         ended.extend(done);
         if self.running.is_none()
@@ -645,6 +718,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 ..Default::default()
             },
+            ..Default::default()
         }
     }
 
@@ -751,6 +825,7 @@ mod tests {
                     cwd: std::env::temp_dir(),
                     ..Default::default()
                 },
+                ..Default::default()
             }]),
         );
         assert!(!finished.ok);
@@ -758,6 +833,73 @@ mod tests {
             events.last(),
             Some(BuildEvent::Finished { ok: false, message: Some(m) }) if m.starts_with("Missing: can't run")
         ));
+    }
+
+    /// A step turned off is reported skipped and doesn't run; one that
+    /// may fail lets the pipeline go on, which still finishes well but
+    /// says how many failed (D-1061). One that may fail and can't start
+    /// goes on too.
+    #[test]
+    fn steps_turned_off_are_skipped_and_some_may_fail() {
+        let mut b = Builder::default();
+        let off = BuildStep {
+            skip: true,
+            ..sh_step("Off", "echo off")
+        };
+        let may_fail = BuildStep {
+            continue_on_failure: true,
+            ..sh_step("Lint", "exit 2")
+        };
+        let missing = BuildStep {
+            continue_on_failure: true,
+            config: RunConfig {
+                program: "/no/such/program".into(),
+                cwd: std::env::temp_dir(),
+                ..Default::default()
+            },
+            ..sh_step("Missing", "")
+        };
+        let (events, finished) = run_to_end(
+            &mut b,
+            BuildCommand {
+                title: "Release".into(),
+                config: RunConfig::default(),
+                reader: None,
+                steps: vec![off, may_fail, missing, sh_step("Last", "echo last")],
+            },
+        );
+        assert!(finished.ok);
+        let shape: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                BuildEvent::Step { id, title } => Some(format!("step {id} {title}")),
+                BuildEvent::StepSkipped { id, title } => Some(format!("skipped {id} {title}")),
+                BuildEvent::StepDone { id, ok, .. } => Some(format!("done {id} {ok}")),
+                BuildEvent::Output {
+                    text,
+                    kind: OutputKind::Out,
+                } => Some(format!("out {}", text.trim())),
+                BuildEvent::Finished { ok, message } => Some(format!(
+                    "finished {ok} {}",
+                    message.clone().unwrap_or_default()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "skipped 0 Off",
+                "step 1 Lint",
+                "done 1 false",
+                "step 2 Missing",
+                "done 2 false",
+                "step 3 Last",
+                "out last",
+                "done 3 true",
+                "finished true 2 steps failed",
+            ]
+        );
     }
 
     #[test]

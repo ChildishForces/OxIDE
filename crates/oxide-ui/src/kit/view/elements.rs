@@ -275,6 +275,129 @@ impl View for ToggleView {
     fn teardown(&self, _id: &mut WidgetId) {}
 }
 
+// ── disclosure ──────────────────────────────────────────────────────────
+
+/// A disclosure header bound to `open` (D-1061): its chevron, title and
+/// muted detail. Usually inside [`disclosure_section`].
+#[derive(Clone, PartialEq)]
+pub struct DisclosureView {
+    title: String,
+    placeholder: String,
+    detail: String,
+    open: State<bool>,
+}
+
+/// A section's header that opens and closes it (SwiftUI's
+/// `DisclosureGroup` label), bound to `open`.
+pub fn disclosure(title: impl Into<String>, open: State<bool>) -> DisclosureView {
+    DisclosureView {
+        title: title.into(),
+        placeholder: String::new(),
+        detail: String::new(),
+        open,
+    }
+}
+
+impl DisclosureView {
+    /// Muted text after the title: a summary of what's inside.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    /// Shown, muted, while the title is empty.
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+}
+
+impl View for DisclosureView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let open = self.open;
+        cx.insert(
+            crate::kit::widgets::Disclosure::new(self.title.clone(), open.get())
+                .placeholder(self.placeholder.clone())
+                .detail(self.detail.clone())
+                .on_toggle(move |_, o| open.set(o)),
+        )
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        let open = self.open.get();
+        let state = self.open;
+        let mut repaint = false;
+        if let Some(d) = cx
+            .tree
+            .get_mut_quiet::<crate::kit::widgets::Disclosure>(*id)
+        {
+            if self.title != prev.title {
+                d.set_title(self.title.clone());
+                repaint = true;
+            }
+            if self.placeholder != prev.placeholder {
+                d.set_placeholder(self.placeholder.clone());
+                repaint = true;
+            }
+            if self.detail != prev.detail {
+                d.set_detail(self.detail.clone());
+                repaint = true;
+            }
+            if d.is_open() != open {
+                d.set_open(open);
+                repaint = true;
+            }
+            if self.open != prev.open {
+                d.set_on_toggle(move |_, o| state.set(o));
+            }
+        }
+        if repaint {
+            let f = cx.tree.frame(*id);
+            cx.tree.invalidate(f);
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+/// A section of an accordion (D-1061): its header (a [`disclosure`], then
+/// `accessories` such as buttons, at its right) over `content` while
+/// open, in a rounded box `width` wide. Sections open and close on their
+/// own; put them in a `vstack` for an accordion.
+pub fn disclosure_section(
+    header: DisclosureView,
+    accessories: Vec<AnyView>,
+    content: Option<AnyView>,
+    width: f32,
+) -> AnyView {
+    let mut head: Vec<AnyView> = vec![header.boxed()];
+    if !accessories.is_empty() {
+        head.push(hstack(accessories).spacing(4.0).boxed());
+    }
+    let mut rows: Vec<AnyView> = vec![
+        hstack(head)
+            .spacing(4.0)
+            .frame(Some(width - 2.0 * SECTION_PAD), None)
+            .boxed(),
+    ];
+    if let Some(c) = content {
+        rows.push(c.padding(SECTION_PAD).boxed());
+    }
+    vstack(rows)
+        .spacing(0.0)
+        .padding(SECTION_PAD)
+        .frame(Some(width), None)
+        .background(theme::FILL_CONTROL)
+        .rounded(6.0)
+        .boxed()
+}
+
+/// Inside a section's box, around its header and content.
+const SECTION_PAD: f32 = 4.0;
+
 // ── text field ──────────────────────────────────────────────────────────
 
 #[derive(Clone, PartialEq)]

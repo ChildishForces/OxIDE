@@ -8,11 +8,11 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, DocPopup, FadeIn, Hairline, IconBar,
-    Label, Link, ListEditor, ListItems, ListView, MemoryTable, MenuEntry, MenuRow, NavItem, Panel,
-    PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup, SearchField,
-    SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toggle,
-    Tooltip, scroll_view, split_view,
+    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup, FadeIn,
+    Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable, MenuEntry,
+    MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup,
+    SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField,
+    Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -127,6 +127,33 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use a link for the main action of a dialog: use a button.",
                 "Write \"click here\".",
+            ],
+        },
+        Story {
+            group: "Content",
+            name: "Disclosure",
+            icon: icons::chevron_right,
+            lead: "A section's header that opens and closes it, for an accordion of sections that each hold a few fields: a pipeline's steps, a list of rules. Its chevron says whether it's open; a muted detail after the title sums up what's inside, so a closed section still says what it holds. A click, Space or Enter toggles it.",
+            api: "kit::widgets::Disclosure, view::disclosure_section",
+            refs: &["D-1061"],
+            knobs: &[
+                Knob::Text("Title", "Sign the app"),
+                Knob::Text("Detail", "codesign --sign \"My ID\" dist/App.app"),
+                Knob::Text("Placeholder", "Unnamed step"),
+                Knob::Toggle("Open", false),
+            ],
+            play: Some(play_disclosure),
+            code: code_disclosure,
+            gallery: Some(disclosures),
+            dos: &[
+                "Sum up a section in its detail (its command, its value), so it reads without opening.",
+                "Let sections open on their own; open a section the user just added.",
+                "Put a section's own actions (move, remove) at the right of its header.",
+            ],
+            donts: &[
+                "Hide the only field a form needs inside a closed section.",
+                "Nest an accordion in an accordion.",
+                "Use it for navigation between pages: that's a sidebar or tabs.",
             ],
         },
         Story {
@@ -997,6 +1024,81 @@ fn links(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         Label::new("No run configurations.").color(theme::UI_TEXT_MUTED),
     );
     tree.add_child(b, Link::new("Add one"));
+}
+
+// ── Disclosure ─────────────────────────────────────────────────────────
+
+fn play_disclosure(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(sized(420.0, 28.0)));
+    let r = cx.requests.clone();
+    let title = k.text("Title").to_string();
+    let t = title.clone();
+    tree.add_child(
+        holder,
+        Disclosure::new(title, k.on("Open"))
+            .detail(k.text("Detail"))
+            .placeholder(k.text("Placeholder"))
+            .on_toggle(move |_, open| {
+                log(
+                    &r,
+                    format!("{}: {}", t, if open { "opened" } else { "closed" }),
+                )
+            }),
+    );
+}
+
+fn code_disclosure(k: &Knobs) -> String {
+    format!(
+        "// Declarative: a section of an accordion, its content while open.\n\
+         let open = cx.state(|| {});\n\
+         view::disclosure_section(\n    \
+             view::disclosure({}, open)\n        \
+                 .detail({})\n        \
+                 .placeholder({}),\n    \
+             vec![button(\"−\").compact().on_click(remove).boxed()],\n    \
+             open.get().then(|| fields.boxed()),\n    \
+             FORM_W,\n\
+         )",
+        k.on("Open"),
+        lit(k.text("Title")),
+        lit(k.text("Detail")),
+        lit(k.text("Placeholder")),
+    )
+}
+
+fn disclosures(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(tree, doc, "An accordion: each section opens on its own");
+    let col = tree.add_child(b, Panel::new(column(6.0)));
+    for (title, detail, open) in [
+        ("Build", "make release", false),
+        (
+            "Sign the app",
+            "codesign --sign \"My ID\" dist/App.app",
+            true,
+        ),
+        (
+            "Notarize",
+            "Off · xcrun notarytool submit dist/App.zip",
+            false,
+        ),
+    ] {
+        let holder = tree.add_child(col, Panel::new(sized(420.0, 28.0)));
+        tree.add_child(holder, Disclosure::new(title, open).detail(detail));
+        if open {
+            tree.add_child(
+                col,
+                Label::new("Its fields show here while it's open.").color(theme::UI_TEXT_SECONDARY),
+            );
+        }
+    }
+    let b = section(tree, doc, "Untitled: the placeholder, muted");
+    let holder = tree.add_child(b, Panel::new(sized(420.0, 28.0)));
+    tree.add_child(
+        holder,
+        Disclosure::new("", true)
+            .placeholder("Unnamed step")
+            .detail("A program and its arguments"),
+    );
 }
 
 // ── Sidebar item ───────────────────────────────────────────────────────

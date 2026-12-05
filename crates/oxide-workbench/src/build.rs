@@ -33,6 +33,8 @@ enum State {
     Running,
     Ok,
     Failed,
+    /// A step that didn't run: turned off (D-1061).
+    Skipped,
 }
 
 #[derive(Clone, Debug)]
@@ -314,6 +316,14 @@ impl Build {
                             id,
                             title,
                             state: State::Running,
+                            ms: None,
+                            at: clock(),
+                            output: Vec::new(),
+                        }),
+                        BuildEvent::StepSkipped { id, title } => run.steps.push(Step {
+                            id,
+                            title,
+                            state: State::Skipped,
                             ms: None,
                             at: clock(),
                             output: Vec::new(),
@@ -893,7 +903,11 @@ fn show_tree(
     icon_for: Option<&dyn Fn(&str) -> oxide_render::Icon>,
 ) -> Option<Vec<Option<Detail>>> {
     let headline = match (&run.ended, run.state) {
-        (Some(_), State::Ok) => format!("{}: finished", run.title),
+        (Some(_), State::Ok) => match &run.message {
+            // Steps that failed and it went on (D-1061).
+            Some(m) => format!("{}: finished, {m}", run.title),
+            None => format!("{}: finished", run.title),
+        },
         (Some(_), _) => match &run.message {
             Some(m) => format!("{}: failed: {m}", run.title),
             None => format!("{}: failed", run.title),
@@ -907,6 +921,7 @@ fn show_tree(
     let state_icon = |state: State| {
         match state {
             State::Running => oxide_ui::icons::test_not_run(),
+            State::Skipped => oxide_ui::icons::test_ignored(),
             State::Ok => oxide_ui::icons::test_passed(),
             State::Failed => oxide_ui::icons::test_error(),
         }
@@ -962,7 +977,11 @@ fn show_tree(
     );
     nodes[head as usize].is_dir = true;
     for (k, s) in run.steps.iter().enumerate() {
-        let time = s.ms.map(duration).unwrap_or_default();
+        let time = if s.state == State::Skipped {
+            "skipped".to_string()
+        } else {
+            s.ms.map(duration).unwrap_or_default()
+        };
         add(
             &mut nodes,
             head,
