@@ -198,7 +198,7 @@ impl ScrollView {
     fn fade_rect(&self) -> Option<Rect> {
         let (h, ..) = self.bottom_fade?;
         let b = self.bounds;
-        let s = self.scale.max(1.0);
+        let s = self.device_scale();
         let top = ((b.y + b.h - h) * s).round() / s;
         Some(Rect::new(b.x, top, b.w, b.y + b.h - top))
     }
@@ -206,7 +206,7 @@ impl ScrollView {
     /// The hairline's row: the top device pixel.
     fn hairline_rect(&self) -> Rect {
         let b = self.bounds;
-        Rect::new(b.x, b.y, b.w, 1.0 / self.scale.max(1.0))
+        Rect::new(b.x, b.y, b.w, 1.0 / self.device_scale())
     }
 
     /// Without one or other scrollbar (`ScrollView::new().bars(x, y)`).
@@ -237,7 +237,7 @@ impl ScrollView {
         let bottom = self.fade_rect().map_or(bottom, |f| bottom.max(f.h));
         // The hairline's row stays put (D-433).
         let top = if self.top_hairline {
-            1.0 / self.scale.max(1.0)
+            1.0 / self.device_scale()
         } else {
             0.0
         };
@@ -258,6 +258,14 @@ impl ScrollView {
         ]
     }
 
+    /// Device pixels per UI unit, for snapping. Below 1 too (80% zoom on
+    /// a 1× screen is 0.8): snapping to whole UI units there would move
+    /// the offset by a part of a device pixel, which a blit can't, and
+    /// what's drawn would drift from where it's hit (D-1052).
+    fn device_scale(&self) -> f32 {
+        if self.scale > 0.0 { self.scale } else { 1.0 }
+    }
+
     fn sync(&mut self, cx: &EventCx) {
         self.bounds = cx.bounds();
         self.scale = cx.scale();
@@ -266,7 +274,7 @@ impl ScrollView {
     /// Scroll to `offset` (clamped, snapped to device pixels).
     fn scroll_to(&mut self, cx: &mut EventCx, x: f32, y: f32) {
         let (mx, my) = self.max_offset();
-        let s = self.scale.max(1.0);
+        let s = self.device_scale();
         let snap = |v: f32, max: f32| (v.clamp(0.0, max) * s).round() / s;
         let new = (snap(x, mx), snap(y, my));
         let (dx, dy) = (new.0 - self.offset.0, new.1 - self.offset.1);
@@ -314,7 +322,7 @@ impl Widget for ScrollView {
         self.bounds.w = size.0;
         self.bounds.h = size.1;
         let (mx, my) = self.max_offset();
-        let s = self.scale.max(1.0);
+        let s = self.device_scale();
         let y = if let Some(d) = self.keep_from_end.take() {
             (content.1 - d).clamp(0.0, my)
         } else if self.follows_end && self.at_end {
@@ -354,7 +362,7 @@ impl Widget for ScrollView {
         {
             cx.scene.push_layer();
             let c = color.get();
-            let s = self.scale.max(1.0);
+            let s = self.device_scale();
             let rows = (f.h * s).round().max(1.0) as usize;
             for k in 0..rows {
                 let t = ((k as f32 + 1.0) / rows as f32).min(1.0);
@@ -814,6 +822,33 @@ mod tests {
         fn draw(&mut self, _cx: &mut crate::kit::DrawCx) {}
 
         crate::impl_as_any!();
+    }
+
+    /// Below a scale of 1 (80% zoom on a 1× screen), each scroll moves
+    /// whole device pixels, so blits keep what's drawn where it's hit.
+    #[test]
+    fn scrolling_below_a_scale_of_one_moves_whole_device_pixels() {
+        let (mut tree, scroll, rows, _) = fixture();
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 0.8, &mut text);
+        let mut scene = oxide_render::Scene::new(0.8);
+        tree.paint(&mut scene, &mut text);
+        tree.take_blits();
+        let whole = |v: f32| ((v * 0.8) - (v * 0.8).round()).abs() < 1e-3;
+        let mut moved = 0.0;
+        for _ in 0..40 {
+            tree.scroll((100.0, 100.0), 0.0, 1.0, true);
+            for b in tree.take_blits() {
+                assert!(whole(b.dy), "a blit of {} UI px", b.dy);
+                moved -= b.dy;
+            }
+        }
+        let offset = tree.frame(scroll).y - tree.frame(rows[0]).y;
+        assert!(whole(offset), "offset {offset}");
+        assert!(
+            (offset - moved).abs() < 1e-3,
+            "drawn {moved}, hit at {offset}"
+        );
     }
 
     #[test]

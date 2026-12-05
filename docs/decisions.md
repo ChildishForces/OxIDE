@@ -13147,6 +13147,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Also:** a split view's divider limit (its window's size) was in the OS's points, not UI units, so at 80% zoom a divider couldn't drag as far as it should, and at 150% it could go further. It's in UI units now (D-591).
 - **Not yet:** no 0.2.0 build was made; `dist/` and the site's download are still 0.1.0's until `make-app.sh` and the site's `npm run release`.
 
+### D-1052 · Scrolling below a scale of 1 moves whole device pixels: popups' rows stay where they're hit
+
+- **The bug (Chris):** "when the zoom level is low the hitboxes of the UI elements are a little off": in menus, popups and dropdowns, on a 1× external screen at 80% (a scale of 0.8).
+- **Why:** `ScrollView` snapped its offset to device pixels with `scale.max(1.0)`, so below 1 it snapped to whole UI units, which aren't whole device pixels (1 UI unit is 0.8 of one). A scroll is a blit, and a blit moves whole device pixels: a 1-unit step moved the pixels 1 device pixel (1.25 units) and the frames hit-testing uses 1 unit. Each scroll added to the gap, so a scrolled list's rows were drawn away from where clicks found them. Retina screens (a scale of 1.6 at 80%) weren't affected, nor was anything not in a scroll view (a context menu that fits doesn't scroll).
+- **Fix:** it snaps with its real scale (1 before it knows one). The top hairline and the fading foot, a device pixel per row, are a whole device pixel below 1 too.
+- **Checked:** a test scrolls 40 one-unit steps at a scale of 0.8 and checks each blit and the offset are whole device pixels and the drawn and hit offsets agree (it fails with the old clamp). `kit-spike` and `ui-spike --verify-partial`: 0 differing pixels. Not checked on a 1× screen: none here, and this session can't capture the screen.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
