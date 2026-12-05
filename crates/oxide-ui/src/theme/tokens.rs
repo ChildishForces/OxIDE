@@ -37,6 +37,10 @@ tokens! {
     BANNER = "ui.banner";
     /// Code blocks and documents inside popups and cards.
     CODE_BLOCK = "ui.code_block";
+    /// A recessed area in a dialog holding sections (D-1062: a pipeline's
+    /// steps): darker than the dialog, so `FILL_CONTROL` sections stand
+    /// out on it.
+    WELL = "ui.well";
     /// A raised fill: chips, tracks, a row's background on hover.
     FILL = "ui.fill";
     /// A stronger fill: progress tracks, a hovered chip.

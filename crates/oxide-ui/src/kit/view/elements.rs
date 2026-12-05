@@ -366,14 +366,21 @@ impl View for DisclosureView {
 /// A section of an accordion (D-1061): its header (a [`disclosure`], then
 /// `accessories` such as buttons, at its right) over `content` while
 /// open, in a rounded box `width` wide. Sections open and close on their
-/// own; put them in a `vstack` for an accordion.
+/// own; put them in a `vstack` for an accordion, or a [`reorder_stack`]
+/// with `handle` (a [`drag_handle`] before the chevron, its label) to
+/// reorder them by dragging (D-1062).
 pub fn disclosure_section(
+    handle: Option<String>,
     header: DisclosureView,
     accessories: Vec<AnyView>,
     content: Option<AnyView>,
     width: f32,
 ) -> AnyView {
-    let mut head: Vec<AnyView> = vec![header.boxed()];
+    let mut head: Vec<AnyView> = Vec::new();
+    if let Some(label) = handle {
+        head.push(drag_handle(label).boxed());
+    }
+    head.push(header.boxed());
     if !accessories.is_empty() {
         head.push(hstack(accessories).spacing(4.0).boxed());
     }
@@ -397,6 +404,162 @@ pub fn disclosure_section(
 
 /// Inside a section's box, around its header and content.
 const SECTION_PAD: f32 = 4.0;
+
+// ── reordering ──────────────────────────────────────────────────────────
+
+/// A column whose items a [`drag_handle`] in each reorders (D-1062):
+/// `on_move(from, to)` on a drop (or ↑/↓ on a focused handle); the owner
+/// moves its items.
+pub struct ReorderStackView<S> {
+    spacing: f32,
+    children: S,
+    on_move: Rc<dyn Fn(usize, usize)>,
+}
+
+/// Items top to bottom, `spacing` apart, reordered by their handles.
+pub fn reorder_stack<S: ViewSeq>(
+    children: S,
+    spacing: f32,
+    on_move: impl Fn(usize, usize) + 'static,
+) -> ReorderStackView<S> {
+    ReorderStackView {
+        spacing,
+        children,
+        on_move: Rc::new(on_move),
+    }
+}
+
+impl<S: ViewSeq> View for ReorderStackView<S> {
+    type State = (WidgetId, S::State);
+
+    fn build(&self, cx: &mut BuildCx) -> Self::State {
+        let f = self.on_move.clone();
+        let id = cx.insert(
+            crate::kit::widgets::ReorderStack::new(self.spacing).on_move(move |a, b| f(a, b)),
+        );
+        let children = cx.children(id, |cx| self.children.build(cx));
+        (id, children)
+    }
+
+    fn rebuild(&self, prev: &Self, (id, children): &mut Self::State, cx: &mut BuildCx) {
+        let f = self.on_move.clone();
+        if self.spacing != prev.spacing
+            && let Some(s) = cx.tree.get_mut::<crate::kit::widgets::ReorderStack>(*id)
+        {
+            s.set_gap(self.spacing);
+        }
+        if let Some(s) = cx
+            .tree
+            .get_mut_quiet::<crate::kit::widgets::ReorderStack>(*id)
+        {
+            s.set_on_move(move |a, b| f(a, b));
+        }
+        let id = *id;
+        cx.children(id, |cx| self.children.rebuild(&prev.children, children, cx));
+        cx.skip();
+    }
+
+    fn teardown(&self, (_, children): &mut Self::State) {
+        self.children.release(children);
+    }
+}
+
+/// A grip that drags its item in the [`reorder_stack`] around it
+/// (D-1062), `label` for assistive technology.
+#[derive(Clone, PartialEq)]
+pub struct DragHandleView {
+    label: String,
+}
+
+pub fn drag_handle(label: impl Into<String>) -> DragHandleView {
+    DragHandleView {
+        label: label.into(),
+    }
+}
+
+impl View for DragHandleView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert(crate::kit::widgets::DragHandle::new(self.label.clone()))
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        if self.label != prev.label
+            && let Some(h) = cx
+                .tree
+                .get_mut_quiet::<crate::kit::widgets::DragHandle>(*id)
+        {
+            h.set_label(self.label.clone());
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── icon button ─────────────────────────────────────────────────────────
+
+/// A toolbar-style button that's only an icon (D-1062: a section's
+/// trash can), its tooltip saying what it does.
+pub struct IconButtonView {
+    icon: oxide_render::Icon,
+    tooltip: String,
+    on_click: Option<Rc<dyn Fn()>>,
+}
+
+pub fn icon_button(icon: &oxide_render::Icon, tooltip: impl Into<String>) -> IconButtonView {
+    IconButtonView {
+        icon: icon.clone(),
+        tooltip: crate::i18n::tr_owned(tooltip.into()),
+        on_click: None,
+    }
+}
+
+impl IconButtonView {
+    pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+
+    fn handler(&self) -> impl FnMut(&mut crate::kit::EventCx, usize) + 'static {
+        let f = self.on_click.clone();
+        move |_, _| {
+            if let Some(f) = &f {
+                f();
+            }
+        }
+    }
+}
+
+impl View for IconButtonView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert(
+            crate::kit::widgets::IconBar::new(vec![(self.icon.clone(), self.tooltip.clone())])
+                .on_click(self.handler()),
+        )
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        if let Some(b) = cx.tree.get_mut_quiet::<crate::kit::widgets::IconBar>(*id) {
+            if self.icon != prev.icon || self.tooltip != prev.tooltip {
+                let r = b.set_icon(0, self.icon.clone(), &self.tooltip);
+                if let Some(r) = r {
+                    cx.tree.invalidate(r);
+                }
+            }
+            // Closures can't be compared: always take the new one.
+            if let Some(b) = cx.tree.get_mut_quiet::<crate::kit::widgets::IconBar>(*id) {
+                b.set_on_click(self.handler());
+            }
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
 
 // ── text field ──────────────────────────────────────────────────────────
 

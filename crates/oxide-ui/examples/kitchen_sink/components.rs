@@ -8,11 +8,11 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup, FadeIn,
-    Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable, MenuEntry,
-    MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup,
-    SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField,
-    Toggle, Tooltip, scroll_view, split_view,
+    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup, DragHandle,
+    FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable,
+    MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose,
+    RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar,
+    TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -154,6 +154,27 @@ pub fn stories() -> Vec<Story> {
                 "Hide the only field a form needs inside a closed section.",
                 "Nest an accordion in an accordion.",
                 "Use it for navigation between pages: that's a sidebar or tabs.",
+            ],
+        },
+        Story {
+            group: "Content",
+            name: "Reorder by dragging",
+            icon: icons::general_move_down,
+            lead: "A column of items, each with a grip that drags it to a new place: a pipeline's steps, a list of rules. While it drags, a line shows where it would go; the drop tells the owner, who moves the item. With the grip focused, ↑ and ↓ move it one place, and the focus follows it.",
+            api: "kit::widgets::ReorderStack, DragHandle; view::reorder_stack, drag_handle",
+            refs: &["D-1062"],
+            knobs: &[Knob::Text("First item", "Build")],
+            play: Some(play_reorder),
+            code: code_reorder,
+            gallery: None,
+            dos: &[
+                "Put the grip at the start of the item's row, before anything else in it.",
+                "Label the grip for assistive technology with what it moves (\"Reorder Build\").",
+                "Move the item's whole state with it (whether it's open, what's selected).",
+            ],
+            donts: &[
+                "Make dragging the only way to reorder: the arrow keys on the grip must work too.",
+                "Start a drag from the whole row: it steals clicks from the row's controls.",
             ],
         },
         Story {
@@ -1052,10 +1073,11 @@ fn code_disclosure(k: &Knobs) -> String {
         "// Declarative: a section of an accordion, its content while open.\n\
          let open = cx.state(|| {});\n\
          view::disclosure_section(\n    \
+             Some(\"Reorder step\".into()), // a grip, in a reorder_stack\n    \
              view::disclosure({}, open)\n        \
                  .detail({})\n        \
                  .placeholder({}),\n    \
-             vec![button(\"−\").compact().on_click(remove).boxed()],\n    \
+             vec![icon_button(icons::general_delete(), \"Remove Step\").on_click(remove).boxed()],\n    \
              open.get().then(|| fields.boxed()),\n    \
              FORM_W,\n\
          )",
@@ -1099,6 +1121,48 @@ fn disclosures(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
             .placeholder("Unnamed step")
             .detail("A program and its arguments"),
     );
+}
+
+// ── Reorder by dragging ────────────────────────────────────────────────
+
+fn play_reorder(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let names: Vec<String> = [k.text("First item"), "Sign", "Package", "Check"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let shown = names.clone();
+    let stack = tree.add_child(
+        at,
+        ReorderStack::new(6.0)
+            .on_move(move |from, to| log(&r, format!("{} moved from {from} to {to}", shown[from]))),
+    );
+    for name in names {
+        let mut st = row(8.0);
+        st.size = Size {
+            width: Dimension::length(320.0),
+            height: Dimension::length(32.0),
+        };
+        st.padding = pad(4.0, 8.0, 4.0, 4.0);
+        let item = tree.add_child(
+            stack,
+            Panel::new(st).background(theme::FILL_CONTROL).rounded(6.0),
+        );
+        tree.add_child(item, DragHandle::new(format!("Reorder {name}")));
+        tree.add_child(item, Label::new(name));
+    }
+}
+
+fn code_reorder(k: &Knobs) -> String {
+    format!(
+        "// Declarative: the owner moves its items on a drop.\n\
+         view::reorder_stack(\n    \
+             items.iter().map(|i| hstack![drag_handle(format!(\"Reorder {{}}\", i.name)), label(&i.name)].boxed()).collect::<Vec<_>>(),\n    \
+             6.0,\n    \
+             move |from, to| {{ let i = items.remove(from); items.insert(to, i); }},\n\
+         ) // {}",
+        lit(k.text("First item"))
+    )
 }
 
 // ── Sidebar item ───────────────────────────────────────────────────────

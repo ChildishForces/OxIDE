@@ -187,6 +187,11 @@ impl IconBar {
         self
     }
 
+    /// A new click handler (the declarative layer's rebuild).
+    pub fn set_on_click(&mut self, f: impl FnMut(&mut EventCx, usize) + 'static) {
+        self.on_click = Some(Box::new(f));
+    }
+
     /// Button `i`'s icon and name (a toggle's two states, D-428); returns
     /// its rect (repaint it).
     pub fn set_icon(&mut self, i: usize, icon: Icon, name: &str) -> Option<Rect> {

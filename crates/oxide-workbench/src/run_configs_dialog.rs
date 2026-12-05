@@ -417,59 +417,41 @@ impl Component for Form {
                     .boxed(),
             );
         }
-        // The command line it runs (or why it can't).
-        let configs = RunConfigs {
-            types: self.cx.types.clone(),
-            root: self.cx.root.clone(),
-            ..Default::default()
-        };
-        // A pipeline's: each step's (D-1057).
-        let (heading, shown, ok) = if pipeline {
-            match configs.build_command(&self.cx.root, &now) {
-                Ok(b) => (
-                    "Steps",
-                    b.steps
-                        .iter()
-                        .enumerate()
-                        .map(|(k, st)| {
-                            let mut all = vec![st.config.program.clone()];
-                            all.extend(st.config.args.iter().cloned());
-                            format!("{}. {}: {}", k + 1, st.title, join_args(&all))
-                        })
-                        .collect(),
-                    true,
-                ),
-                Err(e) => ("Steps", vec![e], false),
-            }
-        } else {
-            match configs.command(&self.cx.root, &now) {
+        // The command line it runs (or why it can't); a pipeline's steps
+        // say theirs (D-1062).
+        if !pipeline {
+            let configs = RunConfigs {
+                types: self.cx.types.clone(),
+                root: self.cx.root.clone(),
+                ..Default::default()
+            };
+            let (line, ok) = match configs.command(&self.cx.root, &now) {
                 Ok(cmd) => {
                     let mut all = vec![cmd.program.clone()];
                     all.extend(cmd.args.iter().cloned());
-                    ("Command line", vec![join_args(&all)], true)
+                    (join_args(&all), true)
                 }
-                Err(e) => ("Command line", vec![e], false),
-            }
-        };
-        let mut lines: Vec<AnyView> = vec![label(heading).secondary().size(12.0).boxed()];
-        for line in &shown {
-            for l in wrap(line, COMMAND_COLUMNS) {
+                Err(e) => (e, false),
+            };
+            let mut lines: Vec<AnyView> =
+                vec![label("Command line").secondary().size(12.0).boxed()];
+            for l in wrap(&line, COMMAND_COLUMNS) {
                 lines.push(if ok {
                     label(l).mono().size(12.0).boxed()
                 } else {
                     label(l).size(12.0).color(oxide_ui::theme::ERROR).boxed()
                 });
             }
+            items.push(
+                view::vstack(lines)
+                    .spacing(4.0)
+                    .padding(10.0)
+                    .frame(Some(FORM_W), None)
+                    .background(oxide_ui::theme::FILL_CONTROL)
+                    .rounded(6.0)
+                    .boxed(),
+            );
         }
-        items.push(
-            view::vstack(lines)
-                .spacing(4.0)
-                .padding(10.0)
-                .frame(Some(FORM_W), None)
-                .background(oxide_ui::theme::FILL_CONTROL)
-                .rounded(6.0)
-                .boxed(),
-        );
         view::vstack(items).spacing(12.0).padding(20.0)
     }
 }
@@ -532,60 +514,31 @@ impl StepFields {
     }
 }
 
-/// A pipeline's steps (D-1061): an accordion, a section a step, each
-/// opening on its own. A section's header has its name and command
-/// (or that it's off) with ↑ and ↓ to reorder and − to remove; open, its
-/// fields. Add Step adds one, open. `rows` has a spare after the `count`
-/// shown.
+/// A pipeline's steps (D-1061, D-1062): an accordion in a well, a
+/// section a step, each opening on its own. A section's header: a grip
+/// that drags it to reorder (↑ and ↓ with the grip focused), its name and
+/// command (or that it's off), and a trash can; open, its fields. Add
+/// Step adds one, open. `rows` has a spare after the `count` shown.
 fn steps_editor(f: &ConfigField, count: State<usize>, rows: &[StepFields]) -> Vec<AnyView> {
+    const WELL_PAD: f32 = 8.0;
     const INNER_LABEL_W: f32 = 140.0;
+    let section_w = FORM_W - 2.0 * WELL_PAD;
     // Inside a section's box and its content's padding.
-    let inner_field_w = FORM_W - 16.0 - INNER_LABEL_W - GAP;
+    let inner_field_w = section_w - 16.0 - INNER_LABEL_W - GAP;
     let n = count.get();
     let rows: Vec<StepFields> = rows.to_vec();
-    let mut items: Vec<AnyView> = vec![label(f.title).bold().boxed()];
-    if n == 0 {
-        items.push(
-            label("No steps yet: add the first with Add Step.")
-                .secondary()
-                .size(12.0)
-                .boxed(),
-        );
-    }
     let inner_row = |title: &str, control: AnyView| -> AnyView {
         oxide_ui::hstack![label(title.to_string()).width(INNER_LABEL_W), control]
             .spacing(GAP)
             .alignment(view::Alignment::Center)
             .boxed()
     };
+    let mut sections: Vec<AnyView> = Vec::new();
     for k in 0..n {
         let r = rows[k];
-        let (up, down, remove) = (rows.clone(), rows.clone(), rows.clone());
+        let remove = rows.clone();
         let accessories = vec![
-            button("↑")
-                .compact()
-                .on_click(move || {
-                    if k > 0 {
-                        let (a, b) = (up[k], up[k - 1]);
-                        let (sa, oa) = (a.step(), a.open.get());
-                        a.set(&b.step(), b.open.get());
-                        b.set(&sa, oa);
-                    }
-                })
-                .boxed(),
-            button("↓")
-                .compact()
-                .on_click(move || {
-                    if k + 1 < count.get() {
-                        let (a, b) = (down[k], down[k + 1]);
-                        let (sa, oa) = (a.step(), a.open.get());
-                        a.set(&b.step(), b.open.get());
-                        b.set(&sa, oa);
-                    }
-                })
-                .boxed(),
-            button("−")
-                .compact()
+            view::icon_button(oxide_ui::icons::general_delete(), "Remove Step")
                 .on_click(move || {
                     let n = count.get();
                     for j in k..n.saturating_sub(1) {
@@ -596,6 +549,7 @@ fn steps_editor(f: &ConfigField, count: State<usize>, rows: &[StepFields]) -> Ve
                 })
                 .boxed(),
         ];
+        let name = r.name.get();
         let command = r.command.get();
         let detail = if r.enabled.get() {
             command
@@ -647,25 +601,63 @@ fn steps_editor(f: &ConfigField, count: State<usize>, rows: &[StepFields]) -> Ve
             .spacing(8.0)
             .boxed()
         });
-        items.push(view::disclosure_section(
-            view::disclosure(r.name.get(), r.open)
+        let handle = if name.is_empty() {
+            "Reorder step".to_string()
+        } else {
+            format!("Reorder {name}")
+        };
+        sections.push(view::disclosure_section(
+            Some(handle),
+            view::disclosure(name, r.open)
                 .placeholder("Unnamed step")
                 .detail(detail),
             accessories,
             content,
-            FORM_W,
+            section_w,
         ));
     }
+    // A step dragged (or moved with the arrows): the steps between move
+    // up or down one, the step and its open state taking its new place.
+    let moving = rows.clone();
+    let on_move = move |from: usize, to: usize| {
+        let n = count.get();
+        if from >= n || to >= n {
+            return;
+        }
+        let mut all: Vec<_> = moving[..n]
+            .iter()
+            .map(|r| (r.step(), r.open.get()))
+            .collect();
+        let it = all.remove(from);
+        all.insert(to, it);
+        for (r, (s, open)) in moving.iter().zip(all) {
+            r.set(&s, open);
+        }
+    };
+    let inside: AnyView = if n == 0 {
+        label("No steps yet: add the first with Add Step.")
+            .secondary()
+            .size(12.0)
+            .boxed()
+    } else {
+        view::reorder_stack(sections, 6.0, on_move).boxed()
+    };
     let spare = rows[n];
-    items.push(
+    vec![
+        label(f.title).bold().boxed(),
+        view::vstack(vec![inside])
+            .padding(WELL_PAD)
+            .frame(Some(FORM_W), None)
+            .background(oxide_ui::theme::WELL)
+            .rounded(8.0)
+            .boxed(),
         button("Add Step")
             .on_click(move || {
                 spare.set(&crate::run_configs::PipelineStep::default(), true);
                 count.set(count.get() + 1);
             })
             .boxed(),
-    );
-    items
+    ]
 }
 
 impl Form {
