@@ -251,8 +251,8 @@ pub fn pipeline_type() -> ConfigType {
                 title: "Steps",
                 kind: FieldKind::Steps,
                 default: "",
-                placeholder: "Name: command line",
-                help: "A step a row, as Name: command line. One that fails stops the rest.",
+                placeholder: "",
+                help: "Run in order; one that fails stops the rest.",
             },
             ConfigField {
                 key: CWD,
@@ -282,24 +282,29 @@ pub fn pipeline_type() -> ConfigType {
             let cwd = folder(root, v.get(CWD));
             let steps: Vec<crate::builds::BuildStep> = pipeline_steps(v)
                 .into_iter()
-                .filter_map(|(title, line)| {
-                    let mut args = split_args(&line);
-                    if args.is_empty() {
-                        return None;
-                    }
-                    let program = args.remove(0);
-                    Some(crate::builds::BuildStep {
-                        title,
-                        config: RunConfig {
-                            name: String::new(),
-                            program,
-                            args,
-                            cwd: cwd.clone(),
-                            env: Vec::new(),
-                            ..Default::default()
-                        },
-                    })
-                })
+                .filter_map(
+                    |PipelineStep {
+                         name: title,
+                         command,
+                     }| {
+                        let mut args = split_args(&command);
+                        if args.is_empty() {
+                            return None;
+                        }
+                        let program = args.remove(0);
+                        Some(crate::builds::BuildStep {
+                            title,
+                            config: RunConfig {
+                                name: String::new(),
+                                program,
+                                args,
+                                cwd: cwd.clone(),
+                                env: Vec::new(),
+                                ..Default::default()
+                            },
+                        })
+                    },
+                )
                 .collect();
             if steps.is_empty() {
                 return Err("Add the steps to run".into());
@@ -315,24 +320,77 @@ pub fn pipeline_type() -> ConfigType {
     }
 }
 
-/// A pipeline's steps (D-1057), in order: each line's name and command
-/// line (`Name: command`; a line without a name is named by its command).
-pub fn pipeline_steps(values: &Values) -> Vec<(String, String)> {
-    values
-        .get(STEPS)
-        .map(|v| {
-            v.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(|l| match l.split_once(": ") {
-                    Some((name, cmd)) if !name.trim().is_empty() && !cmd.trim().is_empty() => {
-                        (name.trim().to_string(), cmd.trim().to_string())
-                    }
-                    _ => (l.to_string(), l.to_string()),
+/// A step of a build pipeline (D-1057, D-1059): what the Build window
+/// calls it, and its command line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipelineStep {
+    pub name: String,
+    pub command: String,
+}
+
+impl PipelineStep {
+    /// A step from a line of a value saved before D-1059, `Name: command
+    /// line` (no name: named by its command).
+    pub fn from_row(row: &str) -> Self {
+        let row = row.trim();
+        match row.split_once(": ") {
+            Some((name, cmd)) if !name.trim().is_empty() && !cmd.trim().is_empty() => Self {
+                name: name.trim().to_string(),
+                command: cmd.trim().to_string(),
+            },
+            _ => Self {
+                name: row.to_string(),
+                command: row.to_string(),
+            },
+        }
+    }
+}
+
+/// A pipeline's steps (D-1057), in order. The value is a JSON array of
+/// `{"name", "command"}` objects (D-1059; `.oxide/run.toml` holds them as
+/// an array of tables); a value from before that, a `Name: command`
+/// line each, still reads. A step without a command is skipped; one
+/// without a name is named by its command.
+pub fn pipeline_steps(values: &Values) -> Vec<PipelineStep> {
+    let Some(v) = values.get(STEPS) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Value>(v) {
+        Ok(Value::Array(steps)) => steps
+            .iter()
+            .filter_map(|s| {
+                let command = s["command"].as_str()?.trim().to_string();
+                if command.is_empty() {
+                    return None;
+                }
+                let name = s["name"].as_str().map(str::trim).unwrap_or("");
+                Some(PipelineStep {
+                    name: if name.is_empty() {
+                        command.clone()
+                    } else {
+                        name.to_string()
+                    },
+                    command,
                 })
-                .collect()
-        })
-        .unwrap_or_default()
+            })
+            .collect(),
+        _ => v
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(PipelineStep::from_row)
+            .collect(),
+    }
+}
+
+/// Steps as a pipeline's value (see [`pipeline_steps`]).
+pub fn steps_value(steps: &[PipelineStep]) -> String {
+    Value::Array(
+        steps
+            .iter()
+            .map(|s| json!({ "name": s.name, "command": s.command }))
+            .collect(),
+    )
+    .to_string()
 }
 
 /// A compound's configurations (D-617), in order.
@@ -994,9 +1052,27 @@ impl RunConfigs {
             t.insert("name".into(), c.name.clone().into());
             t.insert("type".into(), c.kind.clone().into());
             for (k, v) in &c.values {
-                if !NOT_VALUES.contains(&k.as_str()) {
-                    t.insert(k.clone(), v.replace(&root_s, PROJECT_DIR).into());
+                if NOT_VALUES.contains(&k.as_str()) {
+                    continue;
                 }
+                // A pipeline's steps: an array of tables (D-1059).
+                if c.kind == PIPELINE && k == STEPS {
+                    let steps = pipeline_steps(&c.values)
+                        .into_iter()
+                        .map(|s| {
+                            let mut st = toml::Table::new();
+                            st.insert("name".into(), s.name.into());
+                            st.insert(
+                                "command".into(),
+                                s.command.replace(&root_s, PROJECT_DIR).into(),
+                            );
+                            toml::Value::Table(st)
+                        })
+                        .collect();
+                    t.insert(k.clone(), toml::Value::Array(steps));
+                    continue;
+                }
+                t.insert(k.clone(), v.replace(&root_s, PROJECT_DIR).into());
             }
             if !c.env.is_empty() {
                 t.insert("env".into(), c.env.clone().into());
@@ -1043,14 +1119,39 @@ impl RunConfigs {
                 .filter(|(k, _)| !NOT_VALUES.contains(&k.as_str()))
                 .filter_map(|(k, v)| {
                     let s = match v {
-                        toml::Value::String(s) => s.clone(),
+                        toml::Value::String(s) => s.replace(PROJECT_DIR, &root_s),
                         toml::Value::Boolean(b) => b.to_string(),
                         toml::Value::Integer(i) => i.to_string(),
+                        // An array of tables (a pipeline's steps, D-1059):
+                        // JSON objects of their strings.
+                        toml::Value::Array(a) => Value::Array(
+                            a.iter()
+                                .filter_map(|t| t.as_table())
+                                .map(|t| {
+                                    Value::Object(
+                                        t.iter()
+                                            .filter_map(|(k, v)| {
+                                                let s = v.as_str()?.replace(PROJECT_DIR, &root_s);
+                                                Some((k.clone(), Value::String(s)))
+                                            })
+                                            .collect(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                        .to_string(),
                         _ => return None,
                     };
-                    Some((k.clone(), s.replace(PROJECT_DIR, &root_s)))
+                    Some((k.clone(), s))
                 })
                 .collect();
+            let mut values: Values = values;
+            // A pipeline's steps as the dialog writes them (D-1059), so
+            // an untouched one isn't a change.
+            if kind == PIPELINE && values.contains_key(STEPS) {
+                let steps = steps_value(&pipeline_steps(&values));
+                values.insert(STEPS.into(), steps);
+            }
             out.push(RunConfiguration {
                 name: name.to_string(),
                 kind: kind.to_string(),
@@ -1412,19 +1513,36 @@ mod tests {
             types: Rc::new(vec![program_type(), pipeline_type()]),
             ..Default::default()
         };
+        let step = |name: &str, command: &str| PipelineStep {
+            name: name.into(),
+            command: command.into(),
+        };
+        let steps = [
+            step("Build: release", "make release"),
+            step("Sign it", "codesign -s \"My ID\" app"),
+            step("make dmg", "make dmg"),
+        ];
         let mut v = Values::new();
-        v.insert(
-            STEPS.into(),
-            "Build: make release\n\n Sign it:  codesign -s \"My ID\" app \nmake dmg\n".into(),
-        );
+        v.insert(STEPS.into(), steps_value(&steps));
         v.insert(CWD.into(), "dist".into());
+        // A colon in a name is the name's (D-1059).
+        assert_eq!(pipeline_steps(&v), steps);
+        // An old line: its name up to the first colon; no name,
+        // its command's.
         assert_eq!(
-            pipeline_steps(&v),
-            [
-                ("Build".to_string(), "make release".to_string()),
-                ("Sign it".into(), "codesign -s \"My ID\" app".into()),
-                ("make dmg".into(), "make dmg".into()),
-            ]
+            PipelineStep::from_row(" Sign it:  codesign x "),
+            step("Sign it", "codesign x")
+        );
+        assert_eq!(
+            PipelineStep::from_row("make dmg"),
+            step("make dmg", "make dmg")
+        );
+        // A value from before D-1059 (a line each) still reads.
+        let mut old = Values::new();
+        old.insert(STEPS.into(), "Build: make release\n\n make dmg \n".into());
+        assert_eq!(
+            pipeline_steps(&old),
+            [step("Build", "make release"), step("make dmg", "make dmg")]
         );
         let p = RunConfiguration {
             name: "Release".into(),
@@ -1452,6 +1570,43 @@ mod tests {
             ..p
         };
         assert!(c.build_command(Path::new("/p"), &empty).is_err());
+    }
+
+    /// A pipeline's steps in `.oxide/run.toml` (D-1059): an array of
+    /// tables, each a name and a command (paths in the project as
+    /// `$PROJECT_DIR$`), read back as they were.
+    #[test]
+    fn a_pipelines_steps_are_tables_in_the_project_file() {
+        let root = Path::new("/work/app");
+        let steps = vec![
+            PipelineStep {
+                name: "Build: release".into(),
+                command: "make release".into(),
+            },
+            PipelineStep {
+                name: "Package".into(),
+                command: "\"/work/app/tools/package.sh\" --fast".into(),
+            },
+        ];
+        let mut values = Values::new();
+        values.insert(STEPS.into(), steps_value(&steps));
+        let c = RunConfigs {
+            types: Rc::new(vec![pipeline_type()]),
+            list: vec![RunConfiguration {
+                name: "Release".into(),
+                kind: PIPELINE.into(),
+                values,
+                shared: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let text = c.shared_toml(root);
+        assert!(text.contains("[[configuration.steps]]"), "{text}");
+        assert!(text.contains("name = \"Build: release\""), "{text}");
+        assert!(text.contains("$PROJECT_DIR$/tools/package.sh"), "{text}");
+        let back = RunConfigs::parse_shared(&text, root).unwrap();
+        assert_eq!(pipeline_steps(&back[0].values), steps);
     }
 
     /// The project's own pipelines (`.oxide/run.toml`): they load, and

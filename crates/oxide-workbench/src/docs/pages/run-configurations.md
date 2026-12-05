@@ -119,19 +119,23 @@ A **Compound** configuration runs several others together, as IntelliJ's does: a
 
 ### Build pipelines
 
-A **Build Pipeline** configuration runs several commands one after another as one build in the **Build** tool window: build a program, then package it, sign it and check it, say. Add one with **Add New Configuration ▸ Build Pipeline**. Under **Steps**, add a row for each step as its name, a colon and a command line (`Sign the app: codesign --sign "My ID" dist/App.app`). Use the list's toolbar to add, remove, edit and reorder rows; rows run from the top. Quote an argument that has spaces in it. A step's command isn't run by a shell, so to use pipes or variables, make it `sh -c '…'`. **Working directory** and **Environment variables** apply to every step. The form's **Steps** box shows what each step will run.
+A **Build Pipeline** configuration runs several commands one after another as one build in the **Build** tool window: build a program, then package it, sign it and check it, say. Add one with **Add New Configuration ▸ Build Pipeline**. Under **Steps**, click **Add Step** for each step, then give it a **Name** (what the Build window calls it) and a **Command line** (`codesign --sign "My ID" dist/App.app`). Steps run from the top: move one with ↑ and ↓, and remove it with −. Quote an argument that has spaces in it. A step's command isn't run by a shell, so to use pipes or variables, make it `sh -c '…'`. **Working directory** and **Environment variables** apply to every step. The form's **Steps** box shows what each step will run.
 
-Run it from the title bar, or build it with {{action:build.buildConfiguration}}: either runs the pipeline in the Build window's **Build Output** tab. Each step is a row under the headline, showing whether it's running, finished or failed, when it ended and how long it took. A step that fails stops the pipeline, and the headline says which step it was. Select a step to see only its output (it keeps up while the step runs); select the headline to see the whole output. **Rerun** runs the pipeline again from its first step, and **Stop** stops the step that's running. A pipeline has no **Build** step before launch of its own (running it is building it). As another configuration's **Run Another Configuration** step, it runs and is waited for, and the configuration launches only if every step succeeded. It can't be debugged. In `.oxide/run.toml` its `steps` holds the rows, one a line:
+Run it from the title bar, or build it with {{action:build.buildConfiguration}}: either runs the pipeline in the Build window's **Build Output** tab. Each step is a row under the headline, showing whether it's running, finished or failed, when it ended and how long it took. A step that fails stops the pipeline, and the headline says which step it was. Select a step to see only its output (it keeps up while the step runs); select the headline to see the whole output. **Rerun** runs the pipeline again from its first step, and **Stop** stops the step that's running. A pipeline has no **Build** step before launch of its own (running it is building it). As another configuration's **Run Another Configuration** step, it runs and is waited for, and the configuration launches only if every step succeeded. It can't be debugged. In `.oxide/run.toml` its steps are an array of tables, each with a `name` and a `command`:
 
 ```toml
 [[configuration]]
 name = "Release"
 type = "pipeline"
-steps = """
-Build: make release
-Package: "$PROJECT_DIR$/tools/package.sh"
-Check: "$PROJECT_DIR$/tools/check.sh"
-"""
+
+[[configuration.steps]]
+name = "Build"
+command = "make release"
+
+[[configuration.steps]]
+name = "Package"
+command = '"$PROJECT_DIR$/tools/package.sh" --sign'
+
 ```
 
 ## Shared configurations: .oxide/run.toml

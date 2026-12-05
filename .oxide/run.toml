@@ -9,23 +9,63 @@ cwd = "$PROJECT_DIR$"
 [[configuration]]
 name = "OxIDE.app (signed)"
 type = "pipeline"
-steps = """
-Build for Apple Silicon: "$PROJECT_DIR$/tools/make-app.sh" build
-Compile the icon: "$PROJECT_DIR$/tools/make-app.sh" icon
-Assemble OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" assemble
-Sign OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" sign
-Make the DMG: "$PROJECT_DIR$/tools/make-app.sh" dmg
-Check with Gatekeeper: "$PROJECT_DIR$/tools/make-app.sh" check"""
+
+[[configuration.steps]]
+name = "Build for Apple Silicon"
+command = '"$PROJECT_DIR$/tools/make-app.sh" build'
+
+[[configuration.steps]]
+name = "Compile the icon"
+command = '"$PROJECT_DIR$/tools/make-app.sh" icon'
+
+[[configuration.steps]]
+name = "Assemble OxIDE.app"
+command = '"$PROJECT_DIR$/tools/make-app.sh" assemble'
+
+[[configuration.steps]]
+name = "Sign OxIDE.app"
+command = '"$PROJECT_DIR$/tools/make-app.sh" sign'
+
+[[configuration.steps]]
+name = "Make the DMG"
+command = '"$PROJECT_DIR$/tools/make-app.sh" dmg'
+
+[[configuration.steps]]
+name = "Check with Gatekeeper"
+command = '"$PROJECT_DIR$/tools/make-app.sh" check'
 
 [[configuration]]
 name = "OxIDE.app (release)"
 type = "pipeline"
-steps = """
-Build for Apple Silicon: "$PROJECT_DIR$/tools/make-app.sh" build
-Compile the icon: "$PROJECT_DIR$/tools/make-app.sh" icon
-Assemble OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" assemble
-Sign OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" sign
-Notarize OxIDE.app: "$PROJECT_DIR$/tools/make-app.sh" notarize-app
-Make the DMG: "$PROJECT_DIR$/tools/make-app.sh" dmg
-Notarize the DMG: "$PROJECT_DIR$/tools/make-app.sh" notarize-dmg
-Check with Gatekeeper: "$PROJECT_DIR$/tools/make-app.sh" check"""
+
+[[configuration.steps]]
+name = "Build for Apple Silicon"
+command = '"$PROJECT_DIR$/tools/make-app.sh" build'
+
+[[configuration.steps]]
+name = "Compile the icon"
+command = '"$PROJECT_DIR$/tools/make-app.sh" icon'
+
+[[configuration.steps]]
+name = "Assemble OxIDE.app"
+command = '"$PROJECT_DIR$/tools/make-app.sh" assemble'
+
+[[configuration.steps]]
+name = "Sign OxIDE.app"
+command = '"$PROJECT_DIR$/tools/make-app.sh" sign'
+
+[[configuration.steps]]
+name = "Notarize OxIDE.app"
+command = '"$PROJECT_DIR$/tools/make-app.sh" notarize-app'
+
+[[configuration.steps]]
+name = "Make the DMG"
+command = '"$PROJECT_DIR$/tools/make-app.sh" dmg'
+
+[[configuration.steps]]
+name = "Notarize the DMG"
+command = '"$PROJECT_DIR$/tools/make-app.sh" notarize-dmg'
+
+[[configuration.steps]]
+name = "Check with Gatekeeper"
+command = '"$PROJECT_DIR$/tools/make-app.sh" check'

@@ -13201,6 +13201,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** `take_inline` forgets a closed popup only when no row was chosen; otherwise `chosen` gives the row and forgets it.
 - **Checked:** a test that accepts a row, asks for inline clicks, then gets the choice (with the old code it gets none). A snapshot clicking another configuration in the list: the title bar shows it and its destination.
 
+### D-1059 · A pipeline's steps are objects: an array of tables in run.toml, name and command fields in the dialog (user)
+
+- **The ask (Chris):** steps as objects, an array of them, rather than a multi-line string of `Name: command` lines (D-1057).
+- **Decided:** in `.oxide/run.toml` a pipeline's `steps` is an array of tables (`[[configuration.steps]]`), each with a `name` and a `command`. `$PROJECT_DIR$` works in the commands as in other values. Inside OxIDE the value is a JSON array of `{name, command}` (`steps_value`, `pipeline_steps`). `parse_shared` turns any array of tables into JSON. `shared_toml` writes a pipeline's steps back as tables, and steps read from the file are normalized so an untouched pipeline isn't a change. A value in the old line format still reads.
+- **The dialog too:** the one-text-row editor couldn't round-trip a name with a colon in it. With the new format, merely opening such a pipeline changed it ("Build: release: …" read back as the step "Build"). Each step is now a row of a **Name** and a **Command line** field, with ↑, ↓ and − beside it and **Add Step** under them, as wide as the form. The fields' state is a pool made after all the form's other state (so more steps only add hooks at the end), with a spare row that Add Step clears and takes. A removal shifts the rows below it up. The `list_editor` view keeps the `reorderable()` it gained for D-1057.
+- **Checked:** tests of the value (a colon in a name survives, a missing name is the command's, the old format still reads), the round trip through `run.toml` as tables with `$PROJECT_DIR$`, and the project's two pipelines loading in the new format. In the dialog on a demo project: a step named "Build: release" shows whole and Apply stays off. ↓, Add Step and − do what they say. Apply writes `[[configuration.steps]]` tables in the new order.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

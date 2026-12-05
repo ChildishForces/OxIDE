@@ -24,11 +24,11 @@ use oxide_ui::kit::taffy::{
     Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, divider, label, list_editor,
-    picker, text_field, toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, divider, label, picker,
+    text_field, toggle,
 };
 use oxide_ui::kit::widgets::{
-    Button, IconBar, Label, ListItems, Panel, Popup, PopupItem, scroll_view, ui_style,
+    Button, IconBar, Label, Panel, Popup, PopupItem, scroll_view, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
@@ -193,30 +193,28 @@ impl Component for Form {
                 cx.state(move || v)
             })
             .collect();
-        // A pipeline's steps (D-1057): a row each.
-        let lists: Vec<State<Vec<String>>> = fields
-            .iter()
-            .map(|f| {
-                let rows: Vec<String> = c
-                    .values
-                    .get(f.key)
-                    .map(|v| {
-                        v.lines()
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty())
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                cx.state(move || rows)
-            })
-            .collect();
         let pipeline = c.kind == PIPELINE;
         let flags: Vec<State<bool>> = fields
             .iter()
             .map(|f| {
                 let on = c.values.get(f.key).map_or(f.default, |v| v.as_str()) == "true";
                 cx.state(move || on)
+            })
+            .collect();
+        // A pipeline's steps (D-1057, D-1059): how many, then a name and a
+        // command field each, plus a spare that Add Step clears and takes.
+        // Made last, so more steps only add hooks at the end; a slot
+        // reused after a removal is set before it shows.
+        let initial = crate::run_configs::pipeline_steps(&c.values);
+        let step_count: State<usize> = {
+            let n = initial.len();
+            cx.state(move || n)
+        };
+        let step_rows: Vec<(State<String>, State<String>)> = (0..=step_count.get())
+            .map(|k| {
+                let s = initial.get(k).cloned();
+                let (name, command) = s.map_or_else(Default::default, |s| (s.name, s.command));
+                (cx.state(move || name), cx.state(move || command))
             })
             .collect();
         let debuggable = kind.is_some_and(|t| t.debug.is_some());
@@ -239,7 +237,15 @@ impl Component for Form {
                     FieldKind::Toggle => flags[i].get().to_string(),
                     // Edited in the draft itself (its rows' buttons).
                     FieldKind::Configurations => continue,
-                    FieldKind::Steps => lists[i].get().join("\n"),
+                    FieldKind::Steps => crate::run_configs::steps_value(
+                        &step_rows[..step_count.get()]
+                            .iter()
+                            .map(|(n, c)| crate::run_configs::PipelineStep {
+                                name: n.get().trim().to_string(),
+                                command: c.get().trim().to_string(),
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => texts[i].get(),
                 };
                 e.values.insert(f.key.to_string(), v);
@@ -328,16 +334,7 @@ impl Component for Form {
                 FieldKind::Configurations => {
                     items.extend(self.members(&c, f, (steps_changed, add_member)))
                 }
-                FieldKind::Steps => items.push(row(
-                    f.title,
-                    list_editor(lists[i], ListItems::Text)
-                        .reorderable()
-                        .label(f.title)
-                        .empty_text(format!("No steps: add one as {}", f.placeholder))
-                        .min_rows(4)
-                        .frame(Some(FIELD_W), None)
-                        .boxed(),
-                )),
+                FieldKind::Steps => items.extend(steps_editor(f, step_count, &step_rows)),
                 FieldKind::Choice(options) => items.push(row(
                     f.title,
                     picker(
@@ -481,6 +478,108 @@ impl Component for Form {
         );
         view::vstack(items).spacing(12.0).padding(20.0)
     }
+}
+
+/// A pipeline's steps (D-1059): a row each with its name and command
+/// line, ↑ and ↓ to reorder and − to remove; Add Step under them. `rows`
+/// has a spare after the `count` shown.
+fn steps_editor(
+    f: &ConfigField,
+    count: State<usize>,
+    rows: &[(State<String>, State<String>)],
+) -> Vec<AnyView> {
+    const NAME_W: f32 = 170.0;
+    const BUTTONS_W: f32 = 3.0 * 28.0 + 2.0 * 4.0;
+    let command_w = FORM_W - NAME_W - BUTTONS_W - 2.0 * 8.0;
+    let n = count.get();
+    let rows: Vec<(State<String>, State<String>)> = rows.to_vec();
+    // Row `a`'s fields take row `b`'s values.
+    let copy = |rows: &[(State<String>, State<String>)], a: usize, b: usize| {
+        rows[a].0.set(rows[b].0.get());
+        rows[a].1.set(rows[b].1.get());
+    };
+    let mut items: Vec<AnyView> = vec![label(f.title).bold().boxed()];
+    if n == 0 {
+        items.push(
+            label("No steps yet: add the first with Add Step.")
+                .secondary()
+                .size(12.0)
+                .boxed(),
+        );
+    } else {
+        items.push(
+            oxide_ui::hstack![
+                label("Name").secondary().size(12.0).width(NAME_W),
+                label("Command line").secondary().size(12.0),
+            ]
+            .spacing(8.0)
+            .boxed(),
+        );
+    }
+    for k in 0..n {
+        let (up, down, remove) = (rows.clone(), rows.clone(), rows.clone());
+        let mut buttons: Vec<AnyView> = Vec::new();
+        buttons.push(
+            button("↑")
+                .compact()
+                .on_click(move || {
+                    if k > 0 {
+                        let (an, ac) = (up[k].0.get(), up[k].1.get());
+                        copy(&up, k, k - 1);
+                        up[k - 1].0.set(an);
+                        up[k - 1].1.set(ac);
+                    }
+                })
+                .boxed(),
+        );
+        buttons.push(
+            button("↓")
+                .compact()
+                .on_click(move || {
+                    if k + 1 < count.get() {
+                        let b = down[k + 1];
+                        let (bn, bc) = (b.0.get(), b.1.get());
+                        copy(&down, k + 1, k);
+                        down[k].0.set(bn);
+                        down[k].1.set(bc);
+                    }
+                })
+                .boxed(),
+        );
+        buttons.push(
+            button("−")
+                .compact()
+                .on_click(move || {
+                    let n = count.get();
+                    for j in k..n.saturating_sub(1) {
+                        copy(&remove, j, j + 1);
+                    }
+                    count.set(n.saturating_sub(1));
+                })
+                .boxed(),
+        );
+        items.push(
+            oxide_ui::hstack![
+                text_field("Name", rows[k].0).width(NAME_W),
+                text_field("Command line", rows[k].1).width(command_w),
+                view::hstack(buttons).spacing(4.0),
+            ]
+            .spacing(8.0)
+            .alignment(view::Alignment::Center)
+            .boxed(),
+        );
+    }
+    let spare = rows[n];
+    items.push(
+        button("Add Step")
+            .on_click(move || {
+                spare.0.set(String::new());
+                spare.1.set(String::new());
+                count.set(count.get() + 1);
+            })
+            .boxed(),
+    );
+    items
 }
 
 impl Form {
