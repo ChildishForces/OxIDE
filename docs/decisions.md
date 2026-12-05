@@ -13154,6 +13154,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** it snaps with its real scale (1 before it knows one). The top hairline and the fading foot, a device pixel per row, are a whole device pixel below 1 too.
 - **Checked:** a test scrolls 40 one-unit steps at a scale of 0.8 and checks each blit and the offset are whole device pixels and the drawn and hit offsets agree (it fails with the old clamp). `kit-spike` and `ui-spike --verify-partial`: 0 differing pixels. Not checked on a 1× screen: none here, and this session can't capture the screen.
 
+### D-1053 · Secondary windows follow a zoom change: Settings' buttons clickable at 80%
+
+- **The bug (Chris):** after setting the zoom to 80% in Settings, the buttons at the dialog's foot couldn't be clicked.
+- **Why:** a secondary window kept its scale (`scale`, and its frame in UI units) from its last move, resize or screen change, and a zoom change (D-591) is none of those. It drew at the new scale (painting asks the window each frame) but turned the pointer into UI units at the old one: at 80% a click landed 20% short of the pointer, more the further from the window's top left, so the foot's buttons were out of reach.
+- **Fix:** its pointer and scroll events take the window's scale now (`zoom::ui_scale`), as overlays' windows already did, and a paint at a scale other than the one it has re-reads its frame.
+- **Checked:** by Chris, live. Headless runs have no native windows, so no test reaches this path.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

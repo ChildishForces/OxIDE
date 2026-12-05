@@ -1257,7 +1257,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    let s = w.scale.max(0.5);
+                    // Its scale now: a zoom change (D-591) moves and
+                    // resizes nothing, so `w.scale` may be the old one.
+                    let s = w
+                        .native
+                        .as_ref()
+                        .map_or(w.scale, |n| crate::zoom::ui_scale(n))
+                        .max(0.5);
                     let pos = (position.x as f32 / s, position.y as f32 / s);
                     w.cursor = Some(pos);
                     w.tree.mouse_moved(pos);
@@ -1285,7 +1291,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     if *phase == winit::event::TouchPhase::Started {
                         w.tree.scroll_began();
                     }
-                    let s = w.scale.max(0.5);
+                    // Its scale now: a zoom change (D-591) moves and
+                    // resizes nothing, so `w.scale` may be the old one.
+                    let s = w
+                        .native
+                        .as_ref()
+                        .map_or(w.scale, |n| crate::zoom::ui_scale(n))
+                        .max(0.5);
                     let (dx, dy, precise) = match delta {
                         MouseScrollDelta::PixelDelta(p) => {
                             (-(p.x as f32) / s, -(p.y as f32) / s, true)
@@ -1394,9 +1406,14 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             self.tree.paint_overlay(overlay, cx.scene, cx.text);
             return;
         }
-        let Some(w) = self.tree.window_mut(id) else {
+        let Some(i) = self.tree.windows.iter().position(|w| w.id == id) else {
             return;
         };
+        // The zoom changed (D-591, D-1053): its frame in UI units again.
+        if self.tree.windows[i].scale != cx.scale {
+            self.sync_window_frame(i);
+        }
+        let w = &mut self.tree.windows[i];
         // Its timers (a tooltip's delay, a caret's blink) fire when its
         // window wakes for them, not just on the main window's frames.
         w.tree.update(0.0);
