@@ -92,6 +92,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Toggle("Split (menu)", true),
                 Knob::Toggle("Icon", true),
                 Knob::Toggle("Disabled", false),
+                Knob::Toggle("Loading", false),
             ],
             play: Some(play_button),
             code: code_button,
