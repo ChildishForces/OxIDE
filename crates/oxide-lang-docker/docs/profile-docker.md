@@ -10,7 +10,7 @@ OxIDE works with Docker in two parts. The Dockerfile language is always on: high
 
 ## The Docker node
 
-The top node is your Docker connection. It shows the context it uses and the Docker version, or why it can't connect (for example, when the daemon isn't running). OxIDE keeps trying, and the node fills in once Docker is up. Under it are four groups, each with a count:
+The top node is your Docker connection. It shows the context it uses and the Docker version. When OxIDE can't connect, it shows why in a word, such as **Not running** or **Not installed**. Select the node to see what to do, Docker's own error, and two buttons: **Try Again** and **Docker Settings…**. OxIDE keeps trying by itself too, and the node fills in once Docker is up. Under it are four groups, each with a count:
 
 - **Containers**: every container, running or not. A running one has a green dot and its status in green ("Up 3 hours"); a stopped one shows how it ended ("Exited (0) 2 days ago").
 - **Images**: each tagged image as `repository:tag`, with its size. An untagged (dangling) image shows as `<none>` with its short id.

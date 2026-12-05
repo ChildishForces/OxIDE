@@ -739,7 +739,8 @@ impl DockerProvider {
         match &self.snapshot {
             None => root.detail = Some("Connecting…".into()),
             Some(Err(e)) => {
-                root.detail = Some(first_line(e).to_string());
+                // Short, so the row keeps its name; why in its details.
+                root.detail = Some(why(e).short.to_string());
                 root.detail_color = Some(theme::ERROR.into());
             }
             Some(Ok(s)) => {
@@ -911,6 +912,52 @@ fn field(
         tree.set_focus(Some(id));
     }
     id
+}
+
+/// Why Docker can't be reached, from its error: a word for the tree, a
+/// heading and what to do, for the details.
+struct Why {
+    short: &'static str,
+    heading: &'static str,
+    hint: &'static str,
+}
+
+fn why(e: &str) -> Why {
+    let l = e.to_ascii_lowercase();
+    if l.contains("isn't installed") {
+        Why {
+            short: "Not installed",
+            heading: "Docker isn't installed",
+            hint: "Install Docker (Docker Desktop, OrbStack, Colima or Docker Engine), or set the path to Docker's command in Docker's settings.",
+        }
+    } else if l.contains("permission denied") {
+        Why {
+            short: "Permission denied",
+            heading: "Docker refused the connection",
+            hint: "Your user may not be allowed to use Docker's socket (on Linux, add it to the docker group).",
+        }
+    } else if l.contains("context") && (l.contains("not found") || l.contains("does not exist")) {
+        Why {
+            short: "No such context",
+            heading: "Docker's context doesn't exist",
+            hint: "Choose another context in Docker's settings.",
+        }
+    } else if l.contains("daemon")
+        || l.contains("no such file or directory")
+        || l.contains("connection refused")
+    {
+        Why {
+            short: "Not running",
+            heading: "Docker isn't running",
+            hint: "Start Docker (Docker Desktop, OrbStack or Colima), or choose another context in Docker's settings.",
+        }
+    } else {
+        Why {
+            short: "Can't connect",
+            heading: "Can't connect to Docker",
+            hint: "Check that Docker is running and that Docker's settings use the right context.",
+        }
+    }
 }
 
 fn first_line(s: &str) -> &str {
@@ -1330,6 +1377,12 @@ impl ServiceProvider for DockerProvider {
                     self.files.remove(id);
                     self.details_dirty = true;
                 }
+                // Not connected: connecting again, so trying shows.
+                if matches!(self.snapshot, Some(Err(_))) {
+                    self.snapshot = None;
+                    self.changed = true;
+                    self.details_dirty |= self.selected.as_deref() == Some("docker");
+                }
                 self.send(Job::Refresh);
             }
             "settings" => self.requests.push(ServiceRequest::Settings(PAGE.into())),
@@ -1565,9 +1618,32 @@ impl ServiceProvider for DockerProvider {
             text: text.into(),
         };
         if key == "docker" {
+            let message = |heading: &str, text: &str, buttons: &[(&str, &str)], detail: &str| {
+                vec![ServiceTab::Message {
+                    title: "Connection".into(),
+                    heading: heading.into(),
+                    text: text.into(),
+                    detail: detail.into(),
+                    buttons: buttons
+                        .iter()
+                        .map(|(id, t)| (id.to_string(), t.to_string()))
+                        .collect(),
+                }]
+            };
             let body = match &self.snapshot {
-                None => "Connecting to Docker…".to_string(),
-                Some(Err(e)) => format!("Can't connect to Docker:\n\n{e}"),
+                None => return message("Connecting to Docker…", "", &[], ""),
+                Some(Err(e)) => {
+                    let w = why(e);
+                    return message(
+                        w.heading,
+                        &format!(
+                            "{}\n\nOxIDE keeps trying, and this fills in once Docker is up.",
+                            w.hint
+                        ),
+                        &[("refresh", "Try Again"), ("settings", "Docker Settings…")],
+                        e,
+                    );
+                }
                 Some(Ok(s)) => format!(
                     "Connected to Docker {} (context {}).\n\n{} containers, {} running\n{} images\n{} networks\n{} volumes",
                     s.version,
@@ -2207,14 +2283,41 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
-        // A daemon away: why, in red.
-        p.snapshot = Some(Err("Cannot connect to the Docker daemon\nmore".into()));
+        // A daemon away: a word in red (the row keeps its name), and why
+        // with what to do in its details.
+        let err = "failed to connect to the docker API at unix:///x.sock; check if the path is correct and if the daemon is running: dial unix /x.sock: connect: no such file or directory";
+        p.snapshot = Some(Err(err.into()));
         p.changed = true;
         let root = &p.nodes().unwrap()[0];
-        assert_eq!(
-            root.detail.as_deref(),
-            Some("Cannot connect to the Docker daemon")
-        );
+        assert_eq!(root.detail.as_deref(), Some("Not running"));
         assert!(root.children.is_empty());
+        let tabs = p.details("docker");
+        let [
+            ServiceTab::Message {
+                heading,
+                text,
+                buttons,
+                detail,
+                ..
+            },
+        ] = &tabs[..]
+        else {
+            panic!("not one message: {}", tabs.len());
+        };
+        assert_eq!(heading, "Docker isn't running");
+        assert!(text.starts_with("Start Docker"));
+        assert_eq!(detail, err);
+        assert_eq!(buttons[0], ("refresh".to_string(), "Try Again".to_string()));
+        assert_eq!(buttons[1].0, "settings");
+        assert_eq!(
+            why("Docker isn't installed: set its path in Settings").short,
+            "Not installed"
+        );
+        assert_eq!(
+            why("permission denied while trying to connect").short,
+            "Permission denied"
+        );
+        assert_eq!(why("context \"x\" does not exist").short, "No such context");
+        assert_eq!(why("something else").short, "Can't connect");
     }
 }

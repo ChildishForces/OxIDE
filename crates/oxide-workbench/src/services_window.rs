@@ -23,8 +23,8 @@ use oxide_ui::kit::taffy::{
     Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Axis, ContextMenu, IconBar, Label, MenuEntry, MenuRow, Panel, SharedModel, Side, SplitOptions,
-    TabBar, TabItem, TableModel, TableView,
+    Axis, Button, ContextMenu, IconBar, Label, MenuEntry, MenuRow, Panel, Prose, ScrollView,
+    SharedModel, Side, SplitOptions, TabBar, TabItem, TableModel, TableView,
 };
 use oxide_ui::kit::{OverlayOptions, Placement, WidgetId, WidgetTree};
 use oxide_ui::theme::{self, Paint};
@@ -113,6 +113,18 @@ pub enum ServiceTab {
     },
     /// Text, fixed until the details are asked for again.
     Text { title: String, text: String },
+    /// A message in place of content (a connection that failed): a
+    /// heading, text that wraps (a paragraph per blank line), buttons
+    /// that perform the node's actions (`(action id, title)`; the first is
+    /// the default), then `detail` as it is, in the monospace font (the
+    /// error).
+    Message {
+        title: String,
+        heading: String,
+        text: String,
+        buttons: Vec<(String, String)>,
+        detail: String,
+    },
     /// Rows under column headers (properties: two columns).
     Table {
         title: String,
@@ -124,7 +136,10 @@ pub enum ServiceTab {
 impl ServiceTab {
     pub fn title(&self) -> &str {
         match self {
-            Self::Log { title, .. } | Self::Text { title, .. } | Self::Table { title, .. } => title,
+            Self::Log { title, .. }
+            | Self::Text { title, .. }
+            | Self::Message { title, .. }
+            | Self::Table { title, .. } => title,
         }
     }
 }
@@ -230,6 +245,8 @@ struct Ui {
     tree: Cell<Option<WidgetId>>,
     toolbar: Cell<Option<WidgetId>>,
     tabs: Cell<Option<WidgetId>>,
+    /// The tabs' row (hidden when there are none).
+    tabs_row: Cell<Option<WidgetId>>,
     body: Cell<Option<WidgetId>>,
     empty: Cell<Option<WidgetId>>,
     /// A node chosen (by input), opened (double-click or Enter), and a
@@ -239,6 +256,8 @@ struct Ui {
     menu_at: Cell<Option<(u32, (f32, f32))>>,
     toolbar_clicked: RefCell<Vec<usize>>,
     tab_clicked: Cell<Option<usize>>,
+    /// A message's button clicked: its action.
+    message_clicked: RefCell<Option<String>>,
     /// A table's row chosen.
     row_chosen: Cell<Option<usize>>,
 }
@@ -490,6 +509,11 @@ impl Services {
                 self.providers[p].0.perform(tree, &key, &a.id);
             }
         }
+        // A message's button: the node's action.
+        let clicked = self.ui.message_clicked.borrow_mut().take();
+        if let (Some(id), Some((p, key))) = (clicked, self.selected.clone()) {
+            self.providers[p].0.perform(tree, &key, &id);
+        }
         // A right-click: the node's menu.
         if let Some((n, at)) = self.ui.menu_at.take()
             && let Some(Some((p, key))) = self.keys.get(n as usize).cloned()
@@ -729,7 +753,9 @@ impl Services {
                 let r = b.set_tabs(items, sel);
                 tree.invalidate(r);
             }
-            tree.set_hidden(bar, self.tabs.is_empty());
+            if let Some(row) = self.ui.tabs_row.get() {
+                tree.set_hidden(row, self.tabs.is_empty());
+            }
         }
         self.update_toolbar(tree);
         self.show_tab(tree);
@@ -771,6 +797,16 @@ impl Services {
                     doc: None,
                 }
             }
+            ServiceTab::Message {
+                heading,
+                text,
+                buttons,
+                detail,
+                ..
+            } => Shown {
+                widget: message(tree, body, &self.ui, &heading, &text, &buttons, &detail),
+                doc: None,
+            },
             ServiceTab::Table { columns, rows, .. } => {
                 let model: SharedModel = Rc::new(RefCell::new(ReadOnly { columns, rows }));
                 let u = self.ui.clone();
@@ -949,15 +985,36 @@ fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
     tree.set_hidden(list, true);
     ui.tree.set(Some(list));
     let right = tree.add(Panel::new(fill(FlexDirection::Column)));
+    // The tabs in a row as tall as the toolbar's, beside it (an inline
+    // bar is as tall as its row: alone in the column it took half).
+    let tabs_row = tree.add_child(
+        right,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Row,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(2.0),
+                right: pad(6.0),
+                top: pad(2.0),
+                bottom: pad(2.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(26.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.set_hidden(tabs_row, true);
+    ui.tabs_row.set(Some(tabs_row));
     let t = ui.clone();
     let tabs = tree.add_child(
-        right,
+        tabs_row,
         TabBar::new()
             .inline()
             .small()
             .on_select(move |_, i| t.tab_clicked.set(Some(i))),
     );
-    tree.set_hidden(tabs, true);
     ui.tabs.set(Some(tabs));
     let body = tree.add_child(right, Panel::new(fill(FlexDirection::Column)));
     ui.body.set(Some(body));
@@ -974,6 +1031,91 @@ fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
         },
     );
     column
+}
+
+/// A message in `body`, from the top left and scrolling when the pane is
+/// short: its heading, its text (a paragraph per blank line, wrapped to
+/// the pane), its buttons and its detail.
+fn message(
+    tree: &mut WidgetTree,
+    body: WidgetId,
+    ui: &Rc<Ui>,
+    heading: &str,
+    text: &str,
+    buttons: &[(String, String)],
+    detail: &str,
+) -> WidgetId {
+    let pad = |v: f32| LengthPercentage::length(v);
+    let scroll = tree.add_child(body, ScrollView::new());
+    let column = tree.add_child(
+        scroll,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(0.0),
+                height: pad(8.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(12.0),
+                right: pad(12.0),
+                top: pad(10.0),
+                bottom: pad(10.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(column, Label::new(heading).bold());
+    for para in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
+        tree.add_child(
+            column,
+            Prose::plain(para.trim())
+                .color(theme::TEXT_MUTED)
+                .max_width(720.0),
+        );
+    }
+    if !buttons.is_empty() {
+        let row = tree.add_child(
+            column,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: pad(8.0),
+                    height: pad(0.0),
+                },
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::length(4.0),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        for (i, (id, title)) in buttons.iter().enumerate() {
+            let (u, id) = (ui.clone(), id.clone());
+            let mut b = Button::new(title.clone())
+                .on_click(move |_| *u.message_clicked.borrow_mut() = Some(id.clone()));
+            if i == 0 {
+                b = b.default_button();
+            }
+            tree.add_child(row, b);
+        }
+    }
+    if !detail.trim().is_empty() {
+        tree.add_child(
+            column,
+            Prose::plain(detail.trim())
+                .mono()
+                .size(12.0)
+                .color(theme::TEXT_MUTED)
+                .max_width(720.0),
+        );
+    }
+    scroll
 }
 
 /// Keys of every node, for finding one (tests).
@@ -1038,6 +1180,13 @@ mod tests {
                     columns: vec!["Name".into(), "Value".into()],
                     rows: vec![vec!["a".into(), "1".into()]],
                 },
+                ServiceTab::Message {
+                    title: "Connection".into(),
+                    heading: "Can't connect".into(),
+                    text: "Why.\n\nWhat to do.".into(),
+                    buttons: vec![("retry".into(), "Try Again".into())],
+                    detail: "the error".into(),
+                },
             ]
         }
     }
@@ -1088,7 +1237,20 @@ mod tests {
         // selected: its details shown.
         let list = services.ui.tree.get().unwrap();
         assert_eq!(tree.get_mut::<TreeView>(list).unwrap().row_count(), 4);
-        assert_eq!(services.tab_titles(), ["Inspection", "Labels"]);
+        assert_eq!(
+            services.tab_titles(),
+            ["Inspection", "Labels", "Connection"]
+        );
+        // The tabs in their own row, as tall as the toolbar's; the
+        // content under it takes the rest (not half each).
+        tree.layout((900.0, 400.0), 1.0, &mut oxide_render::TextSystem::new());
+        let (row, body) = (
+            tree.frame(services.ui.tabs_row.get().unwrap()),
+            tree.frame(services.ui.body.get().unwrap()),
+        );
+        assert_eq!(row.h, 26.0);
+        assert_eq!(body.y, row.y + row.h);
+        assert!(body.h > 300.0, "{body:?}");
         // A node's toolbar, and its default action on a double-click.
         services.select_for_tests(&mut tree, 0, "a");
         assert_eq!(services.toolbar_for_tests(), ["start"]);
@@ -1111,6 +1273,16 @@ mod tests {
         services.ui.row_chosen.set(Some(0));
         services.sync(&mut tree, None, &Settings::default());
         assert_eq!(done.borrow().last().map(String::as_str), Some("a:Labels:0"));
+        // A message: its button performs the node's action.
+        services.ui.tab_clicked.set(Some(2));
+        services.sync(&mut tree, None, &Settings::default());
+        assert!(
+            tree.get_mut::<ScrollView>(services.shown[0].widget)
+                .is_some()
+        );
+        *services.ui.message_clicked.borrow_mut() = Some("retry".into());
+        services.sync(&mut tree, None, &Settings::default());
+        assert_eq!(done.borrow().last().map(String::as_str), Some("a:retry"));
         // Its profile switched off: parked, the window empty.
         let parked = services.remove("fake");
         assert_eq!(parked.len(), 1);

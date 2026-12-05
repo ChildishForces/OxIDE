@@ -13168,6 +13168,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Fix:** in the renderer, for everything: `Scene::quad` draws a plain fill thinner than a device pixel as one device pixel, on the whole pixel its centre is in, and a border thinner than one as one (`rendering.md`, Hairlines). Rounded and blurred quads keep their size. Layout is unchanged: only what's drawn is a whole pixel.
 - **Checked:** a test of the rule; the Build window at 80% headless (a scale of 0.8): the divider is one pixel of `ui.shell` with the panel's colour either side. The verifiers: 0 differing pixels.
 
+### D-1055 · Services: a message when a connection fails, and the details' tabs in their own row
+
+- **The bug (Chris):** with Docker not running, the Services window was "terrible": the Docker row's detail was the whole error, so the tree scrolled sideways to it and "Docker" was cut off. The details pane showed the error as one unwrapped monospace line, low in the pane.
+- **Why it sat low:** the details' tab bar is `inline` (as tall as its row), but it sat alone in the right pane's column, beside a body that is also 100% tall. Flexbox shrank the two equally, so the tab bar took half the pane with its pill centred in it, and the content started halfway down. This happened with every node's details, not only Docker's.
+- **Fix:** the tabs sit in a 26 px row of their own, level with the toolbar on the left. Providers have a new `ServiceTab::Message`: a heading, text that wraps, buttons that perform the node's actions, then the raw detail (the error) in the monospace font, all in a scroll view. Docker's row now says why in a word ("Not running", "Not installed", "Permission denied", "No such context", "Can't connect"). Its Connection tab is a message: the heading ("Docker isn't running"), what to do, "OxIDE keeps trying", **Try Again** and **Docker Settings…**, then Docker's own error. **Try Again** (and Refresh) while not connected shows "Connecting…" until the answer comes, so you can see it tried.
+- **Checked:** snapshots with `DOCKER_HOST` pointing at a socket that doesn't exist, at 1400×700 and 900×600 (it wraps, and scrolls when short). Tests: the tab row is 26 px with the body taking the rest (`OXIDE_VERIFY_LAYOUT=panic`), a message's button performs its action, and Docker's errors are classified. Not checked live: the click on **Try Again** goes through the same path as the test, but its "Connecting…" shows only until the error comes back (very quickly here).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
