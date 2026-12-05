@@ -289,6 +289,27 @@ const ROW: f32 = 22.0;
 /// fields (a small `SearchField`, 26 px) have `TOOLBAR_PAD` on every side
 /// and the buttons line up with them.
 const TOOLBAR_PAD: f32 = 6.0;
+/// The column a Git window page's vertical toolbar goes in, under
+/// `page` (a row): its first button on the Log's toolbar line, as the
+/// fields. Every page's toolbar sits the same, so switching tabs leaves
+/// the buttons in place; a hairline follows it (D-433).
+pub(crate) fn toolbar_box(tree: &mut WidgetTree, page: WidgetId) -> WidgetId {
+    tree.add_child(
+        page,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(0.0),
+                right: LengthPercentage::length(0.0),
+                top: LengthPercentage::length(TOOLBAR_PAD),
+                bottom: LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }),
+    )
+}
+
 const FILTER_ROW: f32 = oxide_ui::kit::widgets::search_field::SMALL_HEIGHT + 2.0 * TOOLBAR_PAD;
 const LANE: f32 = 12.0;
 /// The first lane's centre from the log's left: clear of the selection's
@@ -2480,21 +2501,7 @@ impl Log {
                 // the log, and the selected commit's changes and details.
                 let log_page = tree.add_child(deck, Panel::new(row_style.clone()));
                 let (pe, pn) = (pane_events.clone(), pane.clone());
-                // Its first button on the toolbar line, as the fields.
-                let toolbar_box = tree.add_child(
-                    log_page,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
-                        flex_shrink: 0.0,
-                        padding: oxide_ui::kit::taffy::Rect {
-                            left: LengthPercentage::length(0.0),
-                            right: LengthPercentage::length(0.0),
-                            top: LengthPercentage::length(TOOLBAR_PAD),
-                            bottom: LengthPercentage::length(0.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
+                let toolbar_box = toolbar_box(tree, log_page);
                 let toolbar = tree.add_child(
                     toolbar_box,
                     IconBar::new(crate::git_branches::toolbar_buttons())

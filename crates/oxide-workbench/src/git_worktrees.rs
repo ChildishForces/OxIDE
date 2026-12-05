@@ -368,6 +368,7 @@ pub fn page(tree: &mut WidgetTree, requests: Requests) -> (WidgetId, WidgetId) {
         (oxide_ui::icons::refresh().clone(), "Refresh".into()),
     ])
     .vertical()
+    .small_hover()
     .groups(&[3, 1])
     .on_click(move |cx, i| {
         let sel = lc
@@ -385,7 +386,9 @@ pub fn page(tree: &mut WidgetTree, requests: Requests) -> (WidgetId, WidgetId) {
     });
     bar.set_enabled(REMOVE, false);
     bar.set_enabled(OPEN, false);
-    let bar = tree.add_child(page, bar);
+    let bar_box = crate::log::toolbar_box(tree, page);
+    let bar = tree.add_child(bar_box, bar);
+    crate::build::hairline(tree, page, true);
     let (_, doc) = scroll_view(
         tree,
         page,

@@ -200,15 +200,18 @@ pub fn page(tree: &mut WidgetTree, cleared: Rc<RefCell<bool>>) -> (WidgetId, Wid
         ..Default::default()
     }));
     let c = cleared.clone();
+    let bar_box = crate::log::toolbar_box(tree, page);
     tree.add_child(
-        page,
+        bar_box,
         IconBar::new(vec![(
             oxide_ui::icons::general_delete().clone(),
             "Clear All".into(),
         )])
         .vertical()
+        .small_hover()
         .on_click(move |_, _| *c.borrow_mut() = true),
     );
+    crate::build::hairline(tree, page, true);
     let (scroll, doc) = scroll_view(
         tree,
         page,
