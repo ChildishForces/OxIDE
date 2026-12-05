@@ -94,7 +94,11 @@ pub fn settings(defs: &[SettingDef]) -> DocPage {
                 Kind::Choice(options) => {
                     let values = options
                         .iter()
-                        .map(|(v, l)| format!("`{v}` ({l})"))
+                        // An empty value is written as settings.toml has it.
+                        .map(|(v, l)| match *v {
+                            "" => format!("`\"\"` ({l})"),
+                            v => format!("`{v}` ({l})"),
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     body += &format!(" One of {values}.");

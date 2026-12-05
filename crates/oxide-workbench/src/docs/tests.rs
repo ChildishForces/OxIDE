@@ -292,6 +292,21 @@ fn the_settings_reference_is_a_tree() {
         !page.body.contains('▸'),
         "no page's whole path in a heading"
     );
+    // An empty choice is written as settings.toml has it.
+    let empty = reference::settings(&[SettingDef::choice(
+        "x.indent",
+        "Indent with",
+        "Editor/Code Style/X",
+        &[("", "As in Code Style"), ("tabs", "Tabs")],
+        "",
+    )]);
+    assert!(
+        empty
+            .body
+            .contains("One of `\"\"` (As in Code Style), `tabs` (Tabs)."),
+        "{}",
+        empty.body
+    );
 
     let t = table();
     let d = Docs::build(vec![page], &cx(&t));
