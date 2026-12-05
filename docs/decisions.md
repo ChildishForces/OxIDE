@@ -13194,6 +13194,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** compounds that contain pipelines, used as a Run Another Configuration step, run their pipelines without waiting for them. A compound waits for runs, not builds.
 - **Checked:** tests of the builder's steps (order, a failure stopping the rest and naming the step, a step that can't start), the type (steps parsed, folder, environment, no default Build step), the project's two pipelines loading from `.oxide/run.toml`, and the Build window showing a selected step's output live. A demo pipeline in a throwaway project, run from the title bar's ▶ and from Build Selected Configuration: the steps tree, the failing step in red with the later step not run, and a step's own output when it's selected. The dialog's form was checked too. `make-app.sh check` and an unknown step were run by hand. **Not run: the real app pipelines.** They would rebuild and re-sign `dist/OxIDE.app`, replacing the notarized 0.2.0 build there, and the release pipeline would submit to Apple.
 
+### D-1058 · The run widget's list chooses a configuration again
+
+- **The bug (Chris):** choosing a configuration in the title bar's list closed the list but left the old one selected. Only its row's inline Run and Debug buttons did anything.
+- **Why:** a click on a row accepts it and closes the popup. Each frame, the workbench asks the popup for inline clicks (`Choices::take_inline`) before it asks for the choice (`chosen`). `take_inline` saw the popup closed and forgot it, choice and all, so `chosen` had nothing to give.
+- **Fix:** `take_inline` forgets a closed popup only when no row was chosen; otherwise `chosen` gives the row and forgets it.
+- **Checked:** a test that accepts a row, asks for inline clicks, then gets the choice (with the old code it gets none). A snapshot clicking another configuration in the list: the title bar shows it and its destination.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

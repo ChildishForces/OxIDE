@@ -694,14 +694,16 @@ impl<T: Clone> Choices<T> {
     /// so this is asked before [`Self::chosen`].
     pub fn take_inline(&mut self, tree: &mut WidgetTree) -> Vec<(T, usize)> {
         let clicks: Vec<(usize, usize, bool)> = self.inline.borrow_mut().drain(..).collect();
-        let Some((popup, values, _)) = self.open.as_ref() else {
+        let Some((popup, values, chosen)) = self.open.as_ref() else {
             return Vec::new();
         };
         let out = clicks
             .iter()
             .filter_map(|(i, k, _)| values.get(*i).cloned().map(|v| (v, *k)))
             .collect();
-        if !tree.is_overlay(*popup) {
+        // Closed: forgotten, unless by a row chosen (a click on it closes
+        // the popup), which `chosen` still has to give.
+        if !tree.is_overlay(*popup) && chosen.get().is_none() {
             self.open = None;
             self.give_focus_back(tree);
         }
@@ -1220,6 +1222,58 @@ mod tests {
         assert_eq!(step((true, 0), 0, 1, true), Some((true, 0)));
         // No footer: the list wraps.
         assert_eq!(step((false, 2), 3, 0, true), Some((false, 0)));
+    }
+
+    /// A row chosen closes the popup; asking for inline clicks first (as
+    /// the run widget does each frame) mustn't lose the choice: it was
+    /// the title bar's configuration list choosing nothing.
+    #[test]
+    fn a_choice_survives_asking_for_inline_clicks_first() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        let rows: Vec<(PopupItem, usize)> = (0..3)
+            .map(|i| {
+                (
+                    PopupItem {
+                        label: format!("config {i}"),
+                        ..Default::default()
+                    },
+                    i,
+                )
+            })
+            .collect();
+        let mut c: Choices<usize> = Choices::default();
+        c.show_searchable(
+            &mut tree,
+            Rect::new(10.0, 10.0, 100.0, 20.0),
+            rows,
+            Some(0),
+            Placement::Below,
+            "Search",
+            0,
+        );
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert!(c.take_inline(&mut tree).is_empty());
+        assert_eq!(c.chosen(&mut tree), Some(1));
+        assert!(c.open.is_none(), "closed");
+        // Closed without a choice: inline clicks asked for forget it.
+        c.show_searchable(
+            &mut tree,
+            Rect::new(10.0, 10.0, 100.0, 20.0),
+            vec![(PopupItem::default(), 0)],
+            Some(0),
+            Placement::Below,
+            "Search",
+            0,
+        );
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        tree.perform_action(&actions::CANCEL);
+        assert!(c.take_inline(&mut tree).is_empty());
+        assert!(c.open.is_none());
     }
 
     /// A searchable popup (D-449): its field takes the focus, ↑↓ and Enter
