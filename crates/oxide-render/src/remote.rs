@@ -118,7 +118,7 @@ fn read_color(r: &mut Reader) -> Result<Color, String> {
     r.pod::<Color>()?
         .into_iter()
         .next()
-        .ok_or_else(|| "no colour".into())
+        .ok_or_else(|| "no color".into())
 }
 
 /// What a scene held that the wire doesn't carry.

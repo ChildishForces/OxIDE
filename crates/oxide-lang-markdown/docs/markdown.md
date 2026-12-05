@@ -37,8 +37,8 @@ The preview draws the whole document as GitHub does, as far as OxIDE's renderer 
 - **Images** from files beside the document (PNG, JPEG, GIF, WebP, BMP, ICO and SVG), at their own size or the size an `<img>` asks for, and no wider than the preview. Images on the same line (badges) sit side by side. Images on the web (`https://…`, badges and screenshots in READMEs) are downloaded, as a browser would, and kept for a while so they show offline too; until one arrives, and if it can't be fetched, its alt text shows in a box, as it does for an image that isn't found. Downloading an image sends only its address, and runs nothing of the project's, so it happens in Safe Mode too.
 - **Block quotes**, with a bar down their side for each level.
 - **Task lists**: `- [ ]` and `- [x]` items with checkboxes.
-- **HTML** written in the document: images, line breaks, bold, italic, struck-out and underlined text, code and keys, links, headings, paragraphs (and centring with `align="center"`), rules, lists and quotes. Comments and other tags aren't shown; their text is.
-- **Strikethrough** (`~~text~~`), **footnotes** and tables, and code blocks coloured by their language, with diagrams drawn.
+- **HTML** written in the document: images, line breaks, bold, italic, struck-out and underlined text, code and keys, links, headings, paragraphs (and centering with `align="center"`), rules, lists and quotes. Comments and other tags aren't shown; their text is.
+- **Strikethrough** (`~~text~~`), **footnotes** and tables, and code blocks colored by their language, with diagrams drawn.
 - **Math**: formulas written in TeX between `$$` and `$$`, or in a code block marked `math`, are typeset as formulas (fractions, roots, sums and integrals with their limits, matrices, `aligned` and `cases`). A formula OxIDE can't read is shown as written. Math inside a line (`$x^2$`) shows its TeX source, as code.
 
 **Links in the preview** work too: a web link opens in your browser, a link to another file opens it in the editor (at the heading its `#anchor` names), and a link to a heading in the same document scrolls the preview to it.
@@ -119,7 +119,7 @@ With the caret in a table, {{action:editor.showIntentionActions}} offers what to
 
 ## Editing code blocks in their own language
 
-Code blocks are coloured in their language. To edit one with that language's help (completion, problems, navigation, quick-fixes), put the caret in it, press {{action:editor.showIntentionActions}} and choose **Edit Rust Fragment** (or the block's language), or use **Edit Code Fragment** from {{action:ide.findAction}}. The block's code opens in a tab of its own, as a file of its language, without the block's indentation. What you type there goes back into the block as you type, indented as it was, and changes you make in the block show in the fragment's tab. Close the tab when you're done. The language is the block's first word after the fence (`rust`, `ts`, `python`, `json`, `sh`…).
+Code blocks are colored in their language. To edit one with that language's help (completion, problems, navigation, quick-fixes), put the caret in it, press {{action:editor.showIntentionActions}} and choose **Edit Rust Fragment** (or the block's language), or use **Edit Code Fragment** from {{action:ide.findAction}}. The block's code opens in a tab of its own, as a file of its language, without the block's indentation. What you type there goes back into the block as you type, indented as it was, and changes you make in the block show in the fragment's tab. Close the tab when you're done. The language is the block's first word after the fence (`rust`, `ts`, `python`, `json`, `sh`…).
 
 ## Running commands from code blocks
 

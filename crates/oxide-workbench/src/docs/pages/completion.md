@@ -27,7 +27,7 @@ In the list:
 
 Keep typing to narrow the list. Matching is fuzzy and understands camel humps, so `wcap` finds `with_capacity` and `HM` finds `HashMap`. An exact match of what you typed comes first, then names that start with it, then the rest, each group in the server's order. An exact match is selected; otherwise the server's preferred suggestion is.
 
-Each row shows a badge for its kind (function, field, type and so on), the name with the typed letters highlighted, extra detail in grey (such as the parameters, or the import it would add), and its type at the right.
+Each row shows a badge for its kind (function, field, type and so on), the name with the typed letters highlighted, extra detail in gray (such as the parameters, or the import it would add), and its type at the right.
 
 ## What completion inserts
 
@@ -46,7 +46,7 @@ In languages that have postfix templates, type an expression, a dot and a templa
 
 ## Documentation beside the completion list
 
-The selected suggestion's documentation shows beside the list: its type or signature, coloured as code, then its documentation. It follows the selection as you move through the list and never takes your keys. It sits to the right of the list, or to the left when there's no room, and never covers the line you're typing.
+The selected suggestion's documentation shows beside the list: its type or signature, colored as code, then its documentation. It follows the selection as you move through the list and never takes your keys. It sits to the right of the list, or to the left when there's no room, and never covers the line you're typing.
 
 ## Parameter Info
 
@@ -84,7 +84,7 @@ A language can add requests of its own to its server in the same way, each an ac
 
 In the popup:
 
-- **Code** in the documentation is coloured by its language.
+- **Code** in the documentation is colored by its language.
 - **Web links** open in your browser; links to files open them in the editor.
 - **⌘-click** a name in the popup's code to go to its declaration.
 
@@ -98,7 +98,7 @@ With **Auto-Update from Source** on (the target in its header, or **Documentatio
 
 ## Rendered doc comments
 
-Documentation comments can be shown formatted, in place of their source lines, as IntelliJ's rendered view does: prose in the interface font, with bold, italics, inline code, lists and links, and code blocks coloured by their language.
+Documentation comments can be shown formatted, in place of their source lines, as IntelliJ's rendered view does: prose in the interface font, with bold, italics, inline code, lists and links, and code blocks colored by their language.
 
 - {{action:editor.toggleRenderedDoc}} (**View** menu) switches the doc comment at the caret (or the one for the item on the caret's line) between rendered and source.
 - {{action:editor.toggleRenderedDocs}} (**View** menu) renders every doc comment in the file, or, again, shows them all as source.
@@ -110,8 +110,8 @@ Which comments count as documentation depends on the language.
 
 ## Semantic highlighting
 
-Files are coloured in two layers. As soon as a file opens, its language's grammar colours it, and keeps up with every keystroke. Once the language server has analysed the file, it adds what only analysis knows: whether a name is a function or a macro, a type or a trait, a constant, a local variable, or something that doesn't resolve at all.
+Files are colored in two layers. As soon as a file opens, its language's grammar colors it, and keeps up with every keystroke. Once the language server has analyzed the file, it adds what only analysis knows: whether a name is a function or a macro, a type or a trait, a constant, a local variable, or something that doesn't resolve at all.
 
 Some styles follow IntelliJ's conventions, where the server reports them: statics in italics, mutable variables underlined, and deprecated items struck through.
 
-Where you edit, the grammar's colours show until the server's arrive, usually a few milliseconds later. The colours themselves come from the theme; see [Appearance](doc:appearance).
+Where you edit, the grammar's colors show until the server's arrive, usually a few milliseconds later. The colors themselves come from the theme; see [Appearance](doc:appearance).

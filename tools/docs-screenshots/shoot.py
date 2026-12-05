@@ -207,7 +207,9 @@ def main():
             run = work / "runs" / f'{shot["name"]}-{theme}'
             state = run / "state"
             state.mkdir(parents=True)
-            settings = f'[appearance]\ntheme = "{THEMES[theme]}"\n' + shot.get("settings", "")
+            # In English (US), as the pages are written, whatever this
+            # computer's language (D-1063).
+            settings = f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n' + shot.get("settings", "")
             (state / "settings.toml").write_text(settings)
             argv = [str(oxide), "--snapshot", str(run / "shot.png")]
             # A home of its own, so paths read `~/code/todo-service` (OxIDE

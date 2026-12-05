@@ -8,7 +8,7 @@ icon: index.ts
 ---
 OxIDE edits JavaScript, JSX, TypeScript and TSX files in every project, with highlighting, structure, folding and the TypeScript language server. When you open a JavaScript or TypeScript project, the **JavaScript and TypeScript profile** also becomes active: it picks the engine your scripts and tests run on, hides `node_modules`, and adds the project's package scripts as run configurations. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 
-## Files OxIDE recognises
+## Files OxIDE recognizes
 
 | Files | Opened as |
 |---|---|
@@ -68,7 +68,7 @@ OxIDE looks for the engine (and the package manager a script runs with) first in
 
 The same page, **Settings ▸ Languages & Frameworks ▸ JavaScript Runtime**, has a **Package manager** setting under **Engine**. It decides how OxIDE fetches and runs a language server or coding agent that isn't installed, the way `npx` does. It doesn't affect the language server for JavaScript and TypeScript themselves, which OxIDE never fetches (see below).
 
-| Choice | Behaviour |
+| Choice | Behavior |
 |---|---|
 | **Automatic** (the default) | Uses the package manager the project's lockfile names: `pnpm-lock.yaml` for pnpm, `bun.lock` or `bun.lockb` for Bun, `yarn.lock` for Yarn, `package-lock.json` for npm. With no lockfile, npm |
 | **npm** | `npx -y --package=<package> <program>` |
@@ -87,7 +87,7 @@ The language server gives you completion, diagnostics, navigation and the other 
 OxIDE chooses the server like this:
 
 1. **The project's own TypeScript decides.** OxIDE looks for `node_modules/typescript` (or `node_modules/@typescript/native-preview`) in the project folder and each folder above it, and uses the nearest one.
-2. **Without one in the project, a global install decides.** OxIDE looks for `tsc` (or `tsgo`, the preview's program) where programs are installed, including `~/.volta/bin`, `~/.bun/bin` and `~/.npm-global/bin`, and follows it back to the TypeScript package it belongs to. Installs from npm, nvm, Homebrew and Volta are recognised.
+2. **Without one in the project, a global install decides.** OxIDE looks for `tsc` (or `tsgo`, the preview's program) where programs are installed, including `~/.volta/bin`, `~/.bun/bin` and `~/.npm-global/bin`, and follows it back to the TypeScript package it belongs to. Installs from npm, nvm, Homebrew and Volta are recognized.
 3. **TypeScript 7 or later serves itself.** TypeScript 7 (the native version, npm's `typescript` 7 or `@typescript/native-preview`) is a language server on its own. OxIDE runs its native binary directly, from its platform package, so it works even when OxIDE was started from the Dock or Finder and `node` isn't on the path. If the platform package is missing, it runs TypeScript's own `bin` script instead, which needs `node`.
 4. **TypeScript 6 and earlier go through `typescript-language-server`.** If the TypeScript found is older than 7, or there's none at all, OxIDE runs `typescript-language-server --stdio`, which uses the project's TypeScript itself. OxIDE looks for it in the project's `node_modules/.bin` (or one above it), then on the path and in the usual folders.
 
@@ -158,7 +158,7 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 - **Convert 'var' to 'const'**, or to `let` when it's assigned again, where block scope can't change what it means (at a function's or the file's top level, not used before its declaration);
 - **Split into declaration and assignment** and **Join declaration and assignment**;
 - **Convert to optional chain expression** (`a && a.b && a.b.c` to `a?.b?.c`) and **Replace with '??'** (`a != null ? a : b`, or both `null` and `undefined` tested with `===`);
-- **Introduce object destructuring** and **Introduce array destructuring** from neighbouring declarations that read one object's properties (`const a = o.a; const b = o.b;`) or one array's first elements;
+- **Introduce object destructuring** and **Introduce array destructuring** from neighboring declarations that read one object's properties (`const a = o.a; const b = o.b;`) or one array's first elements;
 - **Convert require to import** for a top-level `require`;
 - **Convert to async function** on a function's head, when it returns (or ends with) a promise chain: each `.then` becomes an `await`, a `.catch` and `.finally` a `try` around them. It isn't offered where the result could differ: a `.then` with two callbacks, a callback that returns early or uses `this`;
 - in JSX, **Wrap attribute value in braces** and **Remove braces from attribute value**, and **Wrap in fragment** on an element's opening tag.

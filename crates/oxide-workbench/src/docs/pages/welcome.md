@@ -3,11 +3,11 @@ id: welcome
 title: OxIDE documentation
 group: Start
 order: 1
-summary: What OxIDE is, how this documentation is organised, and how to search it or ask an agent about it.
+summary: What OxIDE is, how this documentation is organized, and how to search it or ask an agent about it.
 ---
 OxIDE is an IDE in the spirit of IntelliJ, written from the ground up in Rust: native, fast, with no web view or virtual machine in the way. Its keys, menus and tool windows follow IntelliJ's on macOS, so most of what your hands already know works here.
 
-## How this documentation is organised
+## How this documentation is organized
 
 - **Start** gets you from opening a project to finding your way around.
 - **Editing**, **Navigation**, **Tool windows**, **Version control** and **Run and debug** cover the IDE's features, one page each.

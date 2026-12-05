@@ -146,7 +146,7 @@ Full-screen programs such as `less`, `vim` and `htop` work as they do in any ter
 
 ## Links
 
-Hold ⌘ and move the mouse over output: a link is underlined and the pointer becomes a hand. ⌘-click opens it. The terminal recognises:
+Hold ⌘ and move the mouse over output: a link is underlined and the pointer becomes a hand. ⌘-click opens it. The terminal recognizes:
 
 - hyperlinks that programs print (OSC 8 links);
 - web addresses (`http://`, `https://`) and `file://` links, opened in your browser or the system;
@@ -167,7 +167,7 @@ Holding ⌘ over a link also shows where it goes in a tooltip: the web address, 
 | **Shell path** | The shell new sessions start, as a login shell. Empty: your own (`$SHELL`). |
 | **Default tab name** | What new sessions' tabs are called ("Local", then "Local (2)" and so on). |
 | **Use the program's title as the tab's name** | Programs can set a title (a running command, the folder). Show it in place of the tab's name never, while a command is running, or always. |
-| **Enforce minimum contrast ratio** | Text too close in colour to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
+| **Enforce minimum contrast ratio** | Text too close in color to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
 | **Audible bell** | A program's bell plays your Mac's alert sound. |
 | **Show separators between commands** | A line above each prompt after a command, red after a failed one (zsh, bash and fish). |
 | **Run Commands using IDE** | Commands OxIDE can run are underlined, and {{keys:terminal.runWithIde}} runs them as run configurations. |
@@ -184,7 +184,7 @@ Holding ⌘ over a link also shows where it goes in a tooltip: the web address, 
 
 ## What the terminal supports
 
-- 16 colours, 256 colours and true colour (`TERM` is `xterm-256color` and `COLORTERM` is `truecolor`).
+- 16 colors, 256 colors and true color (`TERM` is `xterm-256color` and `COLORTERM` is `truecolor`).
 - Bold, italic, underlined and inverse text, and the block, beam and underline cursors (hollow while the terminal isn't focused).
 - Box-drawing characters that join up, and prompt icons from Nerd Fonts when one is installed (MesloLGS NF or Symbols Nerd Font Mono, for example, as used by themes such as powerlevel10k).
 

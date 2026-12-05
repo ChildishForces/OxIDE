@@ -122,7 +122,7 @@ size = 14
 
 - OxIDE watches the file: save it and the change applies straight away, as if you had changed it in the window.
 - If the file can't be read (a TOML syntax error, say), OxIDE keeps the values it had and says what's wrong in the status bar.
-- Keys OxIDE doesn't recognise are kept, so a setting from a plugin or language that isn't installed right now isn't lost.
+- Keys OxIDE doesn't recognize are kept, so a setting from a plugin or language that isn't installed right now isn't lost.
 - Keyboard shortcuts you've changed are kept here too, under `[keymap]` (see [Keymap](doc:keymap)), and your live templates under `live_templates` (see [Live templates](doc:live-templates)).
 
 The keys and defaults of every setting are in the [settings reference](doc:reference-settings).
@@ -149,7 +149,7 @@ A few settings have a menu command or action as well, which changes the same set
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).
 - **Components**: each language's bundle of tools (language servers, debuggers, and the runtimes they need), which OxIDE can install for you. See [Installing servers and tools](doc:languages-and-profiles#installing-servers-and-tools).
 - **Appearance & Behavior ▸ Appearance** and **Sounds**: see [Appearance](doc:appearance).
-- **Appearance & Behavior ▸ Scopes** and **File Colors**: the project's scopes and the colours of files in them. See [Scopes and file colours](doc:scopes).
+- **Appearance & Behavior ▸ Scopes** and **File Colors**: the project's scopes and the colors of files in them. See [Scopes and file colors](doc:scopes).
 - **Editor ▸ File Types ▸ Ignored files and folders**: names left out everywhere. See [Ignored files and folders](doc:project-view#ignored-files-and-folders).
 - **Advanced Settings ▸ Run/Debug ▸ Confirm rerun with process termination** (on by default): running a configuration again while it runs asks first, unless it allows multiple instances. See [Run configurations](doc:run-configurations).
 - **Tools ▸ External Tools**: programs you run on your files from the Tools menu. See [External tools](doc:external-tools).

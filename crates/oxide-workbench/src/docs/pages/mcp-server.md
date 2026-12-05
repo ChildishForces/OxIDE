@@ -11,7 +11,7 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 
 | Tool | What it does |
 |---|---|
-| `get_file_problems`, `lint_files` | A file's errors and warnings from its language server, as the editor and the [Problems window](doc:problems) show them, with each one's line, column and the line's text. A file that isn't open is opened out of sight so its server analyses it. |
+| `get_file_problems`, `lint_files` | A file's errors and warnings from its language server, as the editor and the [Problems window](doc:problems) show them, with each one's line, column and the line's text. A file that isn't open is opened out of sight so its server analyzes it. |
 | `build_project` | Builds the project as **Build ▸ Build Project** ({{action:build.buildProject}}) does, and answers with whether it worked and the compiler's errors and warnings. You're asked first (see below). |
 | `get_symbol_info` | The documentation of the symbol at a line and column (Quick Documentation) and where it's declared. |
 | `search_symbol` | Finds declarations by name across the project and its libraries, as Go to Symbol does. |

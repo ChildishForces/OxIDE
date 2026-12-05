@@ -484,7 +484,10 @@ impl Docs {
     /// Every word asked must be in the section (or its page's title and
     /// summary); a title or heading that has it counts most.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let terms: Vec<String> = words(query)
+        // The pages are written in American English: `colour` finds
+        // `color` when the UI respells (D-1063).
+        let query = oxide_ui::i18n::as_written(query);
+        let terms: Vec<String> = words(&query)
             .filter(|w| !STOP.contains(&w.as_str()))
             .collect();
         if terms.is_empty() {

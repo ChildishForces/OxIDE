@@ -36,9 +36,9 @@ pub fn stories() -> Vec<Story> {
     vec![
         Story {
             group: "Foundations",
-            name: "Colour",
+            name: "Color",
             icon: icons::picture,
-            lead: "Every colour comes from the theme. Widgets draw with tokens, named by role rather than by hue, so Dark and Light (and themes still to come) change everything at once, live.",
+            lead: "Every color comes from the theme. Widgets draw with tokens, named by role rather than by hue, so Dark and Light (and themes still to come) change everything at once, live.",
             api: "oxide_ui::theme",
             refs: &["ADR 0017", "D-339"],
             knobs: &[],
@@ -47,12 +47,12 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(colours),
             dos: &[
                 "Draw with a token: `theme::UI_TEXT.get()`, or keep a `Paint` (`theme::UI_TEXT.into()`) so a theme switch reaches it.",
-                "Pick a token by its role (a popup's border, secondary text), not because its colour looks right today.",
+                "Pick a token by its role (a popup's border, secondary text), not because its color looks right today.",
                 "Add a key to `theme/tokens.rs` with a value in both `dark.toml` and `light.toml` when nothing fits.",
             ],
             donts: &[
                 "Write a `Color::hex` literal in a widget: it won't follow the theme.",
-                "Cache themed drawing without keying it by colour or clearing it in `theme_changed`.",
+                "Cache themed drawing without keying it by color or clearing it in `theme_changed`.",
                 "Use the accent for decoration. It means selected, focused or primary.",
             ],
         },
@@ -60,7 +60,7 @@ pub fn stories() -> Vec<Story> {
             group: "Foundations",
             name: "Typography",
             icon: icons::text,
-            lead: "Inter for the interface, JetBrains Mono for code, as IntelliJ's New UI. A few sizes and two weights carry the hierarchy; colour does the rest.",
+            lead: "Inter for the interface, JetBrains Mono for code, as IntelliJ's New UI. A few sizes and two weights carry the hierarchy; color does the rest.",
             api: "oxide_ui::theme::UI_FONT",
             refs: &["D-112", "D-135"],
             knobs: &[],
@@ -69,7 +69,7 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(typography),
             dos: &[
                 "Use 13 px body text for nearly everything: lists, trees, controls, menus.",
-                "Make hierarchy with weight and the text colours (secondary, muted) before size.",
+                "Make hierarchy with weight and the text colors (secondary, muted) before size.",
                 "Elide labels that may not fit (`Label::elide`) rather than letting them overflow.",
             ],
             donts: &[
@@ -81,7 +81,7 @@ pub fn stories() -> Vec<Story> {
             group: "Foundations",
             name: "Iconography",
             icon: icons::tool_window_structure,
-            lead: "IntelliJ's New UI icon set: 16 px line icons that read at a glance and recolour for the theme. Language crates add their own file icons.",
+            lead: "IntelliJ's New UI icon set: 16 px line icons that read at a glance and recolor for the theme. Language crates add their own file icons.",
             api: "oxide_ui::icons",
             refs: &["D-112"],
             knobs: &[],
@@ -94,7 +94,7 @@ pub fn stories() -> Vec<Story> {
                 "Use the same icon for the same action everywhere.",
             ],
             donts: &[
-                "Mix icon sets or styles, or recolour icons by hand.",
+                "Mix icon sets or styles, or recolor icons by hand.",
                 "Name a language in the platform's icons: file icons come from language crates.",
             ],
         },
@@ -154,7 +154,7 @@ const PRINCIPLES: &[(&str, &str)] = &[
     ),
     (
         "Themed to the last pixel",
-        "Colours are tokens, so Dark and Light switch live. Nothing in a widget names a colour.",
+        "Colors are tokens, so Dark and Light switch live. Nothing in a widget names a color.",
     ),
     (
         "Fast and quiet",
@@ -493,7 +493,7 @@ fn typography(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let s = crate::chrome::heading(
         tree,
         doc,
-        "Text colours",
+        "Text colors",
         Some("Five steps. Use the next one down for each less important piece of a row."),
     );
     let c = tree.add_child(s, Panel::new(row(28.0)));

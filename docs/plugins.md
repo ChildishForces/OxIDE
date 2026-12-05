@@ -214,7 +214,7 @@ A plugin can translate OxIDE's UI (S21). List its packs in the manifest:
 translations = ["i18n/de.toml"]
 ```
 
-Each is a catalogue (`language`, `name`, `[messages]` mapping English text to its translation, plural forms as tables), described under Language and region in OxIDE's documentation. The pack's language shows in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Language and Region**; a user's pack with the same code replaces it.
+Each is a catalogue (`language`, `name`, `[messages]` mapping English text to its translation, plural forms as tables, and for another English `[words]` respelling words wherever they appear), described under Language and region in OxIDE's documentation. The pack's language shows in **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Language and Region**; a user's pack with the same code replaces it.
 
 ## Code: a WebAssembly component
 

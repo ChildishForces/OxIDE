@@ -82,7 +82,7 @@ A stripe with no buttons is hidden. While OxIDE's window is in the background, t
 ## Showing and hiding tool windows
 
 - **Click a stripe button** to show its tool window; click it again to hide it.
-- **Press a tool window's shortcut** (see the table above). If the window is hidden, or shown but not focused, the shortcut shows it and puts the keyboard focus in it. If it's already shown and focused, the shortcut hides it and returns focus to the editor. This is IntelliJ's behaviour, so the same key takes you in and out.
+- **Press a tool window's shortcut** (see the table above). If the window is hidden, or shown but not focused, the shortcut shows it and puts the keyboard focus in it. If it's already shown and focused, the shortcut hides it and returns focus to the editor. This is IntelliJ's behavior, so the same key takes you in and out.
 - **Hide the focused tool window** with {{action:toolwindow.hideActive}}, or with the header's Hide button (—).
 - **Hide every tool window** at once with {{action:toolwindow.hideAll}}, to give the editor the whole window.
 - **Go back to the last tool window** you were in with {{action:ide.jumpToLastWindow}}: from the editor, it shows that tool window and puts the focus in it.

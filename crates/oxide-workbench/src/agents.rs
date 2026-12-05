@@ -2802,7 +2802,7 @@ impl Agents {
         let c = &mut self.chats[i];
         let ids: Vec<Value> = c.asks.drain(..).map(|(id, _)| id).collect();
         for id in &ids {
-            mark_question(&mut c.log, id, "Cancelled");
+            mark_question(&mut c.log, id, "Canceled");
         }
         ids
     }
@@ -3083,7 +3083,7 @@ impl Agents {
                         } = e
                         {
                             pending.push(id.clone());
-                            *answered = Some("Cancelled".into());
+                            *answered = Some("Canceled".into());
                         }
                     }
                     let asked = self.close_questions(i);
@@ -3389,10 +3389,10 @@ impl Agents {
                 for c in self.chats.iter_mut().filter(|c| c.agent == a) {
                     if let Some(k) = c.asks.iter().position(|(q, _)| *q == id) {
                         c.asks.remove(k);
-                        mark_question(&mut c.log, &id, "Cancelled");
+                        mark_question(&mut c.log, &id, "Canceled");
                     }
                     c.plans.retain(|p| p.id != id);
-                    mark_permission(&mut c.log, &id, "Cancelled");
+                    mark_permission(&mut c.log, &id, "Canceled");
                 }
             }
             AcpEvent::Exited { stderr } => {

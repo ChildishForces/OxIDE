@@ -49,7 +49,7 @@ Press {{action:ide.findInPath}} (**Edit ▸ Find in Files…**). The popup opens
 ![Find in Files: the query, In Project, Directory and Scope, the matching lines and a preview of the selected one](screenshot:find-in-files)
 
 - **The matches** are listed one a row: the line, with the match highlighted, and the file and line number at the right.
-- **The preview** shows the selected match's file, coloured as in the editor, with every match highlighted.
+- **The preview** shows the selected match's file, colored as in the editor, with every match highlighted.
 - **Moving through matches:** ↑, ↓, Page Up and Page Down in the search field, or click a row.
 - **Opening one:** double-click it, or press Enter. The popup closes, unless it's pinned.
 - **Closing:** Escape, or click back in the IDE's window (unless it's pinned).
@@ -74,7 +74,7 @@ Choose where to search with the tabs under the search field:
 
 - **In Project:** every file in the project, leaving out excluded folders (such as build output and `.git`).
 - **Directory:** a folder and everything in it. Type its path; it can be inside the project or anywhere else.
-- **Scope:** **Open Files**, **Current File**, or a scope: **Project Files**, **Project Production Files**, **Project Test Files**, **Changed Files**, or one of your own (see [Scopes and file colours](doc:scopes)).
+- **Scope:** **Open Files**, **Current File**, or a scope: **Project Files**, **Project Production Files**, **Project Test Files**, **Changed Files**, or one of your own (see [Scopes and file colors](doc:scopes)).
 
 Right-click a folder in the [Project view](doc:project-view#the-context-menu) and choose **Find in Files…** or **Replace in Files…** to search in it: the popup opens on its Directory tab.
 
@@ -84,7 +84,7 @@ Just after a project opens, the count may say "Indexing…" until OxIDE has list
 
 ## Replacing in files
 
-Press {{action:ide.replaceInPath}} (**Edit ▸ Replace in Files…**). The popup adds a replacement field under the search field, with **Preserve Case**, which keeps each match's capitalisation (replacing `Get` with `fetch` gives `Fetch`).
+Press {{action:ide.replaceInPath}} (**Edit ▸ Replace in Files…**). The popup adds a replacement field under the search field, with **Preserve Case**, which keeps each match's capitalization (replacing `Get` with `fetch` gives `Fetch`).
 
 - **Replace** replaces the selected match.
 - **Replace All** replaces every match, after asking first.

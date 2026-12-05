@@ -99,7 +99,7 @@ Attachments show as chips above your text; click a chip's ✕ to remove it.
 
 ## Permission requests
 
-When the agent wants to do something its mode doesn't allow on its own, such as running a command or editing a file, the chat shows a card, "Allow …?", with the agent's options (for example allowing it once, always, or rejecting it). Click one to answer; the chat keeps a line saying what you chose. If you stop the turn, unanswered requests are cancelled.
+When the agent wants to do something its mode doesn't allow on its own, such as running a command or editing a file, the chat shows a card, "Allow …?", with the agent's options (for example allowing it once, always, or rejecting it). Click one to answer; the chat keeps a line saying what you chose. If you stop the turn, unanswered requests are canceled.
 
 Choose a mode that asks less often, or more, from the mode dropdown in the composer.
 
@@ -122,7 +122,7 @@ Every edit the agent makes is shown in the chat as a compact diff, with **Review
 
 Once there are changes, the chat's header shows **Review Code** with the lines added and removed. Click it to open the **Changes** sidebar at the chat's right; its ▾ has **Review Code** (a diff tab per file) and **Undo All Changes**.
 
-The Changes sidebar lists each changed file, coloured by what happened to it, with its lines added and removed:
+The Changes sidebar lists each changed file, colored by what happened to it, with its lines added and removed:
 
 - **Whole Session** or **Last Turn** chooses which changes to list.
 - Double-click a file to see its diff; right-click it for **Show Diff**, **Open File** and **Rollback…**.

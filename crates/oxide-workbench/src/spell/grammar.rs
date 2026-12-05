@@ -29,8 +29,9 @@ pub const SOURCE: &str = "Grammar";
 pub const PAGE: &str = "Editor/Natural Languages/Grammar";
 pub const DIALECT_KEY: &str = "grammar.dialect";
 
-/// The dialects Harper knows.
-const DIALECTS: [(&str, &str); 5] = [
+/// The dialects Harper knows, after the spelling's English (`""`).
+const DIALECTS: [(&str, &str); 6] = [
+    ("", "As spelling's English"),
     ("american", "American English"),
     ("british", "British English"),
     ("canadian", "Canadian English"),
@@ -51,8 +52,8 @@ const OFF: &[&str] = &[
 
 pub fn settings() -> Vec<SettingDef> {
     vec![
-        SettingDef::choice(DIALECT_KEY, "English dialect", PAGE, &DIALECTS, "american")
-            .help("The English the Grammar inspection expects: its spellings and usage (colour or color, practise or practice)."),
+        SettingDef::choice(DIALECT_KEY, "English dialect", PAGE, &DIALECTS, "")
+            .help("The English the Grammar inspection expects: its spellings and usage (color or colour, practice or practise). By default the English spelling checks, chosen on Natural Languages."),
     ]
 }
 
@@ -72,8 +73,14 @@ static LINTER: Mutex<Option<(String, LintGroup)>> = Mutex::new(None);
 /// The dialect chosen.
 static DIALECT: Mutex<String> = Mutex::new(String::new());
 
-/// The dialect from the settings.
-pub fn set_dialect(key: &str) {
+/// The dialect from the settings (`""`: as `spelling`, the English
+/// spelling checks).
+pub fn set_dialect(key: &str, spelling: super::English) {
+    let key = match (key, spelling) {
+        ("", super::English::British) => "british",
+        ("", super::English::American) => "american",
+        (k, _) => k,
+    };
     if let Ok(mut d) = DIALECT.lock() {
         *d = key.to_string();
     }
@@ -283,7 +290,7 @@ mod tests {
 
     #[test]
     fn harper_finds_grammar_and_offers_fixes() {
-        set_dialect("american");
+        set_dialect("american", crate::spell::English::American);
         let found = check("This is an test of the the checker.");
         let messages: Vec<&str> = found.iter().map(|p| p.message.as_str()).collect();
         assert!(found.len() >= 2, "{messages:?}");

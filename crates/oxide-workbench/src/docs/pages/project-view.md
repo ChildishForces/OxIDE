@@ -3,13 +3,13 @@ id: project-view
 title: The Project view
 group: Tool windows
 order: 41
-summary: The Project tool window's file tree: opening files (with a single click if you like), following the editor, file icons, Git colours and problem files, folder kinds such as sources, tests and excluded, ignored files, creating, renaming, moving, copying and deleting files, scratch files, views of a scope, and its context menu.
+summary: The Project tool window's file tree: opening files (with a single click if you like), following the editor, file icons, Git colors and problem files, folder kinds such as sources, tests and excluded, ignored files, creating, renaming, moving, copying and deleting files, scratch files, views of a scope, and its context menu.
 ---
 The Project tool window shows your project's files and folders as a tree. It opens on the left when you open a project; toggle it with {{action:toolwindow.project}}.
 
 ## Opening files from the tree
 
-![The Project view: the project's folders and files, expanded, with changed files coloured](screenshot:project-view)
+![The Project view: the project's folders and files, expanded, with changed files colored](screenshot:project-view)
 
 - Press Enter or double-click a file to open it in the editor. If it's already open, its tab is selected.
 - Press Space to preview the selected file in the editor's preview tab without leaving the tree. With **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, clicking a file once previews it too (see [Editor tabs](doc:editor#editor-tabs)).
@@ -37,7 +37,7 @@ When the window is narrow, Select Opened File, Expand All and Collapse All drop 
 
 ## Options
 
-The header's **Options** (⋮) ▸ **Behavior** has the Project view's behaviour toggles, as IntelliJ's; each is ticked when on and is kept as a setting (**Settings ▸ Appearance & Behavior ▸ Appearance ▸ Project View**):
+The header's **Options** (⋮) ▸ **Behavior** has the Project view's behavior toggles, as IntelliJ's; each is ticked when on and is kept as a setting (**Settings ▸ Appearance & Behavior ▸ Appearance ▸ Project View**):
 
 | Option | What it does |
 |---|---|
@@ -65,18 +65,18 @@ File nesting follows the rules in **Settings ▸ Appearance & Behavior ▸ Appea
 The window's title is a menu (**Project ▾**): choose what the tree shows from it.
 
 - **Project**: all the project's files.
-- **A scope**: only the files in it, and the folders that hold them: **Project Files**, **Project Production Files**, **Project Test Files**, **Open Files**, **Changed Files**, then your own scopes (see [Scopes and file colours](doc:scopes)). The view follows as files open, change or appear.
+- **A scope**: only the files in it, and the folders that hold them: **Project Files**, **Project Production Files**, **Project Test Files**, **Open Files**, **Changed Files**, then your own scopes (see [Scopes and file colors](doc:scopes)). The view follows as files open, change or appear.
 - A language's profile can add other views of your project (such as a build tool's own), listed after Project.
 
-## File icons and colours
+## File icons and colors
 
 Each file has its type's icon: languages and profiles supply icons for their own files (source files, a build tool's project files), and other files get a generic icon for their kind.
 
-In a Git repository, file names are coloured by their status, as in IntelliJ: modified files blue, new files green, untracked files red, and files with merge conflicts in their own red. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
+In a Git repository, file names are colored by their status, as in IntelliJ: modified files blue, new files green, untracked files red, and files with merge conflicts in their own red. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Color file names by their status**.
 
 **Problem files:** a file with errors gets a red wave under its name, as in IntelliJ, and so do the folders that hold it, up to the project's: you can see where the errors are without opening anything. The errors are those the language servers report for the whole project (their checks) and for the files you have open. Turn this off with **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Highlight problematic files**.
 
-**File colours:** files in a scope you've given a colour have that colour as their row's background (see [File colours](doc:scopes#file-colours)).
+**File colors:** files in a scope you've given a color have that color as their row's background (see [File colors](doc:scopes#file-colors)).
 
 **Bookmarks:** a file or folder you've bookmarked has a bookmark after its name (see [the context menu](#the-context-menu)).
 
@@ -155,7 +155,7 @@ Right-click a file or folder to select it and open its menu:
 |---|---|
 | New ▸ File / Directory, and your languages' kinds | Creates a file or folder there, or one of the kinds the header's New offers |
 | Cut, Copy, Paste | Moves or copies files (see above) |
-| Copy Path/Reference… ▸ | Copies the **Absolute Path** ({{keys:ide.copyPaths}} for the file you're editing), the **File Name**, the **Path From Project Root**, the **Path From Source Root** (from the source or test source folder it's in) or the **Path From Repository Root**; with a GitHub remote, the **GitHub Repository URL** (the file at the newest commit that's on GitHub, as Open on GitHub has it). Rows that don't apply are greyed out |
+| Copy Path/Reference… ▸ | Copies the **Absolute Path** ({{keys:ide.copyPaths}} for the file you're editing), the **File Name**, the **Path From Project Root**, the **Path From Source Root** (from the source or test source folder it's in) or the **Path From Repository Root**; with a GitHub remote, the **GitHub Repository URL** (the file at the newest commit that's on GitHub, as Open on GitHub has it). Rows that don't apply are grayed out |
 | Find Usages | Finds what refers to the file or folder, in the Find window: the places the language servers would change if it were renamed (a module's declaration and paths, an import) and the languages' own references to files. See [Finding usages](#finding-usages-of-a-file) |
 | Find in Files…, Replace in Files… | [Find in Files](doc:find-replace) or Replace in Files in that folder (folders only) |
 | Inspect Code… | [Inspect Code](doc:inspections#inspect-code)'s dialog, its scope the file, the folder or everything selected (the folders' files leaving out excluded and ignored ones, and tests unless **Include test sources** is on) |

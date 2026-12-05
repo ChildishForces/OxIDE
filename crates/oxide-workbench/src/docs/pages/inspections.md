@@ -41,7 +41,7 @@ Select an inspection to see what it finds and choose its **Severity**:
 |---|---|
 | **Error** | A red wavy underline and a red mark on the scrollbar |
 | **Warning** | A yellow wavy underline and a yellow mark |
-| **Weak Warning** | A grey wavy underline, no mark |
+| **Weak Warning** | A gray wavy underline, no mark |
 | **Server Problem** | As a warning |
 | **Grammar Error** | A blue-green wavy underline |
 | **Typo** | A green wavy underline |
@@ -51,9 +51,9 @@ Inspections whose tool chooses the level (a compiler's lints, which the code its
 
 ### In scopes
 
-An inspection can be set differently in some [scopes](doc:scopes) than everywhere else, as in IntelliJ: tests at a weaker severity, generated code not checked at all. Under the selected inspection, **Add scope…** lists the scopes (the predefined ones and your own); choosing one adds a row for it, on and at the inspection's severity to start with. Each row has a checkbox (on or off in that scope), its severity, **↑** and **↓** to order the rows, and **Remove**. The first row whose scope holds a file decides for it; the severity below them, then labelled **Everywhere else**, applies to every other file. The settings go with the profile (and into `.oxide/inspections.toml` for Project Default).
+An inspection can be set differently in some [scopes](doc:scopes) than everywhere else, as in IntelliJ: tests at a weaker severity, generated code not checked at all. Under the selected inspection, **Add scope…** lists the scopes (the predefined ones and your own); choosing one adds a row for it, on and at the inspection's severity to start with. Each row has a checkbox (on or off in that scope), its severity, **↑** and **↓** to order the rows, and **Remove**. The first row whose scope holds a file decides for it; the severity below them, then labeled **Everywhere else**, applies to every other file. The settings go with the profile (and into `.oxide/inspections.toml` for Project Default).
 
-**Edit Severities…** lists your own severities: each has a name, a colour (`#RRGGBB`), an effect (underwaved, underscored, bold underscored, dotted, bold dotted, or none) and whether it marks the scrollbar. Choose one for any inspection.
+**Edit Severities…** lists your own severities: each has a name, a color (`#RRGGBB`), an effect (underwaved, underscored, bold underscored, dotted, bold dotted, or none) and whether it marks the scrollbar. Choose one for any inspection.
 
 ## Suppressing a problem and other options
 

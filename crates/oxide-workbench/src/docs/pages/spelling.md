@@ -5,7 +5,7 @@ group: Tool windows
 order: 45
 summary: The spellchecker and grammar checks: typos in comments, strings, declared names, documents and commit messages; grammar and style in comments and prose; fixes, your dictionaries, and the English dialect.
 ---
-OxIDE checks your spelling as you type, as IntelliJ does, against an American English dictionary, a list of common programming words, each of your languages' own words (their keywords, types and tools), and your own words and dictionaries. A misspelled word gets a green wavy underline; it's a problem of the **Typo** inspection (**Proofreading ▸ Typo** in [Inspections](doc:inspections)), listed in the [Problems](doc:problems) window with the typo icon.
+OxIDE checks your spelling as you type, as IntelliJ does, against an English dictionary (American or British), a list of common programming words, each of your languages' own words (their keywords, types and tools), and your own words and dictionaries. A misspelled word gets a green wavy underline; it's a problem of the **Typo** inspection (**Proofreading ▸ Typo** in [Inspections](doc:inspections)), listed in the [Problems](doc:problems) window with the typo icon.
 
 ## What's checked
 
@@ -33,11 +33,13 @@ The same fixes appear in the commit message box. A fix's ▸ opens the Typo insp
 
 The **Grammar** inspection (**Proofreading ▸ Grammar**) checks the grammar and style of your comments and prose files, as IntelliJ's Grazie does: a wrong article (`an test`), a repeated word, a wrong word form, agreement and punctuation problems, among others. It reads the same places spelling does, apart from names and string literals; code in backticks and links in comments and documents are left alone. A problem is underlined like a grammar error, with its message at the end of the line, and {{action:editor.showIntentionActions}} offers its fixes (**Replace with '…'**, **Remove '…'**). Spelling is left to the Typo inspection.
 
-It checks English, as **Settings ▸ Editor ▸ Natural Languages ▸ Grammar ▸ English dialect** says: American (the default), British, Canadian, Australian or Indian. It works on your computer, with nothing sent anywhere. Turn it off, or change its severity, on the [Inspections](doc:inspections) page.
+It checks English, as **Settings ▸ Editor ▸ Natural Languages ▸ Grammar ▸ English dialect** says: as spelling's English (the default), American, British, Canadian, Australian or Indian. It works on your computer, with nothing sent anywhere. Turn it off, or change its severity, on the [Inspections](doc:inspections) page.
 
 ## Other languages
 
-Spelling knows American English to start with. **Settings ▸ Editor ▸ Natural Languages** lists the languages it checks; **Add…** offers LibreOffice's dictionaries (French, German, Spanish, Portuguese, Italian, Dutch, Polish, Russian, Ukrainian, the Scandinavian languages, other English ones and more). Choose one and OxIDE fetches its licence and shows it; **Download** fetches the dictionary into OxIDE's data folder, where it stays, with its licence. Nothing is downloaded until you ask. Press **Apply** or **OK**, and words of that language are accepted too, including words with accented and other non-English letters, which are only checked once another language is added. **Remove** deletes a language's dictionary. Grammar checks stay English.
+Spelling has American and British English built in. **Settings ▸ Editor ▸ Natural Languages ▸ English** chooses which one: **The interface's** (the default) follows OxIDE's [language](doc:appearance#language-and-region), English (US) or English (UK), and your computer's language when OxIDE is shown in another one; or choose **English (United States)** or **English (United Kingdom)** yourself. The change applies at once: open files are checked again.
+
+The page lists the languages spelling checks; **Add…** offers LibreOffice's dictionaries (French, German, Spanish, Portuguese, Italian, Dutch, Polish, Russian, Ukrainian, the Scandinavian languages, Australian, Canadian and South African English, and more). Choose one and OxIDE fetches its license and shows it; **Download** fetches the dictionary into OxIDE's data folder, where it stays, with its license. Nothing is downloaded until you ask. Press **Apply** or **OK**, and words of that language are accepted too, including words with accented and other non-English letters, which are only checked once another language is added. **Remove** deletes a language's dictionary. Grammar checks stay English.
 
 ## Agent instruction files
 

@@ -90,7 +90,7 @@ impl SearchField {
         Self {
             focus: Default::default(),
             input: TextInput::default(),
-            placeholder: placeholder.into(),
+            placeholder: crate::i18n::tr_owned(placeholder.into()),
             leading: None,
             toggles: Vec::new(),
             error: false,

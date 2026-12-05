@@ -119,7 +119,7 @@ impl TextField {
         Self {
             focus: Default::default(),
             input: TextInput::default(),
-            placeholder: placeholder.into(),
+            placeholder: crate::i18n::tr_owned(placeholder.into()),
             on_change: None,
             shaped: None,
             blink_epoch: Instant::now(),

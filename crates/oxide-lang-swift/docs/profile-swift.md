@@ -30,7 +30,7 @@ To create a Swift package, choose {{action:ide.newProject}} and pick one of the 
 | Executable package | `Package.swift` with an executable target, `Sources/<Name>/main.swift` printing "Hello, world!", and a `.gitignore` |
 | Library package | `Package.swift` with a library product and target and a test target, a source file, a Swift Testing test in `Tests/<Name>Tests/`, and a `.gitignore` |
 
-The target name comes from the folder name, written as an identifier with each word capitalised: `my app` becomes `MyApp`. The packages use tools version 6.0. OxIDE writes the files itself and doesn't run `swift package init`.
+The target name comes from the folder name, written as an identifier with each word capitalized: `my app` becomes `MyApp`. The packages use tools version 6.0. OxIDE writes the files itself and doesn't run `swift package init`.
 
 ## The Swift Package tool window
 
@@ -87,8 +87,8 @@ To choose the active container, open Settings ▸ Languages & Frameworks ▸ Swi
 
 In a folder with an Xcode container, the Project tool window's header has a switch between **Files** and **Xcode**. The Xcode view shows the active container's projects the way Xcode's navigator does. A workspace shows each of its projects.
 
-- **Navigator:** groups, files and synchronised folders. A synchronised folder lists what's on disk in it.
-- **Target membership:** the targets that build a file or folder appear on the right. A file in a synchronised folder shows its targets only when they differ from the folder's. A file that no target builds shows "no target".
+- **Navigator:** groups, files and synchronized folders. A synchronized folder lists what's on disk in it.
+- **Target membership:** the targets that build a file or folder appear on the right. A file in a synchronized folder shows its targets only when they differ from the folder's. A file that no target builds shows "no target".
 - **Targets:** each target with its kind.
 - **Package Dependencies:** local packages and packages fetched from a URL.
 

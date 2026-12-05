@@ -93,7 +93,7 @@ The Project view marks `testdata` folders as test resources: the `go` tool ignor
 
 `.go` files, `go.mod`, `go.sum`, `go.work.sum` and `go.work` all have the Go icon.
 
-Go code is highlighted in GoLand's colours. That covers declarations of functions, methods, types, type parameters, constants and struct fields; calls to built-ins and methods; package names; and `true`, `false`, `nil` and `iota`. Once gopls is running, its semantic colours are added on top.
+Go code is highlighted in GoLand's colors. That covers declarations of functions, methods, types, type parameters, constants and struct fields; calls to built-ins and methods; package names; and `true`, `false`, `nil` and `iota`. Once gopls is running, its semantic colors are added on top.
 
 `go.mod` and `go.work` are highlighted too: directives are shown as keywords, module paths as modules and versions as numbers. `go.sum` and `go.work.sum` files are highlighted as well.
 
@@ -103,7 +103,7 @@ Functions, methods and types fold, and they appear in the file's structure (for 
 
 ## The gopls language server
 
-Completion, diagnostics, navigation, inlay hints and semantic colours come from gopls, the Go team's language server. OxIDE looks for it in these places, in order:
+Completion, diagnostics, navigation, inlay hints and semantic colors come from gopls, the Go team's language server. OxIDE looks for it in these places, in order:
 
 1. your `PATH`;
 2. `$GOBIN`;

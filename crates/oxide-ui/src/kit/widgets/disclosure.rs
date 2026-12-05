@@ -79,7 +79,7 @@ impl Disclosure {
 
     /// Shown, muted, while the title is empty ("Unnamed step").
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
-        self.placeholder = text.into();
+        self.placeholder = crate::i18n::tr_owned(text.into());
         self
     }
 
@@ -109,7 +109,7 @@ impl Disclosure {
     }
 
     pub fn set_placeholder(&mut self, text: impl Into<String>) {
-        self.placeholder = text.into();
+        self.placeholder = crate::i18n::tr_owned(text.into());
         self.shaped_title = None;
     }
 

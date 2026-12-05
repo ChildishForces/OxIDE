@@ -97,7 +97,7 @@ impl ColorPicker {
                 },
                 ..Default::default()
             })
-            .labeled("Colour picker"),
+            .labeled("Color picker"),
         );
         let square = tree.add_child(holder, Square::new(state.clone()));
         let hue = tree.add_child(holder, Strip::new(state.clone(), StripKind::Hue));
@@ -725,7 +725,7 @@ impl ColorWell {
         Self {
             color: Rc::new(Cell::new(color.clamped())),
             size: 20.0,
-            label: "Colour".into(),
+            label: "Color".into(),
             on_change: Rc::default(),
             open: None,
         }

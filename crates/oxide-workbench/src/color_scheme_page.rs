@@ -240,7 +240,7 @@ impl ColorSchemePage {
         let p = push(&reqs);
         tree.add_child(
             parent,
-            TextField::new("Search colours").on_change(move |_, t| p(Req::Filter(t.to_string()))),
+            TextField::new("Search colors").on_change(move |_, t| p(Req::Filter(t.to_string()))),
         );
         let body = tree.add_child(
             parent,
@@ -274,7 +274,7 @@ impl ColorSchemePage {
         let list = tree.add_child(
             list_box,
             ListView::styled(0, move |i| row_view(&s.borrow(), i))
-                .labeled("Colours")
+                .labeled("Colors")
                 .on_select(move |_, i| p(Req::Select(i))),
         );
         let pane = tree.add_child(body, Panel::new(column(0.0)));
@@ -458,7 +458,7 @@ impl ColorSchemePage {
         let Some((key, c, style, _)) = want else {
             tree.add_child(
                 self.pane,
-                Label::new("Choose a colour to change it.").color(theme::TEXT_MUTED),
+                Label::new("Choose a color to change it.").color(theme::TEXT_MUTED),
             );
             return;
         };
@@ -469,9 +469,9 @@ impl ColorSchemePage {
             self.pane,
             ColorWell::new(rgba(c.unwrap_or(theme::TEXT.get())))
                 .labeled(if c.is_some() {
-                    "Colour"
+                    "Color"
                 } else {
-                    "Colour (the text's)"
+                    "Color (the text's)"
                 })
                 .on_change(move |_, c| r.borrow_mut().push(Req::Color(c))),
         );

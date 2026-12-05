@@ -91,12 +91,6 @@ pub const CATALOGUE: &[Lang] = &[
         &["en/README_en_ZA.txt"],
     ),
     lang(
-        "en_GB",
-        "English (United Kingdom)",
-        "en/en_GB",
-        &["en/README_en_GB.txt"],
-    ),
-    lang(
         "et_EE",
         "Estonian",
         "et_EE/et_EE",

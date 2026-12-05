@@ -5,7 +5,7 @@ group: Languages
 order: 90
 summary: How OxIDE supports a language (its language, always on, and its profile, on when it fits the project), switching profiles, language servers and syntax highlighting.
 ---
-Everything OxIDE knows about a particular language comes in two parts: the **language** itself, which is always on, and a **profile** for its build tool, which turns on when it recognises your project. This page explains the difference, how to choose which profiles are active, and how language servers and syntax highlighting work. For the languages installed in your OxIDE, see the [languages reference](doc:reference-languages).
+Everything OxIDE knows about a particular language comes in two parts: the **language** itself, which is always on, and a **profile** for its build tool, which turns on when it recognizes your project. This page explains the difference, how to choose which profiles are active, and how language servers and syntax highlighting work. For the languages installed in your OxIDE, see the [languages reference](doc:reference-languages).
 
 ## Languages
 
@@ -21,7 +21,7 @@ A language is what OxIDE knows about a kind of file. Every installed language is
 - **Previews** or table views for files it can show rendered.
 - **Settings** of its own, under **Settings ▸ Languages & Frameworks**.
 
-A language recognises its files by their extension, and some by their name or, for a file with no extension, by the program named on its first `#!` line.
+A language recognizes its files by their extension, and some by their name or, for a file with no extension, by the program named on its first `#!` line.
 
 ## Profiles
 
@@ -122,7 +122,7 @@ The `{}` button at the right of the status bar shows how the language servers ar
 - the project folder it works in;
 - a **Restart** button.
 
-**Window ▸ Restart Language Servers** ({{action:ide.restartLanguageServers}}) restarts all of them. A restarted server is sent your open files again, and errors, colours and hints come back once it's ready.
+**Window ▸ Restart Language Servers** ({{action:ide.restartLanguageServers}}) restarts all of them. A restarted server is sent your open files again, and errors, colors and hints come back once it's ready.
 
 A server that stops by itself while it's working (it ran out of memory, or crashed) is started again, and a notification says so; if it stops three times in three minutes, it's left stopped until you restart it. A server that hasn't finished starting after two minutes is stopped and marked failed; **Settings ▸ Languages & Frameworks ▸ Language Servers ▸ Wait for a language server to start** sets how long (0 waits as long as it takes).
 
@@ -138,10 +138,10 @@ What the servers give you is described on the editing pages: [completion](doc:co
 
 Highlighting comes from the language's grammar, so it works without a language server and before one is ready.
 
-- **Colours on the first frame**: a file of ordinary size is coloured as it opens. A very large file opens at once and is coloured a moment later; typing is never held up.
+- **Colors on the first frame**: a file of ordinary size is colored as it opens. A very large file opens at once and is colored a moment later; typing is never held up.
 - **Code inside code**: code blocks in documentation comments, code embedded in another language and the like are highlighted in their own language.
-- **Semantic colours**: once the language server is ready, its knowledge of each name is painted over the grammar's colours, so, for example, a type and a variable with similar-looking names get their own colours. As in IntelliJ, static items are shown in italics, mutable variables underlined and deprecated items struck through, where the server reports them. Lines you've just edited keep the grammar's colours until the server catches up.
-- **The theme decides the colours**: highlighting follows the theme, and a theme of your own can change any of it (see [Appearance](doc:appearance#making-your-own-theme)).
+- **Semantic colors**: once the language server is ready, its knowledge of each name is painted over the grammar's colors, so, for example, a type and a variable with similar-looking names get their own colors. As in IntelliJ, static items are shown in italics, mutable variables underlined and deprecated items struck through, where the server reports them. Lines you've just edited keep the grammar's colors until the server catches up.
+- **The theme decides the colors**: highlighting follows the theme, and a theme of your own can change any of it (see [Appearance](doc:appearance#making-your-own-theme)).
 
 ## Languages from plugins
 

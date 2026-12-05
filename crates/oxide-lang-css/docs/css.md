@@ -21,4 +21,4 @@ On a variable's use, **Inline variable** puts its value in each place it's used 
 
 ## Sass and Stylus
 
-Sass's indented syntax and Stylus are highlighted: comments, strings, numbers and colours, variables, at-rules, Sass's `=mixin` and `+include`, selectors, properties and functions. `.sass` files also get Some Sass's language server (started with `npx` when it isn't installed): completion, hover, navigation and checks. Folding and the Structure window aren't available for them. New ▸ **Sass File** and **Stylus File** make them.
+Sass's indented syntax and Stylus are highlighted: comments, strings, numbers and colors, variables, at-rules, Sass's `=mixin` and `+include`, selectors, properties and functions. `.sass` files also get Some Sass's language server (started with `npx` when it isn't installed): completion, hover, navigation and checks. Folding and the Structure window aren't available for them. New ▸ **Sass File** and **Stylus File** make them.

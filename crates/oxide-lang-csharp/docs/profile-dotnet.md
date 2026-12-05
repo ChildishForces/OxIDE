@@ -79,13 +79,13 @@ The Project view excludes `bin` and `obj`, where builds put their output. Soluti
 
 ## Highlighting and structure
 
-C# files (`.cs`, and `.csx` scripts) are highlighted in Rider's colours: declarations and calls of methods, types, type parameters, properties, fields, enum members, attributes, `///` documentation comments, contextual keywords such as `var`, `get` and `init`, interpolated strings, preprocessor lines, and the directives of file-based apps (`#:package`). Once Roslyn's server is running, its semantic colours are added on top.
+C# files (`.cs`, and `.csx` scripts) are highlighted in Rider's colors: declarations and calls of methods, types, type parameters, properties, fields, enum members, attributes, `///` documentation comments, contextual keywords such as `var`, `get` and `init`, interpolated strings, preprocessor lines, and the directives of file-based apps (`#:package`). Once Roslyn's server is running, its semantic colors are added on top.
 
 Types and their members appear in the file's structure and in the breadcrumbs (for example `Program › Main()`), and they fold. `using` directives fold together. Comment Line and Comment Block use `//` and `/* */`. A file that starts with `#!/usr/bin/env dotnet` opens as C#.
 
 ## Roslyn's language server
 
-Completion, diagnostics, navigation and semantic colours come from Roslyn's language server, the one Visual Studio Code's C# extension uses. Install it as a .NET tool (it's published on Microsoft's public package feed, not on nuget.org):
+Completion, diagnostics, navigation and semantic colors come from Roslyn's language server, the one Visual Studio Code's C# extension uses. Install it as a .NET tool (it's published on Microsoft's public package feed, not on nuget.org):
 
 ```sh
 dotnet tool install -g roslyn-language-server --prerelease --add-source https://pkgs.dev.azure.com/azure-public/vside/_packaging/vs-impl/nuget/v3/index.json

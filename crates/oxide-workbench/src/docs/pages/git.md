@@ -33,7 +33,7 @@ Most commands are in the **Git** menu:
 
 ## Without a repository
 
-If your project isn't in a Git repository, the Commit and Git tool windows say so and offer **Create Git Repository…**, which runs `git init` in the project folder (also {{action:git.init}} in the Git menu). As soon as a repository exists, however it was made, everything switches on: file colours, change markers, the windows and the branch widget.
+If your project isn't in a Git repository, the Commit and Git tool windows say so and offer **Create Git Repository…**, which runs `git init` in the project folder (also {{action:git.init}} in the Git menu). As soon as a repository exists, however it was made, everything switches on: file colors, change markers, the windows and the branch widget.
 
 ## Cloning a repository
 
@@ -49,7 +49,7 @@ Tick **Shallow clone** to fetch only the last commit, which is quicker for a rep
 
 A project can hold more than one Git repository: a library cloned into a folder, a submodule, a side project. OxIDE finds them when the project opens (it looks through the project's folders, skipping hidden ones and build output such as `target` and `node_modules`) and version-controls each one with the project, as IntelliJ's Directory Mappings do:
 
-- **Files** get their status colours, change markers, blame and history from their own repository, and diffs compare with it.
+- **Files** get their status colors, change markers, blame and history from their own repository, and diffs compare with it.
 - **The Commit tool window** lists every repository's changes, each group's files under a node per repository. One commit commits each repository's files in that repository, with the same message; with **Commit and Push**, the other repositories are pushed too. The staging area works the same way: each file is staged in its own repository, and a commit commits each repository's staged changes.
 - **The log** shows every repository's commits, newest first, with another repository's name before its commits' messages and refs. A commit's menu acts in its own repository.
 - **Fetch** and **Update Project** ({{action:git.updateProject}}) run in every repository; the Update Info tab lists what changed in each.
@@ -69,7 +69,7 @@ The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the 
 
 ![The Commit tool window: changed files to tick, unversioned files, the message field and Commit](screenshot:commit-window)
 
-Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff, or, if **Double-click on a file** (Settings ▸ Version Control ▸ Commit) says so, to open its source.
+Each file has its icon, its name in its status color and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff, or, if **Double-click on a file** (Settings ▸ Version Control ▸ Commit) says so, to open its source.
 
 The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **View Options** (the eye), a menu of:
 
@@ -235,7 +235,7 @@ In the Git log a signed commit has a lock beside its labels: clear if Git verifi
 
 ## Change markers in the gutter
 
-Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, grey for lines whose only change is whitespace, and a small grey mark where lines were deleted. They update as you type. The same colours mark them on the editor's scrollbar, so you can see where in the file the changes are.
+Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, gray for lines whose only change is whitespace, and a small gray mark where lines were deleted. They update as you type. The same colors mark them on the editor's scrollbar, so you can see where in the file the changes are.
 
 Click a marker to see the lines as they were, with these actions:
 
@@ -247,11 +247,11 @@ Click a marker to see the lines as they were, with these actions:
 
 Turn markers off with **Settings ▸ Version Control ▸ Git ▸ Mark changed lines in the gutter**.
 
-## File status colours
+## File status colors
 
-File names in the Project view and on editor tabs take their Git status colour: blue for modified, green for added, red for untracked, a different red for files with conflicts, and olive for ignored files (everything in an ignored folder too). Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
+File names in the Project view and on editor tabs take their Git status color: blue for modified, green for added, red for untracked, a different red for files with conflicts, and olive for ignored files (everything in an ignored folder too). Turn this off with **Settings ▸ Version Control ▸ Git ▸ Color file names by their status**.
 
-On the same page, **Highlight folders that contain changed files** names a folder in the modified colour when a changed file is anywhere inside it, and **Highlight files committed in the last … days** names files that commits in those days changed in a colour of their own (0, at first, doesn't).
+On the same page, **Highlight folders that contain changed files** names a folder in the modified color when a changed file is anywhere inside it, and **Highlight files committed in the last … days** names files that commits in those days changed in a color of their own (0, at first, doesn't).
 
 ## Pushing, pulling and fetching
 
@@ -360,7 +360,7 @@ The title bar's left side shows the current branch with a branch icon (or a comm
 
 At the top are actions: **Update Project…**, **Commit…**, **Push…**, **Incoming and Outgoing Commits…**, **New Branch…** and **Checkout Tag or Revision…**. While a rebase, merge, cherry-pick or revert is stopped part way, its own actions come first: **Resolve Conflicts…**, and continue, skip or abort.
 
-Below them, the branches in groups: **Recent**, **Local**, **Remote** and **Tags**. The current branch comes first, then your favourites. Click the star beside a branch to make it a favourite. Branch names with `/` are grouped into folders.
+Below them, the branches in groups: **Recent**, **Local**, **Remote** and **Tags**. The current branch comes first, then your favorites. Click the star beside a branch to make it a favorite. Branch names with `/` are grouped into folders.
 
 Next to the search field are **Fetch** and an options menu with **Group by Prefix**, **Show Recent Branches** and **Show Tags**.
 
@@ -428,7 +428,7 @@ A merge commit lists only the files it changed against every parent: what was re
 - **New Branch…** and **New Tag…**: a branch or tag on that commit; **Delete Tag '…'** for each tag on it.
 - **Go to Child Commit** and **Go to Parent Commit**.
 
-An item that needs one commit, or two, is greyed out when a different number is selected.
+An item that needs one commit, or two, is grayed out when a different number is selected.
 
 The menu also changes history:
 
@@ -484,7 +484,7 @@ Both commands are in the **Git** menu, the editor's **Git** submenu, and the Pro
 
 ### The branches pane
 
-The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favourites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.
+The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favorites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.
 
 The toolbar beside it has **Hide/Show Branches**, **New Branch…**, **Update Selected**, **Delete Branch**, **Compare with Current**, **Fetch**, **Mark/Unmark as Favorite**, **Navigate Log to Branch Head**, and **Expand All** and **Collapse All**.
 
@@ -586,7 +586,7 @@ The merge tool has three panes:
 - **right**: their version (read-only);
 - **middle**: the result, which starts as the common base and which you can edit freely.
 
-Each change is tinted and joined to the result: blue for changed, green for added, grey for deleted, red for a conflict. For each change:
+Each change is tinted and joined to the result: blue for changed, green for added, gray for deleted, red for a conflict. For each change:
 
 - click » on the left to take your side, or « on the right to take theirs;
 - click × to ignore that side;

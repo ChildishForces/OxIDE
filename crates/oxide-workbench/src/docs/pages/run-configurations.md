@@ -184,7 +184,7 @@ When nothing has run yet, the window says how to start a run: the ▶ in the edi
 
 ### Reading the output
 
-The output scrolls like the editor. The command line comes first, in grey italics. Then the program's standard output appears as it arrives, keeping its colours, with standard error in red. A `file:line` reference in the output is underlined: click it to open that place in the editor. Web addresses open in your browser.
+The output scrolls like the editor. The command line comes first, in gray italics. Then the program's standard output appears as it arrives, keeping its colors, with standard error in red. A `file:line` reference in the output is underlined: click it to open that place in the editor. Web addresses open in your browser.
 
 While the view is at the end it follows new output; scroll up and it stays where you are. The console keeps the last 50,000 lines.
 

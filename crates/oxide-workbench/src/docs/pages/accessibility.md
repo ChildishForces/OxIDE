@@ -43,10 +43,10 @@ A screen reader reads the icon's tooltip and its line.
 
 ## Seeing more
 
-- **High Contrast** (Settings ▸ Appearance & Behavior ▸ Appearance, or the gear's **Theme ▸**): black and white with strong borders and bright colours.
+- **High Contrast** (Settings ▸ Appearance & Behavior ▸ Appearance, or the gear's **Theme ▸**): black and white with strong borders and bright colors.
 - **Adjust colors for red-green vision deficiency** (Settings ▸ Appearance & Behavior ▸ Accessibility): in every theme, what's green (added lines and files, passing results) becomes blue, and what's modified becomes violet, so added, modified and deleted stay distinct.
 - **Use contrast scrollbars** (the same page): scrollbars drawn stronger against the background.
 
 - **Zoom IDE** and the UI font make everything larger (see [Zoom IDE and the UI font](doc:appearance#zoom-ide-and-the-ui-font)).
 - {{action:editor.increaseFontSize}} and {{action:editor.decreaseFontSize}} change the editor's font size, as the mouse wheel and a pinch can (see [Zooming the editor font](doc:appearance#zooming-the-editor-font)).
-- The [colour scheme](doc:appearance#editing-colours-in-settings) can be edited to raise contrast.
+- The [color scheme](doc:appearance#editing-colors-in-settings) can be edited to raise contrast.

@@ -143,7 +143,7 @@ pub fn languages(languages: &[&dyn Language]) -> DocPage {
         .collect();
     langs.sort_by_key(|(n, _)| n.to_lowercase());
     let mut body = String::from(
-        "Every language OxIDE knows. A language is always on: it colours and folds its files, \
+        "Every language OxIDE knows. A language is always on: it colors and folds its files, \
          lists their symbols and starts its language server when one of its files opens. \
          Its tools (build, test, project sync) come with a [profile](doc:languages-and-profiles).\n\n\
          | Language | Files | Language server |\n|---|---|---|\n",

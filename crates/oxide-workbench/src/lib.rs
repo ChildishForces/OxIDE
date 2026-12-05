@@ -5794,7 +5794,7 @@ impl Workbench {
         if !asks.is_empty() {
             for a in asks {
                 if let Err(e) = self.scheme_ask(tree, a) {
-                    self.notice = Some(format!("Can't change the colour scheme: {e}"));
+                    self.notice = Some(format!("Can't change the color scheme: {e}"));
                 }
             }
             let current = themes::find(&self.theme_name);
@@ -6368,7 +6368,10 @@ impl Workbench {
         }
         self.sync_structure_switches(tree);
         self.sync_documentation_switch(tree);
-        spell::grammar::set_dialect(&self.settings.text(spell::grammar::DIALECT_KEY));
+        spell::grammar::set_dialect(
+            &self.settings.text(spell::grammar::DIALECT_KEY),
+            spell::English::from_setting(&self.settings.text(spell::ENGLISH_KEY)),
+        );
         oxide_editor::set_virtual_space(self.settings.bool(settings::VIRTUAL_SPACE));
         oxide_editor::set_camel_humps(
             self.settings.bool(settings::CAMEL_HUMPS),
@@ -17608,7 +17611,7 @@ impl Workbench {
                 page,
                 true,
             )
-            .section("Behaviour")
+            .section("Behavior")
         });
         defs.push(
             settings::SettingDef::list(

@@ -17,7 +17,7 @@ A list opens under the caret, with what the language server offers and what OxID
 
 - **Quick fixes** come first: fixes for a problem on those lines, the server's preferred fix leading.
 - **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed. Where the language server shows a type as an inlay hint and says how to write it into the code, **Specify type explicitly** writes it in.
-- **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
+- **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organizing imports) and generators (code the server can write for you).
 
 Some languages run a second server beside the main one, where it's installed: a linter's, say, or an older version's for what the newer one can't do yet. Its problems show with the main server's, its actions join the list (each title once, the main server's first), and {{action:editor.reformatCode}} uses it when the main server can't format. The language's page says which.
 
@@ -239,9 +239,9 @@ Every save removes the spaces and tabs at the ends of the lines you've changed s
 The language server's errors and warnings show in the editor as you work:
 
 - **A wavy underline** marks the code with the problem. Rest the mouse on it to read the message.
-- **The message after the line:** the problem on the caret's line (an error before a warning) is written after the line in the problem's colour. Turn it off with **Show the problem at the caret after its line** in Settings ▸ Editor ▸ General ▸ Appearance.
+- **The message after the line:** the problem on the caret's line (an error before a warning) is written after the line in the problem's color. Turn it off with **Show the problem at the caret after its line** in Settings ▸ Editor ▸ General ▸ Appearance.
 - **Error Description:** {{action:editor.showErrorDescription}} (**View** menu) shows the problem at the caret in full, with where it came from. If the language server links a page explaining it (a compiler's error code, a lint's documentation), its code is a link to that page.
-- **Faded code** is code the language server says is unused or inactive (switched off by conditional compilation, for instance). **Struck-through** names are deprecated. Their colours are **Syntax ▸ diagnostic.unnecessary** and **diagnostic.deprecated** in Settings ▸ Editor ▸ Color Scheme (see [Editing colours in Settings](doc:appearance#editing-colours-in-settings)).
+- **Faded code** is code the language server says is unused or inactive (switched off by conditional compilation, for instance). **Struck-through** names are deprecated. Their colors are **Syntax ▸ diagnostic.unnecessary** and **diagnostic.deprecated** in Settings ▸ Editor ▸ Color Scheme (see [Editing colors in Settings](doc:appearance#editing-colors-in-settings)).
 - **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden. Rest the mouse on a mark to read its problem beside it, and click it to go there.
 - **The problems widget** at the top right of the editor counts the file's errors and warnings. Click the counts to go to the next problem, or its ⌃ and ⌄ to go back and on. Click the level (**All**), or press {{keys:editor.configureHighlightingLevel}} ({{action:editor.configureHighlightingLevel}}), for a menu of the levels: **All Problems**, **Errors Only**, or **None** to hide every problem in this file. The level is remembered for the file, across restarts, and also decides what {{keys:editor.gotoNextError}} visits.
 - **The status bar** shows how many problems the current file has.

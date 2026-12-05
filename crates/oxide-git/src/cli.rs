@@ -1230,7 +1230,7 @@ pub fn clone_with(
             let _ = child.wait();
             let _ = reader.join();
             let _ = std::fs::remove_dir_all(dest);
-            return Err("Cancelled".into());
+            return Err("Canceled".into());
         }
         match child.try_wait() {
             Ok(Some(s)) => break s,

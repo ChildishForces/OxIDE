@@ -1297,7 +1297,7 @@ pub fn platform() -> Vec<SettingDef> {
             "",
         )
         .section("Language and Region")
-        .help("The UI's language: English, a language pack (a `.toml` file in the `languages` folder beside settings.toml, or a plugin's), or pseudo-localized English for checking a layout. Takes effect when OxIDE next starts."),
+        .help("The UI's language: the system's (English (UK) for an English spelled as British, else English (US) when there's no pack for it), English (US), English (UK), a language pack (a `.toml` file in the `languages` folder beside settings.toml, or a plugin's), or pseudo-localized English for checking a layout. Takes effect when OxIDE next starts."),
         SettingDef::choice_with(
             crate::ui_language::REGION,
             "Region",
@@ -1767,7 +1767,7 @@ pub fn platform() -> Vec<SettingDef> {
             crate::settings_dialog::FILE_COLORS_PAGE,
             true,
         )
-        .help("Recent Files, Search Everywhere's files and the Find window's files are tinted with their scope's colour."),
+        .help("Recent Files, Search Everywhere's files and the Find window's files are tinted with their scope's color."),
         // Auto Import (D-601), IntelliJ's Editor ▸ General ▸ Auto Import.
         SettingDef::bool(
             "editor.auto_import.on_the_fly",
@@ -1799,7 +1799,7 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .section("Highlight on Caret Movement")
-        .help("A bar in the gutter from where the variable at the caret is declared to its last use, then fainter to the end of its scope, where it's dropped. An estimate from its uses and its block: moves and borrows aren't analysed."),
+        .help("A bar in the gutter from where the variable at the caret is declared to its last use, then fainter to the end of its scope, where it's dropped. An estimate from its uses and its block: moves and borrows aren't analyzed."),
         // Smart keys (D-583), IntelliJ's Editor ▸ General ▸ Smart Keys.
         SettingDef::bool(
             "editor.smart_keys.pair_brackets",
@@ -2357,7 +2357,7 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Directory Mappings",
             true,
         )
-        .help("The repositories in the project's folders (libraries, submodules, side projects) are version-controlled with it: their changes in the Commit window, their files' colours and markers. Off, only the project's repository and the folders below are, and a repository found besides them is pointed out.")
+        .help("The repositories in the project's folders (libraries, submodules, side projects) are version-controlled with it: their changes in the Commit window, their files' colors and markers. Off, only the project's repository and the folders below are, and a repository found besides them is pointed out.")
         .per_project(),
         SettingDef::bool(
             "git.sync_branches",
@@ -2424,7 +2424,7 @@ pub fn platform() -> Vec<SettingDef> {
         .per_project(),
         SettingDef::bool(
             "git.status_colors",
-            "Colour file names by their status",
+            "Color file names by their status",
             "Version Control/Git",
             true,
         ),
@@ -2435,7 +2435,7 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Git",
             false,
         )
-        .help("In the Project view, a folder with changed files in it (at any depth) is named in the changed colour."),
+        .help("In the Project view, a folder with changed files in it (at any depth) is named in the changed color."),
         SettingDef::int(
             "git.recent_days",
             "Highlight files committed in the last (days)",
@@ -2444,7 +2444,7 @@ pub fn platform() -> Vec<SettingDef> {
             0,
             365,
         )
-        .help("Files that commits in these days changed are named in their own colour in the Project view, unless changed now. 0 doesn't."),
+        .help("Files that commits in these days changed are named in their own color in the Project view, unless changed now. 0 doesn't."),
         SettingDef::bool(
             "git.signoff",
             "Sign off commits",
@@ -2550,6 +2550,16 @@ pub fn platform() -> Vec<SettingDef> {
         .help("Checks comments."),
         SettingDef::text(crate::spell::PROJECT_KEY, "Project words", crate::spell::PAGE, "")
             .per_project(),
+        // The English spelling checks (bundled: American or British),
+        // chosen on Settings ▸ Editor ▸ Natural Languages.
+        SettingDef::choice_with(
+            crate::spell::ENGLISH_KEY,
+            "English",
+            crate::languages_page::PAGE,
+            crate::languages_page::english_choices,
+            "",
+        )
+        .help("The English spelling checks: the interface's (the system's when the interface isn't English), American or British."),
         // The inspection profile in use and Project Default (D-710),
         // edited on Settings ▸ Editor ▸ Inspections.
         SettingDef::text(

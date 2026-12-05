@@ -5,7 +5,7 @@ group: Editing
 order: 20
 summary: Typing, selecting and multiple carets, line operations, comments, folding, soft wrap, sticky lines, the minimap, inlay hints, bookmarks, the file's format, editor tabs and splits, and files changing on disk.
 ---
-The editor is where you read and change files. Its keys and behaviour follow IntelliJ's on macOS. This page covers editing itself; [Code completion](doc:completion), [Code actions and refactoring](doc:code-actions) and [Find and replace](doc:find-replace) have pages of their own.
+The editor is where you read and change files. Its keys and behavior follow IntelliJ's on macOS. This page covers editing itself; [Code completion](doc:completion), [Code actions and refactoring](doc:code-actions) and [Find and replace](doc:find-replace) have pages of their own.
 
 ## Typing and moving the caret
 
@@ -27,7 +27,7 @@ The editor is where you read and change files. Its keys and behaviour follow Int
 
 - **With the mouse:** drag to select. Double-click selects a word, triple-click a line. ⇧-click extends the selection to where you click. With CamelHumps on, a double-click selects the hump under the mouse (**Settings ▸ Editor ▸ General ▸ Mouse Control ▸ Honor "CamelHumps" words settings when selecting on double click**).
 - **With keys:** add ⇧ to any caret movement to select as you move. {{action:selectAll}} selects the whole file.
-- Selections have rounded corners, and turn grey while the editor or its window doesn't have the focus.
+- Selections have rounded corners, and turn gray while the editor or its window doesn't have the focus.
 
 ## Extend and shrink selection
 
@@ -65,7 +65,7 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | {{action:editor.duplicateLine}} | copies the selection, or the caret's line, just after it |
 | {{action:editor.deleteLine}} | deletes the lines the selection or caret is on |
 | {{action:editor.moveLineUp}} / {{action:editor.moveLineDown}} | moves the lines up or down past the next line |
-| {{action:editor.moveStatementUp}} / {{action:editor.moveStatementDown}} | moves the whole statement, function or item at the caret past its neighbour; where the language has no grammar, it moves the line |
+| {{action:editor.moveStatementUp}} / {{action:editor.moveStatementDown}} | moves the whole statement, function or item at the caret past its neighbor; where the language has no grammar, it moves the line |
 | {{action:editor.joinLines}} | joins the selected lines, or the caret's line with the next: the line break and indent become one space, and a comment marker on the joined line goes when the line before is a comment too |
 | **Fill Paragraph** (Edit menu) | in a comment, joins the comment's paragraph at the caret (the lines around it with the same indent and the same marker, so `///` and `//` stay apart, up to blank lines) and wraps it again at the right margin; in a plain-text file, the paragraph. Code is never filled. A language may fill its own way (its page says so) |
 | {{action:editor.toggleCase}} | makes the selection (or the word at the caret) upper case, or lower case if it has no lower-case letters |
@@ -122,13 +122,13 @@ Which blocks get headers depends on the language (functions, types, loops and th
 
 ## The minimap
 
-The minimap, between the text and the scrollbar, draws the whole file in miniature, in its syntax colours. A lighter slider covers the part on screen: drag it to scroll, or click elsewhere in the minimap to jump there.
+The minimap, between the text and the scrollbar, draws the whole file in miniature, in its syntax colors. A lighter slider covers the part on screen: drag it to scroll, or click elsewhere in the minimap to jump there.
 
 **View ▸ Minimap** ({{action:editor.toggleMinimap}}) shows or hides it in every editor. The setting is **Settings ▸ Editor ▸ General ▸ Show the minimap**.
 
 ## Inlay hints
 
-Inlay hints are small grey labels the language server adds to the code: the types of variables and expressions, and the names of parameters before arguments. They aren't part of the text: the caret steps around them, and they move with the text as you type until the server sends fresh ones.
+Inlay hints are small gray labels the language server adds to the code: the types of variables and expressions, and the names of parameters before arguments. They aren't part of the text: the caret steps around them, and they move with the text as you type until the server sends fresh ones.
 
 Turn them off in **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints**. A language may have settings of its own for which kinds of hints show.
 
@@ -196,7 +196,7 @@ With **Enable EditorConfig support** on (the default), a project's [`.editorconf
 Each open file is a tab. Past **Settings ▸ Editor ▸ General ▸ Editor Tabs ▸ Tab limit** (10, as IntelliJ's; 0 for none), the tab you looked at least recently closes as another opens; pinned tabs and ones with unsaved edits stay. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
 
 - **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
-- **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab. {{action:ide.reopenClosedTab}} opens the last tab you closed again, with the caret where it was; press it again for the one before.
+- **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighboring tab. {{action:ide.reopenClosedTab}} opens the last tab you closed again, with the caret where it was; press it again for the one before.
 - **Pinning:** **Pin Tab** ({{action:editor.pinTab}}, also in the tab menu and **Window ▸ Editor Tabs**) keeps a tab at the left, with the other pinned ones. Its × becomes a pin; click the pin to unpin it. **Close Other Tabs**, **Close Unmodified Tabs** and closing to the left or right leave pinned tabs open; **Close All but Pinned** closes the rest.
 - **The preview tab:** with **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, a file clicked once in the Project view opens in a preview tab, its name in italics. The next file you preview replaces it, until you edit it, pin it or open it with a double-click. Space in the Project view previews the selected file whether the setting is on or not, keeping the focus in the tree.
 - **Reordering:** drag a tab along the tab bar. Drag it onto another editor group to move it there.
@@ -240,7 +240,7 @@ Set the editor's font size and line height in **Settings ▸ Editor ▸ Font**. 
 
 ## LightEdit
 
-`oxide -e FILE` (or `--edit`) opens files in **LightEdit** mode, as IntelliJ's `-e` does: a window of their own with just the editor, without the project around them. Nothing of a project runs there (no language servers, version control, build tools or agents), the tool windows and run configurations are hidden, and nothing about the window is remembered. Editing, syntax colours, search and replace, and the rest of the editor work as usual. More files opened with `-e` join the same window; add `--wait` to use it as `$EDITOR` (the command returns once you close the files).
+`oxide -e FILE` (or `--edit`) opens files in **LightEdit** mode, as IntelliJ's `-e` does: a window of their own with just the editor, without the project around them. Nothing of a project runs there (no language servers, version control, build tools or agents), the tool windows and run configurations are hidden, and nothing about the window is remembered. Editing, syntax colors, search and replace, and the rest of the editor work as usual. More files opened with `-e` join the same window; add `--wait` to use it as `$EDITOR` (the command returns once you close the files).
 
 A banner over the editor says it's LightEdit; its **Open Project** opens the file's project in a window of its own, as `oxide FILE` would.
 

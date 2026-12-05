@@ -46,7 +46,7 @@ With the caret on a breakpoint's line, {{keys:editor.showIntentionActions}} offe
 
 ### Mute Breakpoints
 
-**Mute Breakpoints** (the Debug window's toolbar, or the Run menu, {{action:debug.muteBreakpoints}}) lets the program run past every breakpoint, exception breakpoints included, without removing or disabling them; they turn grey in the gutter while muted. Click it again to unmute them. Muting belongs to the run configuration, as in IntelliJ: a rerun, or the next session of the same configuration, starts muted. To unmute when a session ends, turn on **Unmute Breakpoints on Session Finish** in the toolbar's **More** (⋮) menu.
+**Mute Breakpoints** (the Debug window's toolbar, or the Run menu, {{action:debug.muteBreakpoints}}) lets the program run past every breakpoint, exception breakpoints included, without removing or disabling them; they turn gray in the gutter while muted. Click it again to unmute them. Muting belongs to the run configuration, as in IntelliJ: a rerun, or the next session of the same configuration, starts muted. To unmute when a session ends, turn on **Unmute Breakpoints on Session Finish** in the toolbar's **More** (⋮) menu.
 
 ### Conditions, hit counts and log messages
 
@@ -118,7 +118,7 @@ To keep a thread stopped while the others run, as IntelliJ's Freeze does, show i
 
 The debugger's console tab (**LLDB**, for a debugger that's LLDB) is where you type to the debugger itself, as in IntelliJ: a debugger command (`frame variable`, `bt`, `memory read …`) or an expression, then Enter. What you typed appears after the debugger's prompt (`(lldb)`), and its answer under it; while the program is stopped, it's evaluated in the selected frame. The debugger's own messages (what it ran at start, warnings) appear here too, while your program's output stays in **Console**.
 
-Messages a program logs to the debugger (JavaScript's `console.log` and its kin) appear here as the debugger sends them: in their colours (`%c` styles), errors in red, groups (`console.group`) indented under their header, and an object's fields listed under it. Where the debugger says which line logged a message, its file and line follow it as a link; click it to open the file there. **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Debugger console shows** filters what's shown: all messages, warnings and errors, or errors only (what you type, and its answers, always show).
+Messages a program logs to the debugger (JavaScript's `console.log` and its kin) appear here as the debugger sends them: in their colors (`%c` styles), errors in red, groups (`console.group`) indented under their header, and an object's fields listed under it. Where the debugger says which line logged a message, its file and line follow it as a link; click it to open the file there. **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Debugger console shows** filters what's shown: all messages, warnings and errors, or errors only (what you type, and its answers, always show).
 
 - **History:** ↑ and ↓ in the field go back through what you've entered.
 - **Completion:** press Tab for the debugger's completions of what you've typed, in a list under the field; ↑↓ and Enter (or a click) put one in, and typing on closes it. (They aren't offered as you type: the list would take the Enter that runs your line.)
@@ -126,11 +126,11 @@ Messages a program logs to the debugger (JavaScript's `console.log` and its kin)
 
 ### Memory View
 
-For a debugger that can read your program's memory, the **Memory View** tab shows it as CLion's does: rows of 16 bytes, each with its address, the bytes in hex, and the same bytes as text (`.` for what isn't printable, `??` for what can't be read). Type an address (`0x16fdfd4c8`) or an expression that has one (`&todo`, a pointer) in its field and press Enter; the arrows beside it move a page earlier or later. At each stop it's read again, and the bytes that changed since the last read are shown in their own colour, so you can watch a value being written as you step. **Show in Memory View** in the Variables menu opens it at a variable's memory.
+For a debugger that can read your program's memory, the **Memory View** tab shows it as CLion's does: rows of 16 bytes, each with its address, the bytes in hex, and the same bytes as text (`.` for what isn't printable, `??` for what can't be read). Type an address (`0x16fdfd4c8`) or an expression that has one (`&todo`, a pointer) in its field and press Enter; the arrows beside it move a page earlier or later. At each stop it's read again, and the bytes that changed since the last read are shown in their own color, so you can watch a value being written as you step. **Show in Memory View** in the Variables menu opens it at a variable's memory.
 
 ### Parallel Stacks
 
-The **Parallel Stacks** tab shows every thread's call stack at once, as CLion's does: a graph of boxes that grows upward. Threads that were started the same way share a box for the frames they have in common, at the bottom; where their stacks part, a box for each branch sits above it, joined by a line. A box's header names its thread, or says how many threads share it, and its frames read as a stack does, the innermost at the top (a long one ends with "… and n more"). The boxes of the thread you're looking at are outlined in the accent colour.
+The **Parallel Stacks** tab shows every thread's call stack at once, as CLion's does: a graph of boxes that grows upward. Threads that were started the same way share a box for the frames they have in common, at the bottom; where their stacks part, a box for each branch sits above it, joined by a line. A box's header names its thread, or says how many threads share it, and its frames read as a stack does, the innermost at the top (a long one ends with "… and n more"). The boxes of the thread you're looking at are outlined in the accent color.
 
 Click a frame to go to it: its thread becomes the one shown, with its stack under **Threads & Variables**, and the editor opens at the frame's line. In a box several threads share, the frame is taken from the shown thread if it's one of them, else from the first. The graph is read again at each stop, and it's empty while the program runs.
 
@@ -153,7 +153,7 @@ Right-click a row of the Variables tree (or ⌃-click it) for what you can do wi
 | **Jump to Source** | Goes to where the variable is declared ({{action:debug.jumpToSource}}, or ⌘↓ in the tree): where the debugger says, else, for a local, its first mention in the function. |
 | **Jump to Type Source** | Goes to the declaration of the value's type ({{action:debug.jumpToTypeSource}}), found among the project's symbols by its language server. |
 
-Items that don't apply are greyed out: most need the program stopped.
+Items that don't apply are grayed out: most need the program stopped.
 
 **View as Hex**, the menu's last item, shows integers in hexadecimal everywhere values are shown (the Variables tree, watches, hover values, Evaluate Expression), where the debugger can format values; choose it again to go back. It's the **Show integers as hex** setting on the Debugger settings page.
 
@@ -163,7 +163,7 @@ Right-click the frames list (or press ⌘C in it) for **Copy Stack**: the thread
 
 When the program stops at a breakpoint, the Debug window shows the stack with the first frame that has source selected, and the editor shows that line highlighted as the **execution line**. While the program is stopped:
 
-- **Inline values:** each local variable's value appears at the end of the first line in the function that mentions it, as in IntelliJ. A value that changed since the program last stopped in the same function is shown bold, in its own colour. Click a value to open it as Quick Evaluate does: a tree of its fields.
+- **Inline values:** each local variable's value appears at the end of the first line in the function that mentions it, as in IntelliJ. A value that changed since the program last stopped in the same function is shown bold, in its own color. Click a value to open it as Quick Evaluate does: a tree of its fields.
 - **Inline watches:** right-click in the editor while stopped and choose **Add Inline Watch** ({{action:debug.addInlineWatch}}) to show the selection, or the expression at the caret, at the end of the caret's line, as `expr = value`, evaluated in the selected frame at every stop, as IntelliJ's. **Remove Inline Watch** ({{action:debug.removeInlineWatch}}) removes those on the caret's line. They're kept with the project.
 - **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation (unless **Show value tooltip on mouse hover** is off on the Debugger settings page).
 - **Quick Evaluate:** {{action:debug.quickEvaluate}}, or ⌥-click an expression, shows the value of the selection or the expression there in the same small tree, which stays until you click elsewhere or press Escape.
@@ -224,7 +224,7 @@ While a session runs, edit your code and choose **Reload Changed Classes** ({{ac
 
 ## Watches
 
-Type an expression in the field above the Variables tree ("Add a watch: an expression, then Enter") and press Enter to add a watch. Watches are listed first in their own colour and evaluated again at every stop and every change of frame; if one can't be evaluated, the error is shown as its value. Select a watch and press Delete to remove it. Watches are remembered with the project.
+Type an expression in the field above the Variables tree ("Add a watch: an expression, then Enter") and press Enter to add a watch. Watches are listed first in their own color and evaluated again at every stop and every change of frame; if one can't be evaluated, the error is shown as its value. Select a watch and press Delete to remove it. Watches are remembered with the project.
 
 You can also select an expression in the editor and drag it onto the Variables tree, the Watches tab or the watch field: it's added as a watch, as IntelliJ's drag and drop does. (Dragging a selection within the editor moves the text; hold ⌥ to copy it instead.)
 

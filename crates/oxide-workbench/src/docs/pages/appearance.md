@@ -11,11 +11,11 @@ This page covers how OxIDE looks and sounds: its theme, its density, the editor'
 
 OxIDE has these built-in themes:
 
-- **Dark** (the default): IntelliJ's Islands Dark, with Darcula's editor colours.
-- **Light**: IntelliJ's Islands Light, with IntelliJ Light's editor colours.
-- **Darcula**: IntelliJ's classic dark theme, greyer than Dark.
-- **IntelliJ Light**: the classic light theme, with grey panels and a white editor.
-- **High Contrast**: black and white with strong borders and bright colours, for low vision.
+- **Dark** (the default): IntelliJ's Islands Dark, with Darcula's editor colors.
+- **Light**: IntelliJ's Islands Light, with IntelliJ Light's editor colors.
+- **Darcula**: IntelliJ's classic dark theme, grayer than Dark.
+- **IntelliJ Light**: the classic light theme, with gray panels and a white editor.
+- **High Contrast**: black and white with strong borders and bright colors, for low vision.
 
 Plugins can add themes too (see [Plugins](doc:plugins)), and your own themes are listed after these.
 
@@ -24,7 +24,7 @@ To switch, either:
 - click the gear at the right of the title bar and choose a theme under **Theme ▸** (the one in use is checked), or press {{action:ide.quickSwitchScheme}} (**View ▸ Quick Switch Scheme**) for the same menu from the keyboard, which also switches the [keymap](doc:keymap) and the view mode, or
 - open **Settings ▸ Appearance & Behavior ▸ Appearance** and choose a **Theme** ({{action:ide.settings}}).
 
-The whole IDE changes live: every window, syntax colours, the terminal and the run console.
+The whole IDE changes live: every window, syntax colors, the terminal and the run console.
 
 ### Following the system's appearance
 
@@ -36,23 +36,23 @@ Turn on **Sync with OS** in the same settings, and OxIDE uses **Preferred light 
 
 **UI font** in the same settings sets the font of menus, tool windows and the rest of the UI (the editor has its own; see [The editor font](doc:appearance#the-editor-font)). Its default is Inter, which comes with OxIDE. To make the UI's text bigger, zoom the IDE.
 
-## Editing colours in Settings
+## Editing colors in Settings
 
 **Settings ▸ Editor ▸ Color Scheme** edits the theme in use without writing a file by hand:
 
-- **The list** has every code colour (**Syntax ▸ keyword**, **Syntax ▸ comment**, …) and then every colour of the editor and UI (**Editor ▸ selection**, **UI ▸ background**, …), each with a swatch. Type in **Search colours** to narrow it.
-- **The selected colour:** click its swatch to choose a colour (with its alpha). For code colours, turn on **Bold**, **Italic**, **Underline** or **Strikethrough**. **Use the Base Scheme's** takes back the colour of the theme yours started from.
+- **The list** has every code color (**Syntax ▸ keyword**, **Syntax ▸ comment**, …) and then every color of the editor and UI (**Editor ▸ selection**, **UI ▸ background**, …), each with a swatch. Type in **Search colors** to narrow it.
+- **The selected color:** click its swatch to choose a color (with its alpha). For code colors, turn on **Bold**, **Italic**, **Underline** or **Strikethrough**. **Use the Base Scheme's** takes back the color of the theme yours started from.
 - **The preview** at the bottom shows code in the theme as it is now. Every change shows at once, in the whole IDE.
 - **Built-in themes** aren't changed: your first change to Dark or Light makes a copy, **Dark copy**, which becomes the theme in use and gets the change.
 - **The scheme's buttons:** **Duplicate…** copies the theme in use as one of yours. For your own themes, **Rename** gives it the name in **Name**, **Restore Defaults** takes back every change (it's the theme it started from again), and **Delete** removes it and goes back to Dark or Light.
-- **Import Scheme…** reads an IntelliJ colour scheme (`.icls`, as IntelliJ's own Export writes it) or an OxIDE theme file (`.toml`) and makes it one of your themes, then uses it. An IntelliJ scheme's editor colours (caret, selection, line numbers, change markers, errors and warnings, search results) and its code colours (keywords, strings, comments, functions, types and so on, with bold and italic) come over; the rest is the built-in theme nearest the scheme's own parent (Darcula, IntelliJ Light, High Contrast, else Dark or Light).
+- **Import Scheme…** reads an IntelliJ color scheme (`.icls`, as IntelliJ's own Export writes it) or an OxIDE theme file (`.toml`) and makes it one of your themes, then uses it. An IntelliJ scheme's editor colors (caret, selection, line numbers, change markers, errors and warnings, search results) and its code colors (keywords, strings, comments, functions, types and so on, with bold and italic) come over; the rest is the built-in theme nearest the scheme's own parent (Darcula, IntelliJ Light, High Contrast, else Dark or Light).
 - **Export Scheme…** saves the theme in use as an `.icls` file, which IntelliJ's **Import Scheme** reads.
 
 Each of your themes is a file in the `themes` folder (see below), with only what you changed in it. Comments you wrote in a theme file by hand don't survive editing it here.
 
 ### Semantic highlighting
 
-**Settings ▸ Editor ▸ General ▸ Semantic highlighting: a color for each local variable and parameter** (off by default) gives each local variable and parameter a colour of its own, from its name: the same name always the same colour, so you can follow one through a function at a glance. It works where the file's language server tells locals and parameters apart. The eight colours are the scheme's `variable.rainbow.1` to `variable.rainbow.8`, which you can change on the Color Scheme page.
+**Settings ▸ Editor ▸ General ▸ Semantic highlighting: a color for each local variable and parameter** (off by default) gives each local variable and parameter a color of its own, from its name: the same name always the same color, so you can follow one through a function at a glance. It works where the file's language server tells locals and parameters apart. The eight colors are the scheme's `variable.rainbow.1` to `variable.rainbow.8`, which you can change on the Color Scheme page.
 
 ## Making your own theme
 
@@ -74,12 +74,12 @@ keyword = "#cf8e6d"
 
 - **`extends`** names the theme to start from (a built-in one or another of yours). Without it, start from a full copy of a built-in theme, which lists every key a theme can set.
 - **`dark`** (`true` or `false`) says whether it's a dark theme; a theme that extends another takes its value.
-- **Colours** can be `"#rrggbb"`, `"#rrggbbaa"`, `"rgba(r, g, b, a)"`, the name of a colour in the file's `[palette]` table, another key's colour (`"ui.background"`), or `{ color = "…", alpha = 0.5 }`.
-- **`[syntax]`** sets the code's colours by highlight name (`keyword`, `string`, `comment`, `function`, `type`, …), each a colour or a style such as `{ color = "#9876aa", italic = true }` or `{ bold = true }`.
-- **`[icons]`** swaps colours in the bundled icons (`"#ced0d6" = "#6c707e"`).
+- **Colors** can be `"#rrggbb"`, `"#rrggbbaa"`, `"rgba(r, g, b, a)"`, the name of a color in the file's `[palette]` table, another key's color (`"ui.background"`), or `{ color = "…", alpha = 0.5 }`.
+- **`[syntax]`** sets the code's colors by highlight name (`keyword`, `string`, `comment`, `function`, `type`, …), each a color or a style such as `{ color = "#9876aa", italic = true }` or `{ bold = true }`.
+- **`[icons]`** swaps colors in the bundled icons (`"#ced0d6" = "#6c707e"`).
 - A theme with the same name as a built-in one (for example `name = "Dark"`) replaces it.
 
-OxIDE watches the folder: save a theme file and, if it's the theme in use, the change shows at once. Problems in a file (an unknown key, a colour it can't read) are reported in a notification, and the rest of the theme still loads.
+OxIDE watches the folder: save a theme file and, if it's the theme in use, the change shows at once. Problems in a file (an unknown key, a color it can't read) are reported in a notification, and the rest of the theme still loads.
 
 ## Compact mode
 
@@ -97,7 +97,7 @@ In **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Language and Reg
 
 | Setting | Default | What it does |
 |---|---|---|
-| **Language** | English | The language OxIDE's menus, actions, dialogs and settings are shown in. OxIDE itself comes in English; a language pack adds another. **Pseudo-localized (for testing)** shows English accented, a third longer and in brackets, to check that text fits and to spot text that isn't translated. A change takes effect the next time OxIDE starts. |
+| **Language** | The system's | The language OxIDE's menus, actions, dialogs, settings and documentation are shown in. OxIDE comes in **English (US)** and **English (UK)**, which spells words as British English (`colour`, `organise`, `centre`, `cancelled`); a language pack adds another. **The system's** is your computer's preferred language when there's a pack for it, English (UK) when it's British, Irish, Australian, New Zealand or another English spelled as British, and English (US) otherwise. **Pseudo-localized (for testing)** shows English accented, a third longer and in brackets, to check that text fits and to spot text that isn't translated. A change takes effect the next time OxIDE starts. |
 | **Region** | The system's | Where you are, for the dates' and times' formats: United States (`MM/dd/yyyy`, `h:mm a`), United Kingdom and Ireland (`dd/MM/yyyy`, `HH:mm`), Europe, Canada, Japan, ISO 8601 (`yyyy-MM-dd`) and others. Date Formats' own patterns win. |
 
 ### Language packs
@@ -115,6 +115,17 @@ name = "Deutsch"
 ```
 
 `{name}` in a text is a value filled in when it's shown; keep it in the translation. A text with a count gives each plural form the language has (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is needed). Text a pack doesn't have stays in English, and a pack with the same code as a plugin's replaces it.
+
+A pack for another English needn't list whole texts: a `[words]` table respells words wherever they appear, keeping their capitals, in any text its `[messages]` don't have. Words in code (in backticks, file names, settings' keys) are left alone. English (UK) is such a pack, built in; one with the code `en-GB` replaces it.
+
+```toml
+language = "en-AU"
+name = "English (Australia)"
+
+[words]
+color = "colour"
+organize = "organise"
+```
 
 To find the text still to translate, start OxIDE from a terminal with `OXIDE_I18N_MISSING=missing.txt`: each text shown that the chosen language has no translation for is written to that file, a line each.
 
@@ -138,7 +149,7 @@ They apply to every editor, diff views included, and to the Run, Debug, Build an
 
 ## The minimap
 
-Editors show a minimap between the text and the scrollbar: each line drawn small, in its syntax colours, with a lighter slider over the lines in view. Drag the slider to scroll, or click elsewhere in the minimap to jump there.
+Editors show a minimap between the text and the scrollbar: each line drawn small, in its syntax colors, with a lighter slider over the lines in view. Drag the slider to scroll, or click elsewhere in the minimap to jump there.
 
 Hide or show it in every editor with **View ▸ Minimap** ({{action:editor.toggleMinimap}}) or **Settings ▸ Editor ▸ General ▸ Show the minimap** (on by default).
 

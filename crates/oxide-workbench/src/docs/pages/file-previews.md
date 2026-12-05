@@ -13,7 +13,7 @@ Which files have previews depends on the languages installed; see [Languages](do
 
 A file whose language offers a preview opens split in two: the editor on the left and the rendered document on the right, half each. Drag the divider between them to give either more room.
 
-The preview renders headings at sizes by level, lists and task lists, emphasis and struck-out text, inline code, tables, block quotes, footnotes, images from files beside the document and from the web, and the HTML a document holds as far as OxIDE can draw it, and colours code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
+The preview renders headings at sizes by level, lists and task lists, emphasis and struck-out text, inline code, tables, block quotes, footnotes, images from files beside the document and from the web, and the HTML a document holds as far as OxIDE can draw it, and colors code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
 
 Links in the preview open: web pages in your browser, other files in the editor, and a link to a heading in the same document scrolls the preview there. A language may keep its preview scrolled level with the editor; its page in the Languages group says so.
 
@@ -39,7 +39,7 @@ With the editor alone, the menu moves left so it stays clear of the minimap and 
 
 ## Diagrams in documents
 
-In a preview, a code block written in a diagram language is drawn as the diagram itself: flowcharts, sequence diagrams, class and state diagrams, charts and more, depending on the languages installed. Diagrams are drawn in the theme's colours, and drawn again when you switch theme.
+In a preview, a code block written in a diagram language is drawn as the diagram itself: flowcharts, sequence diagrams, class and state diagrams, charts and more, depending on the languages installed. Diagrams are drawn in the theme's colors, and drawn again when you switch theme.
 
 - **A diagram that can't be drawn** shows its source, with the reason in red under it, so you can fix the mistake.
 - **Copying** from the preview keeps the diagram's source text.

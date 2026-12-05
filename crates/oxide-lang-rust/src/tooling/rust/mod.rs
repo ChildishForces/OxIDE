@@ -240,7 +240,7 @@ impl LanguageProfile for RustProfile {
                 // What rust-analyzer analyses (D-599): RustRover's feature
                 // toggles and target switcher, as settings.
                 SettingDef::text("cargo.features", "Features", PAGE, "")
-                    .help("The workspace's features to analyse with, separated by commas, or `all`.")
+                    .help("The workspace's features to analyze with, separated by commas, or `all`.")
                     .section("Features and Target")
                     .per_project(),
                 SettingDef::bool(
@@ -278,7 +278,7 @@ impl LanguageProfile for RustProfile {
                     .section("Cargo Projects")
                     .per_project(),
                 SettingDef::text("cargo.target", "Target", PAGE, "")
-                    .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
+                    .help("The target triple to analyze for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
                     .section("Features and Target")
                     .per_project(),
             ])
@@ -1253,7 +1253,7 @@ fn project_notice(
         |p| p.display().to_string(),
     );
     Some(Notice {
-        text: "This file isn't in the module tree, so it isn't analysed.".into(),
+        text: "This file isn't in the module tree, so it isn't analyzed.".into(),
         links: vec![(
             format!("Attach file to {shown}"),
             NoticeLink::Action(Action(

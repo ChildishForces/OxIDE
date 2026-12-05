@@ -175,3 +175,28 @@ fn a_big_file_is_quick() {
     assert_eq!(found.len(), 10_000);
     eprintln!("5,000 lines: {} typos in {took:?}", found.len());
 }
+
+/// The two bundled Englishes: each knows its own spellings only.
+#[test]
+fn american_and_british_english() {
+    let (us, gb) = (dictionary(English::American), dictionary(English::British));
+    for (american, british) in [
+        ("color", "colour"),
+        ("organize", "organise"),
+        ("center", "centre"),
+        ("canceled", "cancelled"),
+        ("catalog", "catalogue"),
+    ] {
+        assert!(us.contains(american) && !us.contains(british), "{american}");
+        assert!(gb.contains(british) && !gb.contains(american), "{british}");
+    }
+    // Both know the words they share, and OxIDE's programming words.
+    for w in ["program", "dialog", "receive", "stdout"] {
+        assert!(us.contains(w) && gb.contains(w), "{w}");
+    }
+    assert!(suggest(gb, &Dictionary::default(), "colur").contains(&"colour".to_string()));
+    assert_eq!(English::from_setting("en_GB"), English::British);
+    assert_eq!(English::from_setting("en_US"), English::American);
+    // Tests' interface is English (US).
+    assert_eq!(English::from_setting(""), English::American);
+}

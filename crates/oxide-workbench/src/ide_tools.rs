@@ -2675,7 +2675,7 @@ impl Workbench {
                         .collect();
                     let mut entry = json!({ "filePath": self.rel(path), "problems": problems });
                     if !served {
-                        entry["note"] = json!("No language server analyses this kind of file.");
+                        entry["note"] = json!("No language server analyzes this kind of file.");
                     }
                     out.push(entry);
                 }

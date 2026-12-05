@@ -1,5 +1,7 @@
 //! Settings ▸ Editor ▸ Natural Languages (S23), IntelliJ's page: the
 //! languages spelling knows, English (built in) first, then those added.
+//! **English** chooses the built-in English: the interface's (the
+//! system's when the interface isn't English), American or British.
 //! **Add…** lists LibreOffice's dictionaries; the one chosen has its
 //! licence fetched and shown, and **Download** fetches it into the data
 //! folder (on a worker). **Remove** deletes one. The list of languages
@@ -13,12 +15,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ContextMenu, Dialog, DocPopup, Label, ListView, MenuEntry, MenuRow, Panel,
+    Button, ContextMenu, Dialog, DocPopup, Label, ListView, MenuEntry, MenuRow, Panel, PopUpButton,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::{Waker, theme};
 
-use crate::settings::Settings;
+use crate::settings::{Scope, Settings};
+use crate::spell::English;
 use crate::spell::languages::{self, Lang};
 
 /// The page's place in Settings.
@@ -27,6 +30,8 @@ pub const PAGE: &str = "Editor/Natural Languages";
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Req {
     Select(usize),
+    /// English's choice (its index in [`english_choices`]).
+    English(usize),
     Add,
     Remove,
 }
@@ -45,6 +50,8 @@ pub struct LanguagesPage {
     reqs: Rc<RefCell<Vec<Req>>>,
     /// The installed languages' ids.
     ids: Rc<RefCell<Vec<String>>>,
+    /// The built-in English chosen.
+    english: Rc<Cell<English>>,
     list: WidgetId,
     status: WidgetId,
     selected: Option<usize>,
@@ -69,10 +76,27 @@ fn row(gap: f32) -> Style {
     }
 }
 
+/// English's choices: (the setting's value, its name).
+pub fn english_choices(_project: Option<&std::path::Path>) -> Vec<(String, String)> {
+    let ui = English::from_setting("");
+    vec![
+        (
+            String::new(),
+            format!(
+                "{} ({})",
+                oxide_ui::i18n::tr("The interface's"),
+                oxide_ui::i18n::tr(ui.name())
+            ),
+        ),
+        ("en_US".into(), English::American.name().into()),
+        ("en_GB".into(), English::British.name().into()),
+    ]
+}
+
 /// A row's text: English, then each language added.
-fn row_text(ids: &[String], i: usize) -> String {
+fn row_text(ids: &[String], english: English, i: usize) -> String {
     if i == 0 {
-        return "English (United States) — built in".into();
+        return format!("{} — built in", oxide_ui::i18n::tr(english.name()));
     }
     ids.get(i - 1)
         .map(|id| languages::by_id(id).map_or_else(|| id.clone(), |l| l.name.to_string()))
@@ -89,6 +113,8 @@ impl LanguagesPage {
     ) -> Self {
         let reqs: Rc<RefCell<Vec<Req>>> = Rc::default();
         let ids = Rc::new(RefCell::new(languages::installed(&draft.borrow())));
+        let value = draft.borrow().text(crate::spell::ENGLISH_KEY);
+        let english = Rc::new(Cell::new(English::from_setting(&value)));
         tree.add_child(
             parent,
             Label::new("Spelling checks words against these languages' dictionaries.")
@@ -96,8 +122,18 @@ impl LanguagesPage {
         );
         tree.add_child(
             parent,
-            Label::new("Added ones are LibreOffice's, downloaded under their own licences.")
+            Label::new("Added ones are LibreOffice's, downloaded under their own licenses.")
                 .color(theme::UI_TEXT_MUTED),
+        );
+        let choices = english_choices(None);
+        let at = choices.iter().position(|(v, _)| *v == value).unwrap_or(0);
+        let line = tree.add_child(parent, Panel::new(row(8.0)));
+        tree.add_child(line, Label::new("English:"));
+        let r = reqs.clone();
+        tree.add_child(
+            line,
+            PopUpButton::new(choices.into_iter().map(|(_, n)| n).collect(), at)
+                .on_change(move |_, i| r.borrow_mut().push(Req::English(i))),
         );
         let host = tree.add_child(
             parent,
@@ -110,11 +146,11 @@ impl LanguagesPage {
                 ..Default::default()
             }),
         );
-        let (s, r) = (ids.clone(), reqs.clone());
+        let (s, e, r) = (ids.clone(), english.clone(), reqs.clone());
         let n = ids.borrow().len() + 1;
         let list = tree.add_child(
             host,
-            ListView::new(n, move |i| row_text(&s.borrow(), i))
+            ListView::new(n, move |i| row_text(&s.borrow(), e.get(), i))
                 .labeled("Natural languages")
                 .on_select(move |_, i| r.borrow_mut().push(Req::Select(i))),
         );
@@ -131,6 +167,7 @@ impl LanguagesPage {
             draft,
             reqs,
             ids,
+            english,
             list,
             status,
             selected: None,
@@ -178,7 +215,7 @@ impl LanguagesPage {
                     tree.close_overlay(m);
                     if let Some(&l) = langs.get(i) {
                         self.busy = true;
-                        self.say(tree, &format!("Getting {}'s licence…", l.name));
+                        self.say(tree, &format!("Getting {}'s license…", l.name));
                         self.spawn(move || Done::Licence(l, languages::licence(l)));
                     }
                 }
@@ -231,7 +268,7 @@ impl LanguagesPage {
             tree,
             &format!("Add {}", l.name),
             &[&format!(
-                "{}'s dictionary is LibreOffice's, under this licence. Download it?",
+                "{}'s dictionary is LibreOffice's, under this license. Download it?",
                 l.name
             )],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
@@ -273,6 +310,20 @@ impl LanguagesPage {
     pub(crate) fn handle(&mut self, tree: &mut WidgetTree, r: Req) {
         match r {
             Req::Select(i) => self.selected = Some(i),
+            Req::English(i) => {
+                let Some((value, _)) = english_choices(None).into_iter().nth(i) else {
+                    return;
+                };
+                self.english.set(English::from_setting(&value));
+                self.draft.borrow_mut().set(
+                    crate::spell::ENGLISH_KEY,
+                    (!value.is_empty()).then(|| value.into()),
+                    Scope::Global,
+                );
+                if let Some(l) = tree.get_mut::<ListView>(self.list) {
+                    l.refresh();
+                }
+            }
             Req::Add => {
                 if self.busy {
                     return;
@@ -335,7 +386,9 @@ impl LanguagesPage {
     #[cfg(test)]
     pub(crate) fn rows(&self) -> Vec<String> {
         let ids = self.ids.borrow();
-        (0..=ids.len()).map(|i| row_text(&ids, i)).collect()
+        (0..=ids.len())
+            .map(|i| row_text(&ids, self.english.get(), i))
+            .collect()
     }
 }
 
@@ -367,5 +420,24 @@ mod tests {
         assert!(languages::installed(&draft.borrow()).is_empty());
         assert!(!languages::folder(&data, "fr_FR").exists());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn english_is_american_or_british() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        let draft = Rc::new(RefCell::new(Settings::new(crate::settings::platform())));
+        let mut page = LanguagesPage::build(&mut tree, root, draft.clone(), None, None);
+        // Tests' interface is English (US).
+        assert_eq!(page.rows(), ["English (United States) — built in"]);
+        assert!(english_choices(None)[0].1.contains("United States"));
+        page.handle(&mut tree, Req::English(2));
+        assert_eq!(page.rows(), ["English (United Kingdom) — built in"]);
+        assert_eq!(draft.borrow().text(crate::spell::ENGLISH_KEY), "en_GB");
+        page.handle(&mut tree, Req::English(0));
+        assert_eq!(draft.borrow().text(crate::spell::ENGLISH_KEY), "");
+        assert_eq!(page.rows(), ["English (United States) — built in"]);
+        // British English is built in: not offered for download.
+        assert!(languages::by_id("en_GB").is_none());
     }
 }

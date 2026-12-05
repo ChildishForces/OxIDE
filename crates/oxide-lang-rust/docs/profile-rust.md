@@ -152,7 +152,7 @@ The Cargo tool window is on the right-hand side of the window. Open it from its 
 
 - each **package** in the workspace, sorted by name, with its version on the right;
 - under each package, its **targets**, each with an icon and a label for its kind: binary, library, test, bench, example, proc macro or build script;
-- then a **Dependencies** folder, with the number of dependencies on the right. Normal dependencies come first, then build dependencies, then dev dependencies, each group sorted by name. Each dependency shows the version `Cargo.lock` resolved it to, or its version requirement if the lock file doesn't say. A path dependency shows `path`. A build, dev or optional dependency is labelled as such, for example `^1 · dev` or `2.0.1 · build, optional`.
+- then a **Dependencies** folder, with the number of dependencies on the right. Normal dependencies come first, then build dependencies, then dev dependencies, each group sorted by name. Each dependency shows the version `Cargo.lock` resolved it to, or its version requirement if the lock file doesn't say. A path dependency shows `path`. A build, dev or optional dependency is labeled as such, for example `^1 · dev` or `2.0.1 · build, optional`.
 
 ![The Cargo tool window: the package, its binary and its dependencies with their versions](screenshot:cargo-window)
 
@@ -295,7 +295,7 @@ Then:
 
 {{action:ide.showDiagram}} offers two diagrams of a Cargo project (see [Diagrams](doc:diagrams)), from its last sync:
 
-- **Package Dependencies:** the workspace's packages and what each depends on: another member, or a crate from elsewhere with the version `Cargo.lock` gives it. Dev and build dependencies are dotted and labelled (`dev`, `build`, `optional`), shown when the setting says. The package of the active file has a thick border, and each package links to its `Cargo.toml`.
+- **Package Dependencies:** the workspace's packages and what each depends on: another member, or a crate from elsewhere with the version `Cargo.lock` gives it. Dev and build dependencies are dotted and labeled (`dev`, `build`, `optional`), shown when the setting says. The package of the active file has a thick border, and each package links to its `Cargo.toml`.
 - **Modules of a package:** the modules of the package you're in (its library, else its binary), read from its files: each `mod name;` (in `name.rs`, `name/mod.rs` or its `#[path]`) and each `mod name { … }`, joined to its parent, with an arrow to each module of the crate it uses (`use crate::…`, `super::…`, or such a path in code). `#[cfg(test)]` modules show only with dependencies for tests. The module of the active file has a thick border, and each links to its file. Modules a macro makes aren't seen.
 
 ## The Rust REPL
@@ -327,7 +327,7 @@ The [Terminal](doc:terminal#command-completion)'s command completion knows `carg
 | **Backtrace** | Short | `RUST_BACKTRACE` for the program: Short (`short`), Full (`full`) or No (`0`). A value in the environment variables wins |
 | **Implicitly add required features if possible** | on | Adds the `required-features` of the targets the command names (`--bin tool`, `--example demo`, `--lib`…) as `--features=…`, from the last Cargo sync. In a workspace, the package is the one `--package` names (run from the workspace's folder, `--package NAME` becomes `--manifest-path` to its `Cargo.toml`, as in RustRover), or the one whose folder the command runs in |
 | **Use all features in tests** | off | Adds `--all-features` to `test` and `bench` commands |
-| **Emulate terminal in output console** | off | Runs the program on a pseudo-terminal and shows it in a terminal emulator in its Run tab, so programs that draw on the terminal (progress bars, colours that need a terminal, full-screen programs) work. What you type goes straight to the program. Tests always run in the console, so their results can be read |
+| **Emulate terminal in output console** | off | Runs the program on a pseudo-terminal and shows it in a terminal emulator in its Run tab, so programs that draw on the terminal (progress bars, colors that need a terminal, full-screen programs) work. What you type goes straight to the program. Tests always run in the console, so their results can be read |
 | **Run with root privileges** | off | Runs the program as root: Cargo builds it as you, then runs it through macOS's password prompt (Linux: `pkexec`). For a command other than `run` (`install`, say), Cargo itself runs as root. Tests don't (as in RustRover). macOS shows the program's output when it ends. On Windows it's **Run with Administrator privileges**, not available yet |
 | **Show test results in the test runner** | on | Tests report to the [test runner](#tests-and-the-test-runner) through libtest's JSON output. Off, `cargo test` runs as it is (no `RUSTC_BOOTSTRAP`), its output in the console |
 | **Redirect input from** | none | A file the program reads as its standard input (relative paths are in the working directory), instead of what you type in the Run window |
@@ -347,7 +347,7 @@ The Build menu's commands run Cargo, as RustRover's do:
 - **Build Project** ({{action:build.buildProject}}) runs `cargo build --workspace --all-targets`: every member, its tests, examples and benches too.
 - **Build Selected Configuration**, and a configuration's **Build** step, build what its arguments run: `run` becomes `build` with the same options, `test` becomes `test --no-run` and `bench` becomes `bench --no-run`; `build`, `check` and `clippy` run as they are. Anything after `--` (the program's arguments) is left out. Other commands, such as `fmt`, don't build.
 
-Cargo reports in JSON (`--message-format=json-diagnostic-rendered-ansi`), so the Build Output tab lists each error and warning under its file, with rustc's own text, in colour, on the right. Where rustc suggests a change ("help: consider borrowing here", "a local variable with a similar name exists"), **Apply Fix** makes it.
+Cargo reports in JSON (`--message-format=json-diagnostic-rendered-ansi`), so the Build Output tab lists each error and warning under its file, with rustc's own text, in color, on the right. Where rustc suggests a change ("help: consider borrowing here", "a local variable with a similar name exists"), **Apply Fix** makes it.
 
 ### Detected Cargo configurations
 
@@ -457,7 +457,7 @@ The Project view's **New** menu (right-click a folder, or the header's +) has Ru
 - **Rust Module** makes a module: **Public file module** and **Private file module** make `name.rs`, **Public directory module with mod.rs** and **Private directory module with mod.rs** make `name/mod.rs`, declared `pub mod name;` or `mod name;`.
 - **Cargo Crate** (while the Rust profile is active) makes a **Binary** or **Library** crate in the folder, written as `cargo new` would, and adds it to the workspace's `members` unless a pattern there (or `exclude`) covers it already, keeping the manifest's layout and comments. It inherits the workspace's edition when the workspace sets one.
 
-The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` declaration, or after its header: a licence comment, doc comments and inner attributes, however many lines each takes. A module of that name already there, inline (`mod net { … }`) too, isn't declared again. A file whose module can't be found is made but not declared.
+The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` declaration, or after its header: a license comment, doc comments and inner attributes, however many lines each takes. A module of that name already there, inline (`mod net { … }`) too, isn't declared again. A file whose module can't be found is made but not declared.
 
 ## Rust toolchain
 
@@ -503,7 +503,7 @@ Brackets and double quotes pair as they do in every language (see [the editor](d
 
 ## Highlighting and doc comments
 
-Rust files are highlighted with a tree-sitter grammar whose colours follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colours, so lifetimes, mutable variables, macros, attributes and similar items get their own colours. Code inside macro calls and `macro_rules!` is highlighted as Rust.
+Rust files are highlighted with a tree-sitter grammar whose colors follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colors, so lifetimes, mutable variables, macros, attributes and similar items get their own colors. Code inside macro calls and `macro_rules!` is highlighted as Rust.
 
 SQL in database queries is highlighted as SQL: the string given to sqlx's `query!`, `query_as!` (after the type), `query_scalar!` and their `_unchecked` forms, to its `query`, `query_as` and `query_scalar` functions, and to Diesel's `sql_query`, raw strings included.
 
@@ -546,9 +546,9 @@ Completion offers names from modules you haven't imported, and adds the `use` wh
 
 ### Features and target
 
-rust-analyzer analyses your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive.
+rust-analyzer analyzes your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive.
 
 - **Feature checkboxes:** each feature in `Cargo.toml`'s `[features]` table, and each `feature = "…"` in a `cfg` attribute or `cfg!`, has a checkbox in the gutter, ticked while the feature is on (asked for, or on by default, or turned on by one that is). Click it to turn the feature on or off for analysis. rust-analyzer restarts with it, and the faded code follows. Turning off a default feature turns default features off and keeps the other defaults on.
-- **Target:** the status bar shows the target analysed for (this machine's unless you chose another). Click it to choose from this machine's and those `rustup` has installed.
+- **Target:** the status bar shows the target analyzed for (this machine's unless you chose another). Click it to choose from this machine's and those `rustup` has installed.
 
 Both are saved with the project, in **Features**, **Without default features** and **Target** on the Cargo settings page, where you can also type them (feature names separated by commas, or `all`; any target triple).

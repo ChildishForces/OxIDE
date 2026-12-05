@@ -283,7 +283,7 @@ impl Resolver<'_> {
                 let i = KEYS
                     .iter()
                     .position(|k| *k == key)
-                    .ok_or_else(|| format!("no colour named \"{key}\""))?;
+                    .ok_or_else(|| format!("no color named \"{key}\""))?;
                 match self.base {
                     Some(b) => b.colors[i],
                     None => return Err(format!("\"{key}\" isn't set")),
@@ -316,14 +316,14 @@ impl Resolver<'_> {
                     }
                 }
             }
-            _ => Err("expected a colour (\"#rrggbb\")".into()),
+            _ => Err("expected a color (\"#rrggbb\")".into()),
         }
     }
 
     fn string(&mut self, s: &str) -> Result<Color, String> {
         let s = s.trim();
         if s.starts_with('#') || s.starts_with("rgba(") || s.starts_with("rgb(") {
-            return parse_color(s).ok_or_else(|| format!("\"{s}\" isn't a colour"));
+            return parse_color(s).ok_or_else(|| format!("\"{s}\" isn't a color"));
         }
         if let Some(name) = s.strip_prefix("syntax.") {
             return self.syntax_color(name);
@@ -358,7 +358,7 @@ impl Resolver<'_> {
         };
         style
             .and_then(|s| s.color)
-            .ok_or_else(|| format!("\"{key}\" has no colour"))
+            .ok_or_else(|| format!("\"{key}\" has no color"))
     }
 
     fn syntax(&mut self, v: &toml::Value) -> Result<Option<SyntaxStyle>, String> {
@@ -403,7 +403,7 @@ impl Resolver<'_> {
                 };
                 Ok((style != SyntaxStyle::default()).then_some(style))
             }
-            _ => Err("expected a colour or a style table".into()),
+            _ => Err("expected a color or a style table".into()),
         }
     }
 }

@@ -63,11 +63,11 @@ A declaration outside your project (in a library's sources, for example) opens *
 
 ## Usages highlighted at the caret
 
-With the caret on a symbol, its other uses in the file are highlighted as you move: reads in one colour, writes (assignments) in another. They stay while the caret moves within one of them, and go when it moves off or you type. The file's language server finds them, so this works where one is running. Turn it off with **Settings ▸ Editor ▸ General ▸ Highlight usages of element at caret**.
+With the caret on a symbol, its other uses in the file are highlighted as you move: reads in one color, writes (assignments) in another. They stay while the caret moves within one of them, and go when it moves off or you type. The file's language server finds them, so this works where one is running. Turn it off with **Settings ▸ Editor ▸ General ▸ Highlight usages of element at caret**.
 
 ### A variable's lifetime
 
-When the symbol at the caret is a local variable (or a parameter) in a language that says where its variables live, a bar in the gutter, left of the change markers, shows its **estimated lifetime**: solid from the line it's declared on to the line of its last use, then faint to the end of the block (or function, loop or arm) it's declared in, where it goes out of scope and is dropped. Hover over the bar for the lines. It's an estimate, from its highlighted uses and the code's structure: moves, borrows and copies aren't analysed, so a value moved away earlier, or one that's never dropped (a number), shows the same way. Turn it off with **Settings ▸ Editor ▸ General ▸ Show the estimated lifetime of the variable at the caret**.
+When the symbol at the caret is a local variable (or a parameter) in a language that says where its variables live, a bar in the gutter, left of the change markers, shows its **estimated lifetime**: solid from the line it's declared on to the line of its last use, then faint to the end of the block (or function, loop or arm) it's declared in, where it goes out of scope and is dropped. Hover over the bar for the lines. It's an estimate, from its highlighted uses and the code's structure: moves, borrows and copies aren't analyzed, so a value moved away earlier, or one that's never dropped (a number), shows the same way. Turn it off with **Settings ▸ Editor ▸ General ▸ Show the estimated lifetime of the variable at the caret**.
 
 ## Show Usages
 
@@ -83,7 +83,7 @@ The results are a tree:
 
 - **Targets**: what was searched for, such as "Usages of 'router' in Project".
 - **Usages in Project**, with the count, grouped by module, then folder, then (where a folder has usages in several files) file.
-- Each usage shows its line number and its line of code, coloured, with the usage itself in bold.
+- Each usage shows its line number and its line of code, colored, with the usage itself in bold.
 
 All groups start open with the first usage selected. Press Enter or double-click a usage to go there; the jump is remembered for Back.
 
@@ -150,7 +150,7 @@ Each symbol has its kind's icon and, where the language has visibility, a padloc
 
 ## The Structure tool window
 
-The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Symbols changed since the last commit are named in version control's colours: added ones green, ones with changes in them blue. Press Enter or double-click a symbol to go to it.
+The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Symbols changed since the last commit are named in version control's colors: added ones green, ones with changes in them blue. Press Enter or double-click a symbol to go to it.
 
 ![The Structure tool window: the current file's items, with sorting and filters in its header](screenshot:structure-window)
 

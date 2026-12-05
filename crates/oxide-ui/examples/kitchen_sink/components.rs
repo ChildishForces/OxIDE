@@ -69,7 +69,7 @@ pub fn stories() -> Vec<Story> {
                 "Make one button per dialog the default (Return presses it), usually the one that goes on.",
                 "Disable a button whose action can't run now, and say why nearby.",
                 "Show loading on the button that started a wait (Install, Sign In) while it runs, and stop when it's done or failed.",
-                "Outline a button that sits on a coloured or busy surface, or that should weigh less than its neighbours.",
+                "Outline a button that sits on a colored or busy surface, or that should weigh less than its neighbors.",
             ],
             donts: &[
                 "Make a destructive action the default button.",
@@ -352,25 +352,21 @@ pub fn stories() -> Vec<Story> {
         },
         Story {
             group: "Inputs",
-            name: "Colour picker",
+            name: "Color picker",
             icon: icons::general_show,
-            lead: "A colour, picked or typed: a square of saturation and brightness at a hue, the hue and alpha strips, and the colour written as HEX (with alpha), RGB, HSL, OKLCH or Oklab. A colour well shows a colour and opens the picker in a popup.",
+            lead: "A color, picked or typed: a square of saturation and brightness at a hue, the hue and alpha strips, and the color written as HEX (with alpha), RGB, HSL, OKLCH or Oklab. A color well shows a color and opens the picker in a popup.",
             api: "kit::widgets::ColorPicker, ColorWell",
             refs: &["D-563"],
-            knobs: &[Knob::Choice(
-                "Shown as",
-                &["A colour well", "The picker"],
-                0,
-            )],
+            knobs: &[Knob::Choice("Shown as", &["A color well", "The picker"], 0)],
             play: Some(play_color_picker),
             code: code_color_picker,
             gallery: Some(color_pickers),
             dos: &[
-                "Use a colour well where a colour is one setting among others; it opens the picker when asked.",
-                "Offer OKLCH where people tune colours by eye: its lightness and chroma behave as they look.",
+                "Use a color well where a color is one setting among others; it opens the picker when asked.",
+                "Offer OKLCH where people tune colors by eye: its lightness and chroma behave as they look.",
             ],
             donts: &[
-                "Leave out alpha where a colour can be see-through.",
+                "Leave out alpha where a color can be see-through.",
                 "Show the picker open all the time for a setting that's rarely changed.",
             ],
         },
@@ -391,7 +387,7 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(number_fields),
             dos: &[
                 "Pick a step people will want: a tenth for a fraction, one for a count.",
-                "Give it a range when values outside one mean nothing (a colour's 0 to 1).",
+                "Give it a range when values outside one mean nothing (a color's 0 to 1).",
             ],
             donts: &[
                 "Use it for a value people judge by eye rather than by number: use a slider.",
@@ -505,7 +501,7 @@ pub fn stories() -> Vec<Story> {
             ],
             donts: &[
                 "Use tabs for steps in a sequence.",
-                "Colour a tab's title except to flag a problem (an error in the file).",
+                "Color a tab's title except to flag a problem (an error in the file).",
             ],
         },
         // ── Collections
@@ -610,7 +606,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Toggle("Fill", true),
                 Knob::Toggle("Border", true),
                 Knob::Choice("Radius", &["0", "5", "10", "16"], 2),
-                Knob::Choice("Fill colour", &["CARD", "FILL", "POPUP", "SHELL"], 0),
+                Knob::Choice("Fill color", &["CARD", "FILL", "POPUP", "SHELL"], 0),
             ],
             play: Some(play_panel),
             code: code_panel,
@@ -691,11 +687,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Text("Text", "Indexing project files"),
                 Knob::Choice("Size", &["11", "13", "16", "22"], 1),
                 Knob::Toggle("Bold", false),
-                Knob::Choice(
-                    "Colour",
-                    &["Text", "Secondary", "Muted", "Link", "Error"],
-                    0,
-                ),
+                Knob::Choice("Color", &["Text", "Secondary", "Muted", "Link", "Error"], 0),
                 Knob::Toggle("Elide to 160 px", false),
             ],
             play: Some(play_label),
@@ -703,7 +695,7 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(labels),
             dos: &[
                 "Use `elide()` for anything that may not fit, such as names and paths.",
-                "Colour with a text token: secondary, muted.",
+                "Color with a text token: secondary, muted.",
             ],
             donts: &["Use a label for more than a line; use Markdown or wrapped prose."],
         },
@@ -711,7 +703,7 @@ pub fn stories() -> Vec<Story> {
             group: "Content",
             name: "Markdown",
             icon: icons::markdown,
-            lead: "Documents and chat: headings, lists, tables, code coloured by its language (long blocks fold), and Mermaid diagrams drawn as pictures.",
+            lead: "Documents and chat: headings, lists, tables, code colored by its language (long blocks fold), and Mermaid diagrams drawn as pictures.",
             api: "kit::widgets::DocPopup",
             refs: &["D-259", "D-316", "D-384", "D-385", "D-471"],
             knobs: &[
@@ -728,7 +720,7 @@ pub fn stories() -> Vec<Story> {
             gallery: None,
             dos: &[
                 "Use document mode for a file's preview; chat mode in messages.",
-                "Tag code fences with their language so they're coloured.",
+                "Tag code fences with their language so they're colored.",
             ],
             donts: &[
                 "Rebuild it on every token of a stream: `set_markdown` replaces the text in place.",
@@ -759,7 +751,7 @@ pub fn stories() -> Vec<Story> {
             group: "Feedback",
             name: "Progress bar",
             icon: icons::general_scroll_down,
-            lead: "How far along work is, or that it's going on at all. Flat, or Material 3's wavy bar, whose filled part is a travelling wave; determinate (a value) or indeterminate (segments sweeping across).",
+            lead: "How far along work is, or that it's going on at all. Flat, or Material 3's wavy bar, whose filled part is a traveling wave; determinate (a value) or indeterminate (segments sweeping across).",
             api: "kit::widgets::ProgressBar",
             refs: &["D-406"],
             knobs: &[
@@ -1246,7 +1238,7 @@ fn proses(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
     let col = tree.add_child(b, Panel::new(col));
     tree.add_child(
         col,
-        Prose::new("What OxIDE is, how this documentation is organised, and how to search it.")
+        Prose::new("What OxIDE is, how this documentation is organized, and how to search it.")
             .size(15.0)
             .color(theme::UI_TEXT_SECONDARY),
     );
@@ -1585,7 +1577,7 @@ fn play_color_picker(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let start = Rgba::from_hex("#3771e1cc").unwrap();
     if k.pick("Shown as") == 1 {
         ColorPicker::build(tree, at, start, move |_, c| {
-            log(&r, format!("Colour: {}", c.to_hex()))
+            log(&r, format!("Color: {}", c.to_hex()))
         });
     } else {
         tree.add_child(
@@ -1593,7 +1585,7 @@ fn play_color_picker(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
             ColorWell::new(start)
                 .size(28.0)
                 .labeled("Accent")
-                .on_change(move |_, c| log(&r, format!("Colour: {}", c.to_hex()))),
+                .on_change(move |_, c| log(&r, format!("Color: {}", c.to_hex()))),
         );
     }
 }
@@ -1608,7 +1600,7 @@ fn code_color_picker(k: &Knobs) -> String {
 
 fn color_pickers(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
     use oxide_ui::color::Rgba;
-    let b = section(tree, doc, "Colour wells: opaque, see-through");
+    let b = section(tree, doc, "Color wells: opaque, see-through");
     tree.add_child(b, ColorWell::new(Rgba::from_hex("#e5534b").unwrap()));
     tree.add_child(b, ColorWell::new(Rgba::from_hex("#57965c80").unwrap()));
 }
@@ -2381,7 +2373,7 @@ fn play_panel(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
     s.padding = pad(14.0, 14.0, 14.0, 14.0);
     let mut p = Panel::new(s).rounded(k.choice("Radius").parse().unwrap_or(0.0));
     if k.on("Fill") {
-        p = p.background(PANEL_FILLS[k.pick("Fill colour")]);
+        p = p.background(PANEL_FILLS[k.pick("Fill color")]);
     }
     if k.on("Border") {
         p = p.border(1.0, theme::BORDER_STRONG);
@@ -2400,7 +2392,7 @@ fn code_panel(k: &Knobs) -> String {
         "let mut style = sized(220.0, 120.0);\nstyle.padding = /* 14 px all round */;\nPanel::new(style)",
     );
     if k.on("Fill") {
-        s += &format!("\n    .background(theme::{})", k.choice("Fill colour"));
+        s += &format!("\n    .background(theme::{})", k.choice("Fill color"));
     }
     if k.on("Border") {
         s += "\n    .border(1.0, theme::BORDER_STRONG)";
@@ -2554,7 +2546,7 @@ fn play_label(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
     let size: f32 = k.choice("Size").parse().unwrap_or(13.0);
     let mut l = Label::new(k.text("Text"))
         .size(size)
-        .color(LABEL_COLOURS[k.pick("Colour")].0);
+        .color(LABEL_COLOURS[k.pick("Color")].0);
     if k.on("Bold") {
         l = l.bold();
     }
@@ -2577,8 +2569,8 @@ fn code_label(k: &Knobs) -> String {
     if k.on("Bold") {
         s += "\n    .bold()";
     }
-    if k.pick("Colour") != 0 {
-        s += &format!("\n    .color(theme::{})", LABEL_COLOURS[k.pick("Colour")].1);
+    if k.pick("Color") != 0 {
+        s += &format!("\n    .color(theme::{})", LABEL_COLOURS[k.pick("Color")].1);
     }
     if k.on("Elide to 160 px") {
         s += "\n    .elide()";
@@ -2592,7 +2584,7 @@ fn labels(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
         tree.add_child(b, Label::new(text).size(size));
     }
     tree.add_child(b, Label::new("Bold").bold());
-    let b = section(tree, doc, "Colours (theme tokens)");
+    let b = section(tree, doc, "Colors (theme tokens)");
     for (token, name) in LABEL_COLOURS {
         tree.add_child(b, Label::new(name).color(token));
     }
@@ -2629,7 +2621,7 @@ Some prose with `inline code`, **bold**, *italic* and a [link](https://example.c
 | `name` | text | shown |
 "#;
 
-const MD_CODE: &str = r#"## Code, coloured by its language
+const MD_CODE: &str = r#"## Code, colored by its language
 
 ```rust
 /// A point in the plane.
@@ -2743,7 +2735,7 @@ fn code_markdown(k: &Knobs) -> String {
     if k.on("Dense") {
         s += "\n    .dense()";
     }
-    s + ";\n// Code colours and diagrams come from the languages (D-385).\npage.set_diagrams(Some(diagrams));\npage.set_markdown(markdown, Some(&styler));"
+    s + ";\n// Code colors and diagrams come from the languages (D-385).\npage.set_diagrams(Some(diagrams));\npage.set_markdown(markdown, Some(&styler));"
 }
 
 // ── Progress ───────────────────────────────────────────────────────────

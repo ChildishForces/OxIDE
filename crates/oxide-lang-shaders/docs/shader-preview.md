@@ -23,7 +23,7 @@ A fragment shader on its own gets the preview's vertex stage. That stage hands i
 
 ## The toolbar
 
-- **Square** (the default) draws the shader on a square plane, as large as fits and centred, so `resolution` is the same both ways. **Fill** stretches the plane to fill the picture. **Sphere** draws it on a sphere: drag over the picture to turn it.
+- **Square** (the default) draws the shader on a square plane, as large as fits and centered, so `resolution` is the same both ways. **Fill** stretches the plane to fill the picture. **Sphere** draws it on a sphere: drag over the picture to turn it.
 - **Pause** stops the clock (the button becomes **Play**); **Restart** sets it back to 0.
 
 ## Uniforms
@@ -40,8 +40,8 @@ The preview fills in these uniforms wherever the shader declares them, by name (
 
 Every other uniform has a row in the **Uniforms** panel under the picture:
 
-- **Numbers:** type a number in a field, click the up or down chevron at its right end to step it, or drag up or down along the chevrons to scrub it (hold Shift for finer steps). ↑ and ↓ step it too. Integers move by whole numbers, and a colour's numbers stay between 0 and 1.
-- **Colours:** a uniform named like a colour (`color`, `colour`, `tint`, `albedo`) shows a swatch; click it for a colour picker (a square and hue and alpha strips, and the colour as HEX, RGB, HSL, OKLCH or Oklab).
+- **Numbers:** type a number in a field, click the up or down chevron at its right end to step it, or drag up or down along the chevrons to scrub it (hold Shift for finer steps). ↑ and ↓ step it too. Integers move by whole numbers, and a color's numbers stay between 0 and 1.
+- **Colors:** a uniform named like a color (`color`, `colour`, `tint`, `albedo`) shows a swatch; click it for a color picker (a square and hue and alpha strips, and the color as HEX, RGB, HSL, OKLCH or Oklab).
 - **Starting values:** each number starts at 1, and a matrix at the identity.
 - **Reset** puts them all back.
 

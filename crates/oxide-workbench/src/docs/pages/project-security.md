@@ -23,7 +23,7 @@ A project you create with **New Project** is trusted. So is a Git worktree of a 
 
 ## Safe Mode
 
-In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with their syntax colours, but it runs nothing of the project. The title bar says **Safe Mode**, and a banner over the editors says so too. Held back until you trust the project:
+In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with their syntax colors, but it runs nothing of the project. The title bar says **Safe Mode**, and a banner over the editors says so too. Held back until you trust the project:
 
 - the profiles: no sync, no build tool, no tool window of theirs, none of their checks;
 - language servers, so no completion, errors, navigation or formatting from them;

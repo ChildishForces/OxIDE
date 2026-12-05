@@ -30,6 +30,48 @@ pub fn system_country() -> Option<String> {
         .and_then(|v| country_of_locale(&v))
 }
 
+/// The system's preferred language as a BCP 47 tag (`en-GB`, `de`):
+/// macOS's first preferred language, elsewhere `LC_ALL`, `LC_MESSAGES` or
+/// `LANG` (`en_GB.UTF-8`). `None` when it can't be told (`C`, `POSIX`).
+pub fn system_language() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let langs = objc2_foundation::NSLocale::preferredLanguages();
+        if let Some(first) = langs.iter().next() {
+            return language_of_locale(&first.to_string());
+        }
+    }
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
+        .and_then(|v| language_of_locale(&v))
+}
+
+/// `en_GB.UTF-8`'s `en-GB`; macOS's `en-GB` and `zh-Hans-CN` as they are.
+fn language_of_locale(locale: &str) -> Option<String> {
+    let base = locale.split(['.', '@']).next()?.replace('_', "-");
+    let lang = base.split('-').next()?;
+    if lang.len() < 2
+        || !lang.chars().all(|c| c.is_ascii_alphabetic())
+        || lang.eq_ignore_ascii_case("posix")
+    {
+        return None;
+    }
+    let mut parts = base.split('-');
+    let mut out = parts.next()?.to_ascii_lowercase();
+    for p in parts {
+        out.push('-');
+        // A region upper case (`GB`), a script title case (`Hans`).
+        if p.len() == 2 {
+            out.push_str(&p.to_ascii_uppercase());
+        } else {
+            out.push_str(p);
+        }
+    }
+    Some(out)
+}
+
 /// `en_GB.UTF-8`'s `GB`.
 fn country_of_locale(locale: &str) -> Option<String> {
     let base = locale.split(['.', '@']).next()?;
@@ -43,6 +85,20 @@ fn countries_of_locales() {
     assert_eq!(country_of_locale("en_GB.UTF-8").as_deref(), Some("GB"));
     assert_eq!(country_of_locale("de-AT").as_deref(), Some("AT"));
     assert_eq!(country_of_locale("C"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn languages_of_locales() {
+    assert_eq!(language_of_locale("en_GB.UTF-8").as_deref(), Some("en-GB"));
+    assert_eq!(language_of_locale("en-us").as_deref(), Some("en-US"));
+    assert_eq!(language_of_locale("de").as_deref(), Some("de"));
+    assert_eq!(
+        language_of_locale("zh-Hans-CN").as_deref(),
+        Some("zh-Hans-CN")
+    );
+    assert_eq!(language_of_locale("C"), None);
+    assert_eq!(language_of_locale("POSIX"), None);
 }
 
 /// Open a web page in the user's browser. Only `http`/`https` (links in

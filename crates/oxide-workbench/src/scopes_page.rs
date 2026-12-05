@@ -460,7 +460,7 @@ impl Page {
                 );
                 tree.add_child(
                     self.form,
-                    Label::new("A file takes the colour of the first row whose scope holds it.")
+                    Label::new("A file takes the color of the first row whose scope holds it.")
                         .color(theme::UI_TEXT_SECONDARY),
                 );
             }

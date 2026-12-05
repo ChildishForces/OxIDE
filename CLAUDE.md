@@ -129,6 +129,9 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **A view's `rebuild` calls only the setters for what changed,** and setters invalidate only their widget. New widgets used declaratively need such setters.
 - **After simulating input in tests or verifiers, call `view::flush(&mut tree)`** (as `KitWindow` does).
 
+**Text (D-938, D-1063):**
+- **Write UI text and the user documentation in American English** (`color`, `organize`, `canceled`); English (UK) respells it word by word. Comments may be in any English. `tests/american_spelling.rs` fails on a British spelling in a string literal outside tests or in the documentation's prose.
+
 **Input and accessibility:**
 - **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.
 - **Text-accepting widgets** return `accepts_text_input() = true` and an `ime_cursor_rect()`.

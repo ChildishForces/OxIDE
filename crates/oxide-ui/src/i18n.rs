@@ -18,6 +18,19 @@
 //! "{n} file" = { one = "{n} Datei", other = "{n} Dateien" }
 //! ```
 //!
+//! A pack for another English (`en-GB`) needn't list whole texts: its
+//! `[words]` table respells words wherever they appear (`color =
+//! "colour"`), keeping their case, in any text its `[messages]` don't
+//! have. Words in code are left alone: in backticks or `{placeholders}`,
+//! touching `_ . / \ $ # @ =` or a digit, or lower case beside a hyphen
+//! (`rust-analyzer`, `background-color`).
+//!
+//! ```toml
+//! [words]
+//! color = "colour"
+//! organize = "organise"
+//! ```
+//!
 //! Text the pack doesn't have stays English. The pseudo-language
 //! ([`PSEUDO`]) translates everything to accented, longer, bracketed
 //! English, to show what isn't translated and what doesn't fit.
@@ -131,6 +144,10 @@ pub struct Catalog {
     /// Its name in its own language, as the Language setting lists it.
     pub name: String,
     messages: HashMap<String, Message>,
+    /// Words respelled wherever they appear (lower case → lower case),
+    /// and back.
+    words: HashMap<String, String>,
+    unwords: HashMap<String, String>,
 }
 
 impl Catalog {
@@ -178,10 +195,22 @@ impl Catalog {
                 messages.insert(id.clone(), msg);
             }
         }
+        let mut words = HashMap::new();
+        if let Some(w) = v.get("words").and_then(|w| w.as_table()) {
+            for (from, to) in w {
+                let to = to
+                    .as_str()
+                    .ok_or_else(|| format!("words: \"{from}\" is respelled as text"))?;
+                words.insert(from.to_lowercase(), to.to_lowercase());
+            }
+        }
+        let unwords = words.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
         Ok(Catalog {
             code,
             name,
             messages,
+            words,
+            unwords,
         })
     }
 
@@ -191,6 +220,8 @@ impl Catalog {
             code: PSEUDO.into(),
             name: "Pseudo-localized (for testing)".into(),
             messages: HashMap::new(),
+            words: HashMap::new(),
+            unwords: HashMap::new(),
         }
     }
 
@@ -200,13 +231,43 @@ impl Catalog {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.messages.is_empty()
+        self.messages.is_empty() && self.words.is_empty()
     }
 
+    /// How many words it respells.
+    pub fn words(&self) -> usize {
+        self.words.len()
+    }
+
+    /// `text` with the words the pack respells respelled (`None`: none
+    /// were).
+    pub fn respell(&self, text: &str) -> Option<String> {
+        if self.words.is_empty() {
+            return None;
+        }
+        respell(text, |w| self.words.get(w).map(String::as_str))
+    }
+
+    /// `text` with the pack's spellings put back as written (`colour` →
+    /// `color`): what to search the English text for (`None`: none were).
+    pub fn unrespell(&self, text: &str) -> Option<String> {
+        if self.unwords.is_empty() {
+            return None;
+        }
+        respell(text, |w| self.unwords.get(w).map(String::as_str))
+    }
+
+    /// The translation of `id`: its message, else its words respelled.
     fn lookup(&self, id: &str, n: Option<u64>) -> Option<Cow<'_, str>> {
         if self.code == PSEUDO {
             return Some(Cow::Owned(pseudo(id)));
         }
+        self.message(id, n)
+            .or_else(|| self.respell(id).map(Cow::Owned))
+    }
+
+    /// `id`'s own message.
+    fn message(&self, id: &str, n: Option<u64>) -> Option<Cow<'_, str>> {
         match self.messages.get(id)? {
             Message::Text(s) => Some(Cow::Borrowed(s)),
             Message::Plural(p) => {
@@ -351,6 +412,25 @@ fn missed(text: &str) {
     }
 }
 
+/// Long text the UI shows but doesn't translate (documentation pages,
+/// Markdown included) in the UI's English: its words respelled when the
+/// language respells them, else as it is.
+pub fn respelled(text: &str) -> Cow<'_, str> {
+    match current().and_then(|c| c.respell(text)) {
+        Some(t) => Cow::Owned(t),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// What someone typed in the UI's English, as the text is written (a
+/// search for `colour` finds `color`).
+pub fn as_written(text: &str) -> Cow<'_, str> {
+    match current().and_then(|c| c.unrespell(text)) {
+        Some(t) => Cow::Owned(t),
+        None => Cow::Borrowed(text),
+    }
+}
+
 /// `text` translated, then each `{name}` in it replaced by its value.
 pub fn tr_args(text: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
     fill(&tr(text), args)
@@ -362,10 +442,10 @@ pub fn tr_plural(one: &str, other: &str, n: u64) -> String {
     let english = if n == 1 { one } else { other };
     let t = match current() {
         Some(c) if c.code == PSEUDO => pseudo(english),
-        Some(c) => c.lookup(one, Some(n)).map_or_else(
+        Some(c) => c.message(one, Some(n)).map_or_else(
             || {
                 missed(one);
-                english.to_string()
+                c.respell(english).unwrap_or_else(|| english.to_string())
             },
             Cow::into_owned,
         ),
@@ -386,6 +466,98 @@ fn fill(text: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
         }
     }
     out
+}
+
+/// `text` with each word `respelled` knows replaced, its case kept
+/// (`Color` → `Colour`, `COLOR` → `COLOUR`), or `None` when nothing was.
+/// Code is left alone (the module's documentation says what counts).
+pub fn respell<'a>(text: &str, respelled: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let mut out = String::new();
+    let mut done = 0;
+    let mut changed = false;
+    let b = text.as_bytes();
+    let mut i = 0;
+    let (mut in_code, mut in_arg) = (false, false);
+    let code_char = |c: u8| {
+        c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'/' | b'\\' | b'$' | b'#' | b'@' | b'=')
+    };
+    while i < b.len() {
+        let c = b[i];
+        if c == b'`' {
+            in_code = !in_code;
+        } else if c == b'{' && !in_code {
+            in_arg = true;
+        } else if c == b'}' {
+            in_arg = false;
+        }
+        if !c.is_ascii_alphabetic() || in_code || in_arg {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        // A word of letters beside other letters (`naïve`) is one word.
+        let before = text[..start].chars().next_back();
+        let after = text[i..].chars().next();
+        if before.is_some_and(char::is_alphabetic) || after.is_some_and(char::is_alphabetic) {
+            continue;
+        }
+        let word = &text[start..i];
+        let lower = word.bytes().all(|c| c.is_ascii_lowercase());
+        let touches = |c: Option<char>| {
+            c.is_some_and(|c| c.is_ascii() && (code_char(c as u8) || (lower && c == '-')))
+        };
+        // `.` ending a sentence isn't code: only one with a letter after it.
+        let dot_after = after == Some('.')
+            && text[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        let after_code = if after == Some('.') {
+            dot_after
+        } else {
+            touches(after)
+        };
+        // A scheme's or a prefix's word (`doc:colors`).
+        let prefixed = before == Some(':')
+            && text[..start - 1]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+        if touches(before) || after_code || prefixed {
+            continue;
+        }
+        let upper = word.len() > 1 && word.bytes().all(|c| c.is_ascii_uppercase());
+        let title = word.as_bytes()[0].is_ascii_uppercase()
+            && word.bytes().skip(1).all(|c| c.is_ascii_lowercase());
+        if !(lower || upper || title) {
+            continue;
+        }
+        let Some(to) = respelled(&word.to_ascii_lowercase()) else {
+            continue;
+        };
+        out.push_str(&text[done..start]);
+        if upper {
+            out.push_str(&to.to_uppercase());
+        } else if title {
+            let mut cs = to.chars();
+            if let Some(f) = cs.next() {
+                out.extend(f.to_uppercase());
+                out.push_str(cs.as_str());
+            }
+        } else {
+            out.push_str(to);
+        }
+        done = i;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&text[done..]);
+    Some(out)
 }
 
 /// English made to look translated: accented, a third longer, in
@@ -442,6 +614,11 @@ pub fn pseudo(text: &str) -> String {
     }
     out.push(']');
     out
+}
+
+/// The system's preferred language (`en-GB`, `de`), when it can be told.
+pub fn system_language() -> Option<String> {
+    crate::platform::system_language()
 }
 
 /// A region: the formats it writes dates and times in.
@@ -673,6 +850,86 @@ name = "Deutsch"
         assert!(got.lines().any(|l| l == "{n} tab"));
         assert!(!got.contains("Find in Files") && !got.contains("Not recorded"));
         let _ = std::fs::remove_file(&f);
+    }
+
+    const GB: &str = r#"
+language = "en-GB"
+name = "English (UK)"
+[messages]
+"Color Picker" = "Colour Picker"
+"Analyzer" = "Analyzer"
+"{n} color" = { one = "{n} colour", other = "{n} colours" }
+[words]
+color = "colour"
+colors = "colours"
+center = "centre"
+analyzer = "analyser"
+"#;
+
+    #[test]
+    fn another_english_respells_words() {
+        let gb = Catalog::parse(GB).unwrap();
+        assert_eq!((gb.len(), gb.words()), (3, 4));
+        let r = |t: &str| gb.respell(t);
+        assert_eq!(r("Color").as_deref(), Some("Colour"));
+        assert_eq!(
+            r("Text colors: center them").as_deref(),
+            Some("Text colours: centre them")
+        );
+        assert_eq!(r("COLOR, color.").as_deref(), Some("COLOUR, colour."));
+        assert_eq!(r("Nothing to change"), None);
+        // Code is left alone.
+        for code in [
+            "`color` is a key",
+            "{color} chosen",
+            "background-color",
+            "editor.color",
+            "color.scheme",
+            "theme/color",
+            "color_scheme",
+            "color2",
+            "--color=auto",
+            "lint-analyzer",
+            "colorScheme",
+            "#color",
+        ] {
+            assert_eq!(r(code), None, "{code}");
+        }
+        // A capitalised word beside a hyphen is prose.
+        assert_eq!(r("Auto-Center").as_deref(), Some("Auto-Centre"));
+        // Markdown: code blocks, links' targets and anchors stay.
+        let md = "Pick a color ([colors](doc:colors#color)).\n\n```toml\ncolor = 1\n```\nMore colors: here.";
+        assert_eq!(
+            r(md).as_deref(),
+            Some(
+                "Pick a colour ([colours](doc:colors#color)).\n\n```toml\ncolor = 1\n```\nMore colours: here."
+            )
+        );
+        assert_eq!(
+            gb.unrespell("Colour schemes").as_deref(),
+            Some("Color schemes")
+        );
+        set_language(Some(gb));
+        assert_eq!(language(), "en-GB");
+        assert_eq!(tr("Pick a color"), "Pick a colour");
+        assert_eq!(tr("Color Picker"), "Colour Picker", "a message");
+        assert_eq!(tr("Analyzer"), "Analyzer", "a message keeps a word");
+        assert_eq!(tr("Find in Files"), "Find in Files");
+        assert_eq!(tr_static("Editor color"), "Editor colour");
+        assert_eq!(tr_plural("{n} color", "{n} colors", 2), "2 colours");
+        assert_eq!(tr_plural("{n} center", "{n} centers", 1), "1 centre");
+        assert_eq!(
+            tr_args("Delete {color}?", &[("color", &"color")]),
+            "Delete color?"
+        );
+        assert_eq!(respelled("The colors"), "The colours");
+        assert_eq!(as_written("colour"), "color");
+        set_language(None);
+        assert_eq!(respelled("The colors"), "The colors");
+        assert!(
+            Catalog::parse("language = \"x\"\n[words]\na = 1").is_err(),
+            "a word respelled as text"
+        );
     }
 
     #[test]

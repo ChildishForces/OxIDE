@@ -2,8 +2,12 @@
 //!
 //! - **The dictionary:** SCOWL's American English (size 60), as the
 //!   Hunspell `en_US` dictionary LibreOffice ships (`en_US.dic`, `.aff`;
-//!   its copyright and permission in `NOTICE-en_US.txt`), expanded once on
-//!   a worker; plus OxIDE's list of programming words (`programming.dic`,
+//!   its copyright and permission in `NOTICE-en_US.txt`), or SCOWL's
+//!   British English with `-ise` (`en_GB.dic`, the same release, whose
+//!   `.aff` is the same; `NOTICE-en_GB.txt`): the one Settings ▸ Editor ▸
+//!   Natural Languages chooses, by default the UI's English (the system's
+//!   when the UI isn't English). Expanded on a worker when first needed;
+//!   plus OxIDE's list of programming words (`programming.dic`,
 //!   naming no language or tool), the languages' own words (their
 //!   `LanguageContributions::dictionary`: a language's keywords and
 //!   tools, D-723), the user's words (application and project) and their
@@ -101,28 +105,110 @@ impl Dictionary {
     }
 }
 
-static BUNDLED: OnceLock<Dictionary> = OnceLock::new();
+/// Settings ▸ Editor ▸ Natural Languages: the English spelling checks
+/// (`""`: the UI's, [`crate::ui_language::english`]; `en_US`, `en_GB`).
+pub const ENGLISH_KEY: &str = "spelling.english";
 
-/// The bundled dictionary (loaded on first use; [`warm`] loads it early).
-pub fn bundled() -> &'static Dictionary {
-    BUNDLED.get_or_init(|| {
+/// The bundled Englishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum English {
+    American,
+    British,
+}
+
+impl English {
+    /// The setting's value (`""` the UI's English).
+    pub fn from_setting(v: &str) -> English {
+        let v = if v.is_empty() {
+            crate::ui_language::english()
+        } else {
+            v
+        };
+        if v == "en_GB" {
+            English::British
+        } else {
+            English::American
+        }
+    }
+
+    /// Its name, as Natural Languages lists it.
+    pub fn name(self) -> &'static str {
+        match self {
+            English::American => "English (United States)",
+            English::British => "English (United Kingdom)",
+        }
+    }
+}
+
+static AMERICAN: OnceLock<Dictionary> = OnceLock::new();
+static BRITISH: OnceLock<Dictionary> = OnceLock::new();
+/// The English in use: 0 not chosen yet (the UI's), 1 American, 2 British.
+static ENGLISH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The English spelling checks.
+pub fn english() -> English {
+    use std::sync::atomic::Ordering;
+    match ENGLISH.load(Ordering::Acquire) {
+        1 => English::American,
+        2 => English::British,
+        _ => {
+            let e = English::from_setting("");
+            let _ = ENGLISH.compare_exchange(0, code(e), Ordering::AcqRel, Ordering::Acquire);
+            english()
+        }
+    }
+}
+
+fn code(e: English) -> u8 {
+    match e {
+        English::American => 1,
+        English::British => 2,
+    }
+}
+
+/// Check `e` from now on (its dictionary loaded on a worker): whether it
+/// changed.
+pub fn set_english(e: English) -> bool {
+    let was = ENGLISH.swap(code(e), std::sync::atomic::Ordering::AcqRel);
+    warm();
+    was != code(e)
+}
+
+/// One English's dictionary with OxIDE's programming words (loaded on
+/// first use).
+pub fn dictionary(e: English) -> &'static Dictionary {
+    let (cell, dic) = match e {
+        English::American => (&AMERICAN, include_str!("en_US.dic")),
+        English::British => (&BRITISH, include_str!("en_GB.dic")),
+    };
+    cell.get_or_init(|| {
         let mut d = Dictionary::default();
-        d.load(include_str!("en_US.dic"), Some(include_str!("en_US.aff")));
+        // SCOWL's two Englishes share their affix rules.
+        d.load(dic, Some(include_str!("en_US.aff")));
         d.load(include_str!("programming.dic"), None);
         d
     })
 }
 
-/// Whether the bundled dictionary has loaded (the UI thread checks only
-/// then).
-pub fn ready() -> bool {
-    BUNDLED.get().is_some()
+/// The bundled dictionary in use (loaded on first use; [`warm`] loads it
+/// early).
+pub fn bundled() -> &'static Dictionary {
+    dictionary(english())
 }
 
-/// Load the bundled dictionary on a worker, so the first check doesn't
-/// wait for it.
+/// Whether the bundled dictionary in use has loaded (the UI thread checks
+/// only then).
+pub fn ready() -> bool {
+    match english() {
+        English::American => AMERICAN.get().is_some(),
+        English::British => BRITISH.get().is_some(),
+    }
+}
+
+/// Load the bundled dictionary in use on a worker, so the first check
+/// doesn't wait for it.
 pub fn warm() {
-    if BUNDLED.get().is_none() {
+    if !ready() {
         let _ = std::thread::Builder::new()
             .name("dictionary".into())
             .spawn(|| {
@@ -439,12 +525,15 @@ impl Spelling {
             );
         }
         let non_ascii = !added.is_empty();
+        // The English (its dictionary loaded on a worker).
+        let english_changed = set_english(English::from_setting(&s.text(ENGLISH_KEY)));
         let Ok(mut st) = self.0.write() else {
-            return false;
+            return english_changed;
         };
         let (code, literals, comments) =
             (s.bool(CODE_KEY), s.bool(LITERALS_KEY), s.bool(COMMENTS_KEY));
-        let changed = st.code != code
+        let changed = english_changed
+            || st.code != code
             || st.literals != literals
             || st.comments != comments
             || st.words != words

@@ -648,7 +648,7 @@ impl DocsWindow {
         if !page.summary.is_empty() {
             tree.add_child(
                 head,
-                Prose::new(&page.summary)
+                Prose::new(&oxide_ui::i18n::respelled(&page.summary))
                     .size(15.0)
                     .color(theme::UI_TEXT_SECONDARY)
                     .max_width(MEASURE - 60.0),
@@ -665,7 +665,8 @@ impl DocsWindow {
             .document()
             .on_link(move |url| push(&r, Req::Link(url.to_string())));
         popup.set_images(Some(o.shots.image_loader()));
-        popup.set_markdown(&page.body, styler.as_ref());
+        // In the UI's English (English (UK) respells it, D-1063).
+        popup.set_markdown(&oxide_ui::i18n::respelled(&page.body), styler.as_ref());
         o.dark = theme::is_dark();
         let body = tree.add_child(holder, popup);
         o.body = Some(body);
@@ -784,7 +785,7 @@ impl DocsWindow {
         };
         tree.add_child(
             head,
-            Prose::new(&lead)
+            Prose::new(&oxide_ui::i18n::tr(&lead))
                 .size(15.0)
                 .color(theme::UI_TEXT_SECONDARY)
                 .max_width(MEASURE),
@@ -815,7 +816,7 @@ impl DocsWindow {
             if !h.snippet.is_empty() {
                 tree.add_child(
                     c,
-                    Prose::new(&h.snippet)
+                    Prose::new(&oxide_ui::i18n::respelled(&h.snippet))
                         .size(13.0)
                         .color(theme::UI_TEXT_LABEL),
                 );

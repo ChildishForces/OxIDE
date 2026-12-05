@@ -306,7 +306,13 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
 
 fn page_matches(defs: &[SettingDef], path: &str, terms: &[String]) -> bool {
     let t = page_text(defs, path);
-    terms.iter().all(|w| t.contains(w.as_str()))
+    // Paths are as written, titles in the UI's English: a word found in
+    // either spelling (`colour` or `color`, D-1063).
+    terms.iter().all(|w| {
+        t.contains(w.as_str())
+            || t.contains(oxide_ui::i18n::as_written(w).as_ref())
+            || t.contains(oxide_ui::i18n::respelled(w).as_ref())
+    })
 }
 
 /// Where `terms` are found in `label` (bytes, merged), for lighting.
