@@ -33,6 +33,8 @@ Open it with {{action:toolwindow.go.modules}}, or click **Go** on the right-hand
 
 Press Enter or double-click a package to open its first source file (or its first test file if it has no other files). Do the same on a module to open its `go.mod`.
 
+![The Go Modules tool window: the module with its Go version, its command and package, and its dependencies with their versions](screenshot:go-modules-window)
+
 ### Filtering the tree
 
 Type in the **Filter modules, packages and dependencies** field at the top. The filter ignores case and keeps any module, package or requirement whose name contains what you type, with the match highlighted. If a module's own path matches, it's kept with everything in it. While a filter is in place every row is expanded. Clear the filter to get back the rows you had open before.
@@ -121,6 +123,8 @@ go install golang.org/x/tools/gopls@latest
 gopls runs for `.go` files, `go.mod` and `go.work`. Each file goes to the server for its nearest `go.work`, or its nearest `go.mod` if there's no `go.work`.
 
 OxIDE starts gopls with these settings: semantic tokens, placeholders in completions, and inlay hints for parameter names, the types of assigned variables and composite literal fields.
+
+![Completion in Go from gopls: a struct's fields and the methods of its fields' types, with their types, and gopls's postfix snippets such as print! and var!](screenshot:go-completion)
 
 ### Context actions
 

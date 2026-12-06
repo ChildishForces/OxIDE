@@ -19,6 +19,7 @@
 #   trust     OXIDE_SNAPSHOT_TRUST (`ask` shows the trust dialog)
 #   recent    recent projects to make and list (`name` or `name@branch`)
 #   files     files to put in the home folder first: { "path" = "text" }
+#   env       more environment ({ NAME = "value" }; `~` is your own home)
 #   video     seconds of video to record too (D-1064): the window's last
 #             seconds, encoded beside the pictures as NAME.light.mp4 and
 #             NAME.dark.mp4 (the picture is its poster); the input should end
@@ -601,3 +602,46 @@ input = "action:toolwindow.solana;wait:4000"
 [shot.files]
 # A stand-in keypair: the window shows its public half's address.
 ".config/solana/id.json" = "[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70]"
+
+# ── Go (D-1066) ────────────────────────────────────────────────────────
+
+[[shot]]
+name = "go-modules-window"
+crop = [860, 44, 300, 200]
+crate = "crates/oxide-lang-go"
+images = "docs/images"
+page = "profile-go"
+section = "the-go-modules-tool-window"
+project = "go-app"
+open = ["main.go"]
+settle = 12
+input = "action:toolwindow.go.modules;wait:1500;click:960,122;wait:500;action:tree.expandAll;wait:2000"
+
+[[shot]]
+name = "go-completion"
+crop = [306, 200, 560, 300]
+crate = "crates/oxide-lang-go"
+images = "docs/images"
+page = "profile-go"
+section = "the-gopls-language-server"
+project = "go-app"
+open = ["main.go:13:2"]
+settle = 14
+input = "text:t.;wait:400;action:editor.completeCode;wait:2500"
+
+# ── C# and .NET (D-1066) ───────────────────────────────────────────────
+
+[[shot]]
+name = "dotnet-window"
+crop = [860, 44, 300, 110]
+crate = "crates/oxide-lang-csharp"
+images = "docs/images"
+page = "profile-dotnet"
+section = "the-net-tool-window"
+project = "dotnet-app"
+open = ["Todo.App/Program.cs"]
+settle = 15
+input = "action:toolwindow.dotnet;wait:1500;click:960,122;wait:500;action:tree.expandAll;wait:2000"
+[shot.env]
+PATH = "~/.dotnet/tools:$PATH"
+NUGET_PACKAGES = "~/.nuget/packages"

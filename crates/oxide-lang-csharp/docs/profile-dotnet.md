@@ -35,6 +35,8 @@ Open it with {{action:toolwindow.dotnet}}, or click **.NET** on the right-hand t
 
 Press Enter or double-click a project, or a referenced project, to open its `.csproj`.
 
+![The .NET tool window: the solution's project, with what it builds (a program) and the framework it targets](screenshot:dotnet-window)
+
 ### Filtering the tree
 
 Type in the **Filter projects and packages** field at the top. The filter ignores case and keeps any project, package or referenced project whose name contains what you type, with the match highlighted. If a project's own name matches, it's kept with everything in it. While a filter is in place every row is expanded. Clear the filter to get back the rows you had open before.

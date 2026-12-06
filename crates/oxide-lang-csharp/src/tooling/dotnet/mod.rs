@@ -56,10 +56,13 @@ pub struct DotnetProfile;
 
 impl LanguageProfile for DotnetProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-dotnet",
-            include_str!("../../../docs/profile-dotnet.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-dotnet",
+                include_str!("../../../docs/profile-dotnet.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

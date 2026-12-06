@@ -55,10 +55,10 @@ pub struct GoProfile;
 
 impl LanguageProfile for GoProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-go",
-            include_str!("../../../docs/profile-go.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page("profile-go", include_str!("../../../docs/profile-go.md"))
+                .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

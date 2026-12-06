@@ -502,7 +502,80 @@ def prepare_anchor_app(dest):
     )
 
 
+def prepare_go_app(dest):
+    """A Go module with a dependency and a test."""
+    (dest / "store").mkdir(parents=True)
+    (dest / "go.mod").write_text(
+        "module example.com/todo\n\n"
+        "go 1.23\n\n"
+        "require github.com/google/uuid v1.6.0\n"
+    )
+    (dest / "go.sum").write_text(
+        "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"
+        "github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=\n"
+    )
+    (dest / "store" / "store.go").write_text(
+        "// Package store keeps todos in memory.\n"
+        "package store\n\n"
+        "import \"github.com/google/uuid\"\n\n"
+        "// Todo is a thing to do.\n"
+        "type Todo struct {\n"
+        "\tID    uuid.UUID\n"
+        "\tTitle string\n"
+        "\tDone  bool\n"
+        "}\n\n"
+        "// Store holds the todos.\n"
+        "type Store struct {\n"
+        "\ttodos []Todo\n"
+        "}\n\n"
+        "// Add adds a todo and returns it.\n"
+        "func (s *Store) Add(title string) Todo {\n"
+        "\tt := Todo{ID: uuid.New(), Title: title}\n"
+        "\ts.todos = append(s.todos, t)\n"
+        "\treturn t\n"
+        "}\n"
+    )
+    (dest / "main.go").write_text(
+        "package main\n\n"
+        "import (\n"
+        "\t\"fmt\"\n\n"
+        "\t\"example.com/todo/store\"\n"
+        ")\n\n"
+        "func main() {\n"
+        "\tvar s store.Store\n"
+        "\tt := s.Add(\"Write the docs\")\n"
+        "\tfmt.Println(t.Title)\n"
+        "\t\n"
+        "}\n"
+    )
+
+
+def prepare_dotnet_app(dest):
+    """A .NET solution with a console app, restored."""
+    dest.mkdir(parents=True)
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    run = lambda *a: subprocess.run(["dotnet", *a], cwd=dest, env=env, check=True, stdout=subprocess.DEVNULL)
+    run("new", "sln", "-n", "Todo", "--format", "sln")
+    run("new", "console", "-n", "Todo.App", "-o", "Todo.App")
+    run("sln", "Todo.sln", "add", "Todo.App/Todo.App.csproj")
+    (dest / "Todo.App" / "Program.cs").write_text(
+        "namespace Todo.App;\n\n"
+        "public record TodoItem(int Id, string Title, bool Done);\n\n"
+        "public static class Program\n"
+        "{\n"
+        "    public static void Main()\n"
+        "    {\n"
+        "        var todos = new List<TodoItem> { new(1, \"Write the docs\", false) };\n"
+        "        \n"
+        "    }\n"
+        "}\n"
+    )
+    run("restore")
+
+
 PROJECTS = {
+    "dotnet-app": prepare_dotnet_app,
+    "go-app": prepare_go_app,
     "anchor-app": prepare_anchor_app,
     "python-app": prepare_python_app,
     "maven-app": prepare_maven_app,
@@ -788,6 +861,11 @@ def main():
             )
             if shot.get("input"):
                 env["OXIDE_SNAPSHOT_INPUT"] = shot["input"]
+            # More environment for the shot (`~` is your home, not the
+            # shot's): where a tool keeps what lives under the home folder.
+            for k, v in shot.get("env", {}).items():
+                v = v.replace("~", str(Path.home()))
+                env[k] = v.replace("$PATH", env.get("PATH", ""))
             if shot.get("trust"):
                 env["OXIDE_SNAPSHOT_TRUST"] = shot["trust"]
             frames = run / "frames"

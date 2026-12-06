@@ -19,6 +19,9 @@
 //! - **Debugging** (D-416): Delve (`dlv dap`, over TCP), found as gopls
 //!   is; it builds what it debugs.
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 pub mod run;
