@@ -22,6 +22,9 @@ use serde_json::json;
 const PAGE: &str = "Languages & Frameworks/JSON";
 
 mod content;
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 mod schemas;
 
 /// The language's settings (Settings ▸ Languages & Frameworks ▸ JSON).
@@ -129,10 +132,10 @@ impl Language for Json {
             settings: settings(),
             // The status bar's JSON schema widget (D-906).
             file_status: vec![schemas::file_status()],
-            docs: vec![oxide_workbench::docs::page(
-                "lang-json",
-                include_str!("../docs/json.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page("lang-json", include_str!("../docs/json.md"))
+                    .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             server_config: vec![ServerConfig {
                 language: "json",
                 apply: configure,

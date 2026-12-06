@@ -13265,6 +13265,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Learned:** a scripted click doesn't reach a dialog in a window of its own (Settings), though typing does; and a tool window's action focuses it when it's open, so hiding one takes it twice, then Escape back to the editor.
 - **Verified:** every picture looked at in both themes; tests (`every_screenshot_is_named_and_whole`, the profile boundary over the new alt texts, American spelling).
 
+### D-1066 · The language pages made comprehensive, with screenshots (user)
+
+- **What (Chris):** "expand each of the language pages to be more comprehensive, explain everything that the IDE offers for the language, include screenshots." Each page is rewritten from its crate's contributions (grammars, folds and symbols, comments, servers and their settings, intentions, Emmet, new-file types, file names, actions, tool windows) so it lists what OxIDE does for the language, not only what's unusual. Chris chose one language at a time, and to install the missing toolchains with Homebrew and npm so each gets real screenshots: go, gopls, delve, maven, uv, ruff and plantuml (Homebrew); pyright, vscode-langservers-extracted, yaml-language-server, typescript, typescript-language-server, dockerfile-language-server-nodejs and some-sass-language-server (npm).
+- **How the pages are checked:** every `{{action:…}}` against the actions reference (an unknown one fails the export), and every claim against the code; what the code doesn't show (a server's defaults, formatting details) is left out rather than guessed. The screenshot tool gains a `web` project (a page, its style sheet and a `package.json`).
+- **So far:** Style sheets (CSS, SCSS, LESS, Sass, Stylus: a feature table, editing, completion, MDN documentation, the server's default checks, navigation, Emmet's abbreviations, refactoring, embedded style sheets, settings; screenshots of value completion and Introduce variable) and JSON (the files it knows by name, editing, checks, schema completion and documentation, JSON5, settings; screenshots of schema completion in `package.json` and the status bar's schema widget). The JSON and CSS crates gained their own `docs/shots.rs`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

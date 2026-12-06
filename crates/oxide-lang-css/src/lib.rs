@@ -12,6 +12,9 @@
 //! browser support, colours, and formatting. Settings ▸ Languages &
 //! Frameworks ▸ Style Sheets turns validation off.
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod emmet;
 mod indented;
 mod refactor;
@@ -229,7 +232,7 @@ impl Language for Css {
                 hide_titles: Vec::new(),
             }],
             intention_catalogue: refactor::catalogue(),
-            docs: vec![oxide_workbench::docs::page("lang-css", include_str!("../docs/css.md"))],
+            docs: vec![oxide_workbench::docs::page("lang-css", include_str!("../docs/css.md")).with_screenshots(crate::doc_shots::SCREENSHOTS)],
             // Move Ruleset to File… (S25), in Refactor.
             commands: vec![refactor::commands::contribution()],
             // Sass's indented syntax and Stylus (S25): highlighted a line

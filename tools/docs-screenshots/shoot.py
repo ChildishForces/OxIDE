@@ -141,7 +141,74 @@ def prepare_previews(dest):
     )
 
 
+def prepare_web(dest):
+    """A small website: a page, its style sheets and its settings files, for
+    the web languages' pages."""
+    (dest / "css").mkdir(parents=True)
+    (dest / "index.html").write_text(
+        "<!doctype html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <title>Todo</title>\n"
+        "  <link rel=\"stylesheet\" href=\"css/styles.css\">\n"
+        "</head>\n"
+        "<body>\n"
+        "  <header class=\"site-header\">\n"
+        "    <h1>Todo</h1>\n"
+        "  </header>\n"
+        "  <main>\n"
+        "    <ul class=\"todos\">\n"
+        "      <li class=\"todo done\">Write the docs</li>\n"
+        "      <li class=\"todo\">Ship the beta</li>\n"
+        "    </ul>\n"
+        "  </main>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+    (dest / "css" / "styles.css").write_text(
+        ":root {\n"
+        "  --accent: #3574f0;\n"
+        "}\n\n"
+        ".site-header {\n"
+        "  display: flex;\n"
+        "  align-items: center;\n"
+        "  padding: 12px 24px;\n"
+        "  background: #1e1f22;\n"
+        "}\n\n"
+        ".todos {\n"
+        "  list-style: none;\n"
+        "  margin: 0;\n"
+        "  padding: 0;\n"
+        "}\n\n"
+        ".todo {\n"
+        "  padding: 8px 0;\n"
+        "  border-bottom: 1px solid #393b40;\n"
+        "  \n"
+        "}\n\n"
+        ".todo.done {\n"
+        "  color: #868a91;\n"
+        "  text-decoration: line-through;\n"
+        "}\n"
+    )
+    (dest / "package.json").write_text(
+        "{\n"
+        "  \"name\": \"todo-web\",\n"
+        "  \"version\": \"0.2.0\",\n"
+        "  \"private\": true,\n"
+        "  \"scripts\": {\n"
+        "    \"dev\": \"vite\",\n"
+        "    \"build\": \"vite build\"\n"
+        "  },\n"
+        "  \"devDependencies\": {\n"
+        "    \"vite\": \"^6.0.0\"\n"
+        "  }\n"
+        "}\n"
+    )
+
+
 PROJECTS = {
+    "web": prepare_web,
     "todo-service": prepare_todo_service,
     "shaders": prepare_shaders,
     "greeter": prepare_greeter,

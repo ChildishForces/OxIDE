@@ -409,3 +409,55 @@ input = "action:ide.importSettings;wait:1500;click:409,292;wait:800"
 "Library/Application Support/Code/User/settings.json" = '{ "workbench.colorTheme": "Default Dark Modern", "editor.fontFamily": "JetBrains Mono", "editor.fontSize": 14, "editor.tabSize": 4, "editor.minimap.enabled": false }'
 "Library/Application Support/Code/User/keybindings.json" = '[{ "key": "cmd+d", "command": "editor.action.copyLinesDownAction" }]'
 "Library/Application Support/Cursor/User/settings.json" = '{ "workbench.colorTheme": "Cursor Dark", "editor.fontSize": 13 }'
+
+# ── Style sheets (D-1066) ──────────────────────────────────────────────
+
+[[shot]]
+name = "css-completion"
+crop = [306, 420, 790, 320]
+crate = "crates/oxide-lang-css"
+images = "docs/images"
+page = "lang-css"
+section = "completion"
+project = "web"
+open = ["css/styles.css:21:3"]
+settle = 8
+input = "text:text-align: ;wait:300;action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "css-introduce-variable"
+crop = [288, 420, 760, 322]
+crate = "crates/oxide-lang-css"
+images = "docs/images"
+page = "lang-css"
+section = "refactoring"
+project = "web"
+open = ["css/styles.css:20:30"]
+settle = 8
+input = "action:editor.showIntentionActions;wait:1500"
+
+# ── JSON (D-1066) ──────────────────────────────────────────────────────
+
+[[shot]]
+name = "json-completion"
+crop = [306, 115, 870, 340]
+crate = "crates/oxide-lang-json"
+images = "docs/images"
+page = "lang-json"
+section = "completion-and-documentation"
+project = "web"
+open = ["package.json:4:20"]
+settle = 9
+input = "action:insertNewline;text:\";wait:300;action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "json-schema-widget"
+crop = [720, 460, 480, 300]
+crate = "crates/oxide-lang-json"
+images = "docs/images"
+page = "lang-json"
+section = "the-status-bar-s-schema"
+project = "web"
+open = ["package.json"]
+settle = 9
+input = "click:1120,746;wait:1500"
