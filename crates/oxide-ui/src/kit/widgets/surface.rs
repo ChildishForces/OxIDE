@@ -87,6 +87,9 @@ pub struct SurfaceView {
     /// The device's screen corners' radius in the frame's points (an
     /// iPhone's, D-393); 0: the frame's own small rounding.
     corner: f32,
+    /// The frame is a window in its room, its edges and shadow drawn in
+    /// (a Mac's preview, D-1067): no hairline round it.
+    staged: bool,
     label: String,
     on_input: Option<OnInput>,
     /// Where the frame was last drawn (window px), for mapping input.
@@ -104,6 +107,7 @@ impl SurfaceView {
             layer: None,
             dim: false,
             corner: 0.0,
+            staged: false,
             label: String::new(),
             on_input: None,
             shown: Rect::default(),
@@ -163,6 +167,12 @@ impl SurfaceView {
         } else {
             3.0
         }
+    }
+
+    /// Whether the frame is a window in its room, with its own edges
+    /// (D-1067): drawn without the hairline. Through `tree.get_mut`.
+    pub fn set_staged(&mut self, staged: bool) {
+        self.staged = staged;
     }
 
     pub fn set_dimmed(&mut self, dim: bool) {
@@ -296,14 +306,16 @@ impl Widget for SurfaceView {
         // A hairline around it, then the frame, dimmed while out of date;
         // rounded as the device's screen is.
         let radius = self.shown_radius(r);
-        cx.scene.quad(
-            Quad::fill(
-                Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
-                Color::TRANSPARENT,
-            )
-            .border(1.0, theme::BORDER.get())
-            .rounded(radius + 1.0),
-        );
+        if !self.staged {
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
+                    Color::TRANSPARENT,
+                )
+                .border(1.0, theme::BORDER.get())
+                .rounded(radius + 1.0),
+            );
+        }
         if let Some(id) = self.surface {
             cx.scene
                 .surface(id, r, if self.dim { 0.5 } else { 1.0 }, radius);

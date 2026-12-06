@@ -32,8 +32,15 @@ pub struct PreviewMarker {
 /// What a session tells the pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewEvent {
-    /// A new frame is in the surface: its size in pixels and its scale.
-    Frame { width: u32, height: u32, scale: f32 },
+    /// A new frame is in the surface: its size in pixels and its scale,
+    /// and whether it's a window in the pane's room with its own edges
+    /// drawn in (a Mac's preview, D-1067).
+    Frame {
+        width: u32,
+        height: u32,
+        scale: f32,
+        staged: bool,
+    },
     /// The preview's own layer, shown by the platform (D-347): its id and
     /// size in points. It replaces the frames until another comes.
     Layer { id: u32, width: f32, height: f32 },
@@ -196,6 +203,7 @@ pub mod test_session {
                 width: w,
                 height: h,
                 scale: 2.0,
+                staged: false,
             });
             self.events.push(PreviewEvent::Ready);
         }

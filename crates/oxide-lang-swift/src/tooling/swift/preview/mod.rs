@@ -1108,6 +1108,11 @@ fn sdk_version(sdk: &Path, cancel: &AtomicBool) -> Result<String, String> {
 /// (`MacOSX.platform` → `iPhoneSimulator.platform`).
 fn for_simulator(flags: &[String], sdk: &Path, version: &str, dd: &Path) -> Vec<String> {
     let dd = dd.to_string_lossy();
+    // xcodebuild may spell it without the `/private` a symlinked folder's
+    // real path has (`/var/folders/…` for `/private/var/folders/…`): a
+    // home folder there (D-1067).
+    let short = dd.strip_prefix("/private").filter(|s| s.starts_with('/'));
+    let ours = |a: &str| a.contains(dd.as_ref()) || short.is_some_and(|s| a.contains(s));
     let mut out = Vec::new();
     let mut next: Option<String> = None;
     let mut i = 0;
@@ -1137,7 +1142,7 @@ fn for_simulator(flags: &[String], sdk: &Path, version: &str, dd: &Path) -> Vec<
             _ => {}
         }
         let mut a = a.clone();
-        if a.contains(dd.as_ref()) {
+        if ours(&a) {
             a = a.replace("/Debug/", "/Debug-iphonesimulator/");
             if a.ends_with("/Debug") {
                 a.push_str("-iphonesimulator");
@@ -1672,6 +1677,7 @@ fn read_frames(
                     width: w,
                     height: h,
                     scale: v["scale"].as_f64().unwrap_or(2.0) as f32,
+                    staged: v["staged"].as_bool().unwrap_or(false),
                 });
                 ev.push(PreviewEvent::Ready);
                 drop(ev);
@@ -1817,6 +1823,28 @@ mod tests {
         for (line, want) in cases {
             assert_eq!(step_of(line).as_deref(), want, "{line}");
         }
+    }
+
+    #[test]
+    fn build_folders_move_to_the_simulator_however_spelled() {
+        // The index's `/var/folders/…`, OxIDE's `/private/var/folders/…`.
+        let dd = Path::new("/private/var/folders/xy/T/home/DerivedData/notes-1");
+        let args = vec![
+            "-I".to_string(),
+            "/var/folders/xy/T/home/DerivedData/notes-1/Build/Products/Debug".into(),
+            "-I".into(),
+            "/elsewhere/Debug".into(),
+        ];
+        let out = for_simulator(&args, Path::new("/SIM.sdk"), "27.2", dd);
+        assert_eq!(
+            out,
+            [
+                "-I",
+                "/var/folders/xy/T/home/DerivedData/notes-1/Build/Products/Debug-iphonesimulator",
+                "-I",
+                "/elsewhere/Debug",
+            ]
+        );
     }
 
     #[test]

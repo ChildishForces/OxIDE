@@ -110,6 +110,20 @@ def prepare_greeter(dest):
     shutil.copytree(REPO / "fixtures" / "swift-package", dest, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
 
 
+def prepare_notes(dest):
+    """The Xcode fixture (a Mac and iOS app; its ContentView has a
+    #Preview), without what a build or your machine left in it."""
+    shutil.copytree(
+        REPO / "fixtures" / "xcode-app", dest,
+        ignore=shutil.ignore_patterns(".build", ".swiftpm", "DerivedData", "xcuserdata", "buildServer.json"),
+    )
+    # Its build server as committed (OxIDE's), so it doesn't ask to set
+    # one up.
+    (dest / "buildServer.json").write_text(subprocess.run(
+        ["git", "-C", str(REPO), "show", "HEAD:fixtures/xcode-app/buildServer.json"],
+        capture_output=True, text=True, check=True).stdout)
+
+
 def prepare_previews(dest):
     """Files that open as previews and tables: the viewers fixture's images,
     a small CSV, a Markdown note and a PlantUML diagram."""
@@ -620,6 +634,7 @@ PROJECTS = {
     "todo-service": prepare_todo_service,
     "shaders": prepare_shaders,
     "greeter": prepare_greeter,
+    "notes": prepare_notes,
     "previews": prepare_previews,
 }
 
@@ -688,11 +703,12 @@ def fetch_tool(name, work):
 
 
 def input_ms(script):
-    """How long a snapshot input script takes: its waits, and a frame or
-    two a step."""
+    """How long a snapshot input script takes: its waits, and about a frame
+    a step (steps between waits run together; counting more made a long
+    script's video start late, D-1067)."""
     steps = [x for x in script.split(";") if x.strip()]
     waits = sum(int(x[5:]) for x in steps if x.startswith("wait:"))
-    return waits + 50 * len(steps)
+    return waits + 16 * len(steps)
 
 
 def snapshot_wait(shot):
@@ -787,6 +803,8 @@ def write_shots_rs(crate, images, shots_rs, manifest):
             ]
         lines.append("];")
     shots_rs.write_text("\n".join(lines) + "\n")
+    # As `cargo fmt` would leave it, so a run changes only what changed.
+    subprocess.run(["rustfmt", "--edition", "2024", str(shots_rs)], check=False)
 
 
 def main():

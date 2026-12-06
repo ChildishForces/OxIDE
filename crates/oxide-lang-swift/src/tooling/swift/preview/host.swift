@@ -21,7 +21,8 @@
 //   {"cmd":"key","key":"Enter","text":"\r","mods":0}   {"cmd":"text","text":"é"}
 //   {"cmd":"focus","on":true}   (OxIDE's canvas has the keyboard focus)
 // stdout: a JSON line, and for a frame its RGBA bytes right after:
-//   {"event":"frame","w":264,"h":252,"scale":2,"bytes":266112}
+//   {"event":"frame","w":264,"h":252,"scale":2,"staged":false,"bytes":266112}
+//   (`staged`: the frame is the pane's room with the window in it, D-1067)
 //   {"event":"layer","context":123456,"w":264,"h":252}   (points; again when it resizes)
 // With its layer shown, the window is the pane's room (`"canvas":{"w","h"}`
 // in `load`, then `{"cmd":"canvas","w":…,"h":…}`, D-348) and SwiftUI
@@ -415,6 +416,8 @@ final class Host {
     var stage: Stage?
     var titles: [String] = []
     var windowSize: CGSize?
+    /// The preview shown (its index among the file's).
+    var index = 0
 
     init() {
         window = Canvas(
@@ -442,7 +445,18 @@ final class Host {
         guard let c = c as? [String: Any], let w = c["w"] as? Double, let h = c["h"] as? Double,
               w >= 1, h >= 1 else { return }
         canvas = CGSize(width: min(w.rounded(), 4000), height: min(h.rounded(), 4000))
-        guard let v = view, let ctx = context else { return }
+        guard let v = view else { return }
+        guard let ctx = context else {
+            // Frames: the window in its room from now on (D-1067), or the
+            // room's new size.
+            if stage == nil { show(index); return }
+            fit()
+            stage?.layoutSubtreeIfNeeded()
+            last = []
+            burst()
+            render()
+            return
+        }
         fit()
         v.layoutSubtreeIfNeeded()
         share(v, ctx)
@@ -471,16 +485,23 @@ final class Host {
             fail("No preview \(index + 1) in this file")
             return
         }
+        self.index = index
         let entry = unsafeBitCast(sym, to: Entry.self)
         let v = Unmanaged<NSView>.fromOpaque(entry()).takeRetainedValue()
         v.wantsLayer = true
-        // In the window round it (D-353), the view says its own size;
-        // the host's window mustn't follow it (`NSHostingView` makes it
-        // by default).
-        if context != nil, let hosting = v as? NSHostingSizing { hosting.sizing(intrinsic: true) }
+        // A Mac's preview is in a window in the pane's room (D-353): shown
+        // as its layer, or in frames of the whole room once the room is
+        // known (D-1067), so a headless snapshot shows it as you do.
+        let staged = context != nil || canvas != nil
+        // In the window round it, the view says its own size; the host's
+        // window mustn't follow it (`NSHostingView` makes it by default).
+        if staged, let hosting = v as? NSHostingSizing { hosting.sizing(intrinsic: true) }
         view = v
-        if context != nil {
-            let holder = Holder()
+        stage = nil
+        if staged {
+            // Showing the layer, a parent that keeps it in the context;
+            // in frames, any view (they're drawn from the views).
+            let holder: NSView = context != nil ? Holder() : NSView()
             holder.wantsLayer = true
             let title = index < titles.count ? titles[index] : "Preview"
             let stage = Stage(content: v, title: title)
@@ -495,7 +516,7 @@ final class Host {
             stage.autoresizingMask = [.width, .height]
             holder.addSubview(stage)
             window.contentView = holder
-            holder.refusing.kept = stage.layer
+            (holder as? Holder)?.refusing.kept = stage.layer
             self.stage = stage
         } else {
             window.contentView = v
@@ -510,8 +531,9 @@ final class Host {
     /// layer, as the pane's room (the view centred in it).
     func fit() {
         guard let v = view else { return }
-        if context != nil, let room = canvas {
+        if stage != nil, let room = canvas {
             if window.frame.size != room { window.setContentSize(room) }
+            stage?.layoutSubtreeIfNeeded()
             return
         }
         var size = v.fittingSize
@@ -557,11 +579,14 @@ final class Host {
             return
         }
         fit()
-        let bounds = v.bounds
+        // In its window (D-1067): the whole room, the window's shadow and
+        // resize corner with it.
+        let shown = stage != nil ? (window.contentView ?? v) : v
+        let bounds = shown.bounds
         guard bounds.width >= 1, bounds.height >= 1,
-              let rep = v.bitmapImageRepForCachingDisplay(in: bounds) else { return }
-        v.cacheDisplay(in: bounds, to: rep)
-        drawFocusRing(in: v, rep: rep)
+              let rep = shown.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        shown.cacheDisplay(in: bounds, to: rep)
+        drawFocusRing(in: shown, rep: rep)
         guard let cg = rep.cgImage else { return }
         let w = cg.width, h = cg.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -576,7 +601,8 @@ final class Host {
         guard drawn, bytes != last else { return }
         last = bytes
         let scale = Double(w) / Double(bounds.width)
-        send(["event": "frame", "w": w, "h": h, "scale": scale, "bytes": bytes.count], Data(bytes))
+        send(["event": "frame", "w": w, "h": h, "scale": scale, "staged": stage != nil,
+              "bytes": bytes.count], Data(bytes))
     }
 
     /// Should the layer leave the context anyway (the view's layer replaced),

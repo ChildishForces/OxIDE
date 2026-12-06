@@ -456,9 +456,11 @@ impl LivePane {
                     width,
                     height,
                     scale,
+                    staged,
                 } => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.frame_arrived(width, height, scale);
+                        v.set_staged(staged);
                     }
                 }
                 PreviewEvent::Screen { corner_radius } => {
