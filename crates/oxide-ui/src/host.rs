@@ -47,6 +47,42 @@ pub fn headless() -> bool {
     HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `OXIDE_SNAPSHOT_SCALE=2`: a snapshot draws at this scale, not its
+/// screen's, so its picture is the same whichever screen is the main one
+/// (the documentation's pictures and videos are 2x, D-1064). Only what's
+/// drawn changes: the OS's sizes and positions are still read with the
+/// screen's own scale.
+fn snapshot_scale() -> Option<f32> {
+    static SCALE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let forced = *SCALE.get_or_init(|| {
+        std::env::var("OXIDE_SNAPSHOT_SCALE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|s| (0.5..=4.0).contains(s))
+    });
+    forced.filter(|_| headless())
+}
+
+/// The scale a top-level window draws at: its screen's (or a snapshot's
+/// `OXIDE_SNAPSHOT_SCALE`), times the zoom.
+fn draw_scale(window: &Window) -> f32 {
+    snapshot_scale().unwrap_or(window.scale_factor() as f32) * crate::zoom::zoom()
+}
+
+/// A top-level window's surface size in pixels: its own, or a snapshot's
+/// at `OXIDE_SNAPSHOT_SCALE` (its size in points times that).
+fn surface_size(window: &Window) -> (u32, u32) {
+    let size = window.inner_size();
+    match snapshot_scale() {
+        Some(s) => {
+            let points = size.to_logical::<f64>(window.scale_factor());
+            let px = |v: f64| ((v * f64::from(s)).round() as u32).max(1);
+            (px(points.width), px(points.height))
+        }
+        None => (size.width.max(1), size.height.max(1)),
+    }
+}
+
 /// Mark the process's start, for `OXIDE_TRACE_STALLS`'s startup times
 /// (call first thing in `main`).
 pub fn started() {
@@ -511,6 +547,115 @@ fn take_snap_windows(
     }
 }
 
+/// A headless snapshot's frames, recorded for a video (D-1064): each frame a
+/// PNG in a folder, `frame-NNNNN.png`, encoded off the UI thread (a frame's
+/// encoding takes longer than a frame), and `frames.txt`, each frame's file
+/// and the seconds since recording began, so the video plays at the real
+/// speed however many frames were caught.
+/// A frame to write: its file, size and pixels.
+type FrameJob = (std::path::PathBuf, (u32, u32), Vec<u8>);
+
+struct FrameRecorder {
+    dir: std::path::PathBuf,
+    start: Instant,
+    next: Instant,
+    every: std::time::Duration,
+    times: Vec<(String, f32)>,
+    jobs: Option<std::sync::mpsc::Sender<FrameJob>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl FrameRecorder {
+    /// Recording into `dir` from `start`.
+    fn new(dir: std::path::PathBuf, start: Instant) -> Self {
+        std::fs::create_dir_all(&dir).expect("create the frames' folder");
+        let fps = std::env::var("OXIDE_SNAPSHOT_FPS")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|f| *f > 0.0)
+            .unwrap_or(30.0);
+        let (tx, rx) = std::sync::mpsc::channel::<FrameJob>();
+        let rx = Arc::new(std::sync::Mutex::new(rx));
+        let workers = (0..4)
+            .map(|_| {
+                let rx = rx.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let job = rx.lock().expect("frames' queue").recv();
+                        let Ok((path, size, rgba)) = job else { break };
+                        write_png_fast(&path, size, &rgba);
+                    }
+                })
+            })
+            .collect();
+        Self {
+            dir,
+            start,
+            next: start,
+            every: std::time::Duration::from_secs_f32(1.0 / fps),
+            times: Vec::new(),
+            jobs: Some(tx),
+            workers,
+        }
+    }
+
+    /// Whether a frame is due now (and, if so, when the next one will be).
+    fn due(&mut self) -> bool {
+        let now = Instant::now();
+        if now < self.next {
+            return false;
+        }
+        // Skip what was missed rather than catching up in a burst.
+        while self.next <= now {
+            self.next += self.every;
+        }
+        true
+    }
+
+    fn push(&mut self, size: (u32, u32), rgba: Vec<u8>) {
+        if rgba.is_empty() {
+            return;
+        }
+        let name = format!("frame-{:05}.png", self.times.len());
+        self.times
+            .push((name.clone(), self.start.elapsed().as_secs_f32()));
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((self.dir.join(name), size, rgba));
+        }
+    }
+
+    /// Waits for the frames to be written, then writes `frames.txt`.
+    fn finish(mut self) {
+        self.jobs = None;
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+        let list: String = self
+            .times
+            .iter()
+            .map(|(name, t)| format!("{name} {t:.4}\n"))
+            .collect();
+        std::fs::write(self.dir.join("frames.txt"), list).expect("write frames.txt");
+        eprintln!(
+            "recorded {} frames to {}",
+            self.times.len(),
+            self.dir.display()
+        );
+    }
+}
+
+/// A frame for a video: written quickly, as it'll be encoded again.
+fn write_png_fast(path: &std::path::Path, size: (u32, u32), rgba: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+    let mut enc = png::Encoder::new(file, size.0, size.1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(rgba))
+        .expect("write png");
+}
+
 fn write_png(path: &std::path::Path, size: (u32, u32), rgba: &[u8]) {
     let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
     let mut enc = png::Encoder::new(file, size.0, size.1);
@@ -810,9 +955,9 @@ impl Host {
             &window,
             self.proxy.clone(),
         );
-        let size = window.inner_size();
+        let (w, h) = surface_size(&window);
         let mut config = surface
-            .get_default_config(&gfx.gpu.adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&gfx.gpu.adapter, w, h)
             .expect("surface unsupported by adapter");
         // sRGB-space blending; see decisions.md D-009.
         config.format = config.format.remove_srgb_suffix();
@@ -826,7 +971,7 @@ impl Host {
         }
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
-        let scale = crate::zoom::ui_scale(&window);
+        let scale = draw_scale(&window);
         let refresh_ms = window
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz())
@@ -1298,6 +1443,19 @@ impl Host {
                     .map(|s| s.split(';').map(str::to_string).collect())
                     .unwrap_or_default();
             let mut next_at = start + std::time::Duration::from_secs_f32(secs / 2.0);
+            // `OXIDE_SNAPSHOT_FRAMES=dir`: the first window's frames, from
+            // when the input starts (or `OXIDE_SNAPSHOT_FRAMES_FROM` seconds
+            // into the wait) to its end, `fps` a second (`OXIDE_SNAPSHOT_FPS`,
+            // default 30), for the documentation's videos (D-1064).
+            let mut recording = std::env::var_os("OXIDE_SNAPSHOT_FRAMES").map(|dir| {
+                let from = std::env::var("OXIDE_SNAPSHOT_FRAMES_FROM")
+                    .ok()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .map_or(next_at, |f| {
+                        start + std::time::Duration::from_secs_f32(f.clamp(0.0, secs))
+                    });
+                FrameRecorder::new(dir.into(), from)
+            });
             while Instant::now() < until {
                 while Instant::now() >= next_at
                     && let Some(step) = script.pop_front()
@@ -1350,7 +1508,18 @@ impl Host {
                 }
                 // Windows asked for and closed (ADR 0022), as live.
                 self.snapshot_requests(event_loop);
+                if let Some(rec) = recording.as_mut()
+                    && rec.due()
+                    && let Some(first) = self.tops.first().map(|t| t.id)
+                {
+                    let sw = snap_windows.get(&first).cloned().unwrap_or_default();
+                    let (size, rgba) = self.snapshot_image(0, sw, None);
+                    rec.push(size, rgba);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if let Some(rec) = recording {
+                rec.finish();
             }
         }
         // Each top-level window to its image: the first to `path`, the
@@ -1419,7 +1588,24 @@ impl Host {
         path: &std::path::Path,
         snap_windows: Vec<(crate::kit::WinId, oxide_render::Rect)>,
     ) {
-        let Some(gfx) = self.gfx.as_mut() else { return };
+        let (size, rgba) = self.snapshot_image(i, snap_windows, Some(path));
+        if !rgba.is_empty() {
+            write_png(path, size, &rgba);
+        }
+    }
+
+    /// Headless: top-level window `i`'s picture, its secondary windows drawn
+    /// over it where they sit; each of those also written beside `path`, if
+    /// given. Empty without a GPU.
+    fn snapshot_image(
+        &mut self,
+        i: usize,
+        snap_windows: Vec<(crate::kit::WinId, oxide_render::Rect)>,
+        path: Option<&std::path::Path>,
+    ) -> ((u32, u32), Vec<u8>) {
+        let Some(gfx) = self.gfx.as_mut() else {
+            return ((0, 0), Vec::new());
+        };
         let top = &mut self.tops[i];
         let cx = &mut top.cx;
         top.scene.clear(cx.scale);
@@ -1469,12 +1655,14 @@ impl Host {
                 wsize,
                 Color::rgba(0.0, 0.0, 0.0, 0.0),
             );
-            let wpath = path.with_file_name(format!(
-                "{}-window-{id}.png",
-                path.file_stem()
-                    .map_or("snapshot".into(), |s| s.to_string_lossy())
-            ));
-            write_png(&wpath, wsize, &img);
+            if let Some(path) = path {
+                let wpath = path.with_file_name(format!(
+                    "{}-window-{id}.png",
+                    path.file_stem()
+                        .map_or("snapshot".into(), |s| s.to_string_lossy())
+                ));
+                write_png(&wpath, wsize, &img);
+            }
             let (ox, oy) = (
                 ((f.x - origin.0) * s).round() as i64,
                 ((f.y - origin.1) * s).round() as i64,
@@ -1503,7 +1691,7 @@ impl Host {
                 }
             }
         }
-        write_png(path, size, &rgba);
+        (size, rgba)
     }
 
     fn frame(&mut self, i: usize) {
@@ -1548,10 +1736,9 @@ impl Host {
                 f[i] = (from[i] + (to[i] - from[i]) * e).round();
             }
             crate::platform::set_window_frame(&cx.window, f);
-            let size = cx.window.inner_size();
-            if (size.width.max(1), size.height.max(1)) != (top.config.width, top.config.height) {
-                top.config.width = size.width.max(1);
-                top.config.height = size.height.max(1);
+            let size = surface_size(&cx.window);
+            if size != (top.config.width, top.config.height) {
+                (top.config.width, top.config.height) = size;
                 top.surface.configure(&gfx.gpu.device, &top.config);
                 cx.size = (
                     top.config.width as f32 / cx.scale,
@@ -2343,14 +2530,12 @@ impl Host {
             // after the last unless it shows another (ADR 0022).
             WindowEvent::CloseRequested => cx.close.set(true),
             // Already this size (a zoom's frame applied it, D-358): drawn.
-            WindowEvent::Resized(size)
-                if (size.width.max(1), size.height.max(1))
-                    == (top.config.width, top.config.height)
+            WindowEvent::Resized(_)
+                if surface_size(&cx.window) == (top.config.width, top.config.height)
                     && top.zooming.is_some() => {}
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) => {
                 sync_title_bar(&top.options, &mut top.title_bar, cx);
-                top.config.width = size.width.max(1);
-                top.config.height = size.height.max(1);
+                (top.config.width, top.config.height) = surface_size(&cx.window);
                 top.surface.configure(&gfx.gpu.device, &top.config);
                 cx.size = (
                     top.config.width as f32 / cx.scale,
@@ -2367,7 +2552,7 @@ impl Host {
                 resized = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                cx.scale = *scale_factor as f32 * crate::zoom::zoom();
+                cx.scale = snapshot_scale().unwrap_or(*scale_factor as f32) * crate::zoom::zoom();
                 cx.accessibility_changed();
             }
             // The system's light or dark appearance (D-591).
@@ -2764,7 +2949,7 @@ fn sync_zoom(top: &mut Top) {
     }
     top.zoom = crate::zoom::zoom();
     let cx = &mut top.cx;
-    cx.scale = crate::zoom::ui_scale(&cx.window);
+    cx.scale = draw_scale(&cx.window);
     cx.size = (
         top.config.width as f32 / cx.scale,
         top.config.height as f32 / cx.scale,

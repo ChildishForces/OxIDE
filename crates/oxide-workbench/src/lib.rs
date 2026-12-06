@@ -10659,10 +10659,25 @@ impl Workbench {
                         return Ok(());
                     }
                     std::fs::create_dir_all(&images)?;
+                    // Videos come from the repository's sources (D-1064): the
+                    // export runs there (`oxide docs export` from a checkout).
+                    let root = std::env::current_dir()?;
                     for s in &shots {
                         for (theme, dark) in [("light", false), ("dark", true)] {
                             let file = images.join(format!("{}.{theme}.png", s.name));
                             std::fs::write(file, s.png(dark))?;
+                            if let Some(video) = s.video_path(&root, dark) {
+                                let to = images.join(format!("{}.{theme}.mp4", s.name));
+                                std::fs::copy(&video, to).map_err(|e| {
+                                    std::io::Error::new(
+                                        e.kind(),
+                                        format!(
+                                            "{}: {e} (videos are copied from OxIDE's repository: export from its root)",
+                                            video.display()
+                                        ),
+                                    )
+                                })?;
+                            }
                         }
                     }
                     Ok(())

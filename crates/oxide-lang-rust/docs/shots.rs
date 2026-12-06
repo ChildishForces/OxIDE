@@ -9,4 +9,5 @@ pub const SCREENSHOTS: &[Screenshot] = &[Screenshot {
     name: "cargo-window",
     light: include_bytes!("images/cargo-window.light.png"),
     dark: include_bytes!("images/cargo-window.dark.png"),
+    video: None,
 }];

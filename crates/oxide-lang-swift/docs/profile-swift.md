@@ -196,6 +196,8 @@ OxIDE shows a file's SwiftUI `#Preview`s live in the **Preview** tool window, wh
 
 The preview builds and appears in the Preview tool window. It stays there when you switch to another file. Choose a file's other previews from the picker in the window's toolbar. A named preview (`#Preview("Card")`) shows its name.
 
+![A SwiftUI card's live preview beside its code: its button clicked in the preview, then the name in the code changed and saved, and the preview updates in place](screenshot:swiftui-preview)
+
 ### The preview toolbar
 
 | Control | What it does |

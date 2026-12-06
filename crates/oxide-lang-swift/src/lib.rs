@@ -15,6 +15,9 @@
 //! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
 //! profile's (`oxide-lang-swift`'s tooling (`src/tooling/swift`)).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 pub mod previews;

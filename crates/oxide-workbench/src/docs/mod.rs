@@ -655,7 +655,9 @@ impl Docs {
                 // Their pictures, written beside the export (D-1045).
                 "screenshots": p.screenshots.iter().map(|s| {
                     let (w, h) = s.pixels().unwrap_or((0, 0));
-                    json!({ "name": s.name, "width": w, "height": h, "scale": screenshot::SCALE })
+                    // A video too (D-1064): `NAME.light.mp4` and `.dark.mp4`
+                    // beside the pictures, which are its posters.
+                    json!({ "name": s.name, "width": w, "height": h, "scale": screenshot::SCALE, "video": s.video.is_some() })
                 }).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })

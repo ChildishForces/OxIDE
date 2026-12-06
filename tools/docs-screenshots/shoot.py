@@ -10,6 +10,12 @@ saved beside the page's source:
 
     <crate>/<images>/<name>.light.png   <crate>/<images>/<name>.dark.png
 
+A shot with `video = SECONDS` is also recorded (D-1064): its window's last
+SECONDS of frames (OXIDE_SNAPSHOT_FRAMES), cropped the same way and encoded
+with ffmpeg as <name>.light.mp4 and <name>.dark.mp4 beside its pictures. The
+picture stays: it's the video's poster, and what the Documentation window
+shows (it plays no video); the website plays the video.
+
 Then each crate's shots.rs (the list its pages take theirs from) is written
 again from the pictures that are there.
 
@@ -93,7 +99,17 @@ def prepare_todo_service(dest):
     assert full_todos != todos.read_text()
 
 
-PROJECTS = {"todo-service": prepare_todo_service}
+def prepare_shaders(dest):
+    """The viewers fixture's shaders, as a project of their own."""
+    shutil.copytree(REPO / "fixtures" / "viewers" / "shaders", dest)
+
+
+def prepare_greeter(dest):
+    """The Swift package fixture (its GreetingCard has #Previews)."""
+    shutil.copytree(REPO / "fixtures" / "swift-package", dest, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
+
+
+PROJECTS = {"todo-service": prepare_todo_service, "shaders": prepare_shaders, "greeter": prepare_greeter}
 
 
 def input_ms(script):
@@ -108,9 +124,41 @@ def snapshot_wait(shot):
     """OXIDE_SNAPSHOT_WAIT for a shot: the input starts halfway through it,
     so the first half lets the project settle (`settle` seconds: its
     language server's answers) and the second holds the input and a moment
-    after it."""
-    half = max(float(shot["settle"]), input_ms(shot.get("input", "")) / 1000 + 1.5)
+    after it (a video's input ends with what it records, so just after)."""
+    after = 0.5 if shot.get("video") else 1.5
+    half = max(float(shot["settle"]), input_ms(shot.get("input", "")) / 1000 + after)
     return round(2 * half, 1)
+
+
+def encode_video(frames, out, crop, size):
+    """A recorded shot's frames (OXIDE_SNAPSHOT_FRAMES: frame-N.png and
+    frames.txt, each frame's time) to an H.264 MP4 at 30 frames a second,
+    each frame held as long as it was on screen, cropped to `crop` (logical
+    px; the frames' scale is worked out from their size, as it follows the
+    display's)."""
+    listed = [line.split() for line in (frames / "frames.txt").read_text().splitlines() if line.strip()]
+    if len(listed) < 2:
+        raise RuntimeError(f"{frames}: only {len(listed)} frame(s) recorded")
+    width = int(subprocess.run(["sips", "-g", "pixelWidth", str(frames / listed[0][0])], capture_output=True, text=True, check=True).stdout.split()[-1])
+    scale = width / int(size.split("x")[0])
+    x, y, w, h = (crop or [0, 0, *map(int, size.split("x"))])
+    # H.264 wants even sizes.
+    px = [round(x * scale), round(y * scale), round(w * scale) // 2 * 2, round(h * scale) // 2 * 2]
+    concat = frames / "frames.ffconcat"
+    lines = ["ffconcat version 1.0"]
+    for i, (name, t) in enumerate(listed):
+        hold = (float(listed[i + 1][1]) - float(t)) if i + 1 < len(listed) else 1 / 30
+        lines += [f"file '{name}'", f"duration {max(hold, 0.001):.4f}"]
+    # The last frame once more: the concat demuxer ignores the final duration.
+    lines.append(f"file '{listed[-1][0]}'")
+    concat.write_text("\n".join(lines) + "\n")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat),
+         "-vf", f"crop={px[2]}:{px[3]}:{px[0]}:{px[1]},fps=30",
+         "-c:v", "libx264", "-preset", "slow", "-crf", "22", "-pix_fmt", "yuv420p",
+         "-movflags", "+faststart", "-an", str(out)],
+        check=True,
+    )
 
 
 def crates_with_images():
@@ -124,7 +172,10 @@ def crates_with_images():
 
 
 def write_shots_rs(crate, images, shots_rs, manifest):
-    """A crate's list of screenshots, from the pictures it has (both themes)."""
+    """A crate's list of screenshots, from the pictures it has (both themes),
+    with their videos' folder (from the repository's root) where they have
+    one: `oxide docs export` copies the videos from there, as the binary
+    doesn't carry them (D-1064)."""
     pages = {s["name"]: s["page"] for s in manifest}
     names = sorted({p.name.split(".")[0] for p in images.glob("*.light.png")}) if images.exists() else []
     rel = os.path.relpath(images, shots_rs.parent)
@@ -146,12 +197,17 @@ def write_shots_rs(crate, images, shots_rs, manifest):
                 sys.exit(f"shoot: {images}/{n}.light.png is in no shot of shots.toml")
             if not (images / f"{n}.dark.png").exists():
                 sys.exit(f"shoot: {images}/{n}.dark.png is missing")
+            videos = [(images / f"{n}.{t}.mp4").exists() for t in THEMES]
+            if any(videos) and not all(videos):
+                sys.exit(f"shoot: {images}/{n}: a video in one theme but not the other")
+            video = f'Some("{os.path.relpath(images, REPO)}")' if all(videos) else "None"
             lines += [
                 "    Screenshot {",
                 f'        page: "{pages[n]}",',
                 f'        name: "{n}",',
                 f'        light: include_bytes!("{rel}/{n}.light.png"),',
                 f'        dark: include_bytes!("{rel}/{n}.dark.png"),',
+                f"        video: {video},",
                 "    },",
             ]
         lines.append("];")
@@ -239,6 +295,8 @@ def main():
                 os.environ,
                 OXIDE_STATE_DIR=str(state),
                 OXIDE_SNAPSHOT_SIZE=shot["size"],
+                # At 2x whichever screen is the main one (D-1064).
+                OXIDE_SNAPSHOT_SCALE=str(SCALE),
                 OXIDE_SNAPSHOT_WAIT=str(snapshot_wait(shot)),
                 CARGO_TARGET_DIR=str(shared_target),
                 HOME=str(home),
@@ -251,6 +309,10 @@ def main():
                 env["OXIDE_SNAPSHOT_INPUT"] = shot["input"]
             if shot.get("trust"):
                 env["OXIDE_SNAPSHOT_TRUST"] = shot["trust"]
+            frames = run / "frames"
+            if shot.get("video") and not args.raw:
+                env["OXIDE_SNAPSHOT_FRAMES"] = str(frames)
+                env["OXIDE_SNAPSHOT_FRAMES_FROM"] = str(max(0.0, snapshot_wait(shot) - float(shot["video"])))
             r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600)
             png = run / "shot.png"
             # A dialog in a window of its own (shot-window-N.png), or another
@@ -271,6 +333,13 @@ def main():
                 out = images / f'{shot["name"]}.{theme}.png'
                 crop = [str(v) for v in shot.get("crop", [])]
                 subprocess.run([str(frame), str(png), str(out), str(SCALE), *crop], check=True)
+                if shot.get("video"):
+                    if not (frames / "frames.txt").exists():
+                        return f'{shot["name"]} ({theme}): no frames recorded\n{r.stderr[-2000:]}'
+                    try:
+                        encode_video(frames, images / f'{shot["name"]}.{theme}.mp4', shot.get("crop"), shot["size"])
+                    except (RuntimeError, subprocess.CalledProcessError) as e:
+                        return f'{shot["name"]} ({theme}): {e}'
             return None
 
         # The first of each project alone: its language server's build fills

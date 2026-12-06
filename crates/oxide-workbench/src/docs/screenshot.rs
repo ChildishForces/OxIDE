@@ -12,6 +12,11 @@
 //! - **The Documentation window** shows the one for the theme in effect,
 //!   decoded off the UI thread ([`Loader`]); `oxide docs export` writes them
 //!   for the website, which shows the one for its own theme.
+//! - **Some are videos too** (D-1064): a shot that records the feature
+//!   working keeps `NAME.light.mp4` and `NAME.dark.mp4` beside its pictures.
+//!   The binary doesn't carry them (the Documentation window plays no video,
+//!   and shows the picture, the video's poster); `video` says which folder of
+//!   the repository has them, for `oxide docs export` to copy to the website.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,6 +40,9 @@ pub struct Screenshot {
     pub name: &'static str,
     pub light: &'static [u8],
     pub dark: &'static [u8],
+    /// Where its videos are (`NAME.light.mp4`, `NAME.dark.mp4`), as a folder
+    /// of OxIDE's repository from its root, if it has them (D-1064).
+    pub video: Option<&'static str>,
 }
 
 impl std::fmt::Debug for Screenshot {
@@ -50,6 +58,14 @@ impl PartialEq for Screenshot {
 }
 
 impl Screenshot {
+    /// Its video for a theme, from the repository at `root` (where
+    /// `oxide docs export` runs), if it has one.
+    pub fn video_path(&self, root: &std::path::Path, dark: bool) -> Option<std::path::PathBuf> {
+        let theme = if dark { "dark" } else { "light" };
+        self.video
+            .map(|dir| root.join(dir).join(format!("{}.{theme}.mp4", self.name)))
+    }
+
     /// The picture for a theme.
     pub fn png(&self, dark: bool) -> &'static [u8] {
         if dark { self.dark } else { self.light }
@@ -209,8 +225,21 @@ mod tests {
             name: "x",
             light: png(4, 2, 255),
             dark: png(4, 2, 0),
+            video: None,
         };
         assert_eq!(shot.pixels(), Some((4, 2)));
+        assert_eq!(shot.video_path(std::path::Path::new("/repo"), true), None);
+        // A video's file: the folder from the repository's root, by theme.
+        let filmed = Screenshot {
+            video: Some("crates/x/docs/images"),
+            ..shot
+        };
+        assert_eq!(
+            filmed.video_path(std::path::Path::new("/repo"), true),
+            Some(std::path::PathBuf::from(
+                "/repo/crates/x/docs/images/x.dark.mp4"
+            ))
+        );
         assert_eq!(png_size(b"not a png at all, not at all"), None);
     }
 
@@ -223,6 +252,7 @@ mod tests {
             name: "x",
             light: png(4, 2, 255),
             dark: png(4, 2, 0),
+            video: None,
         };
         let loader = Loader::new([shot], None);
         assert!(loader.get("screenshot:x", false).is_none(), "decoding");

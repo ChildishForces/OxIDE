@@ -19,6 +19,9 @@
 //! glsl_analyzer for GLSL. Metal has no language server (Xcode's checks
 //! aren't one).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 mod metal;
 pub mod preview;
 
@@ -151,10 +154,13 @@ impl Language for Shaders {
             ],
             // Drawn live beside the editor (D-552 to D-555): vertex and
             // fragment shaders; GLSL's other stages aren't drawn.
-            docs: vec![oxide_workbench::docs::page(
-                "shader-preview",
-                include_str!("../docs/shader-preview.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page(
+                    "shader-preview",
+                    include_str!("../docs/shader-preview.md"),
+                )
+                .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             shader_previews: vec![oxide_workbench::language::ShaderPreviewContribution {
                 extensions: ["wgsl", "glsl", "vert", "frag", "vs", "fs", "metal"].to_vec(),
                 prepare: preview::prepare,

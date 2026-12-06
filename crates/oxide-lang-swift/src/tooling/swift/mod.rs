@@ -53,10 +53,13 @@ pub struct SwiftProfile;
 
 impl LanguageProfile for SwiftProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-swift",
-            include_str!("../../../docs/profile-swift.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-swift",
+                include_str!("../../../docs/profile-swift.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

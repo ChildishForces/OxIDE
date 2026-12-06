@@ -8,6 +8,8 @@ icon: plasma.wgsl
 ---
 A shader file opens with its preview beside it, as Markdown does: the shader drawn live on a plane or a sphere, with its uniforms editable under the picture. The menu at the tab's top right shows the editor, the preview, or both. See [File previews](doc:file-previews) for the other kinds.
 
+![A WGSL plasma shader beside its live preview, switched from the plane to the sphere, then sped up from its Uniforms panel](screenshot:shader-preview)
+
 ## What's drawn
 
 | File | How |

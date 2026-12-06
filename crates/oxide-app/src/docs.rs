@@ -513,8 +513,9 @@ mod tests {
 
     /// The documentation's screenshots (D-1045), across every crate's
     /// pages: each `screenshot:` a page names is one of its own, each one
-    /// a page has is named by it, names are unique, and both themes'
-    /// pictures are PNGs of the same size, at 2x (even sides).
+    /// a page has is named by it, names are unique, both themes' pictures
+    /// are PNGs of the same size, at 2x (even sides), and a shot with a
+    /// video has it in both themes in the repository (D-1064).
     #[test]
     fn every_screenshot_is_named_and_whole() {
         use oxide_workbench::docs::screenshot;
@@ -535,6 +536,14 @@ mod tests {
                 }
                 if !named.iter().any(|n| n == s.name) {
                     problems.push(format!("{}: has {}, never shown", p.id, s.name));
+                }
+                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                for dark in [false, true] {
+                    if let Some(video) = s.video_path(&root, dark)
+                        && !video.is_file()
+                    {
+                        problems.push(format!("{}: {}: no {}", p.id, s.name, video.display()));
+                    }
                 }
                 let (light, dark) = (screenshot::png_size(s.light), screenshot::png_size(s.dark));
                 match (light, dark) {

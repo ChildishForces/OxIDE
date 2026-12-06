@@ -41,9 +41,21 @@ Language crates keep their own pictures (`docs/images`, `docs/shots.rs`): platfo
 name no language or tool, and `tests/profile_boundary.rs` reads their pages' text, the
 screenshots' names included.
 
+## Videos
+
+A shot with `video = SECONDS` is also recorded (D-1064): OxIDE saves the window's last SECONDS of
+frames (`OXIDE_SNAPSHOT_FRAMES`), and `ffmpeg` (`brew install ffmpeg`) encodes them, cropped as the
+picture is, as `NAME.light.mp4` and `NAME.dark.mp4` beside it. The picture stays: it's the video's
+poster and what the Documentation window shows (it plays no video, and the binary doesn't carry
+them). `shots.rs` says which folder has a shot's videos, and `oxide docs export` copies them from
+there for the website, so export from the repository's root. End a video's input with what it
+shows, and leave the mouse off the code (a hover popup opens over what's under it).
+
+Every snapshot draws at 2x (`OXIDE_SNAPSHOT_SCALE=2`), whichever screen is the main one.
+
 ## Checks
 
 - `oxide-app`'s `every_screenshot_is_named_and_whole`: every `screenshot:` a page names is
-  one of its own, every one it has is named, names are unique, and both themes' pictures are
-  PNGs of the same even size.
+  one of its own, every one it has is named, names are unique, both themes' pictures are
+  PNGs of the same even size, and a shot with a video has it in both themes.
 - The website's tests check that every picture a page names was exported.

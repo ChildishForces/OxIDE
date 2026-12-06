@@ -18,6 +18,10 @@
 #   settings  more settings.toml for the shot (the theme is set for you)
 #   trust     OXIDE_SNAPSHOT_TRUST (`ask` shows the trust dialog)
 #   recent    recent projects to make and list (`name` or `name@branch`)
+#   video     seconds of video to record too (D-1064): the window's last
+#             seconds, encoded beside the pictures as NAME.light.mp4 and
+#             NAME.dark.mp4 (the picture is its poster); the input should end
+#             with what the video shows
 
 [defaults]
 crate = "crates/oxide-workbench"
@@ -294,3 +298,32 @@ crate = "crates/oxide-lang-rust"
 images = "docs/images"
 settle = 11
 input = "action:toolwindow.cargo;wait:2500;click:960,122;wait:300;action:tree.expandAll;wait:1200"
+
+[[shot]]
+name = "shader-preview"
+crate = "crates/oxide-lang-shaders"
+images = "docs/images"
+page = "shader-preview"
+project = "shaders"
+open = ["plasma.wgsl"]
+crop = [306, 44, 854, 656]
+settle = 4
+# The plasma on its plane, then on the sphere, then sped up.
+input = "wait:2200;click:918,100;wait:2200;click:905,587;key:cmd+a;text:2.5;key:enter;wait:2400"
+video = 7
+
+[[shot]]
+name = "swiftui-preview"
+crate = "crates/oxide-lang-swift"
+images = "docs/images"
+page = "profile-swift"
+section = "swiftui-live-previews"
+project = "greeter"
+open = ["Sources/Greeter/GreetingCard.swift:38:1"]
+crop = [306, 44, 854, 656]
+settle = 20
+# The preview's ▶, its first build, then the live preview: its button
+# clicked, and the name changed in the code and saved (it reloads in place).
+# The mouse then rests below the code, where it opens no hover popup.
+input = "click:345,287;wait:70000;click:1003,454;wait:1800;click:598,307;move:540,640;action:editor.extendSelection;wait:500;text:Ada;wait:400;action:file.saveAll;wait:3500"
+video = 9
