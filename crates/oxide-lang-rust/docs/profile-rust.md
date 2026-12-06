@@ -60,6 +60,8 @@ OxIDE also configures rust-analyzer in these ways:
 
 {{action:editor.showIntentionActions}} lists rust-analyzer's assists (invert if, imports, missing match arms, extract and many more). {{action:editor.surroundWith}} puts the selected lines in an if, if/else, while, for, loop, block or `unsafe` block; {{action:editor.unwrap}} removes an if, else, loop or `unsafe` block around the caret, keeping its contents.
 
+![Completion in Rust from rust-analyzer: a type's methods with their signatures, its traits' methods, postfix templates, and the methods the service's type has, with their signatures](screenshot:rust-completion)
+
 ## Inspections
 
 Rust's problems are [inspections](doc:inspections) you can turn off, re-rank and suppress in **Settings ▸ Editor ▸ Inspections**. Under **Rust** the list shows:
@@ -119,6 +121,8 @@ In Rust code, crates.io helps too, as in RustRover:
 - **Completion:** in a `use` item's first name (`use ser…`, `pub use ::ra…`) or after `extern crate`, the completion list shows, after rust-analyzer's own names, the crates crates.io finds for what you've typed that the package doesn't depend on yet, each with its newest version and description. Choosing one inserts its name (`serde_json` for `serde-json`) and adds `name = "version"` to the end of the package's `[dependencies]` (a new `[dependencies]` table if it has none). An open `Cargo.toml` is changed in its editor, so {{action:undo}} there takes it back.
 - **On paste:** pasting Rust code that names crates the package doesn't depend on (its `use` items, paths such as `serde_json::to_string`) opens **Add Dependencies**, listing each that crates.io has, at its newest version, ticked; **OK** adds those ticked to `[dependencies]`. Names the file declares or imports, modules beside it, the standard library's crates and primitive types aren't asked about. **Offer to add crate dependencies on paste** in Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo turns it off.
 
+
+![Completion of a dependency's versions in Cargo.toml, from crates.io, newest first, with the latest beside the line](screenshot:cargo-toml-versions)
 
 ## The Rustfmt tab in Problems
 

@@ -209,6 +209,41 @@ def prepare_web(dest):
         "  text-decoration: line-through;\n"
         "}\n"
     )
+    (dest / "src").mkdir()
+    (dest / "src" / "todos.ts").write_text(
+        "export interface Todo {\n"
+        "  id: number;\n"
+        "  title: string;\n"
+        "  done: boolean;\n"
+        "}\n\n"
+        "export function openTodos(todos: Todo[]): Todo[] {\n"
+        "  return todos.filter((todo) => !todo.done);\n"
+        "}\n\n"
+        "const todos: Todo[] = [{ id: 1, title: \"Write the docs\", done: false }];\n"
+        "\n"
+    )
+    (dest / "tsconfig.json").write_text(
+        "{\n"
+        "  \"compilerOptions\": {\n"
+        "    \"target\": \"ES2022\",\n"
+        "    \"module\": \"ESNext\",\n"
+        "    \"strict\": true\n"
+        "  },\n"
+        "  \"include\": [\"src\"]\n"
+        "}\n"
+    )
+    (dest / "requests.http").write_text(
+        "### List the open todos\n"
+        "GET http://localhost:3000/todos?done=false\n"
+        "Accept: application/json\n\n"
+        "### Add one\n"
+        "POST http://localhost:3000/todos\n"
+        "Content-Type: application/json\n\n"
+        "{\"title\": \"Ship the beta\"}\n\n"
+        "### Mark it done\n"
+        "PATCH http://localhost:3000/todos/1\n"
+        "\n"
+    )
     (dest / "package.json").write_text(
         "{\n"
         "  \"name\": \"todo-web\",\n"

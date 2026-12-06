@@ -45,6 +45,8 @@ None apply in comments or string literals.
 | `f`, `pf` | a field, a `pub` field | Structure |
 | `dbg` | `dbg!(…)` around the selection, with {{action:editor.surroundWithLiveTemplate}} | Expression |
 
+![The tfn template expanded: a #[test] function, its name typed into the first placeholder](screenshot:rust-test-template)
+
 ## Rust's functions
 
 Besides the functions every language has, Rust's templates can use:

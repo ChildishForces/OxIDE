@@ -23,6 +23,9 @@ use oxide_workbench::language::{
 
 pub mod cli;
 pub mod client;
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod editor;
 pub mod endpoints;
 pub mod headers;
@@ -121,10 +124,10 @@ impl Language for Http {
             editor_toolbars: vec![editor::toolbars()],
             pastes: vec![editor::pastes()],
             commands: vec![editor::commands()],
-            docs: vec![oxide_workbench::docs::page(
-                "http-client",
-                include_str!("../docs/http-client.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page("http-client", include_str!("../docs/http-client.md"))
+                    .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "HTTP Request",
                 extension: "http",

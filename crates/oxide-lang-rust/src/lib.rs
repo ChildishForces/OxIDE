@@ -154,7 +154,7 @@ impl Language for Rust {
             docs: vec![oxide_workbench::docs::page(
                 "rust-live-templates",
                 include_str!("../docs/rust-live-templates.md"),
-            )],
+            ).with_screenshots(crate::doc_shots::SCREENSHOTS)],
             // Run with Coverage's tools (S14): cargo-llvm-cov, from its
             // releases, and rustup's llvm-tools-preview, which it needs.
             components: vec![

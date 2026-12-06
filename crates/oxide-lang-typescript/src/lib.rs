@@ -19,6 +19,9 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 pub mod classes;

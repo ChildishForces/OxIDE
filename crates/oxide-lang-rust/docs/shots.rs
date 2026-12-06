@@ -14,9 +14,30 @@ pub const SCREENSHOTS: &[Screenshot] = &[
     },
     Screenshot {
         page: "profile-rust",
+        name: "cargo-toml-versions",
+        light: include_bytes!("images/cargo-toml-versions.light.png"),
+        dark: include_bytes!("images/cargo-toml-versions.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "profile-rust",
         name: "cargo-window",
         light: include_bytes!("images/cargo-window.light.png"),
         dark: include_bytes!("images/cargo-window.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "profile-rust",
+        name: "rust-completion",
+        light: include_bytes!("images/rust-completion.light.png"),
+        dark: include_bytes!("images/rust-completion.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "rust-live-templates",
+        name: "rust-test-template",
+        light: include_bytes!("images/rust-test-template.light.png"),
+        dark: include_bytes!("images/rust-test-template.dark.png"),
         video: None,
     },
     Screenshot {

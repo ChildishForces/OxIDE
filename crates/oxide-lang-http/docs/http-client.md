@@ -42,6 +42,8 @@ Completion offers methods at the start of a request, header names, common `Conte
 - **Methods:** any word in capitals is a method, so WebDAV's `PROPFIND` or a server's own methods are sent as written.
 - **Move HTTP Requests…** (Refactor menu, {{action:refactoring.refactorThis}}) moves the request at the caret, or those the selection touches, to another request file (new, or added at its end), copying the in-place variables they use when that file doesn't define them.
 
+![Completion of a request's headers in an .http file, with MDN's description of the one selected](screenshot:http-completion)
+
 ## Running requests
 
 - Click the ▶ beside a request (or press {{action:run.runContext}} with the caret in it) to send it. It becomes a temporary **HTTP Request** run configuration named `file | request`, which you can save and edit like any other (see [Run configurations](doc:run-configurations)): its file, its request (empty for all) and its environment (empty for the one chosen in the editor).

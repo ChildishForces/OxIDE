@@ -645,3 +645,62 @@ input = "action:toolwindow.dotnet;wait:1500;click:960,122;wait:500;action:tree.e
 [shot.env]
 PATH = "~/.dotnet/tools:$PATH"
 NUGET_PACKAGES = "~/.nuget/packages"
+
+# ── TypeScript, HTTP Client and Rust (D-1066) ──────────────────────────
+
+[[shot]]
+name = "typescript-completion"
+crop = [306, 380, 760, 295]
+crate = "crates/oxide-lang-typescript"
+images = "docs/images"
+page = "profile-typescript"
+section = "postfix-templates"
+project = "web"
+open = ["src/todos.ts:12:1"]
+settle = 12
+input = "text:openTodos(todos)[0].;wait:500;action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "http-completion"
+crop = [306, 300, 880, 260]
+crate = "crates/oxide-lang-http"
+images = "docs/images"
+page = "http-client"
+section = "writing-requests"
+project = "web"
+open = ["requests.http:13:1"]
+settle = 6
+input = "text:Con;wait:300;action:editor.completeCode;wait:1500"
+
+[[shot]]
+name = "rust-completion"
+crop = [430, 400, 646, 230]
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+page = "profile-rust"
+section = "rust-analyzer"
+open = ["src/routes/todos.rs:19:25"]
+settle = 14
+input = "action:insertNewline;text:state.;wait:500;action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "cargo-toml-versions"
+crop = [306, 380, 740, 350]
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+page = "profile-rust"
+section = "cargo-toml-and-crates-io"
+open = ["Cargo.toml:20:1"]
+settle = 6
+input = "text:tracing-appender = \";wait:400;action:editor.completeCode;wait:4000"
+
+[[shot]]
+name = "rust-test-template"
+crop = [306, 280, 740, 220]
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+page = "rust-live-templates"
+section = "the-templates"
+open = ["src/routes/todos.rs:45:2"]
+settle = 10
+input = "action:insertNewline;action:insertNewline;text:tfn;action:editor.expandLiveTemplateByTab;wait:600;text:adds_a_todo;wait:800"
