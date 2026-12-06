@@ -29,6 +29,7 @@ It runs the release build (`cargo build --release -p oxide-app` first).
 
 import argparse
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -331,7 +332,99 @@ def prepare_ci(dest):
     (dest / "VERSION").write_text("0.2.0\n")
 
 
+def java_sources(dest, package="com/example/todo"):
+    """A small Java service and its JUnit 5 test, under `dest`."""
+    main = dest / "src" / "main" / "java" / package
+    test = dest / "src" / "test" / "java" / package
+    main.mkdir(parents=True)
+    test.mkdir(parents=True)
+    (main / "Todo.java").write_text(
+        "package com.example.todo;\n\n"
+        "/** A thing to do, and whether it's done. */\n"
+        "public record Todo(long id, String title, boolean done) {\n"
+        "    public Todo complete() {\n"
+        "        return new Todo(id, title, true);\n"
+        "    }\n"
+        "}\n"
+    )
+    (main / "TodoService.java").write_text(
+        "package com.example.todo;\n\n"
+        "import java.util.ArrayList;\n"
+        "import java.util.List;\n\n"
+        "/** Keeps the todos in memory. */\n"
+        "public class TodoService {\n"
+        "    private final List<Todo> todos = new ArrayList<>();\n"
+        "    private long nextId = 1;\n\n"
+        "    public Todo add(String title) {\n"
+        "        Todo todo = new Todo(nextId++, title, false);\n"
+        "        todos.add(todo);\n"
+        "        return todo;\n"
+        "    }\n\n"
+        "    public List<Todo> open() {\n"
+        "        return todos.stream().filter(t -> !t.done()).toList();\n"
+        "    }\n\n"
+        "    public static void main(String[] args) {\n"
+        "        TodoService service = new TodoService();\n"
+        "        service.add(\"Write the docs\");\n"
+        "        \n"
+        "    }\n"
+        "}\n"
+    )
+    (test / "TodoServiceTest.java").write_text(
+        "package com.example.todo;\n\n"
+        "import static org.junit.jupiter.api.Assertions.assertEquals;\n\n"
+        "import org.junit.jupiter.api.Test;\n\n"
+        "class TodoServiceTest {\n"
+        "    @Test\n"
+        "    void addedTodosAreOpen() {\n"
+        "        TodoService service = new TodoService();\n"
+        "        service.add(\"Ship the beta\");\n"
+        "        assertEquals(1, service.open().size());\n"
+        "    }\n"
+        "}\n"
+    )
+
+
+def prepare_maven_app(dest):
+    """A Maven build: the Java service, JUnit 5, Java 21."""
+    java_sources(dest)
+    (dest / "pom.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<project xmlns="http://maven.apache.org/POM/4.0.0"\n'
+        '         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
+        '         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">\n'
+        '  <modelVersion>4.0.0</modelVersion>\n'
+        '  <groupId>com.example</groupId>\n'
+        '  <artifactId>todo</artifactId>\n'
+        '  <version>0.2.0</version>\n'
+        '  <packaging>jar</packaging>\n\n'
+        '  <properties>\n'
+        '    <maven.compiler.release>21</maven.compiler.release>\n'
+        '    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n'
+        '  </properties>\n\n'
+        '  <dependencies>\n'
+        '    <dependency>\n'
+        '      <groupId>org.junit.jupiter</groupId>\n'
+        '      <artifactId>junit-jupiter</artifactId>\n'
+        '      <version>5.11.4</version>\n'
+        '      <scope>test</scope>\n'
+        '    </dependency>\n'
+        '  </dependencies>\n\n'
+        '  <build>\n'
+        '    <plugins>\n'
+        '      <plugin>\n'
+        '        <groupId>org.apache.maven.plugins</groupId>\n'
+        '        <artifactId>maven-surefire-plugin</artifactId>\n'
+        '        <version>3.5.2</version>\n'
+        '      </plugin>\n'
+        '    </plugins>\n'
+        '  </build>\n'
+        '</project>\n'
+    )
+
+
 PROJECTS = {
+    "maven-app": prepare_maven_app,
     "ci": prepare_ci,
     "shop": prepare_shop,
     "web": prepare_web,
@@ -343,28 +436,66 @@ PROJECTS = {
 
 
 # Tools OxIDE downloads when you agree, put in a shot's data folder first
-# (`tools = ["plantuml"]`) so no prompt shows: the release OxIDE pins (its
-# folder in `downloads/`, address and SHA-256, as the crate names them).
+# (`tools = ["plantuml"]`) so no prompt shows: the crate's own description
+# of the download (its folder in `downloads/`, address, checksum and the
+# paths it prunes), read from its source so they can't drift.
 TOOLS = {
-    "plantuml": (
-        "plantuml-mit-1.2026.10",
-        "https://github.com/plantuml/plantuml/releases/download/v1.2026.10/plantuml-mit-1.2026.10.jar",
-        "30a66b81a16127fd3ec560992f31964fe9ae3f1233c614ef4558a4558a21489e",
-    ),
+    "plantuml": ("crates/oxide-lang-plantuml/src/tooling/plantuml.rs", "plantuml-mit-1.2026.10"),
+    "intellij": ("crates/oxide-lang-java/src/server.rs", "ideaIC-2026.3.0.1"),
 }
 
 
+def tool_spec(name):
+    """(folder, url, checksum, prune) of a tool, from its crate's source."""
+    source, folder = TOOLS[name]
+    text = (REPO / source).read_text()
+    at = text.index(f'folder: "{folder}"')
+    block = text[at:text.index("\n    }\n}", at)]
+    url = re.search(r'url: "([^"]+)"', block).group(1)
+    checksum = re.search(r'checksum: "([0-9a-f]+)"', block).group(1)
+    prune_block = re.search(r"prune: vec!\[(.*?)\]", block, re.S)
+    prune = re.findall(r'"([^"]+)"', prune_block.group(1)) if prune_block else []
+    return folder, url, checksum, prune
+
+
+# Where tools are kept between runs (they're big: IntelliJ's platform is
+# 660 MB): the user's cache folder, never the repository.
+TOOL_CACHE = Path.home() / "Library" / "Caches" / "oxide-docs-shots" / "tools"
+
+
 def fetch_tool(name, work):
-    """A tool's download, fetched once into `work` and checked; its path."""
-    folder, url, sha = TOOLS[name]
-    path = work / "tools" / url.rsplit("/", 1)[1]
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["curl", "-sSfL", "-o", str(path), url], check=True)
-        got = subprocess.run(["shasum", "-a", "256", str(path)], capture_output=True, text=True, check=True).stdout.split()[0]
-        if got != sha:
-            sys.exit(f"shoot: {url}: checksum {got}, expected {sha}")
-    return path
+    """A tool, downloaded and laid out once as OxIDE lays it out (checked,
+    unpacked, its one top folder taken, pruned, marked complete), shared by
+    every shot that uses it; its folder."""
+    folder, url, checksum, prune = tool_spec(name)
+    done = TOOL_CACHE / folder
+    if (done / ".complete").exists():
+        return done
+    archive = TOOL_CACHE / url.rsplit("/", 1)[1]
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    print(f"shoot: downloading {url}")
+    subprocess.run(["curl", "-sSfL", "-o", str(archive), url], check=True)
+    algo = "512" if len(checksum) == 128 else "256"
+    got = subprocess.run(["shasum", "-a", algo, str(archive)], capture_output=True, text=True, check=True).stdout.split()[0]
+    if got != checksum:
+        sys.exit(f"shoot: {url}: checksum {got}, expected {checksum}")
+    staging = TOOL_CACHE / f"{folder}.unpacking"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    if url.endswith((".tar.gz", ".tgz")):
+        subprocess.run(["tar", "-xzf", str(archive), "-C", str(staging)], check=True)
+    else:
+        subprocess.run(["unzip", "-q", str(archive), "-d", str(staging)], check=True)
+    archive.unlink()
+    entries = [e for e in staging.iterdir() if e.name != "__MACOSX"]
+    top = entries[0] if len(entries) == 1 and entries[0].is_dir() else staging
+    for p in prune:
+        shutil.rmtree(top / p, ignore_errors=True)
+        (top / p).unlink(missing_ok=True)
+    top.rename(done)
+    shutil.rmtree(staging, ignore_errors=True)
+    (done / ".complete").write_text(checksum)
+    return done
 
 
 def input_ms(script):
@@ -522,12 +653,10 @@ def main():
             # In English (US), as the pages are written, whatever this
             # computer's language (D-1063).
             settings = f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n' + shot.get("settings", "")
-            # Tools as OxIDE keeps them once downloaded: unpacked, marked complete.
+            # Tools as OxIDE keeps them once downloaded, shared.
             for tool in shot.get("tools", []):
-                into = state / "downloads" / TOOLS[tool][0]
-                into.mkdir(parents=True)
-                subprocess.run(["unzip", "-q", str(tools[tool]), "-d", str(into)], check=True)
-                (into / ".complete").write_text("")
+                (state / "downloads").mkdir(exist_ok=True)
+                (state / "downloads" / tools[tool].name).symlink_to(tools[tool])
             (state / "settings.toml").write_text(settings)
             argv = [str(oxide), "--snapshot", str(run / "shot.png")]
             # A home of its own, so paths read `~/code/todo-service` (OxIDE

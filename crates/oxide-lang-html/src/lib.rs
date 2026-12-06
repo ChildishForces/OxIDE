@@ -12,6 +12,9 @@ use oxide_workbench::language::{
     LanguageServer, repository_root, standard_semantic_capture,
 };
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 mod editing;
 pub mod emmet;
 mod extract;
@@ -92,10 +95,10 @@ impl Language for Html {
                 make: editing::keys,
             }],
             settings: editing::settings(),
-            docs: vec![oxide_workbench::docs::page(
-                "lang-html",
-                include_str!("../docs/html.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page("lang-html", include_str!("../docs/html.md"))
+                    .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             commands: vec![editing::commands(EXTENSIONS.to_vec())],
             // A file dropped in: its tag (S25).
             drops: vec![oxide_workbench::language::DropContribution {

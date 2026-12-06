@@ -52,10 +52,13 @@ pub struct MavenProfile;
 
 impl LanguageProfile for MavenProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-maven",
-            include_str!("../../../docs/profile-maven.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-maven",
+                include_str!("../../../docs/profile-maven.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

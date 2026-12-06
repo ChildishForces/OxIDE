@@ -516,3 +516,45 @@ project = "ci"
 open = [".github/workflows/ci.yml:14:39"]
 settle = 8
 input = "action:insertNewline;text:- run: echo ${{ steps.;wait:300;action:editor.completeCode;wait:1500"
+
+# ── HTML (D-1066) ──────────────────────────────────────────────────────
+
+[[shot]]
+name = "html-completion"
+crop = [306, 440, 770, 265]
+crate = "crates/oxide-lang-html"
+images = "docs/images"
+page = "lang-html"
+section = "editing-and-code-insight"
+project = "web"
+open = ["index.html:17:9"]
+settle = 8
+input = "action:insertNewline;text:<input ;wait:300;action:editor.completeCode;wait:2000"
+
+# ── Java, Kotlin, Gradle and Maven (D-1066) ─────────────────────────────
+
+[[shot]]
+name = "maven-window"
+crop = [860, 44, 300, 690]
+crate = "crates/oxide-lang-java"
+images = "docs/images"
+page = "profile-maven"
+section = "the-maven-tool-window"
+project = "maven-app"
+open = ["src/main/java/com/example/todo/TodoService.java"]
+tools = ["intellij"]
+settle = 60
+input = "action:toolwindow.maven;wait:1500;click:960,122;wait:500;action:tree.expandAll;wait:1500"
+
+[[shot]]
+name = "java-completion"
+crop = [306, 340, 720, 360]
+crate = "crates/oxide-lang-java"
+images = "docs/images"
+page = "profile-gradle"
+section = "the-language-servers"
+project = "maven-app"
+open = ["src/main/java/com/example/todo/TodoService.java:24:9"]
+tools = ["intellij"]
+settle = 90
+input = "text:service.;wait:500;action:editor.completeCode;wait:3000"

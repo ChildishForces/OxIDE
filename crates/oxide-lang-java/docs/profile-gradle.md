@@ -8,6 +8,20 @@ icon: Main.kt
 ---
 OxIDE supports Java, Kotlin and Groovy as languages that are always on: highlighting, structure, the gutter's ▶ and language servers. The Gradle profile turns on when a project has a Gradle build. It adds the **Gradle** tool window and a sync that keeps it up to date. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 
+## The languages
+
+| | Java | Kotlin | Groovy |
+|---|---|---|---|
+| Files | `.java` | `.kt`, `.kts`, `build.gradle.kts`, `settings.gradle.kts` | `.groovy`, `.gradle`, `.gvy`, `.gy`, Jenkinsfiles |
+| Language server | IntelliJ Community's Java analysis | JetBrains' kotlin-lsp | none |
+| ▶ in the gutter | `main` methods, JUnit 4 and 5 and TestNG tests | `main` and `@Test` functions | |
+
+- **Highlighting** in IntelliJ's colors: keywords, declarations, annotations, fields, constants and enum constants, type parameters. As in IntelliJ, class names and calls stay plain.
+- **Doc comments rendered in place:** Javadoc and KDoc show as formatted text, and turn back into source when you put the caret in them.
+- **Structure:** classes, interfaces, enums, records, objects and companions, with their methods, constructors, fields and properties (not local variables), with IntelliJ's icons, in the Structure tool window, **File Structure** ({{action:ide.fileStructure}}) and the breadcrumbs. They fold and stay pinned as sticky lines; imports fold too. In a Groovy build script, the top-level blocks (`plugins`, `dependencies`, a `tasks.register`) are listed.
+- **New files:** the Project view's **New ▸ Java File** and **New ▸ Kotlin File**.
+- **With the language servers:** errors and IntelliJ's inspections as you type, completion, Go to Declaration ({{action:editor.gotoDeclaration}}), Find Usages, documentation on hover and Quick Documentation, and parameter info; see [The language servers](#the-language-servers).
+
 ## When the Gradle profile is active
 
 The profile turns on when the project's folder contains `settings.gradle(.kts)` or `build.gradle(.kts)`. When you open a file on its own, OxIDE opens the build it belongs to: the nearest folder above it with Gradle settings, else with a build script.
@@ -59,3 +73,5 @@ OxIDE finds the JDKs on your machine: macOS's `JavaVirtualMachines` folders, Hom
 ## The language servers
 
 Java's language server is IntelliJ Community's own Java analysis, running in the background without its window: its errors and inspections, its completion, Go to Declaration and documentation. It runs on IntelliJ Community's platform, which OxIDE downloads the first time you open a Java file, after asking (about 660 MB), and on a JDK 25 or newer from those it found. Without one, OxIDE offers to download JetBrains Runtime 25 (about 100 MB, after asking) and runs it on that; an installed JDK 25 or newer is still used first. Kotlin's language server is JetBrains' kotlin-lsp, also downloaded after asking (about 365 MB). Files that other apps change, add or delete (a `git checkout`, a code generator) reach Java's server as they happen, and those changed while OxIDE was closed are found when it starts again, so errors and completion follow them. Each project gets its own server process; see [Languages and profiles](doc:languages-and-profiles#how-a-server-starts).
+
+![Completion in Java from IntelliJ Community's analysis: a service's fields and methods, with their types and parameters](screenshot:java-completion)

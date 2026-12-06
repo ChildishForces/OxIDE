@@ -5,7 +5,21 @@ group: Languages
 order: 42
 summary: Editing HTML: closing tags filled in as you type, Emmet, Wrap with Tag, completion and formatting from the HTML server, and Open in Browser through OxIDE's built-in web server.
 ---
-OxIDE edits HTML (`.html`, `.htm`, `.xhtml`) with highlighting (including the JavaScript in `<script>` and the CSS in `<style>`), folding, and completion, documentation on hover and formatting from VS Code's HTML server, started with `npx` when it isn't installed.
+OxIDE edits HTML (`.html`, `.htm`, `.xhtml`). Its language server is VS Code's HTML server, started with `npx` (from the `vscode-langservers-extracted` package) when it isn't installed; installing that package yourself makes it start faster.
+
+## Editing and code insight
+
+- **Highlighting** of tags, attributes and their values, entities, the doctype and comments, with the JavaScript in `<script>` highlighted as JavaScript and the CSS in `<style>` as CSS. HTML code blocks in Markdown are highlighted too.
+- **Folding:** elements, `<script>` and `<style>` blocks, and comments fold from the gutter.
+- **Comments:** {{action:editor.commentWithLineComment}} and {{action:editor.commentWithBlockComment}} wrap the line or selection in `<!-- -->`.
+- **Quotes** close as you type them, and tags close as described below.
+- **New files:** the Project view's **New ▸ HTML File**.
+- **Completion** ({{action:editor.completeCode}}, or as you type): after `<`, elements; in a tag, its attributes (the element's own, the global ones, ARIA's and event handlers), each with MDN's description; in a value, the attribute's choices (`type="` lists an input's types); after `&`, entities. Inside `<style>` and `<script>`, completion is CSS's and JavaScript's.
+- **Formatting:** **Code ▸ Reformat Code** ({{action:editor.reformatCode}}) lays the page out with the server's formatter, indenting by the file's indent; to reformat on save, turn on **Reformat code** in **Settings ▸ Tools ▸ Actions on Save**.
+
+![Completion in an HTML tag: the attributes an input may have, ARIA's among them, with how widely browsers support the one selected](screenshot:html-completion)
+
+The Structure tool window and breadcrumbs don't list HTML's elements, and HTML has no sticky lines.
 
 ## Closing tags
 

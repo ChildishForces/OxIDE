@@ -51,10 +51,13 @@ pub struct GradleProfile;
 
 impl LanguageProfile for GradleProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-gradle",
-            include_str!("../../../docs/profile-gradle.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-gradle",
+                include_str!("../../../docs/profile-gradle.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

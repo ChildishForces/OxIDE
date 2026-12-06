@@ -22,6 +22,8 @@ Open it with {{action:toolwindow.maven}}, or click **Maven** on the right-hand t
 | Plugins | The module's plugins, as Maven has them once parents and defaults are applied, with their versions. Under each, its goals (`surefire:test`), run the same way. A plugin that's in your local repository lists all its goals; one that isn't yet lists the goals the build binds |
 | Dependencies | Its own dependencies (`group:artifact:version`, a managed version filled in), with the scope on the right. A dependency on another module of the build opens that module's POM |
 
+![The Maven tool window: a module with its packaging and Java release, its lifecycle phases, and its plugins with their versions and goals](screenshot:maven-window)
+
 Press Enter or double-click a module to open its POM. A phase or goal on the build's root runs in the whole build; on a module, it runs with `-pl module -am` (that module and what it needs from the build). Its run configuration is named as in IntelliJ, `core [test]`. Type in the filter field at the top to keep only modules, phases, goals and dependencies whose names contain what you type. The toolbar has **Reload All Maven Projects** ({{action:maven.sync}}), **Expand All** and **Collapse All**.
 
 ## Reloading

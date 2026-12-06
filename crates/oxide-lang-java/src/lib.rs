@@ -23,6 +23,9 @@
 //!   process (its `oxide-dap.port`); the run types start the program
 //!   waiting for it (`run.rs`).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 pub mod jdks;
