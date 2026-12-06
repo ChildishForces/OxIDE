@@ -18,6 +18,7 @@
 #   settings  more settings.toml for the shot (the theme is set for you)
 #   trust     OXIDE_SNAPSHOT_TRUST (`ask` shows the trust dialog)
 #   recent    recent projects to make and list (`name` or `name@branch`)
+#   files     files to put in the home folder first: { "path" = "text" }
 #   video     seconds of video to record too (D-1064): the window's last
 #             seconds, encoded beside the pictures as NAME.light.mp4 and
 #             NAME.dark.mp4 (the picture is its poster); the input should end
@@ -327,3 +328,84 @@ settle = 20
 # The mouse then rests below the code, where it opens no hover popup.
 input = "click:345,287;wait:70000;click:1003,454;wait:1800;click:598,307;move:540,640;action:editor.extendSelection;wait:500;text:Ada;wait:400;action:file.saveAll;wait:3500"
 video = 9
+
+# ── More pictures (D-1065) ─────────────────────────────────────────────
+
+[[shot]]
+name = "multiple-carets"
+crop = [306, 160, 734, 340]
+page = "editor"
+open = ["src/routes/todos.rs:19:10"]
+settle = 8
+input = "action:editor.selectNextOccurrence;action:editor.selectNextOccurrence;action:editor.selectNextOccurrence;action:editor.selectNextOccurrence;action:editor.selectNextOccurrence;wait:800"
+
+[[shot]]
+name = "insert-live-template"
+crop = [306, 300, 600, 300]
+page = "live-templates"
+open = ["src/routes/todos.rs:19:25"]
+settle = 8
+input = "action:insertNewline;text:p;wait:400;action:editor.insertLiveTemplate;wait:1500"
+
+[[shot]]
+name = "local-history"
+crop = [306, 44, 854, 330]
+page = "local-history"
+open = ["src/routes/todos.rs:19:25"]
+settle = 6
+input = "action:insertNewline;text:// Newest first;action:file.saveAll;wait:1200;action:localHistory.show;wait:1200;key:down;key:enter;wait:2500"
+
+[[shot]]
+name = "typo-fixes"
+crop = [8, 156, 932, 248]
+page = "spelling"
+open = ["src/routes/todos.rs:11:42"]
+settle = 8
+input = "action:toolwindow.project;wait:300;action:toolwindow.project;wait:600;key:escape;wait:300;text: Seperate from the health check;wait:2500;key:alt+left;key:alt+left;key:alt+left;key:alt+left;key:alt+left;wait:300;action:editor.showIntentionActions;wait:1500"
+
+[[shot]]
+name = "terminal"
+crop = [40, 505, 1120, 160]
+page = "terminal"
+settle = 6
+input = "action:toolwindow.terminal;wait:3000;text:git log --oneline --graph --all;key:enter;wait:2000"
+
+[[shot]]
+name = "diagram"
+crop = [306, 44, 854, 600]
+page = "diagrams"
+settle = 11
+input = "action:ide.showDiagram;wait:1500;key:down;key:enter;wait:3500"
+
+[[shot]]
+name = "markdown-preview"
+crop = [306, 44, 854, 656]
+crate = "crates/oxide-lang-markdown"
+images = "docs/images"
+page = "markdown"
+project = "previews"
+open = ["notes.md"]
+settle = 4
+input = "action:toolwindow.project;wait:1500"
+
+[[shot]]
+name = "table-view"
+crop = [306, 44, 854, 250]
+page = "file-previews"
+project = "previews"
+open = ["releases.csv"]
+settle = 4
+input = "action:toolwindow.project;wait:1500"
+
+[[shot]]
+name = "import-settings"
+crop = [340, 203, 520, 354]
+crate = "crates/oxide-import"
+images = "docs/images"
+page = "import-settings"
+settle = 4
+input = "action:ide.importSettings;wait:1500;click:409,292;wait:800"
+[shot.files]
+"Library/Application Support/Code/User/settings.json" = '{ "workbench.colorTheme": "Default Dark Modern", "editor.fontFamily": "JetBrains Mono", "editor.fontSize": 14, "editor.tabSize": 4, "editor.minimap.enabled": false }'
+"Library/Application Support/Code/User/keybindings.json" = '[{ "key": "cmd+d", "command": "editor.action.copyLinesDownAction" }]'
+"Library/Application Support/Cursor/User/settings.json" = '{ "workbench.colorTheme": "Cursor Dark", "editor.fontSize": 13 }'

@@ -119,12 +119,16 @@ pub fn intellij_stroke(keystroke: &str) -> Option<String> {
     Some(out + &k)
 }
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
+
 /// The docs page about them.
 pub fn docs() -> Vec<oxide_workbench::docs::DocPage> {
-    vec![oxide_workbench::docs::page(
-        "keymaps",
-        include_str!("../docs/keymaps.md"),
-    )]
+    vec![
+        oxide_workbench::docs::page("keymaps", include_str!("../docs/keymaps.md"))
+            .with_screenshots(doc_shots::SCREENSHOTS),
+    ]
 }
 
 #[cfg(test)]

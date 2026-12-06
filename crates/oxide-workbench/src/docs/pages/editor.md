@@ -58,6 +58,8 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 - **Column selection** past the end of short lines puts their carets at the column; typing there pads those lines with spaces. In Column Selection Mode, ⇧ with the arrow keys grows a block, and a plain drag selects columns (⌥-drag then selects normally).
 - Carets that meet merge into one. Escape goes back to a single caret.
 
+![Every occurrence of `state` selected with a caret of its own after Add Selection for Next Occurrence, ready to be changed at once](screenshot:multiple-carets)
+
 ## Line operations
 
 | Command | What it does |

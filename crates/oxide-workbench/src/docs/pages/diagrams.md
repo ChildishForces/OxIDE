@@ -7,6 +7,8 @@ summary: Show Diagram draws the project's structure (what its packages depend on
 ---
 {{action:ide.showDiagram}} (**Tools ▸ Show Diagram…**) draws a picture of the project's structure. What it can draw comes from the project's language tooling: its packages and what they depend on, say, or the modules of the package you're in. When there's more than one, a list asks which. Each diagram opens in a tab of its own as a preview: the picture, then **Go to**, a list of what's in it, each linked to its file (click one to open it).
 
+![Show Diagram's picture of a package's modules: each module a box, with arrows to the modules it uses](screenshot:diagram)
+
 In the picture:
 
 - the part you're in (the package or module of the active file) has a thick border;

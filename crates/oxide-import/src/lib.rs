@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use oxide_workbench::settings_import::{Finder, Imported, Part};
 use serde_json::Value;
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod icls;
 mod jetbrains;
 mod vscode;
@@ -19,10 +22,13 @@ pub fn finders() -> Vec<Finder> {
 
 /// The docs page about importing.
 pub fn docs() -> Vec<oxide_workbench::docs::DocPage> {
-    vec![oxide_workbench::docs::page(
-        "import-settings",
-        include_str!("../docs/import-settings.md"),
-    )]
+    vec![
+        oxide_workbench::docs::page(
+            "import-settings",
+            include_str!("../docs/import-settings.md"),
+        )
+        .with_screenshots(doc_shots::SCREENSHOTS),
+    ]
 }
 
 /// The folder applications keep their settings in: `~/Library/Application

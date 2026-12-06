@@ -11,6 +11,8 @@ The Terminal tool window runs your shell inside OxIDE, at the bottom of the wind
 
 Show the Terminal tool window: if it has no session, one starts (or the sessions you had open last time, see [Sessions kept across restarts](#sessions-kept-across-restarts)). Each session is your login shell (the shell set in your `SHELL` environment variable), started in the project's folder.
 
+![The Terminal tool window below the editor, showing a project's Git history with its colors](screenshot:terminal)
+
 To open a terminal in a particular folder, right-click the folder (or a file in it) in the [Project view](doc:project-view) and choose **Open In ▸ Terminal**.
 
 ## REPLs

@@ -82,6 +82,8 @@ Drag a file from the Project view, or from another app, onto an editor. If the f
 
 A file of values separated by commas or tabs opens with its text on the left and the same data as a table on the right. The view menu at the top right reads **Text**, **Text and Table** and **Table**.
 
+![A CSV file beside its table view: a row per line, a column per field, with Filter rows above](screenshot:table-view)
+
 Both sides are the same file: a change in the table is written into the text at once, and a change in the text shows in the table. The file keeps its own style when the table writes it: its separator, its line endings and its quoting (values are quoted only where they need it). A table you haven't changed writes back exactly the same text.
 
 - **The separator** is worked out from the file: tab-separated files by their extension, and comma-separated files from their first lines (commas, semicolons, tabs or `|`, whichever splits them evenly).

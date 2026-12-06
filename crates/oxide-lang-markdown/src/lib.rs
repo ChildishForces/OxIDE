@@ -7,6 +7,9 @@ use oxide_workbench::language::{
 };
 
 mod commands;
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 mod export;
 mod fences;
 mod format;
@@ -175,10 +178,10 @@ impl Language for Markdown {
                 anchor_line: Some(links::anchor_line),
             }],
             settings: settings(),
-            docs: vec![oxide_workbench::docs::page(
-                "markdown",
-                include_str!("../docs/markdown.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page("markdown", include_str!("../docs/markdown.md"))
+                    .with_screenshots(doc_shots::SCREENSHOTS),
+            ],
             // The toolbar's styles and keys, the Insert popup, table
             // actions (D-675 to D-677).
             commands: vec![commands::contribution(EXTENSIONS.to_vec())],

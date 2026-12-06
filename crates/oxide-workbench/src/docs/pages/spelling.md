@@ -29,6 +29,8 @@ Put the caret on the word and press {{action:editor.showIntentionActions}}:
 
 The same fixes appear in the commit message box. A fix's ▸ opens the Typo inspection's options (Disable inspection, Suppress…); see [Inspections](doc:inspections). There's no **Fix all** for typos, as in IntelliJ: each word's fix is your choice.
 
+![A misspelled word in a comment with Show Context Actions open: suggested spellings first, then saving the word to a dictionary](screenshot:typo-fixes)
+
 ## Grammar and style
 
 The **Grammar** inspection (**Proofreading ▸ Grammar**) checks the grammar and style of your comments and prose files, as IntelliJ's Grazie does: a wrong article (`an test`), a repeated word, a wrong word form, agreement and punctuation problems, among others. It reads the same places spelling does, apart from names and string literals; code in backticks and links in comments and documents are left alone. A problem is underlined like a grammar error, with its message at the end of the line, and {{action:editor.showIntentionActions}} offers its fixes (**Replace with '…'**, **Remove '…'**). Spelling is left to the Typo inspection.

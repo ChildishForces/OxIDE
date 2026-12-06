@@ -109,7 +109,44 @@ def prepare_greeter(dest):
     shutil.copytree(REPO / "fixtures" / "swift-package", dest, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
 
 
-PROJECTS = {"todo-service": prepare_todo_service, "shaders": prepare_shaders, "greeter": prepare_greeter}
+def prepare_previews(dest):
+    """Files that open as previews and tables: the viewers fixture's images
+    and a small CSV."""
+    shutil.copytree(REPO / "fixtures" / "viewers" / "images", dest / "images")
+    (dest / "releases.csv").write_text(
+        "version,date,channel,platforms,size_mb\n"
+        "0.1.0,2026-12-04,alpha,macOS (Apple Silicon),66\n"
+        "0.1.1,2026-12-18,alpha,macOS (Apple Silicon),66\n"
+        "0.2.0,2027-01-22,beta,macOS (Apple Silicon and Intel),71\n"
+        "0.3.0,2027-03-05,beta,macOS and Linux,74\n"
+        "1.0.0,2027-05-14,stable,\"macOS, Linux and Windows\",79\n"
+    )
+    (dest / "notes.md").write_text(
+        "# Release notes\n\n"
+        "Notes for the **0.2** release, kept beside the code.\n\n"
+        "## To do\n\n"
+        "- [x] Pagination for `GET /todos`\n"
+        "- [x] Filter by status\n"
+        "- [ ] Rate limiting\n\n"
+        "## Timings\n\n"
+        "| Route | p50 | p99 |\n"
+        "|---|---:|---:|\n"
+        "| `GET /todos` | 1.2 ms | 4.8 ms |\n"
+        "| `POST /todos` | 1.9 ms | 6.1 ms |\n\n"
+        "## Trying it\n\n"
+        "```sh\n"
+        "curl -s localhost:3000/todos | jq\n"
+        "```\n\n"
+        "> Measured on an M3 Pro, release build.\n"
+    )
+
+
+PROJECTS = {
+    "todo-service": prepare_todo_service,
+    "shaders": prepare_shaders,
+    "greeter": prepare_greeter,
+    "previews": prepare_previews,
+}
 
 
 def input_ms(script):
@@ -272,6 +309,15 @@ def main():
             # shows the home folder as `~`), not the temporary folder's.
             home = run / "home"
             home.mkdir()
+            # A shell prompt of its own: macOS's /etc/zshrc would show this
+            # computer's and its user's names in the Terminal.
+            (home / ".zshrc").write_text("PROMPT='%1~ %# '\nunsetopt PROMPT_SP\n")
+            # Files the shot needs in the home folder (another editor's
+            # settings for Import Settings to find, say).
+            for rel, text in shot.get("files", {}).items():
+                f = home / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
             # Recent projects for the welcome screen: folders under the home,
             # each a Git repository on its branch (`name` or `name@branch`).
             if shot.get("recent"):

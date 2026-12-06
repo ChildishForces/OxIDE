@@ -13257,6 +13257,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Learned:** the mouse left over code after a click opens a hover popup over the preview a moment later (the first Swift take); the input now moves it to empty space.
 - **Verified:** frames from each video in both themes and their posters looked at; the tests (`every_screenshot_is_named_and_whole` also checks a video shot has both files). **Not verified here:** the website's player (oxide-site's side of it).
 
+### D-1065 · Nine more screenshots, where the pages were light on them (user)
+
+- **What (Chris):** "go through the rest of the documentation pages and see where screenshots might add more context." Nine pages had none where a picture explains more than words: multiple carets (Editor), Insert Live Template (Live templates), a file's Local History as a diff, a typo's fixes (Spelling), the Terminal, Show Diagram's picture (Diagrams), a CSV's table view (File previews), the Markdown preview, and Import Settings. Each after the paragraph that introduces it, or after the list or table a colon introduces.
+- **New for them in `tools/docs-screenshots`:** a `previews` project (the viewers fixture's images, a CSV of releases, a Markdown note with a task list, a table and a code block); `files` in a shot (written into its home folder: VS Code's and Cursor's settings, for Import Settings to find); and every shot's home gets a `.zshrc` with a plain prompt, as macOS's own would show the computer's and user's names in the Terminal. The Markdown and Import Settings crates and the keymaps crate gained their own `docs/shots.rs`.
+- **Left out, and why:** the Inspections page (its list draws checkboxes without names in a headless snapshot; searching Settings for an inspection reaches Spelling's page instead), Appearance (the same page as Settings' existing picture), and Other editors' keymaps (the Keymap page's buttons truncate their labels: "ld Two-Stroke Shortcu", "emove Shortcut"; a picture would show the bug). Both are worth fixing; the pictures can follow. Not attempted: pages whose feature needs a service or tool a snapshot can't run (coding agents' sessions, Voice Input's microphone, the debugger and tests mid-run beyond the existing shots, coverage) and the language profiles' pages (each needs its toolchain's project).
+- **Learned:** a scripted click doesn't reach a dialog in a window of its own (Settings), though typing does; and a tool window's action focuses it when it's open, so hiding one takes it twice, then Escape back to the editor.
+- **Verified:** every picture looked at in both themes; tests (`every_screenshot_is_named_and_whole`, the profile boundary over the new alt texts, American spelling).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

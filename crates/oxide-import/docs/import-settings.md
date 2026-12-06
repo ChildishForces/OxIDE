@@ -7,6 +7,8 @@ summary: Bring your theme, editor font, editor options and keyboard shortcuts ov
 ---
 Coming from another editor? OxIDE can read its settings and use them as its own. Choose **File ▸ Manage IDE Settings ▸ Import Settings…** ({{action:ide.importSettings}}), or **Import Settings…** at the bottom of the welcome screen.
 
+![The Import Settings dialog with the editors it found (VS Code and Cursor) and what to bring over from the one chosen](screenshot:import-settings)
+
 The dialog lists the editors whose settings it found on this computer. Choose one, untick anything you don't want, and click **Import**. The settings replace OxIDE's of the same kind, for every project, and the status bar says how many changed and what couldn't be carried over.
 
 ## Where it looks

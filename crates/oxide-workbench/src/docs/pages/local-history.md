@@ -29,6 +29,8 @@ Local History belongs to the project and is stored with OxIDE's own data, never 
 3. A list of the file's versions opens, newest first, each with when it was kept and why ("Saved", "Opened").
 4. Choose one. It opens in a diff tab, titled with when it was kept: that version on the left, read-only, and the file as it is now on the right.
 
+![A file's Local History opened as a diff: the version from Local History beside the current one, the added line highlighted](screenshot:local-history)
+
 The right side of the diff is the file itself: you can edit it there, or put back individual changes from the old version with the arrows between the two sides. See [Git](doc:git) for how the diff viewer works.
 
 If the file has no versions yet, the status bar says "No local history for this file yet".

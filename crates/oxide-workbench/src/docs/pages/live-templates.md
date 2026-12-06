@@ -11,6 +11,8 @@ A live template is a piece of code you insert by typing its abbreviation and pre
 
 Type the abbreviation and press {{keys:editor.expandLiveTemplateByTab}}. If a template with that abbreviation applies at the caret, it replaces the abbreviation. Elsewhere, Tab indents as usual. If the completion list is open with its first suggestion chosen, Tab expands the template too.
 
+![The Insert Live Template popup in a function, listing the templates that apply there with what each expands to](screenshot:insert-live-template)
+
 Tab is the default key. **By default expand with**, under the list in **Settings ▸ Editor ▸ Live Templates**, makes it Enter or Space instead, and each template's **Expand with** option can choose its own key (or **None**: only from the list below). With Enter, a template expands only while the completion list is closed; with Space, a space after any other word is typed as usual. When two templates with the same abbreviation apply (in different groups), a list opens to choose one.
 
 To see which templates apply, press {{action:editor.insertLiveTemplate}} (**Code** menu). The list shows each template's abbreviation, its description and its group. If you've typed the start of an abbreviation, only the templates starting with it are listed. Choose one with the arrows and press Enter.

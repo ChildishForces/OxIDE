@@ -45,6 +45,8 @@ The preview draws the whole document as GitHub does, as far as OxIDE's renderer 
 
 **The preview scrolls with the editor**, keeping the text at the top of the editor at the top of the preview. To turn that off, clear **Sync scroll in the editor and preview** in Settings ▸ Languages & Frameworks ▸ Markdown.
 
+![A Markdown file beside its preview: headings, a task list, a table and a code block, rendered as you type](screenshot:markdown-preview)
+
 ## Lists and tables as you type
 
 These are the Smart Keys in Settings ▸ Editor ▸ Smart Keys ▸ Markdown, all on to start with.

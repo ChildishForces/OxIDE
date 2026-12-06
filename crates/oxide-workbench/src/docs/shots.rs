@@ -55,6 +55,13 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         video: None,
     },
     Screenshot {
+        page: "diagrams",
+        name: "diagram",
+        light: include_bytes!("images/diagram.light.png"),
+        dark: include_bytes!("images/diagram.dark.png"),
+        video: None,
+    },
+    Screenshot {
         page: "run-configurations",
         name: "edit-configurations",
         light: include_bytes!("images/edit-configurations.light.png"),
@@ -104,10 +111,31 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         video: None,
     },
     Screenshot {
+        page: "live-templates",
+        name: "insert-live-template",
+        light: include_bytes!("images/insert-live-template.light.png"),
+        dark: include_bytes!("images/insert-live-template.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "local-history",
+        name: "local-history",
+        light: include_bytes!("images/local-history.light.png"),
+        dark: include_bytes!("images/local-history.dark.png"),
+        video: None,
+    },
+    Screenshot {
         page: "getting-started",
         name: "main-window",
         light: include_bytes!("images/main-window.light.png"),
         dark: include_bytes!("images/main-window.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "editor",
+        name: "multiple-carets",
+        light: include_bytes!("images/multiple-carets.light.png"),
+        dark: include_bytes!("images/multiple-carets.dark.png"),
         video: None,
     },
     Screenshot {
@@ -192,6 +220,27 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         name: "structure-window",
         light: include_bytes!("images/structure-window.light.png"),
         dark: include_bytes!("images/structure-window.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "file-previews",
+        name: "table-view",
+        light: include_bytes!("images/table-view.light.png"),
+        dark: include_bytes!("images/table-view.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "terminal",
+        name: "terminal",
+        light: include_bytes!("images/terminal.light.png"),
+        dark: include_bytes!("images/terminal.dark.png"),
+        video: None,
+    },
+    Screenshot {
+        page: "spelling",
+        name: "typo-fixes",
+        light: include_bytes!("images/typo-fixes.light.png"),
+        dark: include_bytes!("images/typo-fixes.dark.png"),
         video: None,
     },
     Screenshot {
