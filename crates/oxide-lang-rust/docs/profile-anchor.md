@@ -10,6 +10,9 @@ A project with an `Anchor.toml` turns on the **Anchor (Solana)** profile beside 
 ## Anchor.toml
 
 - **Completion** of its sections (`[provider]`, `[programs.devnet]`, `[test.validator]`…), each section's keys, and values: clusters, package managers, `true`/`false`. In a `[programs.*]` section it offers the workspace's programs with their keypairs' IDs.
+
+![Completion of Anchor.toml's sections, each with what it's for](screenshot:anchor-toml-completion)
+
 - **Inspections** (Settings ▸ Editor ▸ Inspections ▸ Rust ▸ Anchor): a program ID that isn't a Solana address; one that isn't its keypair's in `target/deploy` (also on a program's `declare_id!`), with **Use …** and **Sync Anchor Keys** as fixes; a program the workspace's `programs/` folder doesn't have; an unknown cluster; a wallet file that isn't there.
 
 ## Sync Anchor Keys
@@ -28,3 +31,5 @@ The **Anchor** run configuration runs `anchor build`, `test`, `deploy`, `localne
 - **Explorer:** paste an address or a transaction's signature and **Look Up** shows its account or transaction as the cluster gives it; **Open in Solana Explorer** opens its page.
 
 The window asks the cluster only when it's shown, and when you pick or refresh.
+
+![The Solana tool window: the cluster, the wallet's address and balance, the workspace's program and whether it's deployed, and the explorer](screenshot:solana-window)

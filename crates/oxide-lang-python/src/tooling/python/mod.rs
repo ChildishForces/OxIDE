@@ -72,10 +72,13 @@ pub struct PythonProfile;
 
 impl LanguageProfile for PythonProfile {
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-python",
-            include_str!("../../../docs/profile-python.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-python",
+                include_str!("../../../docs/profile-python.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn id(&self) -> &'static str {

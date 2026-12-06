@@ -47,10 +47,13 @@ impl LanguageProfile for AnchorProfile {
     }
 
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-anchor",
-            include_str!("../../../docs/profile-anchor.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-anchor",
+                include_str!("../../../docs/profile-anchor.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn activate(&self, root: &Path) -> Contributions {

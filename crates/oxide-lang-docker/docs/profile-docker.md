@@ -8,6 +8,15 @@ icon: x.dockerfile
 ---
 OxIDE works with Docker in two parts. The Dockerfile language is always on: highlighting, structure and the Docker language server for `Dockerfile`s and `Containerfile`s. Docker's tooling turns on in every project once the `docker` CLI is installed (Docker Desktop, OrbStack, Colima, or Docker Engine). It doesn't depend on the project, because your Docker connection belongs to the machine. Docker then appears in the [Services tool window](doc:tool-windows#services) ({{action:toolwindow.services}}).
 
+## Dockerfiles
+
+`Dockerfile` and `Containerfile`, names that start with them (`Dockerfile.dev`, `Containerfile.prod`), and files ending `.dockerfile` or `.containerfile` open as Dockerfiles.
+
+- **Highlighting** of instructions, their flags and arguments, variables (`$VAR`, `${VAR}`), strings and comments. The commands of `RUN` instructions and their heredocs are highlighted as shell, and a `COPY` heredoc as the file it writes (JSON, YAML, TOML or XML) when its name says which.
+- **Structure:** each `FROM` stage is listed (by its `AS` name when it has one) in the Structure tool window, **File Structure** ({{action:ide.fileStructure}}) and the breadcrumbs.
+- **Comments:** {{action:editor.commentWithLineComment}} comments a line with `#`.
+- **Code insight** from the Docker language server (`docker-langserver`, from the `dockerfile-language-server-nodejs` package, started with `npx` when it isn't installed): completion of instructions and their flags, documentation on hover, and checks as you type, such as an instruction without its arguments, a misspelled instruction, or a `FROM` that isn't first.
+
 ## The Docker node
 
 The top node is your Docker connection. It shows the context it uses and the Docker version. When OxIDE can't connect, it shows why in a word, such as **Not running** or **Not installed**. Select the node to see what to do, Docker's own error, and two buttons: **Try Again** and **Docker Settings…**. OxIDE keeps trying by itself too, and the node fills in once Docker is up. Under it are four groups, each with a count:

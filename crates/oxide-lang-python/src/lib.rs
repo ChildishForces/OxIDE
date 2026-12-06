@@ -7,6 +7,9 @@
 //! Ruff's server (`ruff server`) serves beside it where it's installed
 //! (D-519): its lint problems and their fixes, and Reformat Code.
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 use std::sync::Arc;

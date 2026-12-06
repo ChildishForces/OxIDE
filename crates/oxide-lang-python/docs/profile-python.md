@@ -8,6 +8,38 @@ icon: main.py
 ---
 OxIDE supports Python in two parts. The Python language is always on. It gives you highlighting, structure, the pyright language server (with Ruff beside it where it's installed), the gutter's ▶, the **Python** and **Python Tests** run configuration types, and debugging with debugpy. The Python profile turns on for a Python project. It adds the project's interpreter setting, the **Python Packages** tool window, and the **Sync Python Environment** and **Create Virtual Environment** commands. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 
+## Editing Python
+
+- **Highlighting** in PyCharm's colors: keywords, function and class declarations, decorators, parameters, `self`, built-ins, f-strings with their expressions, and docstrings.
+- **Folding and structure:** classes and functions fold, stay pinned as sticky lines, and are listed in the Structure tool window, **File Structure** ({{action:ide.fileStructure}}) and the breadcrumbs.
+- **Comments:** {{action:editor.commentWithLineComment}} comments a line with `#`.
+- **Files it knows:** `.py` and `.pyi`, scripts whose first line runs `python` or `python3` (`#!/usr/bin/env python3`), and `requirements*.txt` files (their own icon and `#` comments).
+- **New files:** the Project view's **New ▸ Python File**.
+- **Surround With** ({{action:editor.surroundWith}}): `if`, `if / else`, `while`, `for`, `try / except`, `try / finally` and `with` around the selected lines.
+
+### Code insight
+
+With pyright: completion with types, Go to Declaration ({{action:editor.gotoDeclaration}}) and Find Usages ({{action:editor.findUsages}}), type checking and other problems as you type, hover and Quick Documentation, parameter info, inlay hints for inferred types, and Rename ({{action:refactoring.rename}}) across the project.
+
+![Completion in Python from pyright: it knows `store.todos` is a list, and offers a list's methods](screenshot:python-completion)
+
+### Context actions
+
+{{action:editor.showIntentionActions}} offers pyright's and Ruff's fixes, and PyCharm's own intentions:
+
+| Context action | What it does |
+|---|---|
+| **Add import** | Imports the name at the caret from the standard library or the project's own top-level definitions, after the last import or into an existing `from … import` line |
+| **Convert to f-string** | From a `+` chain, `"…".format(…)` or `%` formatting |
+| **Convert dict literal to dict constructor**, and back | `{"a": 1}` ↔ `dict(a=1)` |
+| **Convert function to lambda**, and back | A `def` that only returns ↔ `f = lambda …: …` |
+| **Convert to double-quoted / single-quoted / triple-quoted string** | Changes the string's quotes |
+| **Convert 'import module' to 'from module import'**, and back | Rewrites every `module.name` in the file |
+| **Insert documentation string stub** | A reStructuredText docstring with `:param:` for each parameter and `:return:` |
+| **Remove redundant parentheses** | Around a condition, a returned or assigned value |
+| **Convert static method to function** | Moves a `@staticmethod` out of its class, and updates its calls |
+| **Create function / class from usage** | A stub for a called name nothing defines |
+
 ## When the Python profile is active
 
 The profile turns on when the project's folder has a `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `Pipfile`, `uv.lock` or `poetry.lock`. When you open a Python file on its own, OxIDE opens the nearest folder above it that has one of them.

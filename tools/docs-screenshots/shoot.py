@@ -330,6 +330,15 @@ def prepare_ci(dest):
         "    image: postgres:17\n"
     )
     (dest / "VERSION").write_text("0.2.0\n")
+    (dest / "Dockerfile").write_text(
+        "FROM rust:1.97 AS build\n"
+        "WORKDIR /src\n"
+        "COPY . .\n"
+        "RUN cargo build --release\n\n"
+        "FROM debian:bookworm-slim\n"
+        "COPY --from=build /src/target/release/todo-service /usr/local/bin/\n"
+        "\n"
+    )
 
 
 def java_sources(dest, package="com/example/todo"):
@@ -423,7 +432,79 @@ def prepare_maven_app(dest):
     )
 
 
+def prepare_python_app(dest):
+    """A small Python project: a pyproject.toml and a module."""
+    (dest / "todo").mkdir(parents=True)
+    (dest / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "todo"\n'
+        'version = "0.2.0"\n'
+        'requires-python = ">=3.11"\n'
+        "dependencies = []\n"
+    )
+    (dest / "todo" / "__init__.py").write_text("")
+    (dest / "todo" / "store.py").write_text(
+        "from dataclasses import dataclass, field\n\n\n"
+        "@dataclass\n"
+        "class Todo:\n"
+        '    """A thing to do, and whether it\'s done."""\n\n'
+        "    title: str\n"
+        "    done: bool = False\n\n\n"
+        "@dataclass\n"
+        "class Store:\n"
+        "    todos: list[Todo] = field(default_factory=list)\n\n"
+        "    def add(self, title: str) -> Todo:\n"
+        "        todo = Todo(title)\n"
+        "        self.todos.append(todo)\n"
+        "        return todo\n\n"
+        "    def open(self) -> list[Todo]:\n"
+        "        return [t for t in self.todos if not t.done]\n\n\n"
+        'if __name__ == "__main__":\n'
+        "    store = Store()\n"
+        '    store.add("Write the docs")\n'
+        "    \n"
+    )
+
+
+def prepare_anchor_app(dest):
+    """An Anchor workspace with one program, for the Anchor page."""
+    prog = dest / "programs" / "todo"
+    (prog / "src").mkdir(parents=True)
+    (dest / "Anchor.toml").write_text(
+        "[toolchain]\n"
+        'package_manager = "yarn"\n\n'
+        "[programs.devnet]\n"
+        'todo = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"\n\n'
+        "[provider]\n"
+        'cluster = "devnet"\n'
+        'wallet = "~/.config/solana/id.json"\n\n'
+        "[scripts]\n"
+        'test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"\n\n'
+    )
+    (dest / "Cargo.toml").write_text(
+        "[workspace]\n"
+        'members = ["programs/*"]\n'
+        'resolver = "2"\n'
+    )
+    (prog / "Cargo.toml").write_text(
+        "[package]\n"
+        'name = "todo"\n'
+        'version = "0.1.0"\n'
+        'edition = "2021"\n\n'
+        "[lib]\n"
+        'crate-type = ["cdylib", "lib"]\n'
+    )
+    (prog / "src" / "lib.rs").write_text(
+        "// declare_id!(\"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS\");\n\n"
+        "pub fn add(count: u64) -> u64 {\n"
+        "    count + 1\n"
+        "}\n"
+    )
+
+
 PROJECTS = {
+    "anchor-app": prepare_anchor_app,
+    "python-app": prepare_python_app,
     "maven-app": prepare_maven_app,
     "ci": prepare_ci,
     "shop": prepare_shop,

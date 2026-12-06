@@ -9,6 +9,9 @@
 
 use std::sync::Arc;
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod run;
 pub mod tooling;
 

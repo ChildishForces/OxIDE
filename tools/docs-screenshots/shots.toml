@@ -558,3 +558,46 @@ open = ["src/main/java/com/example/todo/TodoService.java:24:9"]
 tools = ["intellij"]
 settle = 90
 input = "text:service.;wait:500;action:editor.completeCode;wait:3000"
+
+# ── Python (D-1066) ────────────────────────────────────────────────────
+
+[[shot]]
+name = "python-completion"
+crop = [306, 200, 600, 420]
+crate = "crates/oxide-lang-python"
+images = "docs/images"
+page = "profile-python"
+section = "code-insight"
+project = "python-app"
+open = ["todo/store.py:28:5"]
+settle = 10
+input = "text:store.todos.;wait:400;action:editor.completeCode;wait:2500"
+
+# ── Anchor and Solana (D-1066) ─────────────────────────────────────────
+
+[[shot]]
+name = "anchor-toml-completion"
+crop = [306, 280, 430, 315]
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+page = "profile-anchor"
+section = "anchor-toml"
+project = "anchor-app"
+open = ["Anchor.toml:15:1"]
+settle = 6
+input = "text:[;wait:300;action:editor.completeCode;wait:1500"
+
+[[shot]]
+name = "solana-window"
+crop = [860, 44, 300, 400]
+crate = "crates/oxide-lang-rust"
+images = "docs/images"
+page = "profile-anchor"
+section = "the-solana-tool-window"
+project = "anchor-app"
+open = ["Anchor.toml"]
+settle = 6
+input = "action:toolwindow.solana;wait:4000"
+[shot.files]
+# A stand-in keypair: the window shows its public half's address.
+".config/solana/id.json" = "[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70]"

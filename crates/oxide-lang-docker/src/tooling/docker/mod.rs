@@ -37,10 +37,13 @@ impl LanguageProfile for DockerProfile {
     }
 
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-docker",
-            include_str!("../../../docs/profile-docker.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page(
+                "profile-docker",
+                include_str!("../../../docs/profile-docker.md"),
+            )
+            .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn activate(&self, _root: &Path) -> Contributions {
