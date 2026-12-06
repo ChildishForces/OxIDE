@@ -110,8 +110,8 @@ def prepare_greeter(dest):
 
 
 def prepare_previews(dest):
-    """Files that open as previews and tables: the viewers fixture's images
-    and a small CSV."""
+    """Files that open as previews and tables: the viewers fixture's images,
+    a small CSV, a Markdown note and a PlantUML diagram."""
     shutil.copytree(REPO / "fixtures" / "viewers" / "images", dest / "images")
     (dest / "releases.csv").write_text(
         "version,date,channel,platforms,size_mb\n"
@@ -120,6 +120,23 @@ def prepare_previews(dest):
         "0.2.0,2027-01-22,beta,macOS (Apple Silicon and Intel),71\n"
         "0.3.0,2027-03-05,beta,macOS and Linux,74\n"
         "1.0.0,2027-05-14,stable,\"macOS, Linux and Windows\",79\n"
+    )
+    (dest / "requests.puml").write_text(
+        "@startuml\n"
+        "actor User\n"
+        "participant \"todo-service\" as S\n"
+        "database Store\n"
+        "User -> S: POST /todos\n"
+        "activate S\n"
+        "S -> Store: create(todo)\n"
+        "Store --> S: Todo\n"
+        "S --> User: 201 Created\n"
+        "deactivate S\n"
+        "User -> S: GET /todos?done=false\n"
+        "S -> Store: list(filter)\n"
+        "Store --> S: [Todo]\n"
+        "S --> User: 200 OK\n"
+        "@enduml\n"
     )
     (dest / "notes.md").write_text(
         "# Release notes\n\n"
@@ -207,13 +224,147 @@ def prepare_web(dest):
     )
 
 
+def prepare_shop(dest):
+    """An XML document and its XSD schema, for XML's page."""
+    dest.mkdir(parents=True)
+    (dest / "shop.xsd").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">\n'
+        '  <xs:element name="shop">\n'
+        '    <xs:complexType>\n'
+        '      <xs:sequence>\n'
+        '        <xs:element name="item" maxOccurs="unbounded">\n'
+        '          <xs:complexType>\n'
+        '            <xs:sequence>\n'
+        '              <xs:element name="name" type="xs:string">\n'
+        '                <xs:annotation><xs:documentation>What the item is called on the shelf.</xs:documentation></xs:annotation>\n'
+        '              </xs:element>\n'
+        '              <xs:element name="price" type="xs:decimal">\n'
+        '                <xs:annotation><xs:documentation>Its price, in the shop\'s currency.</xs:documentation></xs:annotation>\n'
+        '              </xs:element>\n'
+        '              <xs:element name="stock" type="xs:nonNegativeInteger" minOccurs="0"/>\n'
+        '              <xs:element name="description" type="xs:string" minOccurs="0"/>\n'
+        '            </xs:sequence>\n'
+        '            <xs:attribute name="id" type="xs:string" use="required"/>\n'
+        '            <xs:attribute name="size">\n'
+        '              <xs:simpleType>\n'
+        '                <xs:restriction base="xs:string">\n'
+        '                  <xs:enumeration value="small"/><xs:enumeration value="medium"/><xs:enumeration value="large"/>\n'
+        '                </xs:restriction>\n'
+        '              </xs:simpleType>\n'
+        '            </xs:attribute>\n'
+        '          </xs:complexType>\n'
+        '        </xs:element>\n'
+        '      </xs:sequence>\n'
+        '    </xs:complexType>\n'
+        '  </xs:element>\n'
+        '</xs:schema>\n'
+    )
+    (dest / "shop.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<shop xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
+        '      xsi:noNamespaceSchemaLocation="shop.xsd">\n'
+        '  <item id="mug" size="medium">\n'
+        '    <name>Mug</name>\n'
+        '    <price>12.50</price>\n'
+        '    <stock>40</stock>\n'
+        '  </item>\n'
+        '  <item id="tee" size="large">\n'
+        '    <name>T-shirt</name>\n'
+        '    \n'
+        '  </item>\n'
+        '</shop>\n'
+    )
+
+
+def prepare_ci(dest):
+    """A project with CI files: a GitHub Actions workflow, a GitLab CI/CD
+    file and a Docker Compose file, for the YAML and CI pages."""
+    (dest / ".github" / "workflows").mkdir(parents=True)
+    (dest / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n"
+        "on:\n"
+        "  push:\n"
+        "    branches: [main]\n"
+        "  pull_request:\n\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - id: version\n"
+        "        run: echo \"value=$(cat VERSION)\" >> \"$GITHUB_OUTPUT\"\n"
+        "      - run: cargo test --all-features\n\n"
+        "  release:\n"
+        "    needs: test\n"
+        "    runs-on: ubuntu-latest\n"
+        "    if: github.ref == 'refs/heads/main'\n"
+        "    steps:\n"
+        "      - run: echo \"Releasing\"\n"
+    )
+    (dest / ".gitlab-ci.yml").write_text(
+        "stages: [build, test, deploy]\n\n"
+        ".rust:\n"
+        "  image: rust:1.97\n\n"
+        "build:\n"
+        "  extends: .rust\n"
+        "  stage: build\n"
+        "  script:\n"
+        "    - cargo build --release\n\n"
+        "test:\n"
+        "  extends: .rust\n"
+        "  stage: test\n"
+        "  needs: [build]\n"
+        "  script:\n"
+        "    - cargo test\n"
+    )
+    (dest / "compose.yaml").write_text(
+        "services:\n"
+        "  api:\n"
+        "    image: todo-service:latest\n"
+        "    ports:\n"
+        "      - \"3000:3000\"\n"
+        "    \n"
+        "  db:\n"
+        "    image: postgres:17\n"
+    )
+    (dest / "VERSION").write_text("0.2.0\n")
+
+
 PROJECTS = {
+    "ci": prepare_ci,
+    "shop": prepare_shop,
     "web": prepare_web,
     "todo-service": prepare_todo_service,
     "shaders": prepare_shaders,
     "greeter": prepare_greeter,
     "previews": prepare_previews,
 }
+
+
+# Tools OxIDE downloads when you agree, put in a shot's data folder first
+# (`tools = ["plantuml"]`) so no prompt shows: the release OxIDE pins (its
+# folder in `downloads/`, address and SHA-256, as the crate names them).
+TOOLS = {
+    "plantuml": (
+        "plantuml-mit-1.2026.10",
+        "https://github.com/plantuml/plantuml/releases/download/v1.2026.10/plantuml-mit-1.2026.10.jar",
+        "30a66b81a16127fd3ec560992f31964fe9ae3f1233c614ef4558a4558a21489e",
+    ),
+}
+
+
+def fetch_tool(name, work):
+    """A tool's download, fetched once into `work` and checked; its path."""
+    folder, url, sha = TOOLS[name]
+    path = work / "tools" / url.rsplit("/", 1)[1]
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["curl", "-sSfL", "-o", str(path), url], check=True)
+        got = subprocess.run(["shasum", "-a", "256", str(path)], capture_output=True, text=True, check=True).stdout.split()[0]
+        if got != sha:
+            sys.exit(f"shoot: {url}: checksum {got}, expected {sha}")
+    return path
 
 
 def input_ms(script):
@@ -360,6 +511,7 @@ def main():
             pristine[p] = work / "pristine" / p
             PROJECTS[p](pristine[p])
         shared_target = work / "cargo-target"
+        tools = {t: fetch_tool(t, work) for s in todo for t in s.get("tools", [])}
 
         themes = list(THEMES) if args.theme == "both" else [args.theme]
 
@@ -370,6 +522,12 @@ def main():
             # In English (US), as the pages are written, whatever this
             # computer's language (D-1063).
             settings = f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n' + shot.get("settings", "")
+            # Tools as OxIDE keeps them once downloaded: unpacked, marked complete.
+            for tool in shot.get("tools", []):
+                into = state / "downloads" / TOOLS[tool][0]
+                into.mkdir(parents=True)
+                subprocess.run(["unzip", "-q", str(tools[tool]), "-d", str(into)], check=True)
+                (into / ".complete").write_text("")
             (state / "settings.toml").write_text(settings)
             argv = [str(oxide), "--snapshot", str(run / "shot.png")]
             # A home of its own, so paths read `~/code/todo-service` (OxIDE

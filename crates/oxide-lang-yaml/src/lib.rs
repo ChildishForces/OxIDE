@@ -9,6 +9,9 @@
 //! workflows, Docker Compose…) from its catalog, downloaded as needed
 //! (Settings ▸ Languages & Frameworks ▸ YAML turns that off).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod tooling;
 
 use oxide_workbench::language::{
@@ -135,6 +138,10 @@ impl Language for Yaml {
                 block: None,
                 line_wrap: None,
             }],
+            docs: vec![
+                oxide_workbench::docs::page("lang-yaml", include_str!("../docs/yaml.md"))
+                    .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             ..Default::default()
         }
     }

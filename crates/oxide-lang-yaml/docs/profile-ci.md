@@ -13,6 +13,9 @@ OxIDE knows two kinds of CI file beyond plain YAML: GitHub Actions workflows (`.
   - in `needs:`, the workflow's other jobs;
   - inside an expression (in double braces after `$`), the contexts (`github`, `env`, `vars`, `job`, `steps`, `runner`, `secrets`, `strategy`, `matrix`, `needs`, `inputs`) and functions (`contains`, `startsWith`, `hashFiles`, `success`…), then what each holds: `github.` and `runner.` their properties; `env.` the variables the workflow sets; `inputs.` its `workflow_dispatch` and `workflow_call` inputs; `matrix.` the job's matrix keys; `steps.` the job's step ids, then `outputs`, `outcome` and `conclusion`; `needs.` the jobs it needs, then `outputs` (and each job's outputs) and `result`;
   - under a step's `with:`, the inputs of the action it `uses`, with their descriptions and which are required. A local action (`uses: ./path`) is read from its `action.yml`; a public repository's (`owner/repo@ref`) is fetched from GitHub once and remembered.
+
+![Completion in a GitHub Actions expression: after steps., the ids of the job's steps](screenshot:ci-expression-completion)
+
 - **Inspections** (Settings ▸ Editor ▸ Inspections ▸ CI ▸ GitHub Actions):
   - a `needs:` naming a job that isn't in the workflow, or the job itself;
   - `steps.<id>` naming no step of the job, and `needs.<job>` naming a job it doesn't need;

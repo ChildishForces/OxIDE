@@ -16,6 +16,9 @@ use oxide_workbench::language::{
 
 pub mod actions;
 pub mod check;
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 pub mod dom;
 pub mod format;
 pub mod generate;
@@ -105,7 +108,7 @@ impl Language for Xml {
                 oxide_ui::kit::widgets::ListItems::Text,
             )
             .help("Addresses (a schema's or DTD's URI, as documents name it) read from a local file instead: one a row, `uri = path`.")],
-            docs: vec![oxide_workbench::docs::page("lang-xml", include_str!("../docs/xml.md"))],
+            docs: vec![oxide_workbench::docs::page("lang-xml", include_str!("../docs/xml.md")).with_screenshots(crate::doc_shots::SCREENSHOTS)],
             // The XSLT run configuration (S25).
             config_types: vec![run::xslt_type()],
             // XPath and the XML actions (S25).

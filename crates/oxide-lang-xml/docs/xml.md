@@ -5,7 +5,29 @@ group: Languages
 order: 44
 summary: XML checked as you type, validated, completed and described from its XSD or DTD, external schemas fetched or mapped, Reformat Code, XPath, XSLT, and schemas and documents generated.
 ---
-OxIDE edits XML (`.xml`, `.xsd`, `.xsl`, `.xslt`, `.svg`, `.plist`, `.wsdl` and other XML formats) with highlighting, folding and its elements in Structure and the breadcrumbs. OxIDE's own XML support, built in, does the rest: nothing is installed or started for it.
+OxIDE edits XML with highlighting, folding, structure, checking as you type, validation and completion against XSD schemas and DTDs, formatting, XPath, schema generation and XSLT. OxIDE's own XML support, built in, does it all: nothing is installed or started for it.
+
+## Files it knows
+
+Many formats are XML underneath, and open as XML:
+
+| Kind | Extensions |
+|---|---|
+| XML, schemas and stylesheets | `.xml`, `.xsd`, `.xsl`, `.xslt`, `.wsdl` |
+| Pictures and feeds | `.svg`, `.rss`, `.atom` |
+| Apple's | `.plist`, `.xib`, `.storyboard` |
+| .NET's and MSBuild's | `.csproj`, `.fsproj`, `.vbproj`, `.props`, `.targets`, `.resx`, `.xaml`, `.slnx`, `.nuspec` |
+| IntelliJ's modules | `.iml` |
+
+## Editing
+
+- **Highlighting** of tags, attributes and their values, entities and character references, the XML declaration, DTD declarations, CDATA sections and comments.
+- **Folding and sticky lines:** each element with children folds, and the element the top of the editor is inside stays pinned above the text as you scroll, showing its start tag.
+- **Structure and breadcrumbs:** elements are listed by their start tags, nested as the document nests them, in the Structure tool window and **File Structure** ({{action:ide.fileStructure}}); the breadcrumbs show the elements down to the caret. See [Navigating code](doc:navigation).
+- **Comments:** {{action:editor.commentWithBlockComment}} (and {{action:editor.commentWithLineComment}}) wrap the selection or line in `<!-- -->`.
+- **Quotes** close as you type them.
+- **New files:** the Project view's **New ▸ XML File**.
+- **SVG pictures** open with the picture drawn beside their XML, updated as you type; the tab's menu shows the **Editor**, the **Preview** or both. See [File previews](doc:file-previews).
 
 ## Checking as you type
 
@@ -17,6 +39,8 @@ A document with a schema is checked against it and completed from it. Its schema
 
 - **Validation**: elements where the schema doesn't allow them (with what it expects there), an element missing children it needs, attributes it doesn't allow or needs, values that aren't of their type (numbers, booleans, dates, a list of choices, a pattern, a range, a length), text where only elements may be.
 - **Completion** ({{action:editor.completeCode}}): after `<`, the elements allowed at that place, those expected next first; in a start tag, the attributes not yet written, required ones first; in an attribute's value, its choices (or `true` and `false`); after `</`, the open element's name.
+
+![Completion in an XML document from its XSD schema: after a name, the schema's sequence expects a price, offered with its documentation](screenshot:xml-completion)
 - **Hover** shows an element's or attribute's type, its choices, and the schema's documentation for it.
 - **Go to Declaration** ({{action:editor.gotoDeclaration}}) on an element or attribute opens the schema where it's declared. In a schema, it goes from a `type`, `ref` or `base` to the declaration of that name.
 
@@ -46,3 +70,11 @@ Each asks where to save the file, beside the one open to start with.
 In a stylesheet, `call-template` names and `$variables` complete, and {{action:editor.gotoDeclaration}} goes to the template, variable or parameter. A template or variable that isn't declared is marked (unless the stylesheet imports or includes others), and so is a local variable that's never used.
 
 To run one, add an **XSLT** configuration in Run ▸ Edit Configurations: the stylesheet, the XML file to transform, a file to save the result to (left empty, it's shown in the Run window), and string parameters, `name=value` a line. It runs `xsltproc`, which comes with macOS and most Linux systems.
+
+## Settings
+
+**Settings ▸ Languages & Frameworks ▸ Schemas and DTDs**:
+
+| Setting | What it does |
+|---|---|
+| **External schemas and DTDs** | Addresses read from a local file instead of the web: a line each, `address = path`, the address as documents name it. |

@@ -461,3 +461,58 @@ project = "web"
 open = ["package.json"]
 settle = 9
 input = "click:1120,746;wait:1500"
+
+# ── PlantUML (D-1066) ──────────────────────────────────────────────────
+
+[[shot]]
+name = "plantuml-preview"
+crop = [306, 44, 854, 540]
+crate = "crates/oxide-lang-plantuml"
+images = "docs/images"
+page = "lang-plantuml"
+section = "plantuml-files"
+project = "previews"
+open = ["requests.puml"]
+tools = ["plantuml"]
+settle = 4
+input = "wait:6000"
+
+# ── XML (D-1066) ───────────────────────────────────────────────────────
+
+[[shot]]
+name = "xml-completion"
+crop = [306, 160, 560, 230]
+crate = "crates/oxide-lang-xml"
+images = "docs/images"
+page = "lang-xml"
+section = "schemas-and-dtds"
+project = "shop"
+open = ["shop.xml:11:5"]
+settle = 4
+input = "text:<;wait:300;action:editor.completeCode;wait:1500"
+
+# ── YAML and CI (D-1066) ───────────────────────────────────────────────
+
+[[shot]]
+name = "yaml-completion"
+crop = [306, 80, 720, 360]
+crate = "crates/oxide-lang-yaml"
+images = "docs/images"
+page = "lang-yaml"
+section = "schemas"
+project = "ci"
+open = ["compose.yaml:6:5"]
+settle = 10
+input = "action:editor.completeCode;wait:2500"
+
+[[shot]]
+name = "ci-expression-completion"
+crop = [306, 200, 660, 280]
+crate = "crates/oxide-lang-yaml"
+images = "docs/images"
+page = "profile-ci"
+section = "github-actions-workflows"
+project = "ci"
+open = [".github/workflows/ci.yml:14:39"]
+settle = 8
+input = "action:insertNewline;text:- run: echo ${{ steps.;wait:300;action:editor.completeCode;wait:1500"

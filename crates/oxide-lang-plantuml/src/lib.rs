@@ -7,6 +7,9 @@
 //! downloads), and each diagram is drawn on a worker and kept, so the
 //! preview shows it when it's done (`tooling::plantuml`).
 
+/// The documentation's screenshots of this crate's pages (D-1045).
+#[path = "../docs/shots.rs"]
+pub mod doc_shots;
 mod tooling;
 
 use oxide_workbench::language::{
@@ -50,10 +53,10 @@ impl Language for PlantUml {
                 title: "PlantUML File",
                 extension: "puml",
             }],
-            docs: vec![oxide_workbench::docs::page(
-                "lang-plantuml",
-                include_str!("../docs/plantuml.md"),
-            )],
+            docs: vec![
+                oxide_workbench::docs::page("lang-plantuml", include_str!("../docs/plantuml.md"))
+                    .with_screenshots(crate::doc_shots::SCREENSHOTS),
+            ],
             ..Default::default()
         }
     }

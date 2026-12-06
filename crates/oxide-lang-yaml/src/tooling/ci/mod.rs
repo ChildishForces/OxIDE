@@ -138,10 +138,10 @@ impl LanguageProfile for CiProfile {
     }
 
     fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
-        vec![oxide_workbench::docs::page(
-            "profile-ci",
-            include_str!("../../../docs/profile-ci.md"),
-        )]
+        vec![
+            oxide_workbench::docs::page("profile-ci", include_str!("../../../docs/profile-ci.md"))
+                .with_screenshots(crate::doc_shots::SCREENSHOTS),
+        ]
     }
 
     fn activate(&self, _root: &Path) -> Contributions {
