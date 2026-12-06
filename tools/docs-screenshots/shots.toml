@@ -308,10 +308,12 @@ images = "docs/images"
 page = "shader-preview"
 project = "shaders"
 open = ["plasma.wgsl"]
-crop = [306, 44, 854, 656]
+# Wider than the default window, so the preview's toolbar has room.
+size = "1640x900"
+crop = [306, 44, 1294, 800]
 settle = 4
 # The plasma on its plane, then on the sphere, then sped up.
-input = "wait:2200;click:918,100;wait:2200;click:905,587;key:cmd+a;text:2.5;key:enter;wait:2400"
+input = "wait:2200;click:1137,100;wait:2200;click:1128,727;key:cmd+a;text:2.5;key:enter;wait:2400"
 video = 7
 
 [[shot]]
