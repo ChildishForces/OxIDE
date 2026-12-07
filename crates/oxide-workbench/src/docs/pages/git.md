@@ -176,6 +176,7 @@ While checks run, the Commit window shows which one is running; click **Stop** t
 
 The message box wraps long lines to fit, and shows a line at the body's right margin (72 characters to start).
 
+- **Generate Commit Message with an Agent** (the sparkle beside the gear) asks your default coding agent to write a message for the ticked changes, and puts it in the box. It needs an agent turned on; see [Summaries and commit messages](doc:coding-agents#summaries-and-commit-messages).
 - **Commit Message History** ({{keys:vcs.showMessageHistory}}, or the clock icon beside the gear) lists your last 25 messages, newest first. Type to search them. The selected one shows in the box as you move through the list. Press Enter to keep it, or Escape to put back what you had.
 - **Completion** ({{keys:editor.completeCode}}) suggests the names and paths of the changed files that match the word before the caret.
 - If the repository sets a message template (`git config commit.template`), the box starts with it, and goes back to it after each commit. Turn on **Settings ▸ Version Control ▸ Commit ▸ Clear initial commit message** to start each commit empty instead.

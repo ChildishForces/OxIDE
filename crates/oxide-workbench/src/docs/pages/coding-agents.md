@@ -55,7 +55,11 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 ## The Agent Sessions window
 
-The window lists the project's sessions, newest first, each with its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Right-click a session for **Rename…** and **Delete…** (deleting asks first).
+The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Another project's session opens in that project's window (opening the project if it isn't open, where **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in** says).
+
+Under each session are the files it changed, colored by what happened to them (added, modified or deleted), with the lines added and removed. Double-click a file of an open session to see its diff in the session's review; a closed session's file opens in the editor. A session in a worktree lists what git says changed there.
+
+Right-click a session for **Rename…** and **Delete…** (deleting asks first), and, for this project's sessions, **Generate Commit Message** and **Generate Summary** (see [Summaries and commit messages](#summaries-and-commit-messages)). Another project's session has **Open in** its project instead.
 
 ![The Agent Sessions tool window: New Session, and the sessions of this project](screenshot:agent-sessions)
 
@@ -118,7 +122,9 @@ The agent's to-do list for its work, when it reports one, shows in the chat as a
 
 ## Reviewing and undoing changes
 
-Every edit the agent makes is shown in the chat as a compact diff, with **Review** (open it in a diff tab) and **Undo**. OxIDE writes the agent's edits through your open editors, and Local History keeps what each file was before.
+Every edit the agent makes is a line of its own in the chat, such as "Edited main.rs src" or "Created health.rs src", with the lines added and removed. Click it to open its diff, with **Review** (open it in a diff tab) and **Undo**. OxIDE writes the agent's edits through your open editors, and Local History keeps what each file was before.
+
+Each turn that changed files ends with a list of them: "3 files changed +40 −3", with **Review** and **Undo** for the turn's changes, then each file with what was added and removed. Click a file to see its diff. Long lists show five files and **Show N more**.
 
 Once there are changes, the chat's header shows **Review Code** with the lines added and removed. Click it to open the **Changes** sidebar at the chat's right; its ▾ has **Review Code** (a diff tab per file) and **Undo All Changes**.
 
@@ -129,6 +135,16 @@ The Changes sidebar lists each changed file, colored by what happened to it, wit
 - **Refresh**, **Rollback All Changes…** and **Hide Changes** are in the sidebar's title row.
 
 Undo only reverses an edit where it can find the agent's text unchanged; if the file has changed since, it says so and leaves it alone.
+
+## Summaries and commit messages
+
+An agent can summarize a session or write a commit message for its changes, without adding anything to your conversation: OxIDE asks a hidden copy of the session (a fork), so the agent knows what was done and why, then throws the copy away. An agent that can't fork a session is given the session's changes and conversation in a new hidden session instead.
+
+- **Generate Summary** (a session's menu in Agent Sessions, or the ▾ beside **Review Code**) adds a **Summary** card to the end of the chat, with **Copy**. The summary is remembered with the session.
+- **Generate Commit Message** (the same menus) shows the **Commit** tool window with the message filled in and the session's files ticked.
+- In the **Commit** tool window, **Generate Commit Message with an Agent** (the sparkle beside the gear) asks your default agent to describe the ticked changes. See [Writing the commit message](doc:git#writing-the-commit-message).
+
+While it writes, the session's tab shows nothing new; a note says when the summary or message is ready, or why it couldn't be written.
 
 ### Notes for the agent
 

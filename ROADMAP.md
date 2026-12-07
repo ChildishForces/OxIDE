@@ -106,13 +106,12 @@ Not scheduled: one area to loop back to, and two that are Phase 5.
 
 ### L1. AI in the editor
 
-**Left for now (Chris, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions, AI provider setup and AI commit messages. When it comes back, it starts with an ADR for Chris: which models and providers (local, an API, agents over ACP), and what leaves the machine.
+**Left for now (Chris, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions and AI provider setup (AI commit messages came with the agents, D-1077). When it comes back, it starts with an ADR for Chris: which models and providers (local, an API, agents over ACP), and what leaves the machine.
 
 - [ ] Full Line code completion (§3 Code completion; Medium)
 - [ ] **Inline code completion (single line and whole block)** (§7 AI: in-editor assistance; High)
 - [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
 - [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
-- [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
 
 Low gaps placed here by S19 (D-918):
 
