@@ -26,6 +26,15 @@
 //! which holds it as `node_modules/@typescript/old`),
 //! `typescript-language-server` drives that one's `tsserver` beside 7, for
 //! its refactorings and fixes (no problems: 7's are the ones shown).
+//!
+//! **Installed under other names** (D-1069): packages are known by the
+//! name in their `package.json`, not their folder, and found through
+//! links (pnpm's store). When `node_modules/typescript` is that
+//! compatibility package itself (`npm:@typescript/typescript6`, as VS Code
+//! has it), the project has 7 beside it under a name of its own
+//! (`@typescript/native` → `npm:typescript@7`): 7 serves, and 6 beside it
+//! from the compatibility package's `@typescript/old`. With no 7,
+//! `typescript-language-server` is told where that `tsserver` is.
 
 use std::path::{Path, PathBuf};
 
@@ -36,11 +45,17 @@ const PACKAGES: &[(&str, &str)] = &[
     ("@typescript/native-preview", "tsgo"),
 ];
 
-/// A TypeScript install: its package folder, the binary's name, and its
-/// major version.
+/// TypeScript 6's compatibility package, for projects on 7 (D-519).
+const COMPATIBILITY: &str = "@typescript/typescript6";
+
+/// A TypeScript install: its package folder, its own name, the binary's
+/// name, and its major version.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Install {
     pub package: PathBuf,
+    /// From its `package.json`: an alias's folder (`@typescript/native`)
+    /// says nothing of what's in it.
+    pub name: String,
     pub bin: &'static str,
     pub major: u32,
 }
@@ -55,7 +70,7 @@ impl Install {
     /// its `bin` script (which needs `node`).
     pub fn server(&self) -> Option<(String, Vec<String>)> {
         let args = vec!["--lsp".to_string(), "--stdio".to_string()];
-        let exe = native_binary(&self.package, self.bin)
+        let exe = native_binary(&self.package, &self.name, self.bin)
             .or_else(|| Some(self.package.join("bin").join(self.bin)).filter(|p| p.is_file()))?;
         Some((exe.to_string_lossy().into_owned(), args))
     }
@@ -77,62 +92,120 @@ fn platform() -> String {
     format!("{os}-{arch}")
 }
 
-/// The native binary for the TypeScript package at `package`: its
-/// platform package's `lib/<bin>`, next to it (hoisted) or inside it.
-fn native_binary(package: &Path, bin: &str) -> Option<PathBuf> {
-    let name = package.file_name()?.to_string_lossy().into_owned();
-    let platform_package = format!("{name}-{}", platform());
+/// The native binary for the TypeScript package `name` at `package`: its
+/// platform package's `lib/<bin>`, next to it (hoisted) or inside it. Looked
+/// for where `package` is, then where its links lead (pnpm keeps a package
+/// and its platform package side by side in its store, linked from the
+/// project's `node_modules`).
+fn native_binary(package: &Path, name: &str, bin: &str) -> Option<PathBuf> {
+    // Named for the package, not the folder it's in: an alias's folder
+    // (`@typescript/native`) isn't its name (`typescript`).
+    let base = name.rsplit('/').next()?;
+    let platform_package = format!("{base}-{}", platform());
     let exe = if cfg!(windows) {
         format!("{bin}.exe")
     } else {
         bin.to_string()
     };
-    // `node_modules/typescript` → `node_modules/@typescript/typescript-…`;
-    // `node_modules/@typescript/native-preview` → its sibling.
-    let scope_dir = if package
-        .parent()?
-        .file_name()
-        .is_some_and(|n| n == "@typescript")
-    {
-        package.parent()?.to_path_buf()
-    } else {
-        package.parent()?.join("@typescript")
+    let candidates = |package: &Path| -> Option<[PathBuf; 2]> {
+        // `node_modules/typescript` → `node_modules/@typescript/typescript-…`;
+        // `node_modules/@typescript/native-preview` → its sibling.
+        let scope_dir = if package
+            .parent()?
+            .file_name()
+            .is_some_and(|n| n == "@typescript")
+        {
+            package.parent()?.to_path_buf()
+        } else {
+            package.parent()?.join("@typescript")
+        };
+        Some([
+            scope_dir.join(&platform_package),
+            package
+                .join("node_modules/@typescript")
+                .join(&platform_package),
+        ])
     };
-    [
-        scope_dir.join(&platform_package),
-        package
-            .join("node_modules/@typescript")
-            .join(&platform_package),
-    ]
-    .into_iter()
-    .map(|p| p.join("lib").join(&exe))
-    .find(|p| p.is_file())
+    let real = std::fs::canonicalize(package).ok();
+    [Some(package), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(candidates)
+        .flatten()
+        .map(|p| p.join("lib").join(&exe))
+        .find(|p| p.is_file())
 }
 
-/// The install at `package`, if it's a TypeScript package.
-fn install_at(package: &Path, bin: &'static str) -> Option<Install> {
+/// The install at `package`, if it's a TypeScript package: its name from
+/// its `package.json` (else its folder's, `@typescript/…` for one in that
+/// scope), its binary from its name.
+fn install_at(package: &Path) -> Option<Install> {
     let text = std::fs::read_to_string(package.join("package.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let major = v["version"].as_str()?.split('.').next()?.parse().ok()?;
+    let folder = package.file_name()?.to_string_lossy();
+    let name = match v["name"].as_str() {
+        Some(n) => n.to_string(),
+        None if package
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "@typescript") =>
+        {
+            format!("@typescript/{folder}")
+        }
+        None => folder.into_owned(),
+    };
+    let bin = if name.ends_with("native-preview") {
+        "tsgo"
+    } else {
+        "tsc"
+    };
     Some(Install {
         package: package.to_path_buf(),
+        name,
         bin,
         major,
     })
 }
 
-/// The project's TypeScript: the nearest at or above `root`.
+/// The project's TypeScript: the nearest at or above `root`. Where
+/// `node_modules/typescript` is TypeScript 6's compatibility package, the 7
+/// installed beside it under a name of its own, if there is one.
 pub(crate) fn project_install(root: &Path) -> Option<Install> {
     let mut dir = Some(root);
     while let Some(d) = dir {
-        for (name, bin) in PACKAGES {
-            if let Some(i) = install_at(&d.join("node_modules").join(name), bin) {
+        let modules = d.join("node_modules");
+        for (folder, _) in PACKAGES {
+            if let Some(i) = install_at(&modules.join(folder)) {
+                if i.name == COMPATIBILITY
+                    && let Some(seven) = aliased_native(&modules)
+                {
+                    return Some(seven);
+                }
                 return Some(i);
             }
         }
         dir = d.parent();
     }
     None
+}
+
+/// A TypeScript 7 or later in `modules`' `@typescript` scope under a name
+/// of the project's choosing (`@typescript/native` → `npm:typescript@7`):
+/// a package whose own name is TypeScript's or the preview's.
+fn aliased_native(modules: &Path) -> Option<Install> {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(modules.join("@typescript"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    folders.sort();
+    folders
+        .iter()
+        .filter_map(|f| install_at(f))
+        .filter(|i| PACKAGES.iter().any(|(name, _)| i.name == *name))
+        .filter(Install::is_native)
+        .max_by_key(|i| i.major)
 }
 
 /// A global TypeScript: a `tsc` or `tsgo` among `dirs`, followed through
@@ -149,7 +222,7 @@ pub(crate) fn global_install(dirs: &[PathBuf], home: Option<&Path>) -> Option<In
             let found = real
                 .ancestors()
                 .skip(1)
-                .find_map(|a| install_at(a, bin).filter(|_| a.ends_with(name)));
+                .find_map(|a| install_at(a).filter(|i| a.ends_with(name) && i.bin == *bin));
             if let Some(i) = found {
                 return Some(i);
             }
@@ -163,7 +236,6 @@ pub(crate) fn global_install(dirs: &[PathBuf], home: Option<&Path>) -> Option<In
                         .join(name)
                         .join("lib/node_modules")
                         .join(name),
-                    bin,
                 )
             {
                 return Some(i);
@@ -194,12 +266,8 @@ pub(crate) fn native_server_in(
 pub(crate) fn native_server(root: &Path) -> Option<(String, Vec<String>)> {
     // A package chosen in the settings (S25): it, whatever the project's.
     if let Some(pkg) = crate::tooling::typescript::service::chosen_package() {
-        let bin = if pkg.ends_with("native-preview") {
-            "tsgo"
-        } else {
-            "tsc"
-        };
-        return install_at(&pkg, bin).filter(Install::is_native)?.server();
+        // Its binary from its own name, so an aliased folder works too.
+        return install_at(&pkg).filter(Install::is_native)?.server();
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut dirs = oxide_workbench::agents::program_dirs();
@@ -214,11 +282,49 @@ pub(crate) fn native_server(root: &Path) -> Option<(String, Vec<String>)> {
 }
 
 /// TypeScript 6's `tsserver.js` from `@typescript/typescript6` (its
-/// `@typescript/old`), at or above `root`.
+/// `@typescript/old`), at or above `root`: hoisted by npm to
+/// `node_modules/@typescript/old`, or beside the compatibility package
+/// wherever that is.
 pub(crate) fn tsserver6_in(root: &Path) -> Option<PathBuf> {
-    root.ancestors()
-        .map(|d| d.join("node_modules/@typescript/old/lib/tsserver.js"))
-        .find(|p| p.is_file())
+    root.ancestors().find_map(|d| {
+        Some(d.join("node_modules/@typescript/old/lib/tsserver.js"))
+            .filter(|p| p.is_file())
+            .or_else(|| compatibility_tsserver(&d.join("node_modules")))
+    })
+}
+
+/// The `tsserver.js` of TypeScript 6's compatibility package in `modules`
+/// (as `typescript` or as itself), from its `@typescript/old`: beside it
+/// (pnpm's store, where links lead) or inside it (npm, not hoisted).
+fn compatibility_tsserver(modules: &Path) -> Option<PathBuf> {
+    ["typescript", COMPATIBILITY]
+        .into_iter()
+        .filter_map(|folder| install_at(&modules.join(folder)))
+        .filter(|i| i.name == COMPATIBILITY)
+        .find_map(|i| {
+            let real = std::fs::canonicalize(&i.package).ok()?;
+            [
+                real.parent()?.join("old"),
+                real.join("node_modules/@typescript/old"),
+            ]
+            .into_iter()
+            .map(|p| p.join("lib/tsserver.js"))
+            .find(|p| p.is_file())
+        })
+}
+
+/// Options for the main server: where the project's `typescript` is
+/// TypeScript 6's compatibility package and no 7 serves, the `tsserver` in
+/// it for `typescript-language-server`, which looks for one where the
+/// package has none. Otherwise nothing more.
+pub(crate) fn primary_init(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    if native_server(root).is_some() {
+        return Ok(None);
+    }
+    let path = root
+        .ancestors()
+        .find_map(|d| compatibility_tsserver(&d.join("node_modules")));
+    Ok(path.map(|p| serde_json::json!({ "tsserver": { "path": p.to_string_lossy() } })))
 }
 
 /// The root for TypeScript 6's server beside 7 (D-519): where 7 serves the
@@ -432,6 +538,135 @@ mod tests {
         assert!(found.is_some(), "Volta's 7");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&project);
+    }
+
+    /// A package at `path` whose `package.json` names it `name`, at
+    /// `version` (an alias's folder and its name differ).
+    fn named(path: &Path, name: &str, version: &str) {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(
+            path.join("package.json"),
+            format!(r#"{{ "name": "{name}", "version": "{version}" }}"#),
+        )
+        .unwrap();
+    }
+
+    /// A file at `path`, its folders made.
+    fn file(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+
+    /// TypeScript 7 under a name of the project's own, beside TypeScript
+    /// 6's compatibility package as its `typescript` (VS Code's
+    /// `"@typescript/native": "npm:typescript@7…"`, `"typescript":
+    /// "npm:@typescript/typescript6@6…"`), as npm lays it out: 7 serves
+    /// through its native binary, and 6 is found beside it (D-1069).
+    #[test]
+    fn typescript_7_under_an_alias_serves_beside_the_compatibility_package() {
+        let dir = scratch("alias");
+        let modules = dir.join("node_modules");
+        named(&modules.join("typescript"), COMPATIBILITY, "6.0.2");
+        named(
+            &modules.join("@typescript/native"),
+            "typescript",
+            "7.1.0-dev.20261105.1",
+        );
+        let tsc = modules
+            .join("@typescript")
+            .join(format!("typescript-{}", platform()))
+            .join("lib/tsc");
+        file(&tsc);
+        let old = modules.join("@typescript/old/lib/tsserver.js");
+        file(&old);
+        let (program, args) = native_server_in(&dir, &[], None).expect("7 serves");
+        assert_eq!(
+            PathBuf::from(program),
+            tsc,
+            "the platform package of `typescript`, not of `native`"
+        );
+        assert_eq!(args, ["--lsp", "--stdio"]);
+        assert_eq!(tsserver6_in(&dir), Some(old), "6 beside it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same as pnpm lays it out: the project's `node_modules` links
+    /// into its store, where each package's dependencies are its siblings.
+    #[cfg(unix)]
+    #[test]
+    fn typescript_7_and_6_are_found_through_pnpms_links() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("pnpm");
+        let store = dir.join("node_modules/.pnpm");
+        // TypeScript 7 and its platform package, side by side.
+        let seven = store.join("typescript@7.1.0/node_modules");
+        named(&seven.join("typescript"), "typescript", "7.1.0");
+        let tsc = seven
+            .join("@typescript")
+            .join(format!("typescript-{}", platform()))
+            .join("lib/tsc");
+        file(&tsc);
+        // The compatibility package, its `@typescript/old` a link to 6.
+        let six = store.join("typescript@6.0.3/node_modules/typescript");
+        named(&six, "typescript", "6.0.3");
+        file(&six.join("lib/tsserver.js"));
+        let compat = store.join("@typescript+typescript6@6.0.2/node_modules/@typescript");
+        named(&compat.join("typescript6"), COMPATIBILITY, "6.0.2");
+        symlink(&six, compat.join("old")).unwrap();
+        // The project's links.
+        let modules = dir.join("node_modules");
+        std::fs::create_dir_all(modules.join("@typescript")).unwrap();
+        symlink(compat.join("typescript6"), modules.join("typescript")).unwrap();
+        symlink(seven.join("typescript"), modules.join("@typescript/native")).unwrap();
+        let (program, _) = native_server_in(&dir, &[], None).expect("7 serves");
+        assert_eq!(
+            std::fs::canonicalize(program).unwrap(),
+            std::fs::canonicalize(&tsc).unwrap()
+        );
+        assert_eq!(
+            tsserver6_in(&dir).map(|p| std::fs::canonicalize(p).unwrap()),
+            Some(std::fs::canonicalize(six.join("lib/tsserver.js")).unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The compatibility package as `typescript` with no 7: the older
+    /// server, told where the package's `tsserver` is. A real TypeScript
+    /// gets nothing more, and the preview beside it doesn't take over.
+    #[test]
+    fn the_compatibility_package_alone_gives_its_tsserver() {
+        let dir = scratch("compat");
+        let modules = dir.join("node_modules");
+        named(&modules.join("typescript"), COMPATIBILITY, "6.0.2");
+        let tsserver = modules.join("typescript/node_modules/@typescript/old/lib/tsserver.js");
+        file(&tsserver);
+        assert_eq!(native_server_in(&dir, &[], None), None);
+        let init = primary_init(&dir).unwrap().expect("its tsserver");
+        assert_eq!(
+            PathBuf::from(init["tsserver"]["path"].as_str().unwrap()),
+            std::fs::canonicalize(&tsserver).unwrap()
+        );
+        // A real TypeScript 5, with the 7 preview installed to try.
+        std::fs::remove_dir_all(&modules).unwrap();
+        named(&modules.join("typescript"), "typescript", "5.9.3");
+        named(
+            &modules.join("@typescript/native-preview"),
+            "@typescript/native-preview",
+            "7.0.0-dev.1",
+        );
+        file(
+            &modules
+                .join("@typescript")
+                .join(format!("native-preview-{}", platform()))
+                .join("lib/tsgo"),
+        );
+        assert_eq!(
+            native_server_in(&dir, &[], None),
+            None,
+            "the project's 5 decides"
+        );
+        assert_eq!(primary_init(&dir).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `typescript-language-server` is found in the project's

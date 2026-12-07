@@ -74,6 +74,17 @@ fn restart_after_crash(crashes: &mut Vec<Instant>, now: Instant) -> bool {
     true
 }
 
+/// The notice for server `name` that keeps stopping: its own advice when
+/// it has some (a companion's, D-1070), else how to restart it.
+fn keeps_stopping(name: &str, advice: Option<&str>) -> String {
+    match advice {
+        Some(a) => format!("{name} keeps stopping. {a}"),
+        None => format!(
+            "{name} keeps stopping: restart it from the status bar's language services when it can run"
+        ),
+    }
+}
+
 fn start_timeout() -> Option<Duration> {
     let s = START_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
     (s > 0).then(|| Duration::from_secs(s))
@@ -1084,6 +1095,9 @@ pub struct Analysis {
     /// Companion servers (spec, root) that aren't installed: not looked
     /// for again this run (D-519).
     missing_companions: std::collections::HashSet<(usize, PathBuf)>,
+    /// On-demand companions (specs) actions have been asked of, which
+    /// start like the others from then on (D-1070).
+    demanded: std::collections::HashSet<usize>,
     /// Code actions' commands run (D-519): (server, request).
     commands_pending: Vec<(usize, RequestId)>,
     /// Edits servers asked for (`workspace/applyEdit`, after a command),
@@ -1221,6 +1235,7 @@ impl Analysis {
             inspected: HashMap::new(),
             resolver: Default::default(),
             missing_companions: Default::default(),
+            demanded: Default::default(),
             commands_pending: Vec::new(),
             applied_edits: Vec::new(),
             command_error: None,
@@ -1304,7 +1319,8 @@ impl Analysis {
     }
 
     /// The companion servers for `path` (D-519), started if need be; those
-    /// not installed are skipped.
+    /// not installed are skipped, and on-demand ones until actions are
+    /// asked for (D-1070).
     fn companions_for(&mut self, path: &Path, waker: &Waker) -> Vec<usize> {
         if self.on_hold {
             return Vec::new();
@@ -1314,7 +1330,9 @@ impl Analysis {
         };
         let specs: Vec<usize> = (0..self.specs.len())
             .filter(|&i| {
-                self.specs[i].companion.is_some()
+                self.specs[i]
+                    .companion
+                    .is_some_and(|c| !c.on_demand || self.demanded.contains(&i))
                     && self.specs[i].extensions.contains(&ext.as_str())
             })
             .collect();
@@ -2168,7 +2186,8 @@ impl Analysis {
     /// server serves it.
     pub fn code_actions_for_bulb(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let saved = self.actions_pending.take();
-        let asked = self.code_actions(tree, editor);
+        // Not a request of the user's: no on-demand companion for it.
+        let asked = self.ask_actions(tree, editor);
         if let Some(old) = self.bulb_pending.take() {
             self.cancel_actions(old);
         }
@@ -2198,8 +2217,54 @@ impl Analysis {
 
     /// Ask every server of the editor's document for code actions at the
     /// selection (D-519: companions too); the answers are merged into
-    /// `actions_result`. False if no server serves it.
+    /// `actions_result`. False if no server serves it. Asked by the user
+    /// (⌥Enter, Refactor This): on-demand companions for the file start
+    /// (D-1070), and their actions join from the next request.
     pub fn code_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        self.demand_companions(editor);
+        self.ask_actions(tree, editor)
+    }
+
+    /// Start the on-demand companions (D-1070) for `editor`'s file that
+    /// would serve it, saying so: they start on the next sync, as a
+    /// companion that restarted does.
+    fn demand_companions(&mut self, editor: WidgetId) {
+        let Some(path) = self
+            .docs
+            .get(&self.primary(editor))
+            .and_then(|d| oxide_lsp::uri_to_path(&d.uri))
+        else {
+            return;
+        };
+        let Some(ext) = crate::language::file_ext(&path) else {
+            return;
+        };
+        let wanted: Vec<usize> = (0..self.specs.len())
+            .filter(|i| !self.demanded.contains(i))
+            .filter(|&i| {
+                let s = &self.specs[i];
+                s.companion.is_some_and(|c| c.on_demand)
+                    && s.extensions.contains(&ext.as_str())
+                    && (s.root_for)(&path).is_some()
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        for i in wanted {
+            self.demanded.insert(i);
+            self.notices.push(format!(
+                "Starting {} for more actions: they're listed once it's ready",
+                self.specs[i].command
+            ));
+        }
+        for d in self.docs.values_mut() {
+            d.companions_found = false;
+        }
+    }
+
+    /// [`Self::code_actions`] without starting anything.
+    fn ask_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         if let Some(old) = self.actions_pending.take() {
             self.cancel_actions(old);
         }
@@ -4300,9 +4365,12 @@ impl Analysis {
                 if !refused {
                     let name = server.name.clone();
                     if server.crashes.len() >= MAX_CRASHES {
-                        self.notices.push(format!(
-                            "{name} keeps stopping: restart it from the status bar's language services when it can run"
-                        ));
+                        // A companion's own advice first (D-1070), else
+                        // only how to restart it.
+                        let advice = self.specs[server.spec]
+                            .companion
+                            .and_then(|c| c.when_stopping);
+                        self.notices.push(keeps_stopping(&name, advice));
                     }
                     server.progress = Some("exited".into());
                 }
@@ -4817,6 +4885,22 @@ mod tests {
     }
 
     use super::*;
+
+    /// A server that keeps stopping (D-1070): its companion's advice, or
+    /// how to restart it.
+    #[test]
+    fn a_server_that_keeps_stopping_says_what_to_do() {
+        assert_eq!(
+            keeps_stopping("srv", Some("Give it more memory")),
+            "srv keeps stopping. Give it more memory"
+        );
+        assert!(keeps_stopping("srv", None).starts_with("srv keeps stopping: restart it"));
+        let c = crate::language::Companion::plain(false);
+        assert!(!c.on_demand && c.when_stopping.is_none());
+        let c = c.on_demand().when_stopping("advice");
+        assert!(c.on_demand && !c.diagnostics);
+        assert_eq!(c.when_stopping, Some("advice"));
+    }
 
     /// Formatter markers (S19): with them on, edits touching lines from
     /// `@formatter:off` to `@formatter:on` (or the end) are dropped.

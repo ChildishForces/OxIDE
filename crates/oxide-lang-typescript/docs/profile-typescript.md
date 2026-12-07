@@ -91,7 +91,18 @@ OxIDE chooses the server like this:
 3. **TypeScript 7 or later serves itself.** TypeScript 7 (the native version, npm's `typescript` 7 or `@typescript/native-preview`) is a language server on its own. OxIDE runs its native binary directly, from its platform package, so it works even when OxIDE was started from the Dock or Finder and `node` isn't on the path. If the platform package is missing, it runs TypeScript's own `bin` script instead, which needs `node`.
 4. **TypeScript 6 and earlier go through `typescript-language-server`.** If the TypeScript found is older than 7, or there's none at all, OxIDE runs `typescript-language-server --stdio`, which uses the project's TypeScript itself. OxIDE looks for it in the project's `node_modules/.bin` (or one above it), then on the path and in the usual folders.
 
-Because the project's TypeScript comes first, a project pinned to TypeScript 5 uses `typescript-language-server` even if TypeScript 7 is installed globally.
+Because the project's TypeScript comes first, a project pinned to TypeScript 5 uses `typescript-language-server` even if TypeScript 7 is installed globally. The same goes for a project that has TypeScript 5 and installs `@typescript/native-preview` to try it: its `typescript` still decides. To use the preview there, choose it under **TypeScript package** in the settings.
+
+### TypeScript installed under another name
+
+Some projects install TypeScript under a name of their own, with npm's aliases: VS Code, for one, has TypeScript 6's compatibility package as its `typescript` and TypeScript 7 as `@typescript/native`:
+
+```json
+"typescript": "npm:@typescript/typescript6@^6.0.2",
+"@typescript/native": "npm:typescript@7.1.0-dev.20261105.1"
+```
+
+OxIDE knows a package by the name inside it, not the folder it's in, and follows pnpm's links into its store. When a project's `typescript` is the compatibility package, OxIDE looks in `node_modules/@typescript` for the TypeScript 7 installed beside it under any name, and serves the project with that, TypeScript 6 beside it as described next. With no TypeScript 7 there, `typescript-language-server` serves, using the compatibility package's TypeScript 6.
 
 ### TypeScript 6 beside TypeScript 7
 
@@ -101,7 +112,9 @@ TypeScript 7's server has no refactorings yet: no Extract, Inline, Move to file,
 npm install -D @typescript/typescript6 typescript-language-server
 ```
 
-OxIDE then runs TypeScript 6 beside 7, through `typescript-language-server`, for the same files. {{action:editor.showIntentionActions}} lists both servers' actions, TypeScript 7's first, each title once: **Extract to constant**, **Extract to function**, **Move to a new file** and the rest come from TypeScript 6. Problems, completion and navigation still come from TypeScript 7 alone. Without both packages nothing changes and nothing is said.
+OxIDE then runs TypeScript 6 beside 7, through `typescript-language-server`, for the same files. It isn't started with the project: it loads the whole project again, which on a large one takes gigabytes beside TypeScript 7's. It starts the first time you ask for actions ({{action:editor.showIntentionActions}} or Refactor This), with a notice saying so, and serves for the rest of the session. Once it's ready, {{action:editor.showIntentionActions}} lists both servers' actions, TypeScript 7's first, each title once: **Extract to constant**, **Extract to function**, **Move to a new file** and the rest come from TypeScript 6. Problems, completion and navigation still come from TypeScript 7 alone. Without both packages nothing changes and nothing is said.
+
+TypeScript 6 uses no more memory than **Memory for the service** allows (3 GB unless you change it). A very large project needs more: VS Code's own source takes about 7.5 GB. If TypeScript 6 runs out, it stops, is started again, and after the third time OxIDE stops starting it and says which setting to raise.
 
 Extract to constant (or function) then starts a rename of what it made, in place: type its name and press Enter, or Escape to keep TypeScript's. A refactoring like that has no preview: TypeScript makes the change only when it runs, and the preview says so.
 

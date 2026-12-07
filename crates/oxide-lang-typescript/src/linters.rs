@@ -245,6 +245,8 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
         diagnostics: true,
         formats: false,
         fix_all: Some(FixAll { kind, on_save }),
+        on_demand: false,
+        when_stopping: None,
     };
     vec![
         LanguageServer {
@@ -296,6 +298,8 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
                         kind: BIOME_KIND,
                         on_save: BIOME_FIX,
                     }),
+                    on_demand: false,
+                    when_stopping: None,
                 },
                 biome_wanted,
             )
@@ -309,6 +313,8 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
                     diagnostics: false,
                     formats: true,
                     fix_all: None,
+                    on_demand: false,
+                    when_stopping: None,
                 },
                 oxfmt_wanted,
             )
@@ -324,6 +330,8 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
                 diagnostics: false,
                 formats: true,
                 fix_all: None,
+                on_demand: false,
+                when_stopping: None,
             },
             crate::tooling::typescript::prettier::wanted,
         ),

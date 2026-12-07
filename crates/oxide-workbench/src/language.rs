@@ -2530,6 +2530,15 @@ pub struct Companion {
     /// Its Fix All (D-910: ESLint's, oxlint's, Biome's): asked on save
     /// when its setting is on, and by its Fix … Problems command.
     pub fix_all: Option<FixAll>,
+    /// Started only when actions are asked for (⌥Enter, Refactor This),
+    /// not with the files (D-1070): one that's only wanted for its actions
+    /// and costly to keep (TypeScript 6 beside 7, gigabytes on a large
+    /// project). Once asked for, it serves the rest of the run.
+    pub on_demand: bool,
+    /// What to do when it keeps stopping, after the notice saying so
+    /// (D-1070: TypeScript 6 out of memory, and the setting that gives it
+    /// more).
+    pub when_stopping: Option<&'static str>,
 }
 
 impl Companion {
@@ -2539,6 +2548,24 @@ impl Companion {
             diagnostics,
             formats: false,
             fix_all: None,
+            on_demand: false,
+            when_stopping: None,
+        }
+    }
+
+    /// The same, started only when actions are asked for (D-1070).
+    pub const fn on_demand(self) -> Self {
+        Self {
+            on_demand: true,
+            ..self
+        }
+    }
+
+    /// The same, with what to do when it keeps stopping (D-1070).
+    pub const fn when_stopping(self, advice: &'static str) -> Self {
+        Self {
+            when_stopping: Some(advice),
+            ..self
         }
     }
 }

@@ -249,7 +249,9 @@ impl Language for TypeScript {
                     home_dirs: vec![".volta/bin", ".bun/bin", ".npm-global/bin"],
                     program_for: Some(project_program),
                     launch_for: Some(native_server),
-                    init_for: None,
+                    // TypeScript 6's compatibility package as the project's
+                    // `typescript`, no 7 beside it (D-1069): its `tsserver`.
+                    init_for: Some(server::primary_init),
                     install_hint: None,
                     command: "typescript-language-server".into(),
                     args: vec!["--stdio"],
@@ -303,7 +305,12 @@ impl Language for TypeScript {
                     root_for: server::beside_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
-                    companion: Some(Companion::plain(false)),
+                    // Only once actions are asked for (D-1070): on a large
+                    // project it holds the whole program again, gigabytes
+                    // beside 7's, for refactorings alone.
+                    companion: Some(Companion::plain(false).on_demand().when_stopping(
+                        "TypeScript 6 may need more memory for this project: raise Settings › Languages & Frameworks › TypeScript › Memory for the service, then restart it",
+                    )),
                     settings_for: None,
                     library_symbols: None,
                     wanted: None,
@@ -687,6 +694,31 @@ mod tests {
         for g in TypeScript.contributions().grammars {
             (g.make)().expect("grammar and queries load");
         }
+    }
+
+    /// TypeScript 6 beside 7 starts when actions are asked for, not with
+    /// the files, and says what to do when it runs out of memory (D-1070).
+    #[test]
+    fn typescript_6_beside_7_waits_to_be_asked() {
+        let servers = TypeScript.contributions().language_servers;
+        let main = &servers[0];
+        assert!(main.companion.is_none());
+        assert!(
+            main.init_for.is_some(),
+            "the compatibility package's tsserver"
+        );
+        // The companion that runs `typescript-language-server` (the
+        // linters run their own programs).
+        let beside = servers
+            .iter()
+            .find(|s| s.companion.is_some() && s.command == "typescript-language-server")
+            .expect("TypeScript 6 beside 7");
+        let c = beside.companion.expect("a companion");
+        assert!(c.on_demand);
+        assert!(
+            c.when_stopping
+                .is_some_and(|a| a.contains("Memory for the service"))
+        );
     }
 
     fn doc(make: fn() -> Result<oxide_syntax::Grammar, String>, text: &str) -> (Rope, SyntaxDoc) {
