@@ -1492,6 +1492,11 @@ impl EditorArea {
                 continue;
             }
             if let PreviewContent::Shader(s) = &mut p.content {
+                // Its toolbar clear of the view menu over it, and a gap.
+                let menu_w = tree.frame(p.menu).w;
+                if menu_w > 0.0 {
+                    s.reserve_right(tree, menu_w + p.menu_right + 8.0);
+                }
                 if let Some(e) = s.sync(tree, d.editor, &d.path, shown, wake, scale) {
                     errors.push((d.editor, e));
                 }

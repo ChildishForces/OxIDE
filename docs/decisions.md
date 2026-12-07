@@ -13387,6 +13387,19 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Revisit:** Light's controls, if Chris wants the same pass there.
 - **Verified:** the kitchen sink's Button (default, plain, disabled), Number field, Text field and Toggle pages in Dark before and after (read); the themes', import's and doc popup's tests (`signatures_keep_colours…` now expects `CODE`).
 
+### D-1080 · The shader preview antialiased; its toolbar never under the view menu (user)
+
+- **What (Chris):** "there is some aliasing on the sphere in the shader preview. Can we fix that? Also in the shader preview header it's possible to overlap the 'editor and preview' mode selector and the shader preview controls, let's fix that with a weighted row or something please."
+- **Antialiasing:** the preview drew one sample a pixel (`sample_count: 1`), so a mesh's outline stepped. It now draws with 4× MSAA (`SAMPLES`; four is what WebGPU guarantees every adapter for `Rgba8Unorm` and `Depth32Float`), the multisampled colour resolved into the texture read back and discarded after the pass; the depth target is multisampled with it. That smooths geometry's edges (the sphere's outline, the plane's in Square); a shader's own patterns alias as they would anywhere: that's the shader's to filter. `the_sphere_s_edge_is_smooth` finds the blended pixels along the outline (and fails with one sample).
+- **The toolbar:** it was a plain row with 190 px of padding at its right for the view menu, which floats over the whole tab (it's over the editor when that shows alone, so it can't join the shader's row), and its controls didn't shrink, so a narrow preview ran them under the menu. It's a weighted row now (`Panel::weighted_row`, D-422): Square / Fill / Sphere weighs 1 and Pause / Restart 2, each shown whole or dropped, the mesh's first. Its right padding is the menu's laid-out width plus its inset and a gap (`ShaderPane::reserve_right`, from `EditorArea::sync_previews`), 190 px until the menu's been laid out.
+- **Verified:** the renderer's tests and the new one; snapshots of a shader in the preview split at several widths (below).
+
+### D-1081 · Dark's popups darker, as its frame (user)
+
+- **What (Chris):** "Let's also darken the popups a little to match the main app."
+- **Decided:** `ui.popup` #242528 → #1e1f22 (D-1074 had it at the site's #242528): one step above the shell (#1b1c1f) and clear of the islands (#121314) it opens over, and beside the menus' #1e2024. Documentation's code in popups (`editor.doc_code`) is the popup's colour again (`"ui.popup"`), as it was before D-1074 took it 8 darker on its own. Borders (`popup_border` #4e5157) stay, so a popup's edge reads on the darker fill. Darcula and High Contrast set their own popups.
+- **Verified:** snapshots of Search Everywhere and a completion popup over the editor (below).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

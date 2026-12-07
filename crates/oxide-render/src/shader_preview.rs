@@ -374,6 +374,10 @@ fn oxide_vertex(
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Samples a pixel (D-1080): a mesh's edges (the sphere's outline)
+/// antialiased, resolved into the picture read back. Four is what every
+/// adapter takes for these formats.
+const SAMPLES: u32 = 4;
 /// Floats a vertex holds: position, normal, uv.
 const VERTEX_FLOATS: usize = 8;
 
@@ -400,7 +404,9 @@ struct Renderer {
     plane: MeshBuffers,
     sphere: MeshBuffers,
     compiled: Option<Compiled>,
-    target: Option<(u32, u32, wgpu::Texture, wgpu::Texture)>,
+    /// The size, the multisampled colour, the resolved picture and the
+    /// (multisampled) depth.
+    target: Option<(u32, u32, wgpu::Texture, wgpu::Texture, wgpu::Texture)>,
 }
 
 impl Renderer {
@@ -575,7 +581,10 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -643,7 +652,7 @@ impl Renderer {
         let compiled = self.compiled.as_ref()?;
         let (w, h) = (view.size.0.clamp(1, 8192), view.size.1.clamp(1, 8192));
         if self.target.as_ref().is_none_or(|t| (t.0, t.1) != (w, h)) {
-            let texture = |format, usage| {
+            let texture = |format, usage, sample_count| {
                 self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("preview target"),
                     size: wgpu::Extent3d {
@@ -652,7 +661,7 @@ impl Renderer {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage,
@@ -662,11 +671,13 @@ impl Renderer {
             self.target = Some((
                 w,
                 h,
+                texture(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT, SAMPLES),
                 texture(
                     COLOR,
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    1,
                 ),
-                texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT),
+                texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT, SAMPLES),
             ));
         }
         let matrices = Matrices::new(view, (w, h));
@@ -683,7 +694,8 @@ impl Renderer {
             }
             self.queue.write_buffer(b, 0, &bytes);
         }
-        let (_, _, color, depth) = self.target.as_ref()?;
+        let (_, _, samples, color, depth) = self.target.as_ref()?;
+        let samples_view = samples.create_view(&Default::default());
         let color_view = color.create_view(&Default::default());
         let depth_view = depth.create_view(&Default::default());
         let mesh = match view.mesh {
@@ -699,9 +711,9 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("preview"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
+                    view: &samples_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: Some(&color_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: bg[0] as f64,
@@ -709,7 +721,8 @@ impl Renderer {
                             b: bg[2] as f64,
                             a: bg[3] as f64,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        // Only the resolved picture is kept.
+                        store: wgpu::StoreOp::Discard,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1186,6 +1199,28 @@ struct P { time: f32, tint: vec3f }
         p.uniforms.clear();
         assert!(r.compile(p).is_err());
         assert!(r.render(&view).is_none(), "nothing to draw");
+    }
+
+    /// The sphere's outline is antialiased (D-1080): along the middle row,
+    /// red sphere on blue, pixels between the two where it meets the
+    /// background, not a hard step.
+    #[test]
+    fn the_sphere_s_edge_is_smooth() {
+        let mut r = Renderer::new();
+        r.compile(program(RED)).unwrap();
+        let view = View {
+            mesh: Mesh::Sphere,
+            size: (128, 128),
+            background: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let f = r.render(&view).unwrap();
+        let blended = (0..128)
+            .flat_map(|y| (0..128).map(move |x| (x, y)))
+            .map(|(x, y)| px(&f, x, y))
+            .filter(|p| (16..240).contains(&p[0]) && (16..240).contains(&p[2]))
+            .count();
+        assert!(blended > 20, "{blended} edge pixels blended");
     }
 
     /// Through its thread: a program with its own vertex stage compiles,

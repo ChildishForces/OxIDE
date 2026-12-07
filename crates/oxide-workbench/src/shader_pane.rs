@@ -52,6 +52,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// How long typing rests before the shader compiles again (a debounce).
 const PAUSE: Duration = Duration::from_millis(300);
+/// The toolbar's right end kept clear of the view menu until its width
+/// is known (D-1080).
+const RESERVED: f32 = 190.0;
 
 /// What the pane's widgets asked for, read each frame.
 #[derive(Default)]
@@ -75,6 +78,9 @@ struct Input {
 
 pub struct ShaderPane {
     prepare: crate::language::ShaderPreviewContribution,
+    /// The toolbar, and what its right end keeps clear (D-1080).
+    bar: WidgetId,
+    reserved: f32,
     preview: Option<ShaderPreview>,
     canvas: WidgetId,
     status: WidgetId,
@@ -116,32 +122,22 @@ impl ShaderPane {
             pitch: 0.35,
             ..Default::default()
         }));
-        // The toolbar.
-        let bar = tree.add_child(
-            pane,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Row,
-                flex_shrink: 0.0,
-                align_items: AlignItems::CENTER,
-                gap: oxide_ui::kit::taffy::Size {
-                    width: pad(8.0),
-                    height: pad(0.0),
-                },
-                // Clear of the view menu at the tab's top right.
-                padding: oxide_ui::kit::taffy::Rect {
-                    left: pad(10.0),
-                    right: pad(190.0),
-                    top: pad(5.0),
-                    bottom: pad(5.0),
-                },
-                min_size: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentageAuto::auto(),
-                    height: LengthPercentageAuto::length(36.0),
-                },
-                ..Default::default()
-            }),
-        );
-        // The segmented control fills its holder: 150 px of it.
+        // The toolbar: a weighted row (D-1080), whose controls are shown
+        // whole or dropped, the mesh's first, never under the view menu
+        // floating at the tab's top right; its padding keeps the menu's
+        // width clear (`reserve_right`).
+        let mut row = Panel::weighted_row(8.0);
+        row.style.flex_grow = 0.0;
+        row.style.flex_shrink = 0.0;
+        row.style.padding = oxide_ui::kit::taffy::Rect {
+            left: pad(10.0),
+            right: pad(RESERVED),
+            top: pad(5.0),
+            bottom: pad(5.0),
+        };
+        row.style.min_size.height = LengthPercentageAuto::length(36.0);
+        let bar = tree.add_child(pane, row);
+        // The segmented control fills its holder: 210 px of it.
         let seg = tree.add_child(
             bar,
             Panel::new(Style {
@@ -153,6 +149,7 @@ impl ShaderPane {
                 ..Default::default()
             }),
         );
+        tree.set_drop_weight(seg, Some(1));
         let i = input.clone();
         tree.add_child(
             seg,
@@ -182,6 +179,7 @@ impl ShaderPane {
                 }
             }),
         );
+        tree.set_drop_weight(play, Some(2));
         tree.add_child(pane, hairline());
         // The picture over the Uniforms panel.
         let body = tree.add_child(pane, Panel::new(grow_column()));
@@ -271,6 +269,8 @@ impl ShaderPane {
         );
         Self {
             prepare,
+            bar,
+            reserved: RESERVED,
             preview: None,
             canvas,
             status,
@@ -313,6 +313,20 @@ impl ShaderPane {
     /// Each frame: compile after a pause in typing, take the preview's
     /// events, follow the widgets, and ask for a frame when one's due.
     /// Returns the errors when they changed (for the editor and Problems).
+    /// Keep the toolbar's right `px` clear: the view menu floating over
+    /// it (D-1080). Its controls past that are dropped, never overlapped.
+    pub fn reserve_right(&mut self, tree: &mut WidgetTree, px: f32) {
+        let px = px.ceil();
+        if px == self.reserved {
+            return;
+        }
+        if let Some(p) = tree.get_mut_quiet::<Panel>(self.bar) {
+            p.style.padding.right = LengthPercentage::length(px);
+            self.reserved = px;
+            tree.set_needs_layout();
+        }
+    }
+
     pub fn sync(
         &mut self,
         tree: &mut WidgetTree,
