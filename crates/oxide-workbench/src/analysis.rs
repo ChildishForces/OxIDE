@@ -4447,12 +4447,14 @@ impl Analysis {
     }
 
     /// New server specs (settings changed them, D-160): servers whose
-    /// command or settings changed restart with the new ones.
+    /// command, settings or initialization options changed restart with
+    /// the new ones (a server read only at start: D-1071).
     pub fn reconfigure(&mut self, specs: Vec<LanguageServer>, waker: Option<&Waker>) {
         let changed: Vec<usize> = (0..self.specs.len().min(specs.len()))
             .filter(|&i| {
                 self.specs[i].command != specs[i].command
                     || self.specs[i].settings != specs[i].settings
+                    || self.specs[i].init_options != specs[i].init_options
             })
             .collect();
         self.specs = specs;

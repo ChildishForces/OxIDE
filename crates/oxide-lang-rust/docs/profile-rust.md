@@ -3,33 +3,44 @@ id: profile-rust
 title: Rust and Cargo
 group: Languages
 order: 91
-summary: How OxIDE works with Rust and Cargo projects, covering rust-analyzer, the Cargo tool window, Cargo sync, Clippy on save, running, testing and debugging.
+summary: How OxIDE works with Rust and Cargo projects, covering the language server (Rust Glancer or rust-analyzer), the Cargo tool window, Cargo sync, Clippy on save, running, testing and debugging.
 icon: main.rs
 ---
-OxIDE's Rust support comes in two parts. The **Rust language** is always on. It provides highlighting, rust-analyzer, the ▶ markers in the gutter, the Cargo run configuration type and debugging with lldb-dap. The **Rust profile** turns on when the project is a Cargo project. It adds the Cargo tool window, Cargo sync, Clippy on save, Cargo's file icons and the excluded `target` folder. For how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
+OxIDE's Rust support comes in two parts. The **Rust language** is always on. It provides highlighting, the language server (Rust Glancer, or rust-analyzer if you choose it), the ▶ markers in the gutter, the Cargo run configuration type and debugging with lldb-dap. The **Rust profile** turns on when the project is a Cargo project. It adds the Cargo tool window, Cargo sync, Clippy on save, Cargo's file icons and the excluded `target` folder. For how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
 
 ## When the Rust profile is active
 
-The profile is active when the project's folder has a `Cargo.toml`, or a folder in it does (a folder of Cargo projects, which you [attach](#cargo-projects-attach-and-detach)). When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one rust-analyzer would load. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
+The profile is active when the project's folder has a `Cargo.toml`, or a folder in it does (a folder of Cargo projects, which you [attach](#cargo-projects-attach-and-detach)). When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one the language server loads. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
 
 While the profile is active:
 
 - the **Cargo** tool window is on the right-hand side;
 - Cargo sync runs when the project opens, and again whenever a `Cargo.toml` changes;
-- rust-analyzer runs Clippy after every save;
+- the language server runs Clippy after every save;
 - the `target` folder is excluded from the project;
 - `Cargo.toml` and `Cargo.lock` get Cargo's icons in the Project view and on editor tabs;
 - with **File Nesting** on (the Project view's **Options ▸ Appearance**), `Cargo.lock` shows under the `Cargo.toml` beside it;
 - the Project view's right-click menu has RustRover's **Rust ▸**: on a Rust file, **Reformat File with Rustfmt**, **Reformat Cargo Project with Rustfmt**, **Share in Playground** (the whole file; see [Share in Playground](#share-in-playground)) and **Rust REPL**; on a folder or a `Cargo.toml`, the project's reformat and the REPL;
 - in each package (a folder with a `Cargo.toml`), `src` and `examples` are marked as source folders, and `tests` and `benches` as test source folders, in the [Project view](doc:project-view).
 
-## rust-analyzer
+## The language server
 
-rust-analyzer is the language server for `.rs` files. It provides completion, diagnostics, hover, navigation, inlay hints, semantic highlighting and refactorings. OxIDE does not bundle rust-analyzer. It runs the `rust-analyzer` program it finds on your `PATH`, which normally means the one rustup installs. Install it with `rustup component add rust-analyzer` if you don't have it. OxIDE uses your login shell's `PATH` and also looks in the usual install folders, including `~/.cargo/bin`, even when you start OxIDE from the Dock or the Finder.
+The language server for `.rs` files gives you completion, diagnostics, hover, navigation, inlay hints, semantic highlighting and refactorings. OxIDE can run either of two, chosen in {{action:ide.settings}} under **Languages & Frameworks ▸ Rust ▸ Language Server ▸ Language server**. The server restarts when you change it.
 
-Each Rust file is served by the rust-analyzer instance for its Cargo workspace, found in the same way as the project root described above.
+| | **Rust Glancer** (the default) | **rust-analyzer** |
+|---|---|---|
+| Memory | Under 100 MB at rest for a realistic project: it keeps its index on disk, in `target/rust_glancer` | Holds the whole project in memory: 1 to 2 GB on a mid-sized project, much more on a large one |
+| Reopening | Its index is kept, so a project it has seen is ready almost at once | Analyzes the project again each time |
+| Completeness | Younger and less complete: no macro expansion, build scripts aren't run, type inference and trait solving aren't finished, code under features that are off isn't faded, and new imports or impls in other files count once they're saved | Complete |
+| Where it comes from | `rust-glancer` on your `PATH` or in `~/.cargo/bin` if you've installed it; otherwise OxIDE downloads Rust Glancer 0.5.3 from its GitHub release once, asking first, and checks it against the SHA-256 it expects | The `rust-analyzer` rustup installs (`rustup component add rust-analyzer`), found on your `PATH` |
 
-To use a different rust-analyzer, open {{action:ide.settings}} and go to **Languages & Frameworks ▸ Rust**. Under **Language Server**, set **rust-analyzer executable** to a program name on the `PATH` or to a full path. The server restarts when you change this setting.
+Both need the standard library's source to analyze it: `rustup component add rust-src`.
+
+Each Rust file is served by the server for its Cargo workspace, found in the same way as the project root described above. OxIDE uses your login shell's `PATH` and also looks in the usual install folders, including `~/.cargo/bin`, even when you start OxIDE from the Dock or the Finder.
+
+To run a particular build of either, set **Rust Glancer executable** or **rust-analyzer executable**, under the same **Language Server** heading, to a program name on the `PATH` or to a full path.
+
+With Rust Glancer, **Expand Macro Recursively** and **External Documentation** ({{keys:editor.externalDocumentation}}) aren't available: they're rust-analyzer's own requests, and the language server says it couldn't answer. The inlay hint settings below, and those under **Other server settings OxIDE applies**, are rust-analyzer's: Rust Glancer shows its own hints.
 
 ### Inlay hints
 
@@ -50,7 +61,7 @@ rust-analyzer's inlay hints follow RustRover's defaults: type hints, parameter n
 
 ### Other server settings OxIDE applies
 
-OxIDE also configures rust-analyzer in these ways:
+With rust-analyzer, OxIDE also configures it in these ways:
 
 - it primes the cache when the project opens;
 - its experimental diagnostics are off;
@@ -58,7 +69,7 @@ OxIDE also configures rust-analyzer in these ways:
 
 ### Context actions, Surround With and Unwrap
 
-{{action:editor.showIntentionActions}} lists rust-analyzer's assists (invert if, imports, missing match arms, extract and many more). {{action:editor.surroundWith}} puts the selected lines in an if, if/else, while, for, loop, block or `unsafe` block; {{action:editor.unwrap}} removes an if, else, loop or `unsafe` block around the caret, keeping its contents.
+{{action:editor.showIntentionActions}} lists the language server's actions: rust-analyzer's assists (invert if, imports, missing match arms, extract and many more), or Rust Glancer's code actions. {{action:editor.surroundWith}} puts the selected lines in an if, if/else, while, for, loop, block or `unsafe` block; {{action:editor.unwrap}} removes an if, else, loop or `unsafe` block around the caret, keeping its contents.
 
 ![Completion in Rust from rust-analyzer: a type's methods with their signatures, its traits' methods, postfix templates, and the methods the service's type has, with their signatures](screenshot:rust-completion)
 
@@ -130,7 +141,7 @@ The [Problems](doc:problems) tool window has a **Rustfmt** tab, as RustRover's h
 
 ## Clippy on save: the external linter
 
-After every save, autosaves included, rust-analyzer runs the **external linter**, `cargo clippy`, over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
+After every save, autosaves included, the language server runs the **external linter**, `cargo clippy`, over the workspace (Rust Glancer as `cargo clippy --workspace`, with the arguments and environment you give it). Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
 
 To change it, open **Settings ▸ Languages & Frameworks ▸ Rust ▸ External Linters** (RustRover's page):
 
@@ -527,6 +538,8 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 
 | Settings page | Setting | Default |
 |---|---|---|
+| Languages & Frameworks ▸ Rust | **Language server**: Rust Glancer or rust-analyzer | Rust Glancer |
+| Languages & Frameworks ▸ Rust | **Rust Glancer executable**: empty for one installed, else OxIDE's download | empty |
 | Languages & Frameworks ▸ Rust | **rust-analyzer executable** | `rust-analyzer` |
 | Languages & Frameworks ▸ Rust | **Type hints**, **Parameter name hints**, **Method chain hints** | on |
 | Languages & Frameworks ▸ Rust | **Complete names from other modules, adding their imports** | on |

@@ -32,6 +32,7 @@ pub mod refactor;
 pub mod requests;
 pub mod run;
 pub mod runnables;
+pub mod server;
 pub mod templates;
 pub mod typing;
 
@@ -210,54 +211,9 @@ impl Language for Rust {
                 icon: oxide_render::Icon::from_svg(include_bytes!("../icons/rustFile.svg"))
                     .expect("bundled icon is valid SVG"),
             }],
-            language_servers: vec![LanguageServer {
-                language_id: "rust",
-                extensions: vec!["rs"],
-                command: "rust-analyzer".into(),
-                args: Vec::new(),
-                npx_package: None,
-                document_languages: Vec::new(),
-                home_dirs: Vec::new(),
-                program_for: None,
-                launch_for: None,
-                init_for: None,
-                install_hint: None,
-                init_options: None,
-                // Its `experimental/serverStatus` says when it's loaded.
-                on_start: None,
-                runtime_download: None,
-                watch_files: false,
-                download: None,
-                env: Vec::new(),
-                reports_status: true,
-                settings: json!({
-                    "cachePriming": { "enable": true },
-                    // Checking on save runs the build tool: off unless a
-                    // profile turns it on (the Rust profile runs Clippy,
-                    // D-125).
-                    "checkOnSave": false,
-                    "diagnostics": { "experimental": { "enable": false } },
-                    // Search Everywhere's Symbols tab wants functions too,
-                    // not only types (D-081).
-                    "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
-                    // Inlay hints as RustRover shows them (D-101): types,
-                    // parameter names and chains; no `// fn name` after
-                    // long blocks' closing braces.
-                    "inlayHints": { "closingBraceHints": { "enable": false } },
-                }),
-                root_for: workspace_root,
-                semantic_capture,
-                consent: None,
-                companion: None,
-                settings_for: None,
-                // Search Everywhere's "Include non-project items" (D-904):
-                // rust-analyzer's own `workspace/symbol` scope, which
-                // leaves dependencies out unless asked.
-                library_symbols: Some(serde_json::json!({
-                    "searchScope": "workspaceAndDependencies"
-                })),
-                wanted: None,
-            }],
+            // Rust Glancer, or rust-analyzer when chosen (D-1071):
+            // `configure` switches it.
+            language_servers: vec![server::glancer(semantic_capture)],
             // Axum's endpoints, their handlers' gutter marks and nested
             // routes' whole paths (D-914).
             // Axum's endpoints (D-914), and docs.rs beside Cargo.toml's
@@ -307,6 +263,22 @@ impl Language for Rust {
                 // The toolchain's (D-754) are the Cargo profile's (D-758):
                 // finding it runs rustc and rustup in the project, which
                 // its `rust-toolchain.toml` chooses.
+                // Rust Glancer or rust-analyzer (D-1071).
+                SettingDef::choice(
+                    server::SERVER,
+                    "Language server",
+                    PAGE,
+                    &[
+                        (server::GLANCER, "Rust Glancer"),
+                        (server::ANALYZER, "rust-analyzer"),
+                    ],
+                    server::GLANCER,
+                )
+                .help("Rust Glancer keeps its index on disk and uses far less memory, but is younger and does less: it doesn't expand macros, run build scripts or infer every type. rust-analyzer is complete and holds the project in memory (gigabytes on a large one). The server restarts when it changes.")
+                .section("Language Server"),
+                SettingDef::text(server::GLANCER_PATH, "Rust Glancer executable", PAGE, "")
+                    .help("A name on the PATH or a full path. Empty: `rust-glancer` where programs are installed (the PATH, ~/.cargo/bin), else OxIDE downloads Rust Glancer 0.5.3 from its GitHub release, asking first.")
+                    .section("Language Server"),
                 SettingDef::text(
                     "rust.server.path",
                     "rust-analyzer executable",
@@ -700,8 +672,20 @@ pub(crate) const PAGE: &str = "Languages & Frameworks/Rust";
 /// RustRover's Debugger ▸ Rust page (D-635).
 const DEBUGGER_PAGE: &str = "Build, Execution, Deployment/Debugger/Rust";
 
-/// The Rust page's settings on rust-analyzer (D-160).
+/// The Rust page's settings on its server: which one (D-1071), and
+/// rust-analyzer's own (D-160).
 fn configure(s: &Settings, server: &mut LanguageServer) {
+    if !server::analyzer_chosen(s) {
+        // Rust Glancer: one given or installed, else OxIDE's download.
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(program) = server::glancer_program(s, home.as_deref()) {
+            server.command = program;
+            server.launch_for = None;
+            server.download = None;
+        }
+        return;
+    }
+    *server = server::analyzer(semantic_capture);
     let path = s.text("rust.server.path");
     if !path.trim().is_empty() {
         server.command = path;
@@ -966,6 +950,8 @@ mod tests {
         let lang = Rust.contributions();
         let mut settings = Settings::default();
         settings.declare(lang.settings.clone());
+        // rust-analyzer's settings: chosen over Rust Glancer (D-1071).
+        settings.set(server::SERVER, Some(json!(server::ANALYZER)), Scope::Global);
         let spec = |settings: &Settings| {
             oxide_workbench::language::configured(
                 &lang.language_servers,
@@ -1116,7 +1102,10 @@ mod tests {
             .canonicalize()
             .unwrap();
         let c = Rust.contributions();
-        assert_eq!(c.language_servers[0].command, "rust-analyzer");
+        // Rust Glancer unless rust-analyzer is chosen (D-1071).
+        assert_eq!(c.language_servers[0].command, "rust-glancer");
+        assert_eq!(c.language_servers[0].args, ["lsp"]);
+        assert!(c.language_servers[0].download.is_some());
         assert_eq!(
             (c.language_servers[0].root_for)(&fixture.join("src/main.rs")).unwrap(),
             fixture

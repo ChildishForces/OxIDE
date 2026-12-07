@@ -19,6 +19,7 @@ mod diagrams;
 mod features;
 mod fmt;
 pub mod generate;
+mod glancer;
 pub mod linter;
 mod manifest;
 mod model;
@@ -870,9 +871,25 @@ enum SyncMsg {
 /// The Cargo page in Settings (Languages & Frameworks).
 const PAGE: &str = "Languages & Frameworks/Rust/Cargo";
 
-/// The Cargo page's settings on rust-analyzer: checking on save (D-125,
-/// D-160).
+/// The Cargo page's settings on the Rust server: checking on save (D-125,
+/// D-160), features and the target (D-599). Rust Glancer takes them as its
+/// `initializationOptions` (D-1071), rust-analyzer as its settings.
 fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServer) {
+    if !crate::server::analyzer_chosen(s) {
+        let linter = linter::Linter::from_settings(s);
+        let options = glancer::glancer_options(
+            &crate::list(&s.text("cargo.features")),
+            s.bool("cargo.no_default_features"),
+            &s.text("cargo.target"),
+            linter.on_the_fly,
+            linter.clippy,
+            &linter.args,
+            &linter.env,
+        );
+        let init = server.init_options.get_or_insert_with(|| json!({}));
+        oxide_workbench::language::merge(init, &options);
+        return;
+    }
     // Features (a list or `all`) and the target (none: this machine's),
     // D-599.
     let features = crate::list(&s.text("cargo.features"));
@@ -1719,10 +1736,46 @@ mod tests {
         let mut settings = oxide_workbench::settings::Settings::default();
         settings.declare(c.settings.clone());
         settings.declare(lang.settings);
-        let mut configs = c.server_config;
-        configs.extend(lang.server_config);
+        // The app's order: the language's configuration, then the
+        // profile's over it.
+        let mut configs = lang.server_config;
+        configs.extend(c.server_config);
+        use oxide_workbench::settings::Scope;
+        // Rust Glancer by default (D-1071): the same settings as its
+        // initialization options.
         let servers =
             oxide_workbench::language::configured(&lang.language_servers, &configs, &settings);
+        let init = servers[0]
+            .init_options
+            .clone()
+            .expect("Rust Glancer's options");
+        assert_eq!(servers[0].args, ["lsp"]);
+        assert_eq!(init["diagnostics"]["onSave"], true);
+        assert_eq!(init["diagnostics"]["command"], "clippy");
+        assert_eq!(init["diagnostics"]["cargoArguments"][0], "--workspace");
+        assert_eq!(init["cargo"]["allFeatures"], false);
+        assert_eq!(init["cargo"]["features"], json!([]));
+        assert!(init["cargo"].get("target").is_none());
+        assert_eq!(init["cfg"]["test"], true, "the language's own options kept");
+        assert!(servers[0].settings.is_null(), "none of rust-analyzer's");
+        settings.set("cargo.features", Some(json!("all")), Scope::Project);
+        let init =
+            oxide_workbench::language::configured(&lang.language_servers, &configs, &settings)
+                .remove(0)
+                .init_options
+                .unwrap();
+        assert_eq!(init["cargo"]["allFeatures"], true);
+        settings.set("cargo.features", None, Scope::Project);
+        // rust-analyzer when chosen: its settings.
+        settings.set(
+            crate::server::SERVER,
+            Some(json!(crate::server::ANALYZER)),
+            Scope::Global,
+        );
+        let servers =
+            oxide_workbench::language::configured(&lang.language_servers, &configs, &settings);
+        assert_eq!(servers[0].command, "rust-analyzer");
+        assert!(servers[0].init_options.is_none());
         assert_eq!(servers[0].settings["checkOnSave"], true);
         assert_eq!(servers[0].settings["check"]["command"], "clippy");
         assert_eq!(servers[0].settings["cachePriming"]["enable"], true);
@@ -1731,7 +1784,6 @@ mod tests {
         assert_eq!(servers[0].settings["cargo"]["features"], json!([]));
         assert_eq!(servers[0].settings["cargo"]["noDefaultFeatures"], false);
         assert!(servers[0].settings["cargo"]["target"].is_null());
-        use oxide_workbench::settings::Scope;
         settings.set(
             "cargo.features",
             Some(json!("serde, tokio")),
