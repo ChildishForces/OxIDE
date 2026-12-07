@@ -1,6 +1,7 @@
 # Darcula (S21): IntelliJ's classic dark theme, greyer than Dark's
 # Islands, with its panels in #3c3f41 and the editor in #2b2b2b. Extends
-# Dark: what isn't set here is Dark's.
+# Dark: what isn't set here is Dark's. Dark's surfaces are a step darker than
+# IntelliJ's (D-1074), so Darcula sets every surface it shows.
 
 name = "Darcula"
 extends = "Dark"
@@ -32,6 +33,12 @@ text_secondary = "#8c8c8c"
 selection = "#2f65ca"
 tree_selection = "#0d293e"
 list_selection = "#0d293e"
+fill_hover = "#393a3e"
+checker_light = "#3c3f41"
+checker_dark = "#313335"
+tree_selection_inactive = "#43454a"
+log_current_branch = "#2c3036"
+indent_guide = "#313337"
 
 [tabs]
 selected = "#4e5254"
@@ -39,8 +46,117 @@ selected_border = "#515151"
 hover = "#45494a"
 
 [editor]
+code = "editor.text"
 debug_value_changed = "#e08855"
 gutter = "#313335"
 current_line = "#323232"
 line_number = "#606366"
 selection = "#214283"
+right_margin = "#393b40"
+method_separator = "#393b40"
+inlay_background = "#3b3e40"
+fold_row = "#232427"
+doc_code = "#2b2d30"
+
+[button]
+disabled = "#2b2d30"
+background = "#4c5052"
+hover = "#55595b"
+pressed = "#3c3f41"
+border = "#5e6060"
+hover_border = "#6b6d6e"
+text = "#dfe1e5"
+default = "#365880"
+default_hover = "#3d6489"
+default_pressed = "#2b4a70"
+default_border = "#4c708c"
+default_text = "#dfe1e5"
+disabled_border = "#43454a"
+
+[checkbox]
+list_background = "#2b2d30"
+background = "#43494a"
+border = "#6b6b6b"
+
+[segmented]
+selected = "#2e2f30"
+
+[popup_button]
+flat_tint = "#393b40"
+hover = "#313338"
+background = "#2b2d30"
+
+[diagram]
+node = "#2b2d30"
+group = "#232427"
+
+[syntax]
+# Code colours as they were: Dark's are Material Theme Ocean's (D-1078).
+keyword = "#cc7832"
+"variable.builtin" = "syntax.keyword"
+escape = "syntax.keyword"
+storageclass = "syntax.keyword"
+conditional = "syntax.keyword"
+repeat = "syntax.keyword"
+include = "syntax.keyword"
+string = "#6a8759"
+character = "syntax.string"
+comment = "#808080"
+"comment.documentation" = "#629755"
+number = "#6897bb"
+float = "syntax.number"
+"constant.builtin" = "syntax.number"
+boolean = "syntax.number"
+function = "#ffc66d"
+"function.method" = "syntax.function"
+method = "syntax.function"
+"function.macro" = "#4eade5"
+macro = "#4eade5"
+type = "#769aa5"
+"type.builtin" = "syntax.type"
+constructor = "syntax.type"
+constant = "#9876aa"
+property = "#9876aa"
+field = "#9876aa"
+"constant.static" = { color = "#9876aa", italic = true }
+attribute = "#bbb529"
+annotation = "#bbb529"
+tag = "#e8bf6a"
+label = "#20999d"
+lifetime = "#20999d"
+"type.parameter" = "#20999d"
+"markup.heading" = { bold = true }
+"markup.italic" = { italic = true }
+"markup.strong" = { bold = true }
+"markup.raw" = "#a9b7c6"
+"markup.link" = "#287bde"
+"markup.link.url" = "#287bde"
+"text.title" = { bold = true }
+"text.emphasis" = { italic = true }
+"text.strong" = { bold = true }
+"text.literal" = "#a9b7c6"
+"text.uri" = "#287bde"
+"string.escape" = "syntax.keyword"
+"diff.plus" = "syntax.string"
+"diff.minus" = "syntax.error"
+"punctuation.special" = "syntax.keyword"
+punctuation = {}
+operator = {}
+"variable.parameter" = {}
+module = {}
+"keyword.function" = "syntax.keyword"
+"keyword.storage" = "syntax.keyword"
+"keyword.modifier" = "syntax.keyword"
+"keyword.type" = "syntax.keyword"
+"type.qualifier" = "syntax.type"
+"keyword.control" = "syntax.keyword"
+"keyword.conditional" = "syntax.keyword"
+"keyword.repeat" = "syntax.keyword"
+"keyword.return" = "syntax.keyword"
+"keyword.exception" = "syntax.keyword"
+"keyword.coroutine" = "syntax.keyword"
+"string.special.symbol" = "syntax.string"
+
+[field]
+background = "tabs.selected"
+border = "#646464"

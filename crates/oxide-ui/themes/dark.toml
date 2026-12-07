@@ -1,6 +1,7 @@
-# OxIDE Dark (D-339): IntelliJ's Islands Dark frame with Darcula's editor
-# colours. Every key a theme can set is here; copy this file to start a
-# theme, or `extends = "Dark"` and set only what changes.
+# OxIDE Dark (D-339): IntelliJ's Islands Dark frame, its surfaces a step
+# darker than IntelliJ's, as on OxIDE's web site (D-1074), with Material Theme
+# Ocean's code colours (D-1078). Every key a theme can set is here; copy this
+# file to start a theme, or `extends = "Dark"` and set only what changes.
 #
 # Colours: "#rrggbb", "#rrggbbaa", "rgba(r, g, b, a)", a [palette] name, another
 # key ("ui.background"), or { color = "…", alpha = 0.5 }.
@@ -14,21 +15,21 @@ red = "#db5c5c"
 white = "#ffffff"
 
 [ui]
-background = "#1b1c1e"
-shell = "#26282b"
+background = "#121314"
+shell = "#1b1c1f"
 panel = "ui.background"
-popup = "#2b2d30"
-menu = "#26282c"
-dialog = "#191a1c"
-card = "#212326"
+popup = "#242528"
+menu = "#1e2024"
+dialog = "#111214"
+card = "#191a1c"
 banner = "#25324d"
-code_block = "#1e1f22"
-well = "#131415"
-fill = "#393b40"
-fill_strong = "#43454a"
-fill_subtle = "#2e2f30"
-fill_hover = "#393a3e"
-fill_control = "#313338"
+code_block = "#161719"
+well = "#0b0c0d"
+fill = "#313338"
+fill_strong = "#3b3d42"
+fill_subtle = "#262728"
+fill_hover = "#313236"
+fill_control = "#292b30"
 hover = "#ffffff10"
 hover_strong = "#ffffff17"
 pressed = "#ffffff29"
@@ -38,16 +39,16 @@ list_hover = "rgba(255, 255, 255, 0.05)"
 icon_hover = "rgba(255, 255, 255, 0.08)"
 icon_pressed = "rgba(255, 255, 255, 0.14)"
 table_header = "rgba(255, 255, 255, 0.04)"
-checker_light = "#3c3f41"
-checker_dark = "#313335"
+checker_light = "#343739"
+checker_dark = "#292b2d"
 shadow = "rgba(0, 0, 0, 0.45)"
 shadow_strong = "rgba(0, 0, 0, 0.5)"
 scrim = "rgba(0, 0, 0, 0.35)"
 border = "#515658"
-separator = "#26282c"
+separator = "#1e2024"
 border_strong = "#40434a"
 popup_border = "#4e5157"
-menu_border = "#33353b"
+menu_border = "#2b2d33"
 line = "#43454a"
 control_border = "#4e5157"
 focus_ring = "#3771e1"
@@ -66,10 +67,10 @@ checked = "blue"
 selection = "#2f65ca"
 selection_inactive = "#0d293e"
 tree_selection = "#2e436e"
-tree_selection_inactive = "#43454a"
-log_current_branch = "#2c3036"
+tree_selection_inactive = "#3b3d42"
+log_current_branch = "#24282e"
 list_selection = "#2a4371"
-indent_guide = "#313337"
+indent_guide = "#292b2f"
 drop_edge = "blue"
 drop_fill = "rgba(53, 116, 240, 0.16)"
 search_match = "#32593d"
@@ -98,31 +99,31 @@ shimmer = "#8c8f95"
 shimmer_glow = "#d1d3d9"
 
 [button]
-background = "#4c5052"
-hover = "#55595b"
-pressed = "#3c3f41"
-border = "#5e6060"
-hover_border = "#6b6d6e"
+background = "#25272b"
+hover = "#2d2f34"
+pressed = "#1c1d20"
+border = "#45484e"
+hover_border = "#55585f"
 text = "#dfe1e5"
-default = "#365880"
-default_hover = "#3d6489"
-default_pressed = "#2b4a70"
-default_border = "#4c708c"
-default_text = "#dfe1e5"
-disabled = "#2b2d30"
-disabled_border = "#43454a"
+default = "blue"
+default_hover = "#4682fa"
+default_pressed = "#2f65ca"
+default_border = "blue"
+default_text = "white"
+disabled = "#1a1b1e"
+disabled_border = "#2e3034"
 
 [field]
-background = "tabs.selected"
-border = "#646464"
+background = "#1b1c20"
+border = "#45484e"
 dark_background = "ui.dialog"
 dark_border = "ui.border_strong"
 inline_selection = "#214283"
 
 [checkbox]
-background = "#43494a"
-border = "#6b6b6b"
-list_background = "#2b2d30"
+background = "#1e2023"
+border = "#5a5d63"
+list_background = "#232528"
 list_border = "#6f737a"
 
 [bookmark]
@@ -131,26 +132,26 @@ mnemonic_border = "#8c7a45"
 
 [segmented]
 border = "#40434a"
-selected = "#2e2f30"
+selected = "#2b2d32"
 text = "#96999f"
 
 [tabs]
-selected = "#26282c"
+selected = "#1e2024"
 selected_border = "#40434a"
 focused = "#233558"
 focused_border = "#2e4d89"
-hover = "#222327"
+hover = "#1a1b1f"
 
 [search_field]
 toggle_on = "#2f4d8a"
 toggle_hover = "rgba(255, 255, 255, 0.1)"
 
 [popup_button]
-flat_tint = "#393b40"
+flat_tint = "#313338"
 flat_text = "#9fa2a8"
 flat_text_bright = "#dfe1e5"
-hover = "#313338"
-background = "#2b2d30"
+hover = "#292b30"
+background = "#232528"
 
 [scrollbar]
 thumb = "rgba(255, 255, 255, 0.18)"
@@ -170,11 +171,13 @@ stop_pressed = "#c94f4f"
 
 [editor]
 text = "#a9b7c6"
+# Code where no token colours it: Material Theme Ocean's foreground (D-1078, D-1079).
+code = "#babed8"
 caret = "#bbbbbb"
 gutter = "ui.background"
 annotation_recent = "#2d4a6e"
 annotation_hover = "#45484f"
-current_line = "#232428"
+current_line = "#1b1c20"
 line_number = "#606366"
 line_number_current = "#a1a3ab"
 selection = "#2f65ca"
@@ -185,10 +188,10 @@ usage_write = "#40332b"
 related = "#4a3f1f"
 related_text = "#d9b65f"
 whitespace = "#4f5257"
-right_margin = "#393b40"
-method_separator = "#393b40"
+right_margin = "#313338"
+method_separator = "#313338"
 inlay_text = "#8c8c8c"
-inlay_background = "#3b3e40"
+inlay_background = "#333638"
 snippet_current = "#6a9ec6"
 snippet_stop = "#5a5d63"
 error = "#bc3f3c"
@@ -200,7 +203,7 @@ typo = "#659c6b"
 grammar = "#3f9ea8"
 runtime_error = "#f49810"
 runtime_error_stripe = "#9e2927"
-fold_row = "#232427"
+fold_row = "#1b1c1f"
 scrollbar = "rgba(255, 255, 255, 0.12)"
 minimap_slider = "rgba(255, 255, 255, 0.06)"
 minimap_slider_hover = "rgba(255, 255, 255, 0.1)"
@@ -223,7 +226,7 @@ change_deleted = "#868a91"
 change_whitespace = "#6f737a"
 doc_text = "#6f9a7c"
 doc_guide = "#3f5f8f"
-doc_code = "#2b2d30"
+doc_code = "#232528"
 popup_prose = "#bcbec4"
 shadow = "rgba(0, 0, 0, 0.35)"
 popup_shadow = "rgba(0, 0, 0, 0.4)"
@@ -333,11 +336,11 @@ bright_cyan = "#00e5e5"
 bright_white = "#ffffff"
 
 [diagram]
-node = "#2b2d30"
+node = "#232528"
 node_border = "#5a5d63"
 text = "#dfe1e5"
 line = "#8c8f94"
-group = "#232427"
+group = "#1b1c1f"
 note = "#3d3324"
 note_border = "#806a3c"
 accent = "#25324d"
@@ -354,40 +357,55 @@ project_icon_text = "#ffffff"
 # Tree-sitter capture names (and the semantic tokens mapped to them). A
 # longer name falls back to its prefix: `function.method.call` → `function`.
 # `{}` marks a name as known with the default text style.
+# Material Theme Ocean's token colours (VS Code; its 34.7.16 build, as
+# shikijs/textmate-grammars-themes' material-theme-ocean.json; D-1078): its
+# TextMate scopes matched to these captures. Backgrounds stay Dark's.
 [syntax]
-keyword = "#cc7832"
-"variable.builtin" = "syntax.keyword"
-escape = "syntax.keyword"
-storageclass = "syntax.keyword"
-conditional = "syntax.keyword"
-repeat = "syntax.keyword"
+keyword = "#89DDFF"
+"variable.builtin" = "#89DDFF"
+escape = "#babed8"
+storageclass = "#C792EA"
+conditional = { color = "#89DDFF", italic = true }
+repeat = "syntax.conditional"
 include = "syntax.keyword"
-string = "#6a8759"
+"keyword.function" = "#C792EA"
+"keyword.storage" = "#C792EA"
+"keyword.modifier" = "#C792EA"
+"keyword.type" = "#C792EA"
+"type.qualifier" = "#C792EA"
+"keyword.control" = "syntax.conditional"
+"keyword.conditional" = "syntax.conditional"
+"keyword.repeat" = "syntax.conditional"
+"keyword.return" = "syntax.conditional"
+"keyword.exception" = "syntax.conditional"
+"keyword.coroutine" = "syntax.conditional"
+"string.special.symbol" = "#89DDFF"
+string = "#C3E88D"
 character = "syntax.string"
-comment = "#808080"
-"comment.documentation" = "#629755"
-number = "#6897bb"
+comment = { color = "#464B5D", italic = true }
+"comment.documentation" = "syntax.comment"
+number = "#F78C6C"
 float = "syntax.number"
-"constant.builtin" = "syntax.number"
-boolean = "syntax.number"
-function = "#ffc66d"
+"constant.builtin" = "#89DDFF"
+boolean = "#ff9cac"
+function = "#82AAFF"
 "function.method" = "syntax.function"
 method = "syntax.function"
-"function.macro" = "#4eade5"
-macro = "#4eade5"
-type = "#769aa5"
+"function.macro" = "syntax.function"
+macro = "syntax.function"
+type = "#FFCB6B"
 "type.builtin" = "syntax.type"
 constructor = "syntax.type"
-constant = "#9876aa"
-property = "#9876aa"
-field = "#9876aa"
-"constant.static" = { color = "#9876aa", italic = true }
-attribute = "#bbb529"
-annotation = "#bbb529"
-tag = "#e8bf6a"
-label = "#20999d"
-lifetime = "#20999d"
-"type.parameter" = "#20999d"
+constant = {}
+property = "#f07178"
+field = "#f07178"
+"constant.static" = { italic = true }
+attribute = "#C792EA"
+annotation = "#C792EA"
+tag = "#f07178"
+label = "#FFCB6B"
+lifetime = "#C792EA"
+"type.parameter" = "syntax.type"
 error = "#bc3f3c"
 "variable.mutable" = { underline = true }
 # Semantic highlighting's colours (S21): a local's, from its name.
@@ -402,30 +420,30 @@ error = "#bc3f3c"
 # Code a language server marks unused or inactive, and deprecated (D-598).
 "diagnostic.unnecessary" = "#72737a"
 "diagnostic.deprecated" = { strikethrough = true }
-"markup.heading" = { bold = true }
-"markup.italic" = { italic = true }
-"markup.strong" = { bold = true }
+"markup.heading" = { color = "#89DDFF", bold = true }
+"markup.italic" = { color = "#f07178", italic = true }
+"markup.strong" = { color = "#f07178", bold = true }
 "markup.strikethrough" = { strikethrough = true }
-"markup.raw" = "#a9b7c6"
-"markup.link" = "#287bde"
-"markup.link.url" = "#287bde"
+"markup.raw" = "#C3E88D"
+"markup.link" = "#f07178"
+"markup.link.url" = "#82AAFF"
 "markup.link.label" = { underline = true }
 "markup.link.text" = { underline = true }
-"text.title" = { bold = true }
-"text.emphasis" = { italic = true }
-"text.strong" = { bold = true }
-"text.literal" = "#a9b7c6"
-"text.uri" = "#287bde"
+"text.title" = { color = "#89DDFF", bold = true }
+"text.emphasis" = { color = "#f07178", italic = true }
+"text.strong" = { color = "#f07178", bold = true }
+"text.literal" = "#C3E88D"
+"text.uri" = "#82AAFF"
 "text.reference" = { underline = true }
-"string.escape" = "syntax.keyword"
+"string.escape" = "syntax.escape"
 # Patches and diffs (D-398): what's added and what's taken out.
 "diff.plus" = "syntax.string"
-"diff.minus" = "syntax.error"
-"punctuation.special" = "syntax.keyword"
-punctuation = {}
-operator = {}
+"diff.minus" = "#f07178"
+"punctuation.special" = "#89DDFF"
+punctuation = "#89DDFF"
+operator = "#89DDFF"
 variable = {}
-"variable.parameter" = {}
-module = {}
+"variable.parameter" = { italic = true }
+module = "#FFCB6B"
 markup = {}
 none = {}

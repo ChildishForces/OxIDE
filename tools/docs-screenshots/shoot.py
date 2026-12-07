@@ -858,8 +858,13 @@ def main():
             state = run / "state"
             state.mkdir(parents=True)
             # In English (US), as the pages are written, whatever this
-            # computer's language (D-1063).
-            settings = f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n' + shot.get("settings", "")
+            # computer's language (D-1063). Rust analyzed by rust-analyzer,
+            # installed with Rust, as the pictures show it: Rust Glancer,
+            # the default (D-1071), would first ask to download (D-1074).
+            settings = (
+                f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n'
+                '[rust]\nserver = "rust-analyzer"\n' + shot.get("settings", "")
+            )
             # Tools as OxIDE keeps them once downloaded, shared.
             for tool in shot.get("tools", []):
                 (state / "downloads").mkdir(exist_ok=True)

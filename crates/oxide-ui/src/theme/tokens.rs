@@ -247,8 +247,12 @@ tokens! {
     RUN_RED_PRESSED = "run_widget.stop_pressed";
 
     // ── Editor ──
-    /// The editor's default text.
+    /// The editor's default text, and text in controls (fields, lists,
+    /// tables, popups).
     TEXT = "editor.text";
+    /// Code's own colour where no token colours it (D-1079): the editor's
+    /// lines and highlighted code elsewhere.
+    CODE = "editor.code";
     CARET = "editor.caret";
     GUTTER = "editor.gutter";
     /// Blame annotations (D-662): a recent line's background (older ones

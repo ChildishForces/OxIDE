@@ -782,6 +782,8 @@ fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
         "label" => "label",
         "selfKeyword" => "variable.builtin",
         "selfTypeKeyword" => "keyword",
+        // `if`, `match`, `return`…: a theme may set them apart (D-1078).
+        "keyword" if modifiers.contains(&"controlFlow") => "keyword.control",
         "const" => "constant",
         "static" => "constant.static",
         "boolean" => "boolean",
@@ -948,6 +950,17 @@ pub fn rust_highlighter() -> Highlighter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Control-flow keywords keep their modifier as a capture of their own
+    /// (D-1078); other keywords stay keywords.
+    #[test]
+    fn control_flow_keywords_are_set_apart() {
+        assert_eq!(
+            semantic_capture("keyword", &["controlFlow"]),
+            Some("keyword.control")
+        );
+        assert_eq!(semantic_capture("keyword", &[]), Some("keyword"));
+    }
 
     /// Completion's settings reach rust-analyzer (D-599): imports
     /// excluded, postfix.

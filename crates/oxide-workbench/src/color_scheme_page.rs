@@ -389,7 +389,7 @@ impl ColorSchemePage {
             let styled = (self.styler)(d.language, d.text);
             let mono = SpanStyle {
                 family: Some(theme::MONO_FONT),
-                color: theme::TEXT.get(),
+                color: theme::CODE.get(),
                 ..Default::default()
             };
             let lines: Vec<StyledRow> = d
@@ -467,7 +467,7 @@ impl ColorSchemePage {
         let r = self.reqs.clone();
         tree.add_child(
             self.pane,
-            ColorWell::new(rgba(c.unwrap_or(theme::TEXT.get())))
+            ColorWell::new(rgba(c.unwrap_or(theme::CODE.get())))
                 .labeled(if c.is_some() {
                     "Color"
                 } else {
@@ -630,7 +630,7 @@ fn row_view(shown: &Shown, i: usize) -> StyledRow {
     let mut spans = vec![(
         0..swatch,
         SpanStyle {
-            color: c.unwrap_or(theme::TEXT.get()),
+            color: c.unwrap_or(theme::CODE.get()),
             ..Default::default()
         },
     )];

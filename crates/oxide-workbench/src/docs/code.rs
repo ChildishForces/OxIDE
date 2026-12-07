@@ -192,9 +192,9 @@ pub fn colour(export: &mut Value, syntax: &Syntax) {
         }
     }
     export["code_styles"] = styles.into_json();
-    // Plain code's colour: the editor's text in each theme.
+    // Plain code's colour: the editor's code colour in each theme (D-1079).
     let text = |t: &oxide_ui::theme::Theme| {
-        t.color("editor.text")
+        t.color("editor.code")
             .map(|c| {
                 look(&Highlight {
                     color: Some(c),

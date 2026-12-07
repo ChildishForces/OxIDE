@@ -5192,7 +5192,7 @@ impl EditorView {
                     .iter()
                     .rev()
                     .find(|(r, _)| r.contains(&byte))
-                    .map_or(theme::TEXT.get(), |(_, st)| st.color);
+                    .map_or(theme::CODE.get(), |(_, st)| st.color);
                 match runs.last_mut() {
                     Some((start, n, last)) if *last == color && *start + *n == col => *n += 1,
                     _ => runs.push((col, 1, color)),
@@ -7220,7 +7220,7 @@ impl EditorView {
             let shaped = cx.text.shape_line_styled(
                 &d.text,
                 &spans,
-                theme::TEXT.get(),
+                theme::CODE.get(),
                 &self.style,
                 cx.scale,
             );
@@ -7241,12 +7241,12 @@ impl EditorView {
         let shaped = match spans {
             Some(spans) => {
                 cx.text
-                    .shape_line_styled(&text, &spans, theme::TEXT.get(), &self.style, cx.scale)
+                    .shape_line_styled(&text, &spans, theme::CODE.get(), &self.style, cx.scale)
             }
             None => {
                 let spans = (self.highlight)(&text);
                 cx.text
-                    .shape_line(&text, &spans, theme::TEXT.get(), &self.style, cx.scale)
+                    .shape_line(&text, &spans, theme::CODE.get(), &self.style, cx.scale)
             }
         };
         self.lines.insert(key, shaped.clone());
@@ -8214,7 +8214,7 @@ impl Widget for EditorView {
                     text.insert_str(at, &p.text);
                     let spans = (self.highlight)(&text);
                     cx.text
-                        .shape_line(&text, &spans, theme::TEXT.get(), &self.style, s)
+                        .shape_line(&text, &spans, theme::CODE.get(), &self.style, s)
                 }
                 None => shaped_plain,
             };

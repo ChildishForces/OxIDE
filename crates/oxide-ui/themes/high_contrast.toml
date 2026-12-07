@@ -96,6 +96,7 @@ thumb = "rgba(255, 255, 255, 0.55)"
 thumb_active = "rgba(255, 255, 255, 0.8)"
 
 [editor]
+code = "editor.text"
 debug_value_changed = "#ff9a40"
 text = "#ffffff"
 caret = "#ffff00"
@@ -159,3 +160,51 @@ lifetime = "#33ffff"
 error = "#ff3333"
 "markup.raw" = "#ffffff"
 "text.literal" = "#ffffff"
+# Code colours as they were: Dark's are Material Theme Ocean's (D-1078).
+"variable.builtin" = "syntax.keyword"
+escape = "syntax.keyword"
+storageclass = "syntax.keyword"
+conditional = "syntax.keyword"
+repeat = "syntax.keyword"
+include = "syntax.keyword"
+character = "syntax.string"
+float = "syntax.number"
+"constant.builtin" = "syntax.number"
+boolean = "syntax.number"
+"function.method" = "syntax.function"
+method = "syntax.function"
+"type.builtin" = "syntax.type"
+constructor = "syntax.type"
+"constant.static" = { color = "#9876aa", italic = true }
+"markup.heading" = { bold = true }
+"markup.italic" = { italic = true }
+"markup.strong" = { bold = true }
+"markup.link" = "#287bde"
+"markup.link.url" = "#287bde"
+"text.title" = { bold = true }
+"text.emphasis" = { italic = true }
+"text.strong" = { bold = true }
+"text.uri" = "#287bde"
+"string.escape" = "syntax.keyword"
+"diff.plus" = "syntax.string"
+"diff.minus" = "syntax.error"
+"punctuation.special" = "syntax.keyword"
+punctuation = {}
+operator = {}
+"variable.parameter" = {}
+module = {}
+"keyword.function" = "syntax.keyword"
+"keyword.storage" = "syntax.keyword"
+"keyword.modifier" = "syntax.keyword"
+"keyword.type" = "syntax.keyword"
+"type.qualifier" = "syntax.type"
+"keyword.control" = "syntax.keyword"
+"keyword.conditional" = "syntax.keyword"
+"keyword.repeat" = "syntax.keyword"
+"keyword.return" = "syntax.keyword"
+"keyword.exception" = "syntax.keyword"
+"keyword.coroutine" = "syntax.keyword"
+"string.special.symbol" = "syntax.string"
+
+[segmented]
+selected = "#2e2f30"

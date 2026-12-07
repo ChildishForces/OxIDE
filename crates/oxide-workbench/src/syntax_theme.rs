@@ -47,7 +47,7 @@ impl Highlight {
 
     pub fn span_style(self) -> SpanStyle {
         SpanStyle {
-            color: self.color.unwrap_or(theme::TEXT.get()),
+            color: self.color.unwrap_or(theme::CODE.get()),
             bold: self.bold,
             italic: self.italic,
             underline: self.underline,
@@ -115,7 +115,7 @@ pub fn rainbow(name: &str) -> Color {
     let key = format!("variable.rainbow.{}", (h as usize % RAINBOW) + 1);
     capture_style(&key)
         .and_then(|h| h.color)
-        .unwrap_or_else(|| oxide_ui::theme::TEXT.get())
+        .unwrap_or_else(|| oxide_ui::theme::CODE.get())
 }
 
 /// The capture's style; `None` for names with no style (default text).
@@ -159,7 +159,7 @@ mod tests {
         .map(|n| key(rainbow(n)))
         .collect();
         assert!(all.len() >= 4, "{}", all.len());
-        assert!(!all.contains(&key(oxide_ui::theme::TEXT.get())));
+        assert!(!all.contains(&key(oxide_ui::theme::CODE.get())));
     }
 
     #[test]
@@ -199,6 +199,6 @@ mod tests {
             emphasis.span_style().color,
             theme::syntax_fg("comment.documentation")
         );
-        assert_eq!(Highlight::default().span_style().color, theme::TEXT.get());
+        assert_eq!(Highlight::default().span_style().color, theme::CODE.get());
     }
 }

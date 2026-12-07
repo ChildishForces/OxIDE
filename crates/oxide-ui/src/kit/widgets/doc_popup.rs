@@ -166,7 +166,7 @@ fn signature_spans(
                 .find(|(c, _)| c.start <= r.start && r.end <= c.end)
                 .map_or(SpanStyle::default(), |(_, s)| *s);
             let color = if base.color == SpanStyle::default().color {
-                theme::TEXT.get()
+                theme::CODE.get()
             } else {
                 base.color
             };
@@ -724,7 +724,7 @@ impl Reader<'_> {
             color: if link {
                 LINK.get()
             } else if is_code {
-                theme::TEXT.get()
+                theme::CODE.get()
             } else if self.quote > 0 {
                 theme::UI_TEXT_SECONDARY.get()
             } else {
@@ -2460,7 +2460,7 @@ impl DocPopup {
                                     text.shape_line_styled(
                                         l,
                                         &spans,
-                                        theme::TEXT.get(),
+                                        theme::CODE.get(),
                                         &mono,
                                         scale,
                                     )
@@ -4821,8 +4821,8 @@ mod tests {
         assert_eq!(at(8).color, fade(ty.color), "the other parameter faded");
         assert_eq!(
             at(12).color,
-            theme::TEXT.get(),
-            "current: default text, bright"
+            theme::CODE.get(),
+            "current: code's default colour, bright"
         );
         assert!(at(12).bold);
         assert_eq!(at(15).color, ty.color, "current: its type keeps its colour");

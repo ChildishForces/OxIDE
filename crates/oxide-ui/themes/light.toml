@@ -169,6 +169,7 @@ stop_pressed = "#c22e3e"
 
 [editor]
 text = "#080808"
+code = "editor.text"
 caret = "black"
 gutter = "ui.background"
 annotation_recent = "#c9dcf7"

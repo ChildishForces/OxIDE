@@ -11,7 +11,7 @@ This page covers how OxIDE looks and sounds: its theme, its density, the editor'
 
 OxIDE has these built-in themes:
 
-- **Dark** (the default): IntelliJ's Islands Dark, with Darcula's editor colors.
+- **Dark** (the default): IntelliJ's Islands Dark, a little darker, with Material Theme Ocean's code colors.
 - **Light**: IntelliJ's Islands Light, with IntelliJ Light's editor colors.
 - **Darcula**: IntelliJ's classic dark theme, grayer than Dark.
 - **IntelliJ Light**: the classic light theme, with gray panels and a white editor.

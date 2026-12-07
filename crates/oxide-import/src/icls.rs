@@ -183,7 +183,10 @@ pub fn to_theme(icls: &str, fallback: &str) -> Result<String, String> {
         }
     }
     if let Some(c) = editor_text {
+        // Code's colour where no token colours it, and the editor's text
+        // (D-1079).
         colors.push(("editor.text", c));
+        colors.push(("editor.code", c));
     }
     // Dark or light: the parent's, else the editor's background.
     let dark = match parent {
@@ -266,7 +269,7 @@ pub fn from_theme(t: &oxide_ui::theme::Theme) -> String {
         s.push_str("      </value>\n    </option>\n");
         s
     };
-    if let (Some(fg), Some(bg)) = (t.color("editor.text"), t.color("ui.background")) {
+    if let (Some(fg), Some(bg)) = (t.color("editor.code"), t.color("ui.background")) {
         out.push_str(&opt(
             "TEXT",
             vec![("FOREGROUND", hex(fg)), ("BACKGROUND", hex(bg))],
@@ -347,6 +350,7 @@ mod tests {
         assert!(t.dark);
         assert_eq!(t.color("editor.caret"), Some(Color::hex(0xf8f8f0)));
         assert_eq!(t.color("editor.text"), Some(Color::hex(0xf8f8f2)));
+        assert_eq!(t.color("editor.code"), Some(Color::hex(0xf8f8f2)));
         assert_eq!(t.color("editor.error"), Some(Color::hex(0xff0000)));
         let kw = t.syntax("keyword").unwrap().unwrap();
         assert_eq!(kw.color, Some(Color::hex(0xf92672)));
