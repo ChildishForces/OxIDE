@@ -144,16 +144,23 @@ impl TextSystem {
         let scale = scene.scale;
         let px = (size * scale).round().max(1.0) as u32;
         let key = (icon.id, px, icon_palette_generation());
-        let entry = match self.icons.get(&key) {
-            Some(e) => *e,
+        let entry = match self.icons.get_mut(&key) {
+            Some(e) => {
+                if let Some(e) = e {
+                    e.used = self.frame;
+                }
+                *e
+            }
             None => {
                 let e = icon.rasterize(px).and_then(|data| {
-                    let uv = self.color_atlas.allocate(px, px, data)?;
+                    let (uv, alloc) = self.place(AtlasKind::Color, px, px, data)?;
                     Some(GlyphEntry {
                         kind: AtlasKind::Color,
                         uv,
                         left: 0,
                         top: 0,
+                        alloc,
+                        used: self.frame,
                     })
                 });
                 // Not cached when the atlas is full: retried after reset.

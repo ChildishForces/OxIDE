@@ -2,7 +2,7 @@
 //! uploads. One instance per atlas texture (coverage masks, color glyphs).
 //! The glyph → location cache lives in `TextSystem`; see docs/rendering.md §4.
 
-use etagere::{AtlasAllocator, size2};
+use etagere::{AllocId, AtlasAllocator, size2};
 
 use crate::scene::Rect;
 
@@ -44,6 +44,11 @@ pub(crate) struct GlyphEntry {
     pub uv: Rect,
     pub left: i32,
     pub top: i32,
+    /// Its space in the atlas, to free when it's evicted.
+    pub alloc: AllocId,
+    /// The text system's frame it was last drawn in: one not drawn in the
+    /// current frame can be evicted to make room (D-1083).
+    pub used: u64,
 }
 
 pub(crate) struct PendingUpload {
@@ -81,20 +86,26 @@ impl Atlas {
     }
 
     /// Reserve space for a `w`×`h` image and queue its upload. Returns the
-    /// texel rectangle, or `None` (and sets `overflowed`) if the atlas is full.
-    pub fn allocate(&mut self, w: u32, h: u32, data: Vec<u8>) -> Option<Rect> {
+    /// texel rectangle and its allocation, or gives `data` back if there's
+    /// no room (the caller may evict and try again, else set `overflowed`).
+    pub fn allocate(&mut self, w: u32, h: u32, data: Vec<u8>) -> Result<(Rect, AllocId), Vec<u8>> {
         debug_assert_eq!(data.len() as u32, w * h * self.bytes_per_pixel);
         let Some(alloc) = self
             .allocator
             .allocate(size2(w as i32 + PAD * 2, h as i32 + PAD * 2))
         else {
-            self.overflowed = true;
-            return None;
+            return Err(data);
         };
         let x = (alloc.rectangle.min.x + PAD) as u32;
         let y = (alloc.rectangle.min.y + PAD) as u32;
         self.pending.push(PendingUpload { x, y, w, h, data });
-        Some(Rect::new(x as f32, y as f32, w as f32, h as f32))
+        Ok((Rect::new(x as f32, y as f32, w as f32, h as f32), alloc.id))
+    }
+
+    /// Free an allocation. Its texels stay until something new is
+    /// uploaded over them; nothing drawn from now on may refer to them.
+    pub fn deallocate(&mut self, id: AllocId) {
+        self.allocator.deallocate(id);
     }
 
     /// Forget every allocation. Stale texels stay in the texture but nothing

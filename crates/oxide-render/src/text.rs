@@ -416,6 +416,10 @@ pub struct TextSystem {
     /// Axis values for the next shaping only (`shape_line_varied`), as
     /// CSS's `font-variation-settings`.
     variations: Option<String>,
+    /// Frames ended so far ([`end_frame`](Self::end_frame)): glyphs and
+    /// icons note the one they were last drawn in, so a full atlas can
+    /// evict those the current frame hasn't drawn (D-1083).
+    pub(crate) frame: u64,
 }
 
 /// The installed font families whose regular face is fixed-pitch (the
@@ -513,6 +517,7 @@ impl TextSystem {
             registered: std::collections::HashSet::new(),
             coords: HashMap::new(),
             variations: None,
+            frame: 0,
         }
     }
 
@@ -550,6 +555,7 @@ impl TextSystem {
     /// glyphs it actually uses. Returns true if the caller should redraw
     /// (glyphs were missing from this frame).
     pub(crate) fn end_frame(&mut self) -> bool {
+        self.frame += 1;
         let mut reset = false;
         for kind in [AtlasKind::Mask, AtlasKind::Color] {
             let atlas = match kind {
@@ -566,6 +572,15 @@ impl TextSystem {
             }
         }
         reset
+    }
+
+    /// For a scene painted and never rendered (a snapshot's frames while it
+    /// waits, D-1083): as [`end_frame`](Self::end_frame) does after a
+    /// rendered one, reset an atlas that filled up while painting it, so
+    /// later frames find room. Returns whether one did (the scene is
+    /// missing glyphs: paint it again before rendering it).
+    pub fn discard_frame(&mut self) -> bool {
+        self.end_frame()
     }
 
     /// Shape a single line. `spans` assigns colors to byte ranges; bytes not
@@ -1091,8 +1106,13 @@ impl TextSystem {
                 embolden: g.embolden,
                 coords: g.coords,
             };
-            let entry = match self.glyphs.get(&key) {
-                Some(entry) => *entry,
+            let entry = match self.glyphs.get_mut(&key) {
+                Some(entry) => {
+                    if let Some(e) = entry {
+                        e.used = self.frame;
+                    }
+                    *entry
+                }
                 None => self.rasterize(key, g.size_px),
             };
             let Some(entry) = entry else { continue };
@@ -1143,19 +1163,65 @@ impl TextSystem {
                     .collect(),
             ),
         };
-        let atlas = match kind {
-            AtlasKind::Mask => &mut self.mask_atlas,
-            AtlasKind::Color => &mut self.color_atlas,
-        };
-        let uv = atlas.allocate(p.width, p.height, data)?;
+        let (uv, alloc) = self.place(kind, p.width, p.height, data)?;
         let entry = GlyphEntry {
             kind,
             uv,
             left: p.left,
             top: p.top,
+            alloc,
+            used: self.frame,
         };
         self.glyphs.insert(key, Some(entry));
         Some(entry)
+    }
+
+    /// Room in `kind`'s atlas for a `w`×`h` image, its upload queued. When
+    /// the atlas is full, the glyphs and icons this frame hasn't drawn are
+    /// evicted to make room (D-1083): the old instances of a variable
+    /// font's glyphs while its sliders move, text no longer on screen.
+    /// Only if it's still full (this frame alone fills it) does it set
+    /// `overflowed`, for the reset after the frame (D-019).
+    pub(crate) fn place(
+        &mut self,
+        kind: AtlasKind,
+        w: u32,
+        h: u32,
+        data: Vec<u8>,
+    ) -> Option<(Rect, etagere::AllocId)> {
+        let atlas = match kind {
+            AtlasKind::Mask => &mut self.mask_atlas,
+            AtlasKind::Color => &mut self.color_atlas,
+        };
+        let data = match atlas.allocate(w, h, data) {
+            Ok(placed) => return Some(placed),
+            Err(data) => data,
+        };
+        if atlas.overflowed {
+            // Already evicted what it could this frame.
+            return None;
+        }
+        // Nothing drawn this frame refers to an entry it hasn't drawn, and
+        // frames already submitted read the atlas before new uploads land.
+        let frame = self.frame;
+        let mut evict = |e: &Option<GlyphEntry>| match e {
+            Some(e) if e.kind == kind && e.used < frame => {
+                atlas.deallocate(e.alloc);
+                false
+            }
+            _ => true,
+        };
+        self.glyphs.retain(|_, e| evict(e));
+        if kind == AtlasKind::Color {
+            self.icons.retain(|_, e| evict(e));
+        }
+        match atlas.allocate(w, h, data) {
+            Ok(placed) => Some(placed),
+            Err(_) => {
+                atlas.overflowed = true;
+                None
+            }
+        }
     }
 
     /// The glyph's image from swash: offset to its subpixel bin, skewed,
@@ -1738,5 +1804,39 @@ mod tests {
         text.paint_line(&mut scene, &short, (0.0, 0.0));
         assert_eq!(scene.sprite_count(), 2);
         assert!(!text.end_frame());
+    }
+    /// A full atlas makes room by evicting glyphs the frame hasn't drawn
+    /// (D-1083): frame after frame of new glyphs (a variable font's
+    /// slider moving) never leaves one out or resets the atlas, and the
+    /// glyphs still drawn stay where they are.
+    #[test]
+    fn a_full_atlas_evicts_glyphs_not_drawn_this_frame() {
+        // 128x128 holds one line's dozen 26 px glyphs, not two.
+        let mut text = TextSystem::with_atlas_sizes(128, 128);
+        let white = Color::hex(0xffffff);
+        let kept = text.shape_line("x", &[], white, &style(), 2.0);
+        let mut kept_uv = None;
+        for (n, s) in [
+            "abcdefghijkl",
+            "mnopqrstuvwy",
+            "ABCDEFGHIJKL",
+            "MNOPQRSTUVWY",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let line = text.shape_line(s, &[], white, &style(), 2.0);
+            let mut scene = Scene::new(2.0);
+            text.paint_line(&mut scene, &kept, (0.0, 0.0));
+            text.paint_line(&mut scene, &line, (0.0, 40.0));
+            assert_eq!(scene.sprite_count(), 13, "frame {n}: every glyph drawn");
+            let uv = scene.layers[0].sprites[0].uv;
+            assert_eq!(*kept_uv.get_or_insert(uv), uv, "the kept glyph stays put");
+            assert!(!text.end_frame(), "frame {n}: no reset, no redraw");
+        }
+        assert!(
+            text.glyphs.len() < 4 * 12,
+            "the earlier frames' glyphs were evicted"
+        );
     }
 }

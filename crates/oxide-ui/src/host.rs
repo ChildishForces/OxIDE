@@ -723,6 +723,10 @@ struct Top {
     present_pending: bool,
     /// The back buffer holds a complete frame (retained views).
     backbuffer_valid: bool,
+    /// This frame is drawn whole because the last one left glyphs out (an
+    /// atlas filled up and was reset, D-1083). If it fills one too, its
+    /// glyphs don't fit even in an empty atlas: it isn't tried again.
+    atlas_redraw: bool,
     /// Secondary windows (ADR 0013).
     windows: Vec<Secondary>,
     /// The title bar's height as last made (D-188, D-190).
@@ -1013,6 +1017,7 @@ impl Host {
             scratch: None,
             present_pending: false,
             backbuffer_valid: false,
+            atlas_redraw: false,
             windows: Vec::new(),
             title_bar: crate::theme::metrics().header,
             last_frame: Instant::now(),
@@ -1505,6 +1510,9 @@ impl Host {
                         };
                         top.view.window_paint(id, &mut pcx, &top.cx);
                     }
+                    // Nothing was rendered: an atlas these frames filled
+                    // up is reset now, or the snapshot misses glyphs.
+                    gfx.text.discard_frame();
                 }
                 // Windows asked for and closed (ADR 0022), as live.
                 self.snapshot_requests(event_loop);
@@ -1608,18 +1616,25 @@ impl Host {
         };
         let top = &mut self.tops[i];
         let cx = &mut top.cx;
-        top.scene.clear(cx.scale);
-        let mut pcx = PaintCx {
-            scene: &mut top.scene,
-            text: &mut gfx.text,
-            size: cx.size,
-            scale: cx.scale,
-            redraw_at: None,
-            full: true,
-            damage: None,
-            blits: Vec::new(),
-        };
-        top.view.paint(&mut pcx, cx);
+        // Painted again if an atlas filled up meanwhile (it's reset):
+        // the first scene is missing glyphs (D-1083).
+        for _ in 0..2 {
+            top.scene.clear(cx.scale);
+            let mut pcx = PaintCx {
+                scene: &mut top.scene,
+                text: &mut gfx.text,
+                size: cx.size,
+                scale: cx.scale,
+                redraw_at: None,
+                full: true,
+                damage: None,
+                blits: Vec::new(),
+            };
+            top.view.paint(&mut pcx, cx);
+            if !gfx.text.discard_frame() {
+                break;
+            }
+        }
         let size = (top.config.width, top.config.height);
         let mut rgba = gfx.renderer.snapshot(
             &gfx.gpu,
@@ -1636,17 +1651,23 @@ impl Host {
         for &(id, f) in &snap_windows {
             let s = cx.scale;
             let mut scene = Scene::new(s);
-            let mut pcx = PaintCx {
-                scene: &mut scene,
-                text: &mut gfx.text,
-                size: (f.w, f.h),
-                scale: s,
-                redraw_at: None,
-                full: true,
-                damage: None,
-                blits: Vec::new(),
-            };
-            top.view.window_paint(id, &mut pcx, cx);
+            for _ in 0..2 {
+                scene.clear(s);
+                let mut pcx = PaintCx {
+                    scene: &mut scene,
+                    text: &mut gfx.text,
+                    size: (f.w, f.h),
+                    scale: s,
+                    redraw_at: None,
+                    full: true,
+                    damage: None,
+                    blits: Vec::new(),
+                };
+                top.view.window_paint(id, &mut pcx, cx);
+                if !gfx.text.discard_frame() {
+                    break;
+                }
+            }
             let wsize = ((f.w * s).round() as u32, (f.h * s).round() as u32);
             let img = gfx.renderer.snapshot(
                 &gfx.gpu,
@@ -1850,11 +1871,21 @@ impl Host {
                     scissors.as_deref(),
                 );
                 encode_ms = stats.encode_ms;
-                if stats.needs_redraw {
-                    cx.redraw = true;
-                }
                 top.backbuffer_valid = true;
                 top.present_pending = true;
+                // An atlas filled up: glyphs that didn't fit were left out
+                // of this frame's damage and the atlas was reset. Repainting
+                // only the next frame's damage would leave them missing
+                // (D-1083): draw all of it again, with the reset atlas, and
+                // don't show this frame meanwhile.
+                if stats.needs_redraw && !top.atlas_redraw {
+                    cx.redraw = true;
+                    top.backbuffer_valid = false;
+                    top.present_pending = false;
+                    top.atlas_redraw = true;
+                } else {
+                    top.atlas_redraw = false;
+                }
             }
             trace(format_args!(
                 "frame: damage {:?}, present pending {}",

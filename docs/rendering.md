@@ -207,10 +207,13 @@ This split means rasterization can happen anywhere during scene building, and al
 
 The full 100k-line benchmark rasterized 380 glyph variants, using 3.4% of the mask atlas. A real session adds more scripts, sizes and UI fonts, but a 2048² atlas should comfortably hold a typical session.
 
-**Overflow (D-019).** When `allocate` fails:
+**Eviction (D-1083).** Every glyph and icon entry notes the text system's frame it was last drawn in (`GlyphEntry::used`; `end_frame` counts frames). When `allocate` finds no room, `TextSystem::place` evicts the entries of that atlas the current frame hasn't drawn (`Atlas::deallocate`) and tries again. That's safe mid-frame: no sprite of this frame refers to them, and frames already submitted read the atlas before the next uploads land. So an atlas that fills (a variable font's sliders make a new instance of every glyph at each position) frees what's off screen and carries on, with no reset and no redraw.
+
+**Overflow (D-019).** When `allocate` fails even after eviction (this frame alone fills the atlas):
 1. The atlas sets `overflowed` and the glyph is skipped for this frame.
 2. After submitting, `Renderer::render` calls `TextSystem::end_frame()`. That clears every overflowed atlas and drops its cache entries.
-3. `FrameStats::needs_redraw` is set, and the next frame re-rasterizes only what is on screen.
+3. `FrameStats::needs_redraw` is set, and the next frame re-rasterizes only what is on screen. A retained window's frame left glyphs out of its damage, so the host doesn't present it and draws the next one whole (once: a frame whose glyphs don't fit even an empty atlas isn't retried; D-1083).
+4. A scene painted and never rendered (a snapshot's frames while it waits) calls `TextSystem::discard_frame` instead, which resets a full atlas the same way.
 
 The atlas is never cleared mid-frame. New uploads would overwrite texels that sprites emitted earlier in the same frame still reference.
 
