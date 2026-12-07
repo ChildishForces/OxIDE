@@ -794,6 +794,9 @@ enum ChatClick {
     /// A diff's file and its edit.
     Review(PathBuf, Step),
     Undo(PathBuf, Step),
+    /// A turn's changes (or one file's in it) shown as diffs, or undone.
+    ReviewFiles(Vec<(PathBuf, Vec<Step>)>),
+    UndoFiles(Vec<(PathBuf, Vec<Step>)>),
     Mode(usize),
     Model(usize),
     /// The Add button.
@@ -2761,6 +2764,7 @@ impl Agents {
                         path,
                         steps: vec![step],
                     }),
+                    ChatClick::ReviewFiles(files) => out.push(Effect::ReviewAll(files)),
                     ChatClick::Message(i, MessageAct::Copy) => {
                         if let Some(Entry::User { text, .. } | Entry::Agent { text }) =
                             t.log.entries.get(i)
@@ -4113,6 +4117,27 @@ impl Agents {
                         path,
                         steps: vec![step],
                     });
+                }
+                ChatClick::ReviewFiles(files) => match <[_; 1]>::try_from(files) {
+                    Ok([(path, steps)]) => out.push(Effect::Review { path, steps }),
+                    Err(files) => out.push(Effect::ReviewAll(files)),
+                },
+                // Those edits no longer among the session's changes.
+                ChatClick::UndoFiles(files) => {
+                    let c = &mut self.chats[i];
+                    for (path, steps) in files {
+                        if let Some(ch) = c.changes.iter_mut().find(|ch| ch.path == path) {
+                            for step in &steps {
+                                if let Some(k) = ch.steps.iter().position(|s| s == step) {
+                                    ch.steps.remove(k);
+                                    ch.turns.remove(k);
+                                }
+                            }
+                        }
+                        out.push(Effect::Undo { path, steps });
+                    }
+                    c.changes.retain(|ch| !ch.steps.is_empty());
+                    c.changes_text = changes_text(&c.changes);
                 }
                 // That edit no longer among the session's changes.
                 ChatClick::Undo(path, step) => {

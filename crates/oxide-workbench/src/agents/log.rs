@@ -93,8 +93,14 @@ pub(super) enum Entry {
 }
 
 impl Entry {
+    /// A step of work, folded with the steps beside it. A file's edit
+    /// isn't: it's a line of its own ("Edited main.rs +3 −1"), as Air's.
     fn is_step(&self) -> bool {
-        matches!(self, Entry::Thought { .. } | Entry::Tool { .. })
+        match self {
+            Entry::Thought { .. } => true,
+            Entry::Tool { call, .. } => !edits_files(call),
+            _ => false,
+        }
     }
 
     /// Whether a turn holding it stays unfolded: a failure, or a question
@@ -121,6 +127,149 @@ pub(super) enum Row {
     Earlier(usize),
     /// The agent's name, heading what it did after your message (D-277).
     Actor(usize),
+    /// A finished turn's changed files (its message, and its last
+    /// entry), after its answer: Air's summary of each turn's changes.
+    Changes(usize, usize),
+}
+
+/// Whether a tool call changed files: it reports a diff.
+pub(super) fn edits_files(call: &ToolCall) -> bool {
+    call.content
+        .iter()
+        .any(|c| matches!(c, ToolContent::Diff { .. }))
+}
+
+/// What an edit's line says: "Created", "Edited" or "Deleted" (while it
+/// runs, "Creating"…), and the file's name (or "N files"), with the
+/// folder it's in from the project's root.
+pub(super) fn edit_title(call: &ToolCall, root: &Path) -> (String, String, String) {
+    let mut paths: Vec<&Path> = Vec::new();
+    let mut made = true;
+    let mut emptied = true;
+    for c in &call.content {
+        if let ToolContent::Diff { path, old, new } = c {
+            if !paths.contains(&path.as_path()) {
+                paths.push(path);
+            }
+            made &= old.is_none();
+            emptied &= new.is_empty() && old.as_ref().is_some_and(|o| !o.is_empty());
+        }
+    }
+    let running = call.status != "completed" && call.status != "failed";
+    let verb = match (call.kind.as_str(), made, emptied, running) {
+        ("delete", ..) | (_, false, true, _) if !running => "Deleted",
+        ("delete", ..) | (_, false, true, _) => "Deleting",
+        (_, true, _, false) => "Created",
+        (_, true, _, true) => "Creating",
+        (_, _, _, false) => "Edited",
+        _ => "Editing",
+    };
+    match paths.as_slice() {
+        [one] => {
+            let name = one
+                .file_name()
+                .map_or_else(|| one.display().to_string(), |n| n.to_string_lossy().into());
+            let dir = one
+                .parent()
+                .map(|d| d.strip_prefix(root).unwrap_or(d))
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            (verb.into(), name, dir)
+        }
+        many => (verb.into(), format!("{} files", many.len()), String::new()),
+    }
+}
+
+/// The files changed by finished edits among `entries` (and the
+/// subagents they launched, from `children`), in the order first
+/// changed, each with its edits in order.
+pub(super) fn files_changed(
+    entries: &[Entry],
+    children: &std::collections::HashMap<String, Vec<Entry>>,
+) -> Vec<(PathBuf, Vec<Step>)> {
+    fn walk(
+        entries: &[Entry],
+        children: &std::collections::HashMap<String, Vec<Entry>>,
+        out: &mut Vec<(PathBuf, Vec<Step>)>,
+        depth: usize,
+    ) {
+        for e in entries {
+            let Entry::Tool { call, .. } = e else {
+                continue;
+            };
+            if call.status == "completed" {
+                for c in &call.content {
+                    if let ToolContent::Diff { path, old, new } = c {
+                        let step = (old.clone(), new.clone());
+                        match out.iter_mut().find(|(p, _)| p == path) {
+                            // An update repeating its call isn't a second edit.
+                            Some((_, steps)) if steps.last() == Some(&step) => {}
+                            Some((_, steps)) => steps.push(step),
+                            None => out.push((path.clone(), vec![step])),
+                        }
+                    }
+                }
+            }
+            if depth < 8
+                && let Some(kids) = children.get(&call.id)
+            {
+                walk(kids, children, out, depth + 1);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(entries, children, &mut out, 0);
+    out
+}
+
+/// Lines added and removed over a file's edits.
+pub(super) fn steps_counts(steps: &[Step]) -> (usize, usize) {
+    steps.iter().fold((0, 0), |(a, r), (old, new)| {
+        let (x, y) = diff_counts(old.as_deref().unwrap_or(""), new);
+        (a + x, r + y)
+    })
+}
+
+/// The rows with a changes row after each finished turn that changed
+/// files (`busy`: the last turn still runs), before the next message.
+pub(super) fn with_changes(
+    entries: &[Entry],
+    children: &std::collections::HashMap<String, Vec<Entry>>,
+    rows: Vec<Row>,
+    busy: bool,
+) -> Vec<Row> {
+    let users: Vec<usize> = (0..entries.len())
+        .filter(|&i| matches!(entries[i], Entry::User { .. }))
+        .collect();
+    // Each turn's changes row, by its message.
+    let turn = |k: usize| -> Option<Row> {
+        let u = users[k];
+        let end = users.get(k + 1).copied().unwrap_or(entries.len());
+        let running = busy && k + 1 == users.len();
+        (!running && end > u + 1 && !files_changed(&entries[u + 1..end], children).is_empty())
+            .then(|| Row::Changes(u, end - 1))
+    };
+    let mut out = Vec::with_capacity(rows.len() + users.len());
+    let mut k = None::<usize>;
+    for row in rows {
+        if let Row::Entry(i) = row
+            && matches!(entries[i], Entry::User { .. })
+        {
+            if let Some(prev) = k
+                && let Some(c) = turn(prev)
+            {
+                out.push(c);
+            }
+            k = users.iter().position(|&u| u == i);
+        }
+        out.push(row);
+    }
+    if let Some(prev) = k
+        && let Some(c) = turn(prev)
+    {
+        out.push(c);
+    }
+    out
 }
 
 /// Entries in `range` as rows: runs of two or more steps folded.
@@ -1620,7 +1769,13 @@ impl Log {
         if self.limit == 0 {
             self.limit = PAGE;
         }
-        let mut rows = with_actors(&self.entries, rows(&self.entries, busy));
+        let rows = with_changes(
+            &self.entries,
+            &self.children,
+            rows(&self.entries, busy),
+            busy,
+        );
+        let mut rows = with_actors(&self.entries, rows);
         // Long histories: the last `limit` rows, a line for the rest.
         self.hidden = rows.len().saturating_sub(self.limit);
         rows.drain(..self.hidden);
@@ -1707,6 +1862,15 @@ impl Log {
                     Row::Actor(u) => {
                         self.agent_name.hash(&mut h);
                         format!("actor:{u}")
+                    }
+                    Row::Changes(u, last) => {
+                        let key = format!("changes:{u}");
+                        let files = files_changed(&e[*u + 1..=*last], &self.children);
+                        for (p, steps) in &files {
+                            (p, steps).hash(&mut h);
+                        }
+                        self.open.contains(&key).hash(&mut h);
+                        key
                     }
                     Row::Turn(u, a, b) => {
                         let key = format!("turn:{u}");
@@ -1874,6 +2038,12 @@ impl Log {
             }
             Row::Entry(i) => self.build_entry(tree, parent, i, clicks, busy, root),
             Row::Actor(_) => actor_label(tree, parent, &self.agent_name, false),
+            Row::Changes(u, last) => {
+                let key = format!("changes:{u}");
+                let open = self.open.contains(&key);
+                let files = files_changed(&e[u + 1..=last], &self.children);
+                turn_changes(tree, parent, files, open, fold(key), clicks, root)
+            }
             Row::Run(a, b) => {
                 let key = format!("run:{a}");
                 let open = self.open.contains(&key);
@@ -2080,15 +2250,25 @@ impl Log {
             .filter(|&ms| ms >= 1000)
             .map(duration)
             .unwrap_or_default();
-        let mut line = FoldLine::new(has_body.then_some(open), toggle)
-            .icon(kind_icon(&call.kind).clone())
-            .part(&short_title(call, root), FG, true);
-        if added + removed > 0 {
-            line = line.part(&format!("+{added}"), ADDED, false).part(
-                &format!("\u{2212}{removed}"),
-                REMOVED,
-                false,
-            );
+        let mut line = FoldLine::new(has_body.then_some(open), toggle);
+        // A file's edit says so (Air's "Edited main.rs"), its folder after
+        // it; open, it previews the change.
+        line = if edits_files(call) {
+            let (verb, name, dir) = edit_title(call, root);
+            line.icon(oxide_ui::icons::doc_edit().clone())
+                .part(&verb, MUTED, true)
+                .part(&name, FG, true)
+                .part(&dir, SUBTLE, false)
+        } else {
+            line.icon(kind_icon(&call.kind).clone())
+                .part(&short_title(call, root), FG, true)
+        };
+        // What it changed, leaving out a nought (a new file's "−0").
+        if added > 0 {
+            line = line.part(&format!("+{added}"), ADDED, false);
+        }
+        if removed > 0 {
+            line = line.part(&format!("\u{2212}{removed}"), REMOVED, false);
         }
         // A command's exit code (OpenIDEA's badge).
         if let Some(code) = call.exit_code {
@@ -2489,6 +2669,120 @@ fn changes_line(line: FoldLine, w: &Work, messages: bool) -> FoldLine {
     line
 }
 
+/// Files listed in a turn's changes before "Show N more" (Air's).
+const TURN_FILES: usize = 5;
+
+/// A finished turn's changes (Air's summary after each turn): "3 files
+/// changed +12 −4" with Review and Undo, then each file (a click reviews
+/// its edits in the turn), the first few unless `open`.
+fn turn_changes(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    files: Vec<(PathBuf, Vec<Step>)>,
+    open: bool,
+    more: impl FnMut() + 'static,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+    root: &Path,
+) -> WidgetId {
+    let (added, removed) = files
+        .iter()
+        .map(|(_, s)| steps_counts(s))
+        .fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
+    let card = card(tree, parent, theme::BORDER);
+    let head = tree.add_child(card, Panel::new(row_style(6.0)));
+    let n = files.len();
+    tree.add_child(
+        head,
+        Label::new(if n == 1 {
+            "1 file changed".to_string()
+        } else {
+            format!("{n} files changed")
+        })
+        .color(FG)
+        .size(12.0),
+    );
+    tree.add_child(
+        head,
+        Label::new(format!("+{added}")).color(ADDED).size(12.0),
+    );
+    tree.add_child(
+        head,
+        Label::new(format!("\u{2212}{removed}"))
+            .color(REMOVED)
+            .size(12.0),
+    );
+    tree.add_child(head, Panel::new(spacer()));
+    let (r, u) = (clicks.clone(), clicks.clone());
+    let (fr, fu) = (files.clone(), files.clone());
+    tree.add_child(
+        head,
+        FlatButton::new(
+            None,
+            vec![("Review".into(), theme::UI_TEXT.into())],
+            move || r.borrow_mut().push(ChatClick::ReviewFiles(fr.clone())),
+        )
+        .tip("Show the turn's changes as diffs"),
+    );
+    tree.add_child(
+        head,
+        FlatButton::new(
+            None,
+            vec![("Undo".into(), theme::UI_TEXT.into())],
+            move || u.borrow_mut().push(ChatClick::UndoFiles(fu.clone())),
+        )
+        .tip("Put back what the turn changed (Local History keeps it)"),
+    );
+    let shown = if open { n } else { n.min(TURN_FILES) };
+    for (path, steps) in files.into_iter().take(shown) {
+        let (a, r) = steps_counts(&steps);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        let dir = path
+            .parent()
+            .map(|d| d.strip_prefix(root).unwrap_or(d).display().to_string())
+            .unwrap_or_default();
+        let made = steps.first().is_some_and(|s| s.0.is_none());
+        let mut runs: Vec<(String, oxide_ui::theme::Paint)> = vec![(name, FG.into())];
+        if made {
+            runs.push(("new".into(), ADDED.into()));
+        }
+        if !dir.is_empty() {
+            runs.push((dir, SUBTLE.into()));
+        }
+        if a > 0 {
+            runs.push((format!("+{a}"), ADDED.into()));
+        }
+        if r > 0 {
+            runs.push((format!("\u{2212}{r}"), REMOVED.into()));
+        }
+        let c = clicks.clone();
+        let one = vec![(path.clone(), steps)];
+        let row = tree.add_child(card, Panel::new(row_style(0.0)));
+        tree.add_child(
+            row,
+            FlatButton::new(Some(oxide_ui::icons::doc_edit().clone()), runs, move || {
+                c.borrow_mut().push(ChatClick::ReviewFiles(one.clone()))
+            })
+            .tip(&path.display().to_string()),
+        );
+    }
+    if n > TURN_FILES {
+        let row = tree.add_child(card, Panel::new(row_style(0.0)));
+        let label = if open {
+            "Show fewer".to_string()
+        } else {
+            format!("Show {} more", n - TURN_FILES)
+        };
+        tree.add_child(
+            row,
+            FlatButton::new(None, vec![(label, MUTED.into())], more),
+        );
+    }
+    card
+}
+
 /// An opened fold's body: indented, a rule down its left.
 fn ruled_body(tree: &mut WidgetTree, parent: WidgetId) -> WidgetId {
     let row = tree.add_child(
@@ -2816,6 +3110,108 @@ pub(super) mod tests {
             at: 0,
             done: Some(0),
         }
+    }
+
+    fn edit(id: &str, path: &str, old: Option<&str>, new: &str, status: &str) -> Entry {
+        let Entry::Tool { mut call, at, done } = tool("edit", status) else {
+            unreachable!()
+        };
+        call.id = id.into();
+        call.content = vec![ToolContent::Diff {
+            path: PathBuf::from(path),
+            old: old.map(str::to_string),
+            new: new.into(),
+        }];
+        Entry::Tool { call, at, done }
+    }
+
+    /// A file's edit is a line of its own, splitting the steps around it
+    /// into runs; it says what it did to which file.
+    #[test]
+    fn edits_are_lines_of_their_own() {
+        let e = vec![
+            thought(),
+            tool("read", "completed"),
+            edit("e", "/p/src/main.rs", Some("a\n"), "b\n", "completed"),
+            tool("read", "completed"),
+            tool("execute", "completed"),
+        ];
+        assert_eq!(
+            group(&e, 0..5),
+            [Row::Run(0, 1), Row::Entry(2), Row::Run(3, 4)]
+        );
+        let Entry::Tool { call, .. } = &e[2] else {
+            unreachable!()
+        };
+        let root = Path::new("/p");
+        assert_eq!(
+            edit_title(call, root),
+            ("Edited".into(), "main.rs".into(), "src".into())
+        );
+        let Entry::Tool { call, .. } = edit("m", "/p/new.rs", None, "x", "in_progress") else {
+            unreachable!()
+        };
+        assert_eq!(edit_title(&call, root).0, "Creating");
+        let Entry::Tool { mut call, .. } = edit("m", "/p/new.rs", None, "x", "completed") else {
+            unreachable!()
+        };
+        assert_eq!(edit_title(&call, root).0, "Created");
+        call.content = vec![ToolContent::Diff {
+            path: PathBuf::from("/p/old.rs"),
+            old: Some("gone".into()),
+            new: String::new(),
+        }];
+        assert_eq!(
+            edit_title(&call, root),
+            ("Deleted".into(), "old.rs".into(), "".into())
+        );
+    }
+
+    /// A finished turn that changed files ends with its changes (each
+    /// file once, its edits in order, a subagent's too); a running one,
+    /// or one that changed nothing, doesn't.
+    #[test]
+    fn finished_turns_list_their_changes() {
+        let mut e = vec![
+            user(),
+            edit("a", "/p/a.rs", Some("1"), "2", "completed"),
+            tool("task", "completed"),
+            edit("b", "/p/a.rs", Some("2"), "3", "completed"),
+            // A repeat of the same update isn't a second edit; a failed
+            // one changed nothing.
+            edit("b", "/p/a.rs", Some("2"), "3", "completed"),
+            edit("c", "/p/c.rs", Some("1"), "2", "failed"),
+            agent("done"),
+            user(),
+            agent("nothing to change"),
+        ];
+        if let Entry::Tool { call, .. } = &mut e[2] {
+            call.id = "sub".into();
+        }
+        let mut children = std::collections::HashMap::new();
+        children.insert(
+            "sub".to_string(),
+            vec![edit("s", "/p/b.rs", None, "new\n", "completed")],
+        );
+        let files = files_changed(&e[1..7], &children);
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| (f.0.to_str().unwrap(), f.1.len()))
+                .collect::<Vec<_>>(),
+            [("/p/a.rs", 2), ("/p/b.rs", 1)]
+        );
+        assert_eq!(steps_counts(&files[1].1), (1, 0));
+        let rows = with_changes(&e, &children, rows(&e, false), false);
+        let k = rows.iter().position(|r| *r == Row::Entry(7)).unwrap();
+        assert_eq!(rows[k - 1], Row::Changes(0, 6), "before the next message");
+        assert!(!rows[k..].iter().any(|r| matches!(r, Row::Changes(..))));
+        // The last turn, still running, has none yet.
+        let running = &e[..7];
+        let rows = with_changes(running, &children, super::rows(running, true), true);
+        assert!(!rows.iter().any(|r| matches!(r, Row::Changes(..))));
+        let rows = with_changes(running, &children, super::rows(running, false), false);
+        assert_eq!(rows.last(), Some(&Row::Changes(0, 6)));
     }
 
     /// Two or more steps in a row are one run; one alone stays a line.
