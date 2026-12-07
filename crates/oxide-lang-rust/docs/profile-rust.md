@@ -8,6 +8,8 @@ icon: main.rs
 ---
 OxIDE's Rust support comes in two parts. The **Rust language** is always on. It provides highlighting, the language server (Rust Glancer, or rust-analyzer if you choose it), the ▶ markers in the gutter, the Cargo run configuration type and debugging with lldb-dap. The **Rust profile** turns on when the project is a Cargo project. It adds the Cargo tool window, Cargo sync, Clippy on save, Cargo's file icons and the excluded `target` folder. For how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
 
+Rust code is analyzed by **Rust Glancer** unless you choose **rust-analyzer**. Rust Glancer keeps what it learns about your project on disk rather than in memory, so it takes under 100 MB where rust-analyzer takes a gigabyte or more, and a project it has seen before is ready almost at once. It does less than rust-analyzer, though, and some of what this page describes works differently with it: most importantly, problems show after you save, not as you type. [The language server](#the-language-server) compares the two and says how to switch.
+
 ## When the Rust profile is active
 
 The profile is active when the project's folder has a `Cargo.toml`, or a folder in it does (a folder of Cargo projects, which you [attach](#cargo-projects-attach-and-detach)). When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one the language server loads. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
@@ -29,8 +31,12 @@ The language server for `.rs` files gives you completion, diagnostics, hover, na
 
 | | **Rust Glancer** (the default) | **rust-analyzer** |
 |---|---|---|
-| Memory | Under 100 MB at rest for a realistic project: it keeps its index on disk, in `target/rust_glancer` | Holds the whole project in memory: 1 to 2 GB on a mid-sized project, much more on a large one |
+| Memory | Under 100 MB at rest for a realistic project (about 80 MB on a 350-package workspace): it keeps its index on disk, in the Cargo target folder's `rust_glancer` (`target/rust_glancer`, or under `CARGO_TARGET_DIR`) | Holds the whole project in memory: 1 to 2 GB on a mid-sized project, much more on a large one |
 | Reopening | Its index is kept, so a project it has seen is ready almost at once | Analyzes the project again each time |
+| Problems | Only the external linter's (Clippy, or `cargo check`), after each save; nothing as you type | Its own as you type (unresolved names, missing fields, inactive code…), and the external linter's after each save |
+| Inlay hints | Variable and expression types, parameter names, and closing-brace labels; the **Inlay Hints** settings don't apply | Each kind on or off in the settings (below) |
+| Context actions | Import an item, replace a qualified path with a `use`, implement missing trait members | About 150 assists: invert if, fill match arms, extract, inline, convert and more |
+| Formatting | rustfmt with the project's `rustfmt.toml`, without OxIDE's **Code Style** options | rustfmt with the project's `rustfmt.toml` and OxIDE's **Code Style** options |
 | Completeness | Younger and less complete: no macro expansion, build scripts aren't run, type inference and trait solving aren't finished, code under features that are off isn't faded, and new imports or impls in other files count once they're saved | Complete |
 | Where it comes from | `rust-glancer` on your `PATH` or in `~/.cargo/bin` if you've installed it; otherwise OxIDE downloads Rust Glancer 0.5.3 from its GitHub release once, asking first, and checks it against the SHA-256 it expects | The `rust-analyzer` rustup installs (`rustup component add rust-analyzer`), found on your `PATH` |
 
@@ -40,7 +46,7 @@ Each Rust file is served by the server for its Cargo workspace, found in the sam
 
 To run a particular build of either, set **Rust Glancer executable** or **rust-analyzer executable**, under the same **Language Server** heading, to a program name on the `PATH` or to a full path.
 
-With Rust Glancer, **Expand Macro Recursively** and **External Documentation** ({{keys:editor.externalDocumentation}}) aren't available: they're rust-analyzer's own requests, and the language server says it couldn't answer. The inlay hint settings below, and those under **Other server settings OxIDE applies**, are rust-analyzer's: Rust Glancer shows its own hints.
+With Rust Glancer, **Expand Macro Recursively** and **External Documentation** ({{keys:editor.externalDocumentation}}) aren't available: they're rust-analyzer's own requests, and the language server says it couldn't answer. The inlay hint settings below, and those under **Other server settings OxIDE applies**, are rust-analyzer's: Rust Glancer shows its own hints. Rust Glancer reports no problems of its own: what the [Inspections](#inspections) list calls rust-analyzer's don't appear, and the external linter's come after each save. That's Rust Glancer's choice too: checking runs your project's build scripts and procedural macros, so it only checks when asked, and OxIDE asks after a save (in a project you've trusted).
 
 ### Inlay hints
 
@@ -78,7 +84,7 @@ With rust-analyzer, OxIDE also configures it in these ways:
 Rust's problems are [inspections](doc:inspections) you can turn off, re-rank and suppress in **Settings ▸ Editor ▸ Inspections**. Under **Rust** the list shows:
 
 - **Compiler** ▸ **Compiler errors**: every error with an error code (`E0308`…), as one inspection;
-- **rust-analyzer**: its own diagnostics (unresolved names, missing fields, inactive code…);
+- **rust-analyzer**: its own diagnostics (unresolved names, missing fields, inactive code…), with rust-analyzer as the language server;
 - **Lints**: rustc's lints by their groups (Unused, Future incompatible, Rust 2024 compatibility…);
 - **Clippy**: Clippy's lints by their groups (Style, Complexity, Perf, Correctness, Suspicious, Pedantic, Restriction, Nursery, Cargo).
 
@@ -129,7 +135,7 @@ Beside each crates.io dependency, a documentation icon in the gutter opens the c
 
 In Rust code, crates.io helps too, as in RustRover:
 
-- **Completion:** in a `use` item's first name (`use ser…`, `pub use ::ra…`) or after `extern crate`, the completion list shows, after rust-analyzer's own names, the crates crates.io finds for what you've typed that the package doesn't depend on yet, each with its newest version and description. Choosing one inserts its name (`serde_json` for `serde-json`) and adds `name = "version"` to the end of the package's `[dependencies]` (a new `[dependencies]` table if it has none). An open `Cargo.toml` is changed in its editor, so {{action:undo}} there takes it back.
+- **Completion:** in a `use` item's first name (`use ser…`, `pub use ::ra…`) or after `extern crate`, the completion list shows, after the language server's own names, the crates crates.io finds for what you've typed that the package doesn't depend on yet, each with its newest version and description. Choosing one inserts its name (`serde_json` for `serde-json`) and adds `name = "version"` to the end of the package's `[dependencies]` (a new `[dependencies]` table if it has none). An open `Cargo.toml` is changed in its editor, so {{action:undo}} there takes it back.
 - **On paste:** pasting Rust code that names crates the package doesn't depend on (its `use` items, paths such as `serde_json::to_string`) opens **Add Dependencies**, listing each that crates.io has, at its newest version, ticked; **OK** adds those ticked to `[dependencies]`. Names the file declares or imports, modules beside it, the standard library's crates and primitive types aren't asked about. **Offer to add crate dependencies on paste** in Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo turns it off.
 
 
@@ -478,7 +484,7 @@ The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, o
 
 **Settings ▸ Languages & Frameworks ▸ Rust ▸ Toolchain** shows the toolchain the project uses, as RustRover's Rust page does. It's there while the Cargo profile is on: finding the toolchain runs `rustc` and `rustup` in the project, which its `rust-toolchain.toml` chooses, so a project open in [Safe Mode](doc:project-security#safe-mode) doesn't show it until you trust it.
 
-- **Toolchain**: rustup's own choice (the project's `rust-toolchain.toml`, else rustup's default), or one of the toolchains rustup has installed. A chosen one is the project's: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`), for syncs, builds, runs, tests and debugging.
+- **Toolchain**: rustup's own choice (the project's `rust-toolchain.toml`, else rustup's default), or one of the toolchains rustup has installed. A chosen one is the project's: Cargo, rustc and the language server run with it (`RUSTUP_TOOLCHAIN`), for syncs, builds, runs, tests and debugging.
 - **Toolchain version** and **Toolchain location**: `rustc --version`, and where its `cargo` is; "N/A" when there's none.
 - **Standard library**: where its sources are, or that they aren't installed.
 - **Install Rustup** downloads rustup from rustup.rs and installs the stable toolchain; **Download via Rustup** installs the standard library's sources (`rustup component add rust-src`). Each runs in the Build window's **Toolchain** tab, and the page shows the new toolchain once it's done.
@@ -495,12 +501,12 @@ A project with a `criticalup.toml` uses the [Ferrocene](https://ferrocene.dev) t
 
 ## Formatting with rustfmt
 
-Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on save all use rustfmt, through rust-analyzer, with your project's `rustfmt.toml`.
+Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on save all use rustfmt, through the language server, with your project's `rustfmt.toml`. With rust-analyzer, OxIDE's **Code Style** options for rustfmt apply too; Rust Glancer runs rustfmt without them (with the file's edition), so to format with them, use **Rust ▸ Reformat File with Rustfmt** in the Project view's right-click menu.
 
 - **Settings ▸ Editor ▸ Code Style ▸ Rust** is RustRover's Rust code style page, as rustfmt's options: **Hard wrap at** (`max_width`), **Width heuristics**, **Function parameters**, **Use tab character**, **Indent**, **Line separator**, **Sort imports**, **Sort mod declarations**, **Field init shorthand**, **Try shorthand**, **Comma after a match arm's block**, **Merge derives** and **Explicit extern "C"**. Each says **As rustfmt.toml says** (or 0) until you set it; what you set is given to rustfmt as `--config` everywhere it formats, over the project's `rustfmt.toml`. The **Preview** at the top shows a sample formatted by your rustfmt with the page's values as you change them, and with the project's `rustfmt.toml`. Set them for all projects (**Global**) or for this one (**This project**), and copy between the two with the link beside the switch.
 - **Additional arguments** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Rustfmt** are given to rustfmt each time too, for example `--unstable-features`.
 - **Reformat Cargo Project with Rustfmt** ({{action:cargo.fmt}}, in Find Action) runs `cargo fmt --all` in the project, with those arguments, and shows its output in the Build tool window. Open files show the changes as they happen on disk.
-- **Optimize Imports** ({{keys:editor.optimizeImports}}) removes unused imports with rust-analyzer's quick fix; rustfmt sorts the imports when it reformats.
+- **Optimize Imports** ({{keys:editor.optimizeImports}}) removes unused imports with rust-analyzer's quick fix; rustfmt sorts the imports when it reformats. Rust Glancer has no such fix, so with it Optimize Imports removes nothing.
 - **Run rustfmt** before a commit: tick it in the Commit window's **Commit Options** (the gear), or turn on **Settings ▸ Version Control ▸ Commit ▸ Run rustfmt**. Each Rust file being committed is formatted with rustfmt, using its package's edition and the additional arguments. If rustfmt fails, OxIDE shows its message and asks whether to commit anyway. See [Commit checks](doc:git#commit-checks).
 
 ## Typing strings
@@ -518,7 +524,7 @@ Brackets and double quotes pair as they do in every language (see [the editor](d
 
 ## Highlighting and doc comments
 
-Rust files are highlighted with a tree-sitter grammar whose colors follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colors, so lifetimes, mutable variables, macros, attributes and similar items get their own colors. Code inside macro calls and `macro_rules!` is highlighted as Rust.
+Rust files are highlighted with a tree-sitter grammar whose colors follow IntelliJ's. The language server's semantic highlighting is layered on top of the grammar's colors, so lifetimes, mutable variables, macros, attributes and similar items get their own colors. Code inside macro calls and `macro_rules!` is highlighted as Rust.
 
 SQL in database queries is highlighted as SQL: the string given to sqlx's `query!`, `query_as!` (after the type), `query_scalar!` and their `_unchecked` forms, to its `query`, `query_as` and `query_scalar` functions, and to Diesel's `sql_query`, raw strings included.
 
@@ -528,7 +534,7 @@ The Rust language also provides sticky headers for items, control flow and closu
 
 ## Environment variables
 
-The project's environment variables (**Settings ▸ Build, Execution, Deployment ▸ Environment Variables**, RustRover's **Rust ▸ Environment variables**) apply to every Cargo command OxIDE runs: Cargo sync, builds, runs, tests, rustfmt and rust-analyzer (and the Cargo it runs), for example `CARGO_TARGET_DIR=target/ide`. Changing them syncs again and restarts rust-analyzer. See [The project's environment variables](doc:run-configurations#the-projects-environment-variables).
+The project's environment variables (**Settings ▸ Build, Execution, Deployment ▸ Environment Variables**, RustRover's **Rust ▸ Environment variables**) apply to every Cargo command OxIDE runs: Cargo sync, builds, runs, tests, rustfmt and the language server (and the Cargo it runs), for example `CARGO_TARGET_DIR=target/ide`. Changing them syncs again and restarts the language server. See [The project's environment variables](doc:run-configurations#the-projects-environment-variables).
 
 ## Coding agents and the target folder
 
@@ -551,7 +557,7 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust ▸ External Linters | **External tool** (per project) | Clippy |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Additional arguments**, **Channel**, **Environment variables** (per project) | none, Default, none |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Run external linter on the fly** (per project) | on |
-| Languages & Frameworks ▸ Rust ▸ Cargo | **Offline mode** (per project): Cargo uses only what's downloaded already; syncs, builds, runs and rust-analyzer run with `CARGO_NET_OFFLINE=true`, as `--offline` does. The Cargo window's **Toggle Offline Mode** switches it | off |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Offline mode** (per project): Cargo uses only what's downloaded already; syncs, builds, runs and the language server run with `CARGO_NET_OFFLINE=true`, as `--offline` does. The Cargo window's **Toggle Offline Mode** switches it | off |
 | Languages & Frameworks ▸ Rust | **Check for toolchain updates** (see [Toolchain updates](#toolchain-updates)) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Features** (per project) | none: the default features |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Without default features** (per project) | off |
@@ -563,9 +569,9 @@ Completion offers names from modules you haven't imported, and adds the `use` wh
 
 ### Features and target
 
-rust-analyzer analyzes your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive.
+The language server analyzes your code with the crate's default features for this machine. With rust-analyzer, code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive; Rust Glancer doesn't fade it, but analyzes with the features and target you choose here all the same.
 
-- **Feature checkboxes:** each feature in `Cargo.toml`'s `[features]` table, and each `feature = "…"` in a `cfg` attribute or `cfg!`, has a checkbox in the gutter, ticked while the feature is on (asked for, or on by default, or turned on by one that is). Click it to turn the feature on or off for analysis. rust-analyzer restarts with it, and the faded code follows. Turning off a default feature turns default features off and keeps the other defaults on.
+- **Feature checkboxes:** each feature in `Cargo.toml`'s `[features]` table, and each `feature = "…"` in a `cfg` attribute or `cfg!`, has a checkbox in the gutter, ticked while the feature is on (asked for, or on by default, or turned on by one that is). Click it to turn the feature on or off for analysis. The language server restarts with it, and with rust-analyzer the faded code follows. Turning off a default feature turns default features off and keeps the other defaults on.
 - **Target:** the status bar shows the target analyzed for (this machine's unless you chose another). Click it to choose from this machine's and those `rustup` has installed.
 
 Both are saved with the project, in **Features**, **Without default features** and **Target** on the Cargo settings page, where you can also type them (feature names separated by commas, or `all`; any target triple).
