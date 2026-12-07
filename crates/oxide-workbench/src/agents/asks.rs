@@ -1,5 +1,5 @@
 //! A session's summary and commit message, written by its agent out of
-//! sight (D-1075, Chris's choice): the session is forked, the fork asked,
+//! sight (D-1077, Chris's choice): the session is forked, the fork asked,
 //! its answer taken, and the fork deleted, so the agent knows why it made
 //! its changes and the session's transcript and context stay as they
 //! were. An agent that can't fork is asked in a new session instead,
@@ -32,7 +32,8 @@ impl Ask {
 
 /// A hidden session at work.
 pub(super) struct Side {
-    agent: usize,
+    /// Its agent's runtime (`Agents::runtimes`): the chat's for a fork.
+    slot: usize,
     ask: Ask,
     /// The session it's about (its record's id), if one.
     about: Option<String>,
@@ -129,12 +130,28 @@ fn quiet_mode(modes: &Modes) -> Option<String> {
 impl Agents {
     /// Ask session `id`'s agent for `ask` (its menu in Agent Sessions,
     /// its chat's ▾): opened first if it isn't.
-    pub fn ask_session(&mut self, tree: &mut WidgetTree, id: &str, ask: Ask) -> Vec<Effect> {
+    /// Another project's session (`project`, D-1084) is opened here.
+    pub fn ask_session(
+        &mut self,
+        tree: &mut WidgetTree,
+        project: Option<&Path>,
+        id: &str,
+        ask: Ask,
+    ) -> Vec<Effect> {
+        let home = project.filter(|p| *p != self.root).map(Path::to_path_buf);
+        let find = |a: &Self| {
+            a.chats
+                .iter()
+                .position(|c| c.home == home && c.record.id == id)
+        };
         let mut out = Vec::new();
-        if !self.chats.iter().any(|c| c.record.id == id) {
-            out.extend(self.open_session(tree, id));
+        if find(self).is_none() {
+            out.extend(match &home {
+                Some(root) => self.open_away(tree, root, id),
+                None => self.open_session(tree, id),
+            });
         }
-        if let Some(i) = self.chats.iter().position(|c| c.record.id == id) {
+        if let Some(i) = find(self) {
             out.extend(self.ask(i, ask));
         }
         out
@@ -151,6 +168,12 @@ impl Agents {
                 "A terminal session's agent can't be asked from here".into(),
             )];
         }
+        // The Commit window is this project's (D-1084).
+        if ask == Ask::CommitMessage && c.home.is_some() {
+            return vec![Effect::Notice(
+                "Another project's session: write its commit message in its own window".into(),
+            )];
+        }
         if c.session.is_none() || c.opening.is_some() || c.loading {
             c.pending_ask = Some(ask);
             return vec![Effect::Notice(format!(
@@ -164,7 +187,7 @@ impl Agents {
     /// The hidden session for chat `i`'s `ask`: a fork of it, else a new
     /// one given what it changed.
     fn start_ask(&mut self, i: usize, ask: Ask) -> Vec<Effect> {
-        let a = self.chats[i].agent;
+        let a = self.chats[i].slot;
         let cwd = self.cwd_of(i);
         let Some(rt) = self.runtimes[a].as_ref().filter(|r| r.ready) else {
             self.chats[i].pending_ask = Some(ask);
@@ -173,7 +196,7 @@ impl Agents {
         let c = &self.chats[i];
         let rel = |p: &Path| {
             p.strip_prefix(&cwd)
-                .or_else(|_| p.strip_prefix(&self.root))
+                .or_else(|_| p.strip_prefix(self.root_of(i)))
                 .unwrap_or(p)
                 .display()
                 .to_string()
@@ -220,11 +243,11 @@ impl Agents {
                 )
             }
         };
-        let name = self.agents[a].name.clone();
+        let name = self.agents[self.agent_of(a)].name.clone();
         let about = Some(c.record.id.clone()).filter(|id| !id.is_empty());
         let paths = c.record.files.iter().map(|f| f.path.clone()).collect();
         self.sides.push(Side {
-            agent: a,
+            slot: a,
             ask,
             about,
             files: paths,
@@ -260,7 +283,7 @@ impl Agents {
             return vec![Effect::Notice("A commit message is being written".into())];
         }
         self.sides.push(Side {
-            agent: a,
+            slot: a,
             ask: Ask::CommitMessage,
             about: None,
             files,
@@ -286,9 +309,16 @@ impl Agents {
             .any(|s| s.ask == Ask::CommitMessage && s.about.is_none())
     }
 
-    /// Whether agent `a` is wanted for a hidden session.
+    /// An agent added at `at`: the runtimes from there on move up one.
+    pub(super) fn shift_sides(&mut self, at: usize) {
+        for s in self.sides.iter_mut().filter(|s| s.slot >= at) {
+            s.slot += 1;
+        }
+    }
+
+    /// Whether runtime `a` is wanted for a hidden session.
     pub(super) fn sides_want(&self, a: usize) -> bool {
-        self.sides.iter().any(|s| s.agent == a)
+        self.sides.iter().any(|s| s.slot == a)
     }
 
     /// Each poll: asks waiting for their chat's session, and new hidden
@@ -297,7 +327,7 @@ impl Agents {
         let mut out = Vec::new();
         for i in 0..self.chats.len() {
             let c = &self.chats[i];
-            let ready = self.runtimes[c.agent].as_ref().is_some_and(|r| r.ready);
+            let ready = self.runtimes[c.slot].as_ref().is_some_and(|r| r.ready);
             if c.pending_ask.is_some()
                 && ready
                 && c.session.is_some()
@@ -310,7 +340,7 @@ impl Agents {
         }
         for s in &mut self.sides {
             if s.fresh
-                && let Some(rt) = self.runtimes[s.agent].as_ref().filter(|r| r.ready)
+                && let Some(rt) = self.runtimes[s.slot].as_ref().filter(|r| r.ready)
             {
                 s.fresh = false;
                 s.opening = Some(rt.client.new_session(&s.cwd));
@@ -319,7 +349,7 @@ impl Agents {
         // An agent that couldn't start: its asks go.
         let mut gone = Vec::new();
         for (k, s) in self.sides.iter().enumerate() {
-            if self.agents[s.agent].command.is_err() {
+            if self.agents[self.agent_of(s.slot)].command.is_err() {
                 gone.push(k);
             }
         }
@@ -327,7 +357,7 @@ impl Agents {
             let s = self.sides.remove(k);
             out.push(Effect::Notice(format!(
                 "{} can't start to write {}",
-                self.agents[s.agent].name,
+                self.agents[self.agent_of(s.slot)].name,
                 s.ask.what()
             )));
         }
@@ -338,7 +368,7 @@ impl Agents {
     pub(super) fn side_of(&self, a: usize, session: &str) -> Option<usize> {
         self.sides
             .iter()
-            .position(|s| s.agent == a && s.session.as_deref() == Some(session))
+            .position(|s| s.slot == a && s.session.as_deref() == Some(session))
     }
 
     /// A hidden session opened (`request` answered): put in a quiet mode
@@ -353,12 +383,12 @@ impl Agents {
         let k = self
             .sides
             .iter()
-            .position(|s| s.agent == a && s.opening == Some(request))?;
+            .position(|s| s.slot == a && s.opening == Some(request))?;
         let Some(id) = session else {
             let s = self.sides.remove(k);
             return Some(vec![Effect::Notice(format!(
                 "{} didn't open a session to write {}",
-                self.agents[a].name,
+                self.agents[self.agent_of(a)].name,
                 s.ask.what()
             ))]);
         };
@@ -389,7 +419,7 @@ impl Agents {
     pub(super) fn side_request(&self, a: usize, request: RequestId) -> Option<usize> {
         self.sides
             .iter()
-            .position(|s| s.agent == a && (s.opening == Some(request) || s.turn == Some(request)))
+            .position(|s| s.slot == a && (s.opening == Some(request) || s.turn == Some(request)))
     }
 
     /// Hidden session `k` failed (`message`): gone, saying so.
@@ -398,7 +428,7 @@ impl Agents {
         self.forget_side(&s);
         vec![Effect::Notice(format!(
             "{} couldn't write {}: {message}",
-            self.agents[s.agent].name,
+            self.agents[self.agent_of(s.slot)].name,
             s.ask.what()
         ))]
     }
@@ -408,7 +438,7 @@ impl Agents {
         let s = self.sides.remove(k);
         self.forget_side(&s);
         let text = cleaned(&s.text);
-        let name = self.agents[s.agent].name.clone();
+        let name = self.agents[self.agent_of(s.slot)].name.clone();
         if text.is_empty() {
             return vec![Effect::Notice(format!(
                 "{name} gave no {}",
@@ -421,11 +451,21 @@ impl Agents {
                     for r in self.records.iter_mut().filter(|r| r.id == *id) {
                         r.summary = Some(text.clone());
                     }
-                    for c in self.chats.iter_mut().filter(|c| c.record.id == *id) {
+                    let open: Vec<usize> = (0..self.chats.len())
+                        .filter(|&i| self.chats[i].record.id == *id)
+                        .collect();
+                    for &i in &open {
+                        let c = &mut self.chats[i];
                         c.record.summary = Some(text.clone());
                         c.log.push(Entry::Summary { text: text.clone() });
                     }
                     self.save();
+                    // An away chat's goes to its project's file (D-1084).
+                    for i in open {
+                        if self.chats[i].home.is_some() {
+                            self.keep(i);
+                        }
+                    }
                 }
                 vec![Effect::Notice(format!("{name} summed up the session"))]
             }
@@ -438,7 +478,7 @@ impl Agents {
 
     /// A hidden session done with: deleted from the agent if it can.
     fn forget_side(&self, s: &Side) {
-        if let (Some(id), Some(rt)) = (&s.session, self.runtimes[s.agent].as_ref())
+        if let (Some(id), Some(rt)) = (&s.session, self.runtimes[s.slot].as_ref())
             && rt.delete_session
         {
             rt.client.delete_session(id);
@@ -448,11 +488,11 @@ impl Agents {
     /// Agent `a` stopped: its hidden sessions go.
     pub(super) fn sides_ended(&mut self, a: usize) -> Vec<Effect> {
         let mut out = Vec::new();
-        while let Some(k) = self.sides.iter().position(|s| s.agent == a) {
+        while let Some(k) = self.sides.iter().position(|s| s.slot == a) {
             let s = self.sides.remove(k);
             out.push(Effect::Notice(format!(
                 "{} stopped before writing {}",
-                self.agents[a].name,
+                self.agents[self.agent_of(a)].name,
                 s.ask.what()
             )));
         }

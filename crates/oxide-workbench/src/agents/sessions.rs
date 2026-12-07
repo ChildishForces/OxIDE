@@ -1,4 +1,4 @@
-//! Agent Sessions across projects (D-1075), as RustRover's Air lists
+//! Agent Sessions across projects (D-1077), as RustRover's Air lists
 //! them: every recent project's sessions, each with the files it changed.
 //!
 //! - **Files:** a session remembers the files it changed ([`Touched`]) with
@@ -13,6 +13,13 @@
 //!   rename or delete asked for in another window goes to the owner, if
 //!   one is open in this process ([`send_op`]); else it's done to the file
 //!   itself ([`apply_to_file`]).
+//! - **Open anywhere (D-1084):** a session can be opened in any window,
+//!   its project's or another's (an *away* chat, its record still in its
+//!   own project's file, written there with [`Op::Put`]). Each window
+//!   publishes the chats it has open and their states ([`publish`]), so
+//!   every window's list shows every open session's state, and a session
+//!   open in one window is shown there when another asks for it
+//!   ([`open_elsewhere`], [`Op::Show`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -164,8 +171,21 @@ static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
 /// Something to do to a project's sessions in the window that owns them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Op {
-    Rename { id: String, title: String },
-    Delete { id: String },
+    Rename {
+        id: String,
+        title: String,
+    },
+    Delete {
+        id: String,
+    },
+    /// An away chat's record, as it now is (D-1084): put in place of the
+    /// one with its id, or added.
+    Put(Box<Record>),
+    /// Show the chat of session `id` open here, its window brought
+    /// forward (D-1084). Nothing to do to a file.
+    Show {
+        id: String,
+    },
 }
 
 static OPS: Mutex<Vec<(PathBuf, Op)>> = Mutex::new(Vec::new());
@@ -227,7 +247,17 @@ pub(super) fn send_op(root: &Path, op: Op) -> bool {
 /// worktree goes too, unless another session there works in it; the
 /// agent itself isn't asked (it isn't running for that project).
 pub(super) fn apply_to_file(store: &Path, op: &Op) -> Result<(), String> {
-    let text = std::fs::read_to_string(store).map_err(|e| e.to_string())?;
+    let text = match std::fs::read_to_string(store) {
+        Ok(t) => t,
+        // A project's first session, from another window (D-1084).
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && matches!(op, Op::Put(_)) => {
+            if let Some(dir) = store.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            "[]".into()
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let mut records = records_from_json(&v);
     match op {
@@ -240,6 +270,11 @@ pub(super) fn apply_to_file(store: &Path, op: &Op) -> Result<(), String> {
                 r.title = title.to_string();
             }
         }
+        Op::Show { .. } => return Ok(()),
+        Op::Put(record) => match records.iter_mut().find(|r| r.id == record.id) {
+            Some(r) => *r = (**record).clone(),
+            None => records.push((**record).clone()),
+        },
         Op::Delete { id } => {
             let Some(k) = records.iter().position(|r| r.id == *id) else {
                 return Ok(());
@@ -263,6 +298,78 @@ pub(super) fn apply_to_file(store: &Path, op: &Op) -> Result<(), String> {
     std::fs::write(store, text).map_err(|e| e.to_string())?;
     saved();
     Ok(())
+}
+
+/// A chat open in some window (D-1084): the project its session is of,
+/// its id, the window's project, its state, and whether the window's
+/// still there.
+struct Open {
+    home: PathBuf,
+    id: String,
+    window: PathBuf,
+    state: ChatState,
+    alive: Weak<()>,
+}
+
+static OPEN: Mutex<Vec<Open>> = Mutex::new(Vec::new());
+
+/// Bumped whenever a window's open chats or their states change.
+static OPEN_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// The chats open in the window of project `window` (`alive` while it's
+/// there): each its session's project, id and state. Other windows are
+/// woken when that changes, to show it.
+pub(super) fn publish(window: &Path, alive: &Arc<()>, chats: Vec<(PathBuf, String, ChatState)>) {
+    let token = Arc::downgrade(alive);
+    {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let before: Vec<(&PathBuf, &String, ChatState)> = open
+            .iter()
+            .filter(|o| o.alive.ptr_eq(&token))
+            .map(|o| (&o.home, &o.id, o.state))
+            .collect();
+        let now: Vec<(&PathBuf, &String, ChatState)> =
+            chats.iter().map(|(h, id, st)| (h, id, *st)).collect();
+        if before == now && open.iter().all(|o| o.alive.strong_count() > 0) {
+            return;
+        }
+        open.retain(|o| o.alive.strong_count() > 0 && !o.alive.ptr_eq(&token));
+        open.extend(chats.into_iter().map(|(home, id, state)| Open {
+            home,
+            id,
+            window: window.to_path_buf(),
+            state,
+            alive: token.clone(),
+        }));
+    }
+    OPEN_CHANGES.fetch_add(1, Ordering::Relaxed);
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    for l in live
+        .iter()
+        .filter(|l| l.alive.strong_count() > 0 && !l.alive.ptr_eq(&token))
+    {
+        (l.wake)();
+    }
+}
+
+pub(super) fn open_changes() -> u64 {
+    OPEN_CHANGES.load(Ordering::Relaxed)
+}
+
+/// Where session `id` of project `home` is open other than in the window
+/// `alive` is of: that window's project and the chat's state.
+pub(super) fn open_elsewhere(
+    alive: &Arc<()>,
+    home: &Path,
+    id: &str,
+) -> Option<(PathBuf, ChatState)> {
+    let token = Arc::downgrade(alive);
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    open.iter()
+        .find(|o| {
+            o.home == home && o.id == id && o.alive.strong_count() > 0 && !o.alive.ptr_eq(&token)
+        })
+        .map(|o| (o.window.clone(), o.state))
 }
 
 /// A project's sessions file, in its state folder.
@@ -459,5 +566,81 @@ mod tests {
         drop(alive);
         assert!(!is_live(&root));
         assert!(!send_op(&root, op));
+    }
+
+    /// A window's open chats and their states are seen from the others,
+    /// not from itself, and go with the window.
+    #[test]
+    fn open_chats_are_seen_from_other_windows() {
+        let here = PathBuf::from(format!("/oxide-open-a-{}", std::process::id()));
+        let there = PathBuf::from(format!("/oxide-open-b-{}", std::process::id()));
+        let (a, b) = (Arc::new(()), Arc::new(()));
+        let woken = Arc::new(AtomicU64::new(0));
+        let w = woken.clone();
+        register(
+            &here,
+            &a,
+            Arc::new(move || {
+                w.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let before = open_changes();
+        publish(
+            &there,
+            &b,
+            vec![(here.clone(), "s1".into(), ChatState::Working)],
+        );
+        assert!(open_changes() > before);
+        assert!(woken.load(Ordering::Relaxed) >= 1, "the other window woken");
+        assert_eq!(
+            open_elsewhere(&a, &here, "s1"),
+            Some((there.clone(), ChatState::Working))
+        );
+        assert_eq!(open_elsewhere(&b, &here, "s1"), None, "not from itself");
+        // The same again changes nothing.
+        let same = open_changes();
+        publish(
+            &there,
+            &b,
+            vec![(here.clone(), "s1".into(), ChatState::Working)],
+        );
+        assert_eq!(open_changes(), same);
+        publish(
+            &there,
+            &b,
+            vec![(here.clone(), "s1".into(), ChatState::NeedsInput)],
+        );
+        assert_eq!(
+            open_elsewhere(&a, &here, "s1").map(|o| o.1),
+            Some(ChatState::NeedsInput)
+        );
+        drop(b);
+        assert_eq!(open_elsewhere(&a, &here, "s1"), None, "its window closed");
+    }
+
+    /// An away chat's record is put in its project's file: in place of
+    /// its own, or added.
+    #[test]
+    fn a_record_is_put_in_its_file() {
+        let dir = std::env::temp_dir().join(format!("oxide-put-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("agents.json");
+        let rec = |id: &str, title: &str| Record {
+            id: id.into(),
+            agent: "fake".into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            &store,
+            serde_json::to_string(&records_to_json(&[rec("a", "One")])).unwrap(),
+        )
+        .unwrap();
+        apply_to_file(&store, &Op::Put(Box::new(rec("a", "One, renamed")))).unwrap();
+        apply_to_file(&store, &Op::Put(Box::new(rec("b", "Two")))).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        let titles: Vec<String> = records_from_json(&v).into_iter().map(|r| r.title).collect();
+        assert_eq!(titles, ["One, renamed", "Two"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

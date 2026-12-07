@@ -667,7 +667,7 @@ struct Start {
     /// `oxide diff a b [c]` or `oxide merge local remote base output`
     /// (S21): the command and its files' whole paths.
     command: Vec<String>,
-    /// `--agent-session ID`: the project's agent session to show (D-1075:
+    /// `--agent-session ID`: the project's agent session to show (D-1077:
     /// another window's Agent Sessions opened it).
     agent_session: Option<String>,
 }
@@ -832,7 +832,7 @@ impl Start {
                 })
                 .collect(),
             wait: self.wait_token,
-            // An agent session to show is the window's command (D-1075).
+            // An agent session to show is the window's command (D-1077).
             command: match &self.agent_session {
                 Some(id) if self.command.is_empty() => vec!["agent-session".into(), id.clone()],
                 _ => self.command.clone(),
@@ -1446,7 +1446,7 @@ mod tests {
         assert_eq!(e.args()[0], "-e");
         assert_eq!(Start::parse(e.args()), e);
         assert_eq!(light_folder(&e.command), canon(&a).parent().unwrap());
-        // An agent session to show in the project (D-1075): a project's
+        // An agent session to show in the project (D-1077): a project's
         // launch (not a command's), the session the window's command;
         // handed over the same.
         let g = Start::parse([s(&dir), "--agent-session".into(), "abc".into()]);

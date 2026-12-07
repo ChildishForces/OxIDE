@@ -479,9 +479,9 @@ pub struct Record {
     pub worktree: Option<SessionWorktree>,
     /// It runs in the agent's own interface, in a Terminal tab (S26).
     pub terminal: bool,
-    /// The files it changed (D-1075), listed under it in Agent Sessions.
+    /// The files it changed (D-1077), listed under it in Agent Sessions.
     pub files: Vec<Touched>,
-    /// What it did, as its agent summed it up when asked (D-1075).
+    /// What it did, as its agent summed it up when asked (D-1077).
     pub summary: Option<String>,
 }
 
@@ -533,10 +533,15 @@ enum Job {
         chat: WidgetId,
         changes: Result<oxide_git::worktree::Changes, String>,
     },
-    /// Other projects' sessions read (D-1075), as of a count of saves.
+    /// Other projects' sessions read (D-1077), as of a count of saves.
     Others {
         saves: u64,
         others: Vec<(PathBuf, Vec<Record>)>,
+    },
+    /// Another project's branch (D-1084), for its away chats' headers.
+    Branch {
+        home: PathBuf,
+        branch: Option<String>,
     },
 }
 
@@ -658,6 +663,9 @@ pub enum Effect {
         path: PathBuf,
         content: String,
     },
+    /// Bring this window forward (a session another window asked to see
+    /// is open here, D-1084).
+    FocusWindow,
     /// Run one of the IDE's tools for an agent (D-368); answer with
     /// [`Agents::answer_tool`].
     Tool(crate::agent_tools::ToolCall),
@@ -735,19 +743,19 @@ pub enum Effect {
         skipped: Vec<PathBuf>,
     },
     /// A session's menu in the Agents window (D-261): its id and title,
-    /// and its project if it's another's (D-1075).
+    /// and its project if it's another's (D-1077).
     SessionMenu {
         id: String,
         title: String,
         project: Option<PathBuf>,
         at: (f32, f32),
     },
-    /// Another project's session opened (D-1075): its project opened
+    /// Another project's session opened (D-1077): its project opened
     /// (or brought forward), the session shown there.
     OpenProjectSession { root: PathBuf, id: String },
     /// A file opened in an editor (a closed session's file).
     OpenFile(PathBuf),
-    /// A commit message an agent wrote (D-1075): into the Commit window,
+    /// A commit message an agent wrote (D-1077): into the Commit window,
     /// with `files` ticked (all, if none).
     CommitMessage {
         message: String,
@@ -963,6 +971,12 @@ impl ChatState {
 struct Chat {
     record: Record,
     agent: usize,
+    /// Its agent's process (`Agents::runtimes`): the agent's own for this
+    /// project's sessions, else one in the session's project (D-1084).
+    slot: usize,
+    /// The project its session is of, when not this window's (an away
+    /// chat, D-1084): its record is kept in that project's file.
+    home: Option<PathBuf>,
     session: Option<String>,
     /// A preset to apply once the agent has opened the session (S26).
     preset: Option<Preset>,
@@ -1095,13 +1109,13 @@ struct Chat {
     /// Its subagents as Agent Sessions lists them, and the log's version
     /// they were found at.
     subs: (u64, Vec<SubRow>),
-    /// What its remembered files were last worked out from (D-1075), the
+    /// What its remembered files were last worked out from (D-1077), the
     /// files its edits touched then, and those whose edits were undone.
     touched_key: u64,
     touched_paths: std::collections::HashSet<PathBuf>,
     dropped: std::collections::HashSet<PathBuf>,
     /// A summary or commit message asked for before the session was
-    /// ready (D-1075).
+    /// ready (D-1077).
     pending_ask: Option<Ask>,
 }
 
@@ -1126,13 +1140,13 @@ struct SubagentTab {
 enum PanelRow {
     /// The tree's root (not shown).
     Root,
-    /// A project: this one (`None`), or another (its folder; D-1075).
+    /// A project: this one (`None`), or another (its folder; D-1077).
     Project(Option<PathBuf>),
     /// A session (its id).
     Session(String),
-    /// Another project's session (D-1075): its folder and the session's id.
+    /// Another project's session (D-1077): its folder and the session's id.
     Other { root: PathBuf, id: String },
-    /// A file a session changed (D-1075): the session's project (`None`:
+    /// A file a session changed (D-1077): the session's project (`None`:
     /// this one), its id, the file.
     File {
         root: Option<PathBuf>,
@@ -1227,7 +1241,8 @@ pub struct Agents {
     /// The panel shows what's current.
     panel_dirty: bool,
     /// Each open chat's session and state, as Agent Sessions shows them.
-    shown_states: Vec<(String, ChatState)>,
+    /// (Each its session's project if another's, D-1084.)
+    shown_states: Vec<(Option<PathBuf>, String, ChatState)>,
     /// Each open chat's session, tab and subagents, as it shows them.
     shown_subs: Vec<(String, WidgetId, Vec<SubRow>)>,
     /// What each node of its tree is.
@@ -1267,7 +1282,7 @@ pub struct Agents {
     /// Safe Mode (D-750): no agent starts (they read the project's own
     /// settings, hooks and servers) until the project is trusted.
     pub held: bool,
-    /// Other projects' sessions (D-1075): each recent project with its
+    /// Other projects' sessions (D-1077): each recent project with its
     /// sessions, newest first; the count of saves they were read at; a
     /// read under way.
     others: Vec<(PathBuf, Vec<Record>)>,
@@ -1282,8 +1297,16 @@ pub struct Agents {
     /// Rows of the list opened by themselves once (projects, open
     /// sessions): after that, as you leave them.
     opened_once: std::collections::HashSet<String>,
-    /// Hidden sessions writing summaries and commit messages (D-1075).
+    /// Hidden sessions writing summaries and commit messages (D-1077).
     sides: Vec<asks::Side>,
+    /// Agents' processes for other projects' sessions opened here
+    /// (D-1084): `runtimes` past the agents' own, each its agent and the
+    /// project it was started in.
+    away: Vec<(usize, PathBuf)>,
+    /// The count of changes to open chats (any window's) the list shows.
+    open_seen: Option<u64>,
+    /// Away chats' projects' branches, as their headers show them.
+    home_branches: std::collections::HashMap<PathBuf, Option<String>>,
 }
 
 /// A file's icon by its name.
@@ -1454,10 +1477,10 @@ impl Agents {
 
     /// A chat waits for its agent to start (held in Safe Mode, D-750).
     pub fn wants_start(&self) -> bool {
-        (0..self.agents.len()).any(|i| {
+        (0..self.runtimes.len()).any(|i| {
             self.runtimes[i].is_none()
-                && self.agents[i].command.is_ok()
-                && self.chats.iter().any(|c| c.agent == i)
+                && self.agents[self.agent_of(i)].command.is_ok()
+                && self.chats.iter().any(|c| c.slot == i)
         })
     }
 
@@ -1468,9 +1491,14 @@ impl Agents {
             return;
         }
         self.other_mcp = (servers, stand_in);
-        for rt in self.runtimes.iter().flatten() {
-            rt.client
-                .set_other_mcp_servers(self.other_mcp.0.clone(), self.other_mcp.1.clone());
+        let n = self.agents.len();
+        for (slot, rt) in self.runtimes.iter().enumerate() {
+            if let Some(rt) = rt {
+                // The stand-in for the IDE's tools: this project's only.
+                let stand_in = (slot < n).then(|| self.other_mcp.1.clone()).flatten();
+                rt.client
+                    .set_other_mcp_servers(self.other_mcp.0.clone(), stand_in);
+            }
         }
     }
 
@@ -1486,12 +1514,22 @@ impl Agents {
             .iter()
             .position(|x| x.id == CUSTOM)
             .unwrap_or(self.agents.len());
-        if at < self.agents.len() {
-            // Chats keep their agent's index.
-            for c in self.chats.iter_mut().filter(|c| c.agent >= at) {
+        // Chats keep their agent's index, and every runtime from `at` on
+        // moves up one, the away ones (after the agents') included.
+        for c in self.chats.iter_mut() {
+            if c.agent >= at {
                 c.agent += 1;
             }
+            if c.slot >= at {
+                c.slot += 1;
+            }
         }
+        for (a, _) in &mut self.away {
+            if *a >= at {
+                *a += 1;
+            }
+        }
+        self.shift_sides(at);
         self.enabled.insert(at, a.default_enabled);
         self.limits.insert(at, None);
         self.runtimes.insert(at, None);
@@ -1590,6 +1628,10 @@ impl Agents {
 
     /// Open a remembered session by its id (S26: the toolbar's menu).
     pub fn open_session(&mut self, tree: &mut WidgetTree, id: &str) -> Vec<Effect> {
+        // Open here already: this project's, or another's (D-1084).
+        if let Some(i) = self.chats.iter().position(|c| c.record.id == id) {
+            return vec![self.show_effect(i)];
+        }
         match self.sorted_records().iter().position(|r| r.id == id) {
             Some(r) => self.open_record(tree, r),
             None => Vec::new(),
@@ -1655,6 +1697,78 @@ impl Agents {
         self.records.iter().any(|r| r.id == id && r.terminal)
     }
 
+    /// Whether project `root`'s session `id` runs in its agent's own
+    /// interface (another project's, as last read).
+    pub fn is_terminal_session_in(&self, root: &Path, id: &str) -> bool {
+        self.others
+            .iter()
+            .find(|(p, _)| p == root)
+            .is_some_and(|(_, rs)| rs.iter().any(|r| r.id == id && r.terminal))
+    }
+
+    /// Whether chat `i`'s session is another project's (D-1084): its
+    /// changes aren't this project's to commit.
+    pub fn is_away(&self, i: usize) -> bool {
+        self.chats.get(i).is_some_and(|c| c.home.is_some())
+    }
+
+    /// Project `root`'s session `id` opened in this window (D-1084): its
+    /// chat shown if it's open here; shown in the window that has it
+    /// open, if another does; else opened here, its agent working in its
+    /// own project. A session that runs in its agent's own interface
+    /// opens in its project's window.
+    pub fn open_away(&mut self, tree: &mut WidgetTree, root: &Path, id: &str) -> Vec<Effect> {
+        if root == self.root {
+            return self.open_session(tree, id);
+        }
+        if let Some(i) = self
+            .chats
+            .iter()
+            .position(|c| c.home.as_deref() == Some(root) && c.record.id == id)
+        {
+            return vec![self.show_effect(i)];
+        }
+        if let Some(out) = self.show_elsewhere(root, id) {
+            return out;
+        }
+        let Some(record) = self
+            .others
+            .iter()
+            .find(|(p, _)| p == root)
+            .and_then(|(_, rs)| rs.iter().find(|r| r.id == id))
+            .cloned()
+        else {
+            return vec![Effect::Notice("That session isn't there any more".into())];
+        };
+        if record.terminal {
+            return vec![Effect::OpenProjectSession {
+                root: root.to_path_buf(),
+                id: id.to_string(),
+            }];
+        }
+        let Some(agent) = self.index_of(&record.agent) else {
+            return vec![Effect::Notice(format!(
+                "No agent \"{}\" installed",
+                record.agent
+            ))];
+        };
+        let slot = self.slot_for(agent, Some(root));
+        let i = self.open_chat(tree, slot, record, true);
+        if !self.home_branches.contains_key(root) {
+            self.ask_branch(root.to_path_buf());
+        }
+        self.panel_dirty = true;
+        vec![self.show_effect(i)]
+    }
+
+    /// Session `id` of project `root`, if another window in this process
+    /// has it open: shown there, that window brought forward (D-1084).
+    fn show_elsewhere(&mut self, root: &Path, id: &str) -> Option<Vec<Effect>> {
+        let alive = self.alive.as_ref()?;
+        let (window, _) = sessions::open_elsewhere(alive, root, id)?;
+        sessions::send_op(&window, sessions::Op::Show { id: id.to_string() }).then(Vec::new)
+    }
+
     /// The agents that are on: (index, name, why it can't start).
     pub fn menu_agents(&self) -> Vec<(usize, String, Option<String>)> {
         (0..self.agents.len())
@@ -1707,10 +1821,12 @@ impl Agents {
     /// Start agent `agent` again (S21: a new API key): its chats open their
     /// sessions again once it's up.
     pub fn restart(&mut self, agent: usize) {
-        if agent >= self.runtimes.len() {
+        if agent >= self.agents.len() {
             return;
         }
-        self.runtimes[agent] = None;
+        for slot in self.slots_of(agent) {
+            self.runtimes[slot] = None;
+        }
         for c in self.chats.iter_mut().filter(|c| c.agent == agent) {
             c.turn = None;
             c.session = None;
@@ -1778,7 +1894,88 @@ impl Agents {
         self.chats[i]
             .worktree
             .as_ref()
-            .map_or_else(|| self.root.clone(), |w| w.cwd.clone())
+            .map_or_else(|| self.root_of(i).to_path_buf(), |w| w.cwd.clone())
+    }
+
+    /// The project chat `i`'s session is of: its own (an away chat's,
+    /// D-1084), else this window's.
+    fn root_of(&self, i: usize) -> &Path {
+        self.chats[i].home.as_deref().unwrap_or(&self.root)
+    }
+
+    /// Agent `agent`'s runtimes: its own, and those for other projects'
+    /// sessions (D-1084).
+    fn slots_of(&self, agent: usize) -> Vec<usize> {
+        let n = self.agents.len();
+        std::iter::once(agent)
+            .chain(
+                self.away
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (a, _))| *a == agent)
+                    .map(|(k, _)| n + k),
+            )
+            .collect()
+    }
+
+    /// Runtime `slot`'s agent.
+    fn agent_of(&self, slot: usize) -> usize {
+        match slot.checked_sub(self.agents.len()) {
+            Some(k) => self.away[k].0,
+            None => slot,
+        }
+    }
+
+    /// The project runtime `slot` was started in, if not this window's.
+    fn home_of(&self, slot: usize) -> Option<&Path> {
+        let k = slot.checked_sub(self.agents.len())?;
+        Some(self.away[k].1.as_path())
+    }
+
+    /// The runtime for agent `agent`'s sessions of project `home`: its
+    /// own for this project's, else one for that project, added if there
+    /// isn't one yet (D-1084).
+    fn slot_for(&mut self, agent: usize, home: Option<&Path>) -> usize {
+        let Some(home) = home.filter(|h| *h != self.root) else {
+            return agent;
+        };
+        let n = self.agents.len();
+        if let Some(k) = self.away.iter().position(|(a, h)| *a == agent && h == home) {
+            return n + k;
+        }
+        self.away.push((agent, home.to_path_buf()));
+        self.runtimes.push(None);
+        n + self.away.len() - 1
+    }
+
+    /// Chat `i`'s record remembered: in this project's file, or an away
+    /// chat's in its own project's (by the window that has it open, else
+    /// in the file; D-1084).
+    fn keep(&mut self, i: usize) {
+        let rec = self.chats[i].record.clone();
+        if rec.id.is_empty() {
+            return;
+        }
+        match self.chats[i].home.clone() {
+            None => {
+                match self.records.iter_mut().find(|r| r.id == rec.id) {
+                    Some(r) => *r = rec,
+                    None => self.records.push(rec),
+                }
+                self.save();
+            }
+            Some(home) => {
+                // Shown at once in the list (read again after the write).
+                if let Some((_, rs)) = self.others.iter_mut().find(|(p, _)| *p == home) {
+                    match rs.iter_mut().find(|r| r.id == rec.id) {
+                        Some(r) => *r = rec.clone(),
+                        None => rs.insert(0, rec.clone()),
+                    }
+                }
+                let _ = self.other_op(&home, sessions::Op::Put(Box::new(rec)));
+            }
+        }
+        self.panel_dirty = true;
     }
 
     /// Where sessions' worktrees go: the project's state folder, never the
@@ -1837,6 +2034,30 @@ impl Agents {
                     self.others = others.clone();
                     self.panel_dirty = true;
                 }
+                // Away chats (D-1084) take a title given in their own
+                // project's window, and their branches are asked again.
+                let mut homes = Vec::new();
+                for c in self.chats.iter_mut() {
+                    let Some(home) = &c.home else { continue };
+                    if let Some(r) = self
+                        .others
+                        .iter()
+                        .find(|(p, _)| p == home)
+                        .and_then(|(_, rs)| rs.iter().find(|r| r.id == c.record.id))
+                    {
+                        c.record.title = r.title.clone();
+                    }
+                    if !homes.contains(home) {
+                        homes.push(home.clone());
+                    }
+                }
+                for home in homes {
+                    self.ask_branch(home);
+                }
+                return Vec::new();
+            }
+            Job::Branch { home, branch } => {
+                self.home_branches.insert(home.clone(), branch.clone());
                 return Vec::new();
             }
         };
@@ -1877,9 +2098,23 @@ impl Agents {
                 c.git = changes.ok();
                 c.shown_pane = 0;
             }
-            Job::Others { .. } => {}
+            Job::Others { .. } | Job::Branch { .. } => {}
         }
         Vec::new()
+    }
+
+    /// Project `home`'s branch asked for, off the UI thread (an away
+    /// chat's header, D-1084).
+    fn ask_branch(&mut self, home: PathBuf) {
+        self.spawn_job(move || Job::Branch {
+            branch: oxide_git::Repo::discover(&home).map(|r| {
+                r.branches()
+                    .ok()
+                    .and_then(|b| b.current)
+                    .unwrap_or_else(|| "detached".into())
+            }),
+            home,
+        });
     }
 
     /// The project's Git branch, for the chats' headers.
@@ -2032,8 +2267,10 @@ impl Agents {
         }
         a.name = name.to_string();
         a.command = command;
-        if let Some(rt) = self.runtimes[i].take() {
-            rt.client.shutdown();
+        for slot in self.slots_of(i) {
+            if let Some(rt) = self.runtimes[slot].take() {
+                rt.client.shutdown();
+            }
         }
         for c in self.chats.iter_mut().filter(|c| c.agent == i) {
             c.session = None;
@@ -2234,7 +2471,7 @@ impl Agents {
             .collect()
     }
 
-    /// Another project's session renamed (D-1075): by the window that
+    /// Another project's session renamed (D-1077): by the window that
     /// owns its project if one's open in this process, else in its file.
     pub fn rename_in(&mut self, root: &Path, id: &str, title: &str) -> Vec<Effect> {
         self.other_op(
@@ -2246,21 +2483,46 @@ impl Agents {
         )
     }
 
-    /// Another project's session deleted (D-1075), as [`rename_in`].
+    /// Another project's session deleted (D-1077), as [`rename_in`].
     pub fn delete_in(&mut self, root: &Path, id: &str) -> Vec<Effect> {
         self.other_op(root, sessions::Op::Delete { id: id.to_string() })
     }
 
     fn other_op(&mut self, root: &Path, op: sessions::Op) -> Vec<Effect> {
         if root == self.root {
-            return match op {
-                sessions::Op::Rename { id, title } => {
-                    self.rename(&id, &title);
-                    Vec::new()
-                }
-                sessions::Op::Delete { id } => self.delete(&id),
-            };
+            return self.apply_op(op);
         }
+        // An away chat of that session here (D-1084) follows.
+        let mut out = Vec::new();
+        match &op {
+            sessions::Op::Rename { id, title } if !title.trim().is_empty() => {
+                for c in self
+                    .chats
+                    .iter_mut()
+                    .filter(|c| c.home.as_deref() == Some(root) && c.record.id == *id)
+                {
+                    c.record.title = title.trim().to_string();
+                }
+            }
+            sessions::Op::Delete { id } => {
+                for c in self
+                    .chats
+                    .iter()
+                    .filter(|c| c.home.as_deref() == Some(root) && c.record.id == *id)
+                {
+                    out.push(Effect::CloseTab(c.container));
+                }
+            }
+            _ => {}
+        }
+        self.panel_dirty = true;
+        out.extend(self.send_op(root, op));
+        out
+    }
+
+    /// `op` done to `root`'s sessions: by the window that has them, else
+    /// to their file.
+    fn send_op(&mut self, root: &Path, op: sessions::Op) -> Vec<Effect> {
         if sessions::send_op(root, op.clone()) {
             return Vec::new();
         }
@@ -2282,13 +2544,43 @@ impl Agents {
                 p,
                 serde_json::to_string_pretty(&records_to_json(&self.records)).unwrap_or_default(),
             );
-            // Other windows list these (D-1075); this one needn't read
+            // Other windows list these (D-1077); this one needn't read
             // the others again for its own save.
             let before = sessions::saves();
             sessions::saved();
             if self.others_seen == Some(before) {
                 self.others_seen = Some(sessions::saves());
             }
+        }
+    }
+
+    /// `op`, asked of this project's sessions by another window (or by
+    /// this one).
+    fn apply_op(&mut self, op: sessions::Op) -> Vec<Effect> {
+        match op {
+            sessions::Op::Rename { id, title } => {
+                self.rename(&id, &title);
+                Vec::new()
+            }
+            sessions::Op::Delete { id } => self.delete(&id),
+            // An away chat's record, from the window that has it open
+            // (D-1084).
+            sessions::Op::Put(rec) => {
+                let rec = *rec;
+                match self.records.iter_mut().find(|r| r.id == rec.id) {
+                    Some(r) => *r = rec,
+                    None => self.records.push(rec),
+                }
+                self.save();
+                self.panel_dirty = true;
+                Vec::new()
+            }
+            // Another window asked for a session open here: shown, the
+            // window brought forward.
+            sessions::Op::Show { id } => match self.chats.iter().position(|c| c.record.id == id) {
+                Some(i) => vec![self.show_effect(i), Effect::FocusWindow],
+                None => Vec::new(),
+            },
         }
     }
 
@@ -2436,20 +2728,25 @@ impl Agents {
     fn open_chat(
         &mut self,
         tree: &mut WidgetTree,
-        agent: usize,
+        slot: usize,
         record: Record,
         load: bool,
     ) -> usize {
         let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
         let worktree = record.worktree.clone();
-        let project = self.root.file_name().map_or_else(
-            || self.root.display().to_string(),
+        let agent = self.agent_of(slot);
+        let home = self.home_of(slot).map(Path::to_path_buf);
+        let root = home.clone().unwrap_or_else(|| self.root.clone());
+        let project = root.file_name().map_or_else(
+            || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
         let w = chat_widgets(tree, &clicks, &project, &self.agents[agent]);
         let mut chat = Chat {
             record,
             agent,
+            slot,
+            home,
             session: None,
             opening: None,
             needs_sign_in: false,
@@ -2574,7 +2871,7 @@ impl Agents {
         }
         // Chats whose tab was closed.
         self.chats.retain(|c| tree.contains(c.container));
-        // This window owns its project's sessions (D-1075): what other
+        // This window owns its project's sessions (D-1077): what other
         // windows asked of them.
         if self.store.is_some() {
             if self.alive.is_none()
@@ -2585,10 +2882,7 @@ impl Agents {
                 self.alive = Some(alive);
             }
             for op in sessions::take_ops(&self.root) {
-                match op {
-                    sessions::Op::Rename { id, title } => self.rename(&id, &title),
-                    sessions::Op::Delete { id } => out.extend(self.delete(&id)),
-                }
+                out.extend(self.apply_op(op));
             }
             // Other projects' sessions, read again whenever a window saved
             // its own (while the list is shown).
@@ -2621,22 +2915,18 @@ impl Agents {
                     Some(PanelRow::Subagent { chat, launch }) => {
                         out.extend(self.open_subagent(tree, chat, &launch));
                     }
-                    // Another project's (D-1075): in its own window.
+                    // Another project's: here (D-1084; its menu opens it
+                    // in its own window).
                     Some(PanelRow::Other { root, id }) => {
-                        out.push(Effect::OpenProjectSession { root, id });
+                        out.extend(self.open_away(tree, &root, &id));
                     }
-                    Some(PanelRow::File {
-                        root: Some(root),
-                        id,
-                        ..
-                    }) => out.push(Effect::OpenProjectSession { root, id }),
-                    // This project's: its edits as a diff while the
-                    // session's open (its tab shown), else the file.
-                    Some(PanelRow::File {
-                        root: None,
-                        id,
-                        path,
-                    }) => match self.chats.iter().position(|c| c.record.id == id) {
+                    // Its edits as a diff while the session's open here
+                    // (its tab shown), else the file.
+                    Some(PanelRow::File { root, id, path }) => match self
+                        .chats
+                        .iter()
+                        .position(|c| c.home == root && c.record.id == id)
+                    {
                         Some(i) => {
                             out.push(self.show_effect(i));
                             self.chats[i]
@@ -2707,18 +2997,33 @@ impl Agents {
         }
         // Agents needed by an open chat: started (not in Safe Mode).
         if let Some(wake) = wake.filter(|_| !self.held) {
-            for i in 0..self.agents.len() {
-                // A chat's, or Test Connection's (S21).
-                let wanted = self.chats.iter().any(|c| c.agent == i)
-                    || self.testing == Some(i)
-                    || self.sides_want(i);
+            for slot in 0..self.runtimes.len() {
+                let i = self.agent_of(slot);
+                // A chat's, a hidden session's, or Test Connection's (S21).
+                let wanted = self.chats.iter().any(|c| c.slot == slot)
+                    || (slot == i && self.testing == Some(i))
+                    || self.sides_want(slot);
+                // Another project's (D-1084), once nothing needs it: it ends.
+                if !wanted
+                    && slot >= self.agents.len()
+                    && let Some(rt) = self.runtimes[slot].take()
+                {
+                    rt.client.shutdown();
+                    continue;
+                }
                 if wanted
-                    && self.runtimes[i].is_none()
+                    && self.runtimes[slot].is_none()
                     && let Ok(cmd) = &self.agents[i].command
                 {
                     let w = wake.clone();
                     let mut cmd = cmd.clone();
-                    cmd.env.extend(self.env.iter().cloned());
+                    // Profiles' environment is this project's (a build
+                    // folder): not for another project's sessions.
+                    let home = self.home_of(slot).map(Path::to_path_buf);
+                    if home.is_none() {
+                        cmd.env.extend(self.env.iter().cloned());
+                    }
+                    let dir = home.clone().unwrap_or_else(|| self.root.clone());
                     // Its API key, when it signs in with one (S21).
                     if let (Some(var), Some(key)) = (
                         self.agents[i].api_key_env,
@@ -2729,22 +3034,26 @@ impl Agents {
                     // Its MCP servers know it runs in the IDE (D-693: the
                     // stdio bridge leaves the IDE's tools to the session).
                     cmd.env.push((SESSION_ENV.into(), "1".into()));
-                    self.runtimes[i] = Some(
-                        match AcpClient::spawn(&cmd, &self.root, CLIENT, move || w()) {
+                    self.runtimes[slot] =
+                        Some(match AcpClient::spawn(&cmd, &dir, CLIENT, move || w()) {
                             Ok(client) => Runtime {
                                 client: {
                                     client.set_instructions(
                                         self.ask_questions.then(|| ASK_QUESTIONS.to_string()),
                                     );
-                                    // The IDE's tools (D-368).
-                                    client.set_mcp_servers(vec![(
-                                        crate::agent_tools::SERVER_NAME.into(),
-                                        crate::agent_tools::SERVER_ID.into(),
-                                    )]);
+                                    // The IDE's tools (D-368) work on this
+                                    // window's project: not offered to
+                                    // another project's sessions (D-1084).
+                                    if home.is_none() {
+                                        client.set_mcp_servers(vec![(
+                                            crate::agent_tools::SERVER_NAME.into(),
+                                            crate::agent_tools::SERVER_ID.into(),
+                                        )]);
+                                    }
                                     // The user's MCP servers (D-694).
                                     client.set_other_mcp_servers(
                                         self.other_mcp.0.clone(),
-                                        self.other_mcp.1.clone(),
+                                        home.is_none().then(|| self.other_mcp.1.clone()).flatten(),
                                     );
                                     client
                                 },
@@ -2759,7 +3068,7 @@ impl Agents {
                             },
                             Err(e) => {
                                 let msg = format!("Can't start {}: {e}", self.agents[i].name);
-                                for c in self.chats.iter_mut().filter(|c| c.agent == i) {
+                                for c in self.chats.iter_mut().filter(|c| c.slot == slot) {
                                     c.log.push(Entry::Note {
                                         text: msg.clone(),
                                         error: true,
@@ -2767,8 +3076,7 @@ impl Agents {
                                 }
                                 continue;
                             }
-                        },
-                    );
+                        });
                 }
             }
         }
@@ -2782,11 +3090,11 @@ impl Agents {
                 out.extend(self.event(a, e));
             }
         }
-        // Summaries and commit messages asked for (D-1075).
+        // Summaries and commit messages asked for (D-1077).
         out.extend(self.run_asks());
         // Sessions to open on a ready agent.
         for i in 0..self.chats.len() {
-            let a = self.chats[i].agent;
+            let a = self.chats[i].slot;
             let cwd = self.cwd_of(i);
             let Some(rt) = self.runtimes[a].as_ref().filter(|r| r.ready) else {
                 continue;
@@ -2826,12 +3134,35 @@ impl Agents {
                 });
             }
         }
-        // Agent Sessions shows each open session's state (D-474).
-        let states: Vec<(String, ChatState)> = (0..self.chats.len())
-            .map(|i| (self.chats[i].record.id.clone(), self.chats[i].state()))
+        // Agent Sessions shows each open session's state (D-474), in
+        // every window (D-1084).
+        let states: Vec<(Option<PathBuf>, String, ChatState)> = (0..self.chats.len())
+            .map(|i| {
+                let state = self.chats[i].state();
+                let c = &self.chats[i];
+                (c.home.clone(), c.record.id.clone(), state)
+            })
             .collect();
         if states != self.shown_states {
             self.shown_states = states;
+            self.panel_dirty = true;
+            if let Some(alive) = &self.alive {
+                let open = self
+                    .shown_states
+                    .iter()
+                    .filter(|(_, id, _)| !id.is_empty())
+                    .map(|(home, id, state)| {
+                        let home = home.clone().unwrap_or_else(|| self.root.clone());
+                        (home, id.clone(), *state)
+                    })
+                    .collect();
+                sessions::publish(&self.root, alive, open);
+            }
+        }
+        // Other windows' chats changed: the list shows their states.
+        let changes = sessions::open_changes();
+        if self.open_seen != Some(changes) {
+            self.open_seen = Some(changes);
             self.panel_dirty = true;
         }
         // And each open session's subagents, found again when its log
@@ -2863,7 +3194,7 @@ impl Agents {
         out
     }
 
-    /// Chat `i`'s files as its session remembers them (D-1075), worked
+    /// Chat `i`'s files as its session remembers them (D-1077), worked
     /// out again when its edits or its worktree's changes move on: its
     /// edits' files over those remembered, less those whose edits were
     /// undone; a worktree's from git.
@@ -2915,13 +3246,12 @@ impl Agents {
         if files == c.record.files {
             return;
         }
-        c.record.files = files.clone();
+        c.record.files = files;
+        // Remembered once it's a session someone's listed (its first
+        // prompt adds it).
         let id = c.record.id.clone();
-        if !id.is_empty()
-            && let Some(r) = self.records.iter_mut().find(|r| r.id == id)
-        {
-            r.files = files;
-            self.save();
+        if !id.is_empty() && (c.home.is_some() || self.records.iter().any(|r| r.id == id)) {
+            self.keep(i);
         }
         self.panel_dirty = true;
     }
@@ -2955,8 +3285,17 @@ impl Agents {
                 label: None,
             }];
         }
-        if let Some(i) = self.chats.iter().position(|c| c.record.id == record.id) {
+        if let Some(i) = self
+            .chats
+            .iter()
+            .position(|c| c.home.is_none() && c.record.id == record.id)
+        {
             return vec![self.show_effect(i)];
+        }
+        // Open in another window (as another project's, D-1084): there.
+        let root = self.root.clone();
+        if let Some(out) = self.show_elsewhere(&root, &record.id) {
+            return out;
         }
         let Some(agent) = self.agents.iter().position(|a| a.id == record.agent) else {
             return vec![Effect::Notice(format!(
@@ -3065,8 +3404,8 @@ impl Agents {
                     _ => {}
                 }
             }
-            t.log
-                .sync(tree, t.doc, &t.clicks, t.running && busy, &self.root);
+            let root = chat.and_then(|c| c.home.as_deref()).unwrap_or(&self.root);
+            t.log.sync(tree, t.doc, &t.clicks, t.running && busy, root);
         }
         out
     }
@@ -3082,7 +3421,7 @@ impl Agents {
     /// history the agent replays before it answers).
     fn chat_of(&self, agent: usize, session: &str) -> Option<usize> {
         self.chats.iter().position(|c| {
-            c.agent == agent
+            c.slot == agent
                 && (c.session.as_deref() == Some(session)
                     || (c.loading && c.opening.is_some() && c.record.id == session))
         })
@@ -3103,7 +3442,7 @@ impl Agents {
     /// composer, the keys on it unless you're typing a prompt; once
     /// answered or skipped, the answer sent and the next shown.
     fn sync_question(&mut self, tree: &mut WidgetTree, i: usize) {
-        let a = self.chats[i].agent;
+        let a = self.chats[i].slot;
         let c = &mut self.chats[i];
         // Gone from the queue (withdrawn, cancelled): the card goes.
         if c.card
@@ -3158,7 +3497,7 @@ impl Agents {
     /// is; accepted with one of the agent's options, or changes requested
     /// (keep planning, your words queued to go once the agent stops).
     fn sync_plan(&mut self, tree: &mut WidgetTree, i: usize) {
-        let a = self.chats[i].agent;
+        let a = self.chats[i].slot;
         let c = &mut self.chats[i];
         let current = c.plans.first().map(|p| p.id.clone());
         if c.plan_card
@@ -3238,7 +3577,7 @@ impl Agents {
                     rt.fork_session = fork_session;
                     rt.auth_methods = auth_methods;
                 }
-                self.infos.insert(a, agent);
+                self.infos.insert(self.agent_of(a), agent);
                 // Test Connection (S21) answered.
                 if self.testing == Some(a) {
                     self.testing = None;
@@ -3252,7 +3591,7 @@ impl Agents {
                 modes,
                 config,
             } => {
-                // A hidden session's (D-1075).
+                // A hidden session's (D-1077).
                 if let Some(effects) =
                     self.side_opened(a, request, session_id.clone(), modes.as_ref())
                 {
@@ -3261,7 +3600,7 @@ impl Agents {
                 let Some(i) = self
                     .chats
                     .iter()
-                    .position(|c| c.agent == a && c.opening == Some(request))
+                    .position(|c| c.slot == a && c.opening == Some(request))
                 else {
                     return out;
                 };
@@ -3273,7 +3612,7 @@ impl Agents {
                     c.session = Some(c.record.id.clone());
                 }
                 // Replayed: its summary, if it was summed up, after its
-                // history (D-1075).
+                // history (D-1077).
                 if c.loading
                     && let Some(text) = c.record.summary.clone()
                 {
@@ -3312,10 +3651,7 @@ impl Agents {
                     c.record.id = id.clone();
                     // A fork has history: remembered at once.
                     if !c.log.is_empty() {
-                        let rec = c.record.clone();
-                        self.records.push(rec);
-                        self.save();
-                        self.panel_dirty = true;
+                        self.keep(i);
                     }
                 }
                 // Prompts typed while it opened go on the next poll.
@@ -3330,7 +3666,7 @@ impl Agents {
                     return out;
                 }
                 if let Some(i) = self.chat_of(a, &session_id) {
-                    let sub = self.agents[a]
+                    let sub = self.agents[self.agent_of(a)]
                         .subagents
                         .map(|read| read(&meta))
                         .unwrap_or_default();
@@ -3424,7 +3760,7 @@ impl Agents {
                 if let Some(rt) = self.runtimes[a].as_mut() {
                     rt.auth_request = None;
                 }
-                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                     if c.needs_sign_in {
                         c.needs_sign_in = false;
                         c.log.push(Entry::Note {
@@ -3439,12 +3775,12 @@ impl Agents {
                 // A setting changed: its new state.
                 let config = oxide_acp::config_options(&result["configOptions"]);
                 if !config.is_empty() {
-                    for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                    for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                         c.config = config.clone();
                     }
                 }
             }
-            // A hidden session's request (D-1075).
+            // A hidden session's request (D-1077).
             AcpEvent::RequestFailed {
                 request, message, ..
             } if self.side_request(a, request).is_some() => {
@@ -3463,7 +3799,7 @@ impl Agents {
                 }
                 out.push(Effect::Notice(format!(
                     "{} couldn't sign in: {message}",
-                    self.agents[a].name
+                    self.agents[self.agent_of(a)].name
                 )));
             }
             // A session that needs a sign-in first (S21): the chat waits,
@@ -3476,24 +3812,22 @@ impl Agents {
                 && self
                     .chats
                     .iter()
-                    .any(|c| c.agent == a && c.opening == Some(request)) =>
+                    .any(|c| c.slot == a && c.opening == Some(request)) =>
             {
-                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                let name = self.agents[self.agent_of(a)].name.clone();
+                for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                     if c.opening == Some(request) {
                         c.opening = None;
                         c.needs_sign_in = true;
                         c.log.push(Entry::Note {
-                            text: format!(
-                                "{} asks you to sign in first ({message})",
-                                self.agents[a].name
-                            ),
+                            text: format!("{name} asks you to sign in first ({message})"),
                             error: true,
                         });
                     }
                 }
                 out.push(Effect::SignIn {
                     agent: a,
-                    name: self.agents[a].name.clone(),
+                    name: self.agents[self.agent_of(a)].name.clone(),
                     methods: self.runtimes[a]
                         .as_ref()
                         .map(|rt| rt.auth_methods.clone())
@@ -3504,7 +3838,7 @@ impl Agents {
                 request, message, ..
             } => {
                 if let Some(i) = self.chats.iter().position(|c| {
-                    c.agent == a && (c.turn == Some(request) || c.opening == Some(request))
+                    c.slot == a && (c.turn == Some(request) || c.opening == Some(request))
                 }) {
                     let c = &mut self.chats[i];
                     if c.opening == Some(request) {
@@ -3649,7 +3983,7 @@ impl Agents {
                 limit,
                 ..
             } => {
-                if self.inside(&path) {
+                if self.inside(a, &path) {
                     out.push(Effect::Read {
                         agent: a,
                         id,
@@ -3667,12 +4001,12 @@ impl Agents {
                 path,
                 content,
             } => {
-                // A hidden session changes nothing (D-1075).
+                // A hidden session changes nothing (D-1077).
                 if self.side_of(a, &session_id).is_some() {
                     if let Some(c) = self.client(a) {
                         c.respond_error(&id, "this session may not change files");
                     }
-                } else if self.inside(&path) {
+                } else if self.inside(a, &path) {
                     let chat = self.chat_of(a, &session_id);
                     out.push(Effect::Write {
                         agent: a,
@@ -3714,7 +4048,7 @@ impl Agents {
             }
             // The agent took its question back (its turn was stopped).
             AcpEvent::Withdrawn { id } => {
-                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                     if let Some(k) = c.asks.iter().position(|(q, _)| *q == id) {
                         c.asks.remove(k);
                         mark_question(&mut c.log, &id, "Canceled");
@@ -3726,17 +4060,17 @@ impl Agents {
             AcpEvent::Exited { stderr } => {
                 out.extend(self.sides_ended(a));
                 for i in 0..self.chats.len() {
-                    if self.chats[i].agent == a {
+                    if self.chats[i].slot == a {
                         self.close_questions(i);
                         self.chats[i].plans.clear();
                     }
                 }
-                let name = self.agents[a].name.clone();
+                let name = self.agents[self.agent_of(a)].name.clone();
                 let msg = match stderr.lines().last() {
                     Some(l) if !l.trim().is_empty() => format!("{name} stopped: {l}"),
                     _ => format!("{name} stopped"),
                 };
-                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                     c.turn = None;
                     c.session = None;
                     c.opening = None;
@@ -3758,15 +4092,29 @@ impl Agents {
         out
     }
 
-    /// Whether the agent may touch `path`: inside the project.
-    fn inside(&self, path: &Path) -> bool {
+    /// Whether runtime `slot`'s agent may touch `path`: inside the
+    /// project it works in (this one, or another project's for an away
+    /// chat's, D-1084), or a worktree of one of its sessions.
+    fn inside(&self, slot: usize, path: &Path) -> bool {
+        let root = self.home_of(slot).unwrap_or(&self.root);
         path.is_absolute()
-            && (path.starts_with(&self.root)
+            && (path.starts_with(root)
                 || self
                     .chats
                     .iter()
+                    .filter(|c| c.home.as_deref().unwrap_or(&self.root) == root)
                     .filter_map(|c| c.worktree.as_ref())
                     .any(|w| path.starts_with(&w.tree.path)))
+    }
+
+    /// The project of an away chat (D-1084) that `path` is in, where its
+    /// agent's writes, and their undoing, go instead of this project.
+    pub fn away_root_of(&self, path: &Path) -> Option<PathBuf> {
+        self.chats
+            .iter()
+            .filter_map(|c| c.home.as_ref())
+            .find(|h| path.starts_with(h))
+            .cloned()
     }
 
     /// A session's update into its transcript.
@@ -3838,10 +4186,9 @@ impl Agents {
             SessionUpdate::Title(Some(t)) => {
                 c.record.title = t;
                 // Remembered with it.
-                let rec = c.record.clone();
-                if let Some(r) = self.records.iter_mut().find(|r| r.id == rec.id) {
-                    *r = rec;
-                    self.save();
+                let id = c.record.id.clone();
+                if c.home.is_some() || self.records.iter().any(|r| r.id == id) {
+                    self.keep(i);
                 }
                 self.panel_dirty = true;
             }
@@ -3963,7 +4310,7 @@ impl Agents {
     /// Fork chat `i`'s session into a new tab (`session/fork`, D-265): its
     /// log copied, the agent's copy of the session behind it.
     fn fork(&mut self, tree: &mut WidgetTree, i: usize) -> Vec<Effect> {
-        let a = self.chats[i].agent;
+        let a = self.chats[i].slot;
         let (Some(session), Some(rt)) = (self.chats[i].session.clone(), self.runtimes[a].as_ref())
         else {
             return vec![Effect::Notice("The session isn't ready to fork".into())];
@@ -3971,14 +4318,14 @@ impl Agents {
         if !rt.fork_session {
             return vec![Effect::Notice(format!(
                 "{} can't fork sessions",
-                self.agents[a].name
+                self.agents[self.agent_of(a)].name
             ))];
         }
         let cwd = self.cwd_of(i);
         let request = rt.client.fork_session(&session, &cwd);
         let record = Record {
             id: String::new(),
-            agent: self.agents[a].id.to_string(),
+            agent: self.agents[self.agent_of(a)].id.to_string(),
             title: format!("Fork of {}", self.chats[i].record.title),
             created: now(),
             updated: now(),
@@ -4000,7 +4347,7 @@ impl Agents {
     /// Send `text` with its attachments in chat `i` now (the session is
     /// ready and free).
     fn send_now(&mut self, i: usize, text: String, att: Vec<Attachment>) {
-        let embedded = self.runtimes[self.chats[i].agent]
+        let embedded = self.runtimes[self.chats[i].slot]
             .as_ref()
             .is_some_and(|r| r.embedded_context);
         let c = &mut self.chats[i];
@@ -4023,19 +4370,11 @@ impl Agents {
         };
         let mut blocks = vec![json!({ "type": "text", "text": text })];
         blocks.extend(att.iter().map(|a| a.block(embedded)));
-        let a = c.agent;
+        let a = c.slot;
         let turn = self.client(a).map(|cl| cl.prompt_blocks(&session, blocks));
         self.chats[i].turn = turn;
         // Remembered from its first prompt.
-        let rec = self.chats[i].record.clone();
-        if !rec.id.is_empty() {
-            match self.records.iter_mut().find(|r| r.id == rec.id) {
-                Some(r) => *r = rec,
-                None => self.records.push(rec),
-            }
-            self.save();
-            self.panel_dirty = true;
-        }
+        self.keep(i);
     }
 
     /// A chat's clicks, typing, and its pickers and button kept current.
@@ -4053,7 +4392,7 @@ impl Agents {
             self.last_chat = Some(self.chats[i].container);
         }
         for click in actions {
-            let a = self.chats[i].agent;
+            let a = self.chats[i].slot;
             let session = self.chats[i].session.clone();
             match click {
                 // Sent now, or queued while the session starts or the agent
@@ -4518,7 +4857,7 @@ impl Agents {
     /// A chat's pickers, button and status kept current.
     fn sync_chat(&mut self, tree: &mut WidgetTree, i: usize) {
         {
-            let can_fork = self.runtimes[self.chats[i].agent]
+            let can_fork = self.runtimes[self.chats[i].slot]
                 .as_ref()
                 .is_some_and(|r| r.fork_session);
             let c = &mut self.chats[i];
@@ -4527,7 +4866,8 @@ impl Agents {
                 c.log.dirty = true;
             }
             let busy = c.turn.is_some();
-            c.log.sync(tree, c.doc, &c.clicks, busy, &self.root);
+            let root = c.home.as_deref().unwrap_or(&self.root);
+            c.log.sync(tree, c.doc, &c.clicks, busy, root);
         }
         self.sync_extras(tree, i);
         self.sync_question(tree, i);
@@ -4706,7 +5046,11 @@ impl Agents {
             .worktree
             .as_ref()
             .map(|w| Some(w.tree.branch.clone()))
-            .unwrap_or_else(|| self.branch.clone());
+            .unwrap_or_else(|| match &c.home {
+                // Another project's (D-1084): its branch.
+                Some(h) => self.home_branches.get(h).cloned().flatten(),
+                None => self.branch.clone(),
+            });
         // Where a new session works: Local or New Worktree (in a
         // repository; D-267), Air's picker above the prompt.
         let place = usize::from(c.worktree.is_some() || c.preparing);
@@ -4717,8 +5061,11 @@ impl Agents {
                 .unwrap()
                 .set_selected(place);
         }
-        if tree.is_hidden(c.place) != self.branch.is_none() {
-            tree.set_hidden(c.place, self.branch.is_none());
+        // Another project's session works in its project (D-1084): its
+        // worktrees are made from its own window.
+        let no_place = self.branch.is_none() || c.home.is_some();
+        if tree.is_hidden(c.place) != no_place {
+            tree.set_hidden(c.place, no_place);
             tree.set_needs_layout();
         }
         if c.shown_branch != branch {
@@ -4999,13 +5346,19 @@ impl Agents {
         let files: Vec<PathBuf> = match &token {
             Some(q) if c.mention_dismissed.is_none() => {
                 let lower = q.to_lowercase();
+                // Another project's session (D-1084): its project's files
+                // open in editors (the file index is this project's).
+                let home = c.home.clone();
                 let open = self.open_files.iter().filter(|p| {
-                    lower.is_empty()
-                        || p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&lower))
+                    home.as_ref().is_none_or(|h| p.starts_with(h))
+                        && (lower.is_empty()
+                            || p.file_name().is_some_and(|n| {
+                                n.to_string_lossy().to_lowercase().contains(&lower)
+                            }))
                 });
-                let mut out: Vec<PathBuf> = open.take(5).cloned().collect();
-                if let Some(m) = &self.file_matcher {
+                let limit = if home.is_some() { 20 } else { 5 };
+                let mut out: Vec<PathBuf> = open.take(limit).cloned().collect();
+                if let Some(m) = self.file_matcher.as_ref().filter(|_| home.is_none()) {
                     for p in m(q, 20) {
                         if !out.contains(&p) {
                             out.push(p);
@@ -5023,7 +5376,7 @@ impl Agents {
             }
             c.shown_mentions.clear();
         } else if files != c.shown_mentions || c.mention_popup.is_none() {
-            let root = self.root.clone();
+            let root = c.home.clone().unwrap_or_else(|| self.root.clone());
             let items: Vec<PopupItem> = files
                 .iter()
                 .map(|p| {
@@ -5109,7 +5462,7 @@ impl Agents {
     /// The meters, the pills and the Changes sidebar kept current (D-264).
     fn sync_around(&mut self, tree: &mut WidgetTree, i: usize) {
         let limits = self.limits[self.chats[i].agent].clone();
-        let root = self.root.clone();
+        let root = self.root_of(i).to_path_buf();
         let c = &mut self.chats[i];
         let m = panes::meters(c.usage, limits.as_ref(), c.cost.as_ref(), c.log.work_ms());
         let shown: Vec<String> = m
@@ -5345,7 +5698,7 @@ impl Agents {
         }
         let mut b = PanelTree::default();
         // This project, then each other recent one with sessions
-        // (D-1075), as Air lists every project's.
+        // (D-1077), as Air lists every project's.
         let name = |root: &Path| {
             root.file_name().map_or_else(
                 || root.display().to_string(),
@@ -5358,13 +5711,74 @@ impl Agents {
             PanelRow::Project(None),
         );
         let sparkle = oxide_ui::icons::tool_window_agents().clone();
-        for r in self.sorted_records() {
-            // Its state while it's open (D-474), on its icon (D-1039).
-            let state = self
+        // A session's state while it's open (D-474), here or in another
+        // window (D-1084), on its icon (D-1039); its subagents while it's
+        // open here, each under the session or the subagent that
+        // launched it.
+        let state_of = |home: Option<&Path>, id: &str| -> ChatState {
+            if id.is_empty() {
+                return ChatState::Idle;
+            }
+            let here = self
                 .shown_states
                 .iter()
-                .find(|(id, _)| !id.is_empty() && *id == r.id)
-                .map_or(ChatState::Idle, |(_, s)| *s);
+                .find(|(h, i, _)| h.as_deref() == home && i == id)
+                .map(|(_, _, s)| *s);
+            here.or_else(|| {
+                let alive = self.alive.as_ref()?;
+                sessions::open_elsewhere(alive, home.unwrap_or(&self.root), id).map(|o| o.1)
+            })
+            .unwrap_or(ChatState::Idle)
+        };
+        let add_subs = |b: &mut PanelTree, n: u32, home: Option<&Path>, id: &str, busy: bool| {
+            let open = self
+                .chats
+                .iter()
+                .zip(&self.shown_subs)
+                .find(|(c, s)| !id.is_empty() && c.home.as_deref() == home && s.0 == id);
+            let Some((_, (_, chat, subs))) = open else {
+                return;
+            };
+            b.open_sessions.push(n);
+            // The node at each depth so far: the session's, then the
+            // latest subagent's at each.
+            let mut path = vec![n];
+            for sub in subs {
+                let d = sub.depth as usize;
+                path.truncate(d);
+                let Some(&parent) = path.last() else { continue };
+                // Working: a spinner; failed: the error icon; done: a
+                // check (D-1039).
+                let (icon, state) = if sub.failed {
+                    (oxide_ui::icons::status_error(), "Failed")
+                } else if sub.running && busy {
+                    (&sparkle, "Working")
+                } else if sub.running {
+                    (&sparkle, "")
+                } else {
+                    (oxide_ui::icons::actions_checked(), "Done")
+                };
+                let k = b.node(
+                    parent,
+                    &sub.title,
+                    Some(icon.clone()),
+                    PanelRow::Subagent {
+                        chat: *chat,
+                        launch: sub.launch.clone(),
+                    },
+                );
+                b.states[k as usize] = (!state.is_empty()).then(|| NodeState {
+                    spinning: state == "Working",
+                    dot: None,
+                    text: state.into(),
+                });
+                // Open, the subagents it launches show (once it has).
+                b.open_sessions.push(k);
+                path.push(k);
+            }
+        };
+        for r in self.sorted_records() {
+            let state = state_of(None, &r.id);
             let n = b.session(
                 here,
                 &r,
@@ -5372,53 +5786,8 @@ impl Agents {
                 PanelRow::Session(r.id.clone()),
             );
             b.states[n as usize] = state.node_state();
-            // Its subagents while it's open, each under the session or
-            // the subagent that launched it.
-            let open = self
-                .shown_subs
-                .iter()
-                .find(|(id, _, _)| !id.is_empty() && *id == r.id);
-            if let Some((_, chat, subs)) = open {
-                b.open_sessions.push(n);
-                let busy = state != ChatState::Idle;
-                // The node at each depth so far: the session's, then the
-                // latest subagent's at each.
-                let mut path = vec![n];
-                for sub in subs {
-                    let d = sub.depth as usize;
-                    path.truncate(d);
-                    let Some(&parent) = path.last() else { continue };
-                    // Working: a spinner; failed: the error icon; done: a
-                    // check (D-1039).
-                    let (icon, state) = if sub.failed {
-                        (oxide_ui::icons::status_error(), "Failed")
-                    } else if sub.running && busy {
-                        (&sparkle, "Working")
-                    } else if sub.running {
-                        (&sparkle, "")
-                    } else {
-                        (oxide_ui::icons::actions_checked(), "Done")
-                    };
-                    let k = b.node(
-                        parent,
-                        &sub.title,
-                        Some(icon.clone()),
-                        PanelRow::Subagent {
-                            chat: *chat,
-                            launch: sub.launch.clone(),
-                        },
-                    );
-                    b.states[k as usize] = (!state.is_empty()).then(|| NodeState {
-                        spinning: state == "Working",
-                        dot: None,
-                        text: state.into(),
-                    });
-                    // Open, the subagents it launches show (once it has).
-                    b.open_sessions.push(k);
-                    path.push(k);
-                }
-            }
-            // The files it changed (D-1075), from the folder it works in.
+            add_subs(&mut b, n, None, &r.id, state != ChatState::Idle);
+            // The files it changed (D-1077), from the folder it works in.
             let base = r
                 .worktree
                 .as_ref()
@@ -5434,6 +5803,7 @@ impl Agents {
                 PanelRow::Project(Some(root.clone())),
             );
             for r in records {
+                let state = state_of(Some(root), &r.id);
                 let n = b.session(
                     p,
                     r,
@@ -5443,6 +5813,8 @@ impl Agents {
                         id: r.id.clone(),
                     },
                 );
+                b.states[n as usize] = state.node_state();
+                add_subs(&mut b, n, Some(root), &r.id, state != ChatState::Idle);
                 let base = r
                     .worktree
                     .as_ref()
@@ -7704,7 +8076,7 @@ mod tests {
         assert!(agents.subtabs.is_empty());
     }
 
-    /// Agent Sessions as Air's (D-1075): each session's files under it,
+    /// Agent Sessions as Air's (D-1077): each session's files under it,
     /// remembered with it (and kept while its edits replay, gone once
     /// undone); other projects' sessions after this one's, opened in
     /// their own window.
@@ -7846,25 +8218,183 @@ mod tests {
                 .any(|e| matches!(e, Effect::Review { path, .. } if path.ends_with("src/main.rs"))),
             "{out:?}"
         );
-        // Another project's session and file: opened in its window.
+        // Another project's session: opened here (D-1084), its agent's
+        // own process for that project; its file then shows its diff
+        // there, the tab shown.
         let k = agents
             .panel_rows
             .iter()
             .position(|r| matches!(r, PanelRow::Other { .. }))
             .unwrap();
-        for n in [k, k + 1] {
-            agents.panel_clicks.borrow_mut().push(PanelClick::Open(n));
-            let out = agents.poll(&mut tree, None);
-            assert!(
-                out.iter()
-                    .any(|e| matches!(e, Effect::OpenProjectSession { root, id }
-                    if *root == other && id == "o")),
-                "{out:?}"
-            );
-        }
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(k));
+        let out = agents.poll(&mut tree, None);
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::ShowTab { title, .. } if title == "Elsewhere")),
+            "{out:?}"
+        );
+        let c = agents.chats.last().unwrap();
+        assert_eq!(c.home.as_deref(), Some(other.as_path()));
+        assert_eq!(c.slot, agents.agents.len(), "a process of its own");
+        assert_eq!(agents.away, [(0, other.clone())]);
+        let away = agents.chats.len() - 1;
+        assert!(agents.is_away(away));
+        assert!(
+            matches!(&agents.ask(away, Ask::CommitMessage)[..],
+                [Effect::Notice(n)] if n.contains("own window")),
+            "not this project's to commit"
+        );
+        // Opened again: the same chat.
+        let out = agents.open_away(&mut tree, &other, "o");
+        assert!(matches!(&out[..], [Effect::ShowTab { .. }]));
+        assert_eq!(agents.chats.len(), away + 1);
+        agents
+            .panel_clicks
+            .borrow_mut()
+            .push(PanelClick::Open(k + 1));
+        let out = agents.poll(&mut tree, None);
+        assert!(
+            out.iter().any(|e| matches!(e, Effect::ShowTab { .. })),
+            "{out:?}"
+        );
     }
 
-    /// A summary and a commit message written out of sight (D-1075): the
+    /// Another project's session opened here (D-1084): its agent runs in
+    /// that project, without this project's environment or the IDE's
+    /// tools; it may write there but not here; its record goes to that
+    /// project's file.
+    #[test]
+    fn another_projects_session_works_in_its_own_project() {
+        let dir = std::env::temp_dir().join(format!("oxide-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (here, there) = (dir.join("here"), dir.join("there"));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&there).unwrap();
+        let log = dir.join("calls.log");
+        let script = format!(
+            r#"say() {{ printf '%s\n' "$1"; }}
+up() {{ say '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"'$sid'","update":'"$1"'}}}}'; }}
+printf 'pwd %s\n' "$(pwd -P)" >> '{log}'
+printf 'env %s\n' "$AWAY_TEST_ENV" >> '{log}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"mcpCapabilities":{{"acp":true}}}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/load"'*) printf 'load %s\n' "$line" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{}}}}' ;;
+    *'"session/prompt"'*)
+      say '{{"jsonrpc":"2.0","id":901,"method":"fs/write_text_file","params":{{"sessionId":"'$sid'","path":"{there}/made.rs","content":"x"}}}}'
+      say '{{"jsonrpc":"2.0","id":902,"method":"fs/write_text_file","params":{{"sessionId":"'$sid'","path":"{here}/sneaky.rs","content":"x"}}}}'
+      up '{{"sessionUpdate":"tool_call","toolCallId":"c'$id'","title":"Edit","kind":"edit","status":"completed","content":[{{"type":"diff","path":"{there}/a.rs","oldText":"one","newText":"two"}}]}}'
+      up '{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Done."}}}}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+  esac
+done"#,
+            log = log.display(),
+            here = here.display(),
+            there = there.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(here.clone(), vec![agent], None);
+        // This project's environment (a build folder) isn't for it.
+        agents.set_env(vec![("AWAY_TEST_ENV".into(), "here".into())]);
+        agents.others = vec![(
+            there.clone(),
+            vec![Record {
+                id: "t1".into(),
+                agent: "fake".into(),
+                title: "Over there".into(),
+                ..Default::default()
+            }],
+        )];
+        let out = agents.open_away(&mut tree, &there, "t1");
+        assert!(matches!(&out[..], [Effect::ShowTab { .. }]), "{out:?}");
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let mut effects: Vec<Effect> = Vec::new();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut sent = false;
+        loop {
+            effects.extend(agents.poll(&mut tree, Some(wake.clone())));
+            let c = &agents.chats[0];
+            if !sent && c.session.is_some() && c.opening.is_none() {
+                set_composer(&mut tree, c.composer, "change a.rs");
+                c.clicks.borrow_mut().push(ChatClick::Send);
+                sent = true;
+            }
+            if sent && c.turn.is_none() && !c.changes.is_empty() {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "timed out: {effects:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let writes: Vec<&Path> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Write { path, .. } => Some(path.as_path()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes, [there.join("made.rs")], "here's write refused");
+        assert_eq!(
+            agents.away_root_of(&there.join("made.rs")),
+            Some(there.clone())
+        );
+        assert_eq!(agents.away_root_of(&here.join("a.rs")), None);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let real = std::fs::canonicalize(&there).unwrap();
+        assert!(
+            calls.contains(&format!("pwd {}\n", real.display())),
+            "started in its project: {calls}"
+        );
+        assert!(
+            calls.contains("env \n"),
+            "without this project's environment: {calls}"
+        );
+        let load = calls.lines().find(|l| l.starts_with("load ")).unwrap();
+        assert!(
+            load.contains(&format!("\"cwd\":\"{}\"", there.display())),
+            "{load}"
+        );
+        assert!(
+            !load.contains(crate::agent_tools::SERVER_ID),
+            "not offered the IDE's tools: {load}"
+        );
+        // Its record, with the file it changed, is in its project's file.
+        let store = sessions::store_of(&there).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        let rec = records_from_json(&v)
+            .into_iter()
+            .find(|r| r.id == "t1")
+            .unwrap();
+        assert_eq!(rec.title, "Over there");
+        assert!(
+            rec.files.iter().any(|f| f.path == there.join("a.rs")),
+            "{rec:?}"
+        );
+        assert!(agents.records.is_empty(), "not in this project's");
+        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A summary and a commit message written out of sight (D-1077): the
     /// session forked, the fork put in a planning mode, asked, its answer
     /// taken and the fork deleted; the session's own log has no new
     /// message of yours. The Commit window's Generate asks a new session
@@ -8176,7 +8706,7 @@ done"#,
         assert_eq!(agents.tab_states(), [(container, false, true)]);
         assert_eq!(agents.chats[0].state(), ChatState::NeedsInput);
         agents.poll(&mut tree, Some(wake.clone()));
-        assert_eq!(agents.shown_states[0].1, ChatState::NeedsInput);
+        assert_eq!(agents.shown_states[0].2, ChatState::NeedsInput);
         let c = &agents.chats[0];
         let body = c.card.as_ref().unwrap().body();
         assert_eq!(tree.focused(), Some(body), "the keys on the card");
@@ -8209,7 +8739,7 @@ done"#,
         // Answered and done: idle, no dot, nothing beside it.
         assert_eq!(agents.tab_states(), [(container, false, false)]);
         agents.poll(&mut tree, Some(wake.clone()));
-        assert_eq!(agents.shown_states[0].1, ChatState::Idle);
+        assert_eq!(agents.shown_states[0].2, ChatState::Idle);
         ask(&mut agents, &mut tree);
         tree.perform_action(&oxide_ui::kit::actions::CANCEL);
         until(&mut agents, &mut tree, &|_| {

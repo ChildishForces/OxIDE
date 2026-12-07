@@ -39,7 +39,7 @@ pub enum Request {
     /// Commit Options: the gear's popover (D-651).
     Options,
     /// Generate Commit Message: a coding agent writes one for the ticked
-    /// changes (D-1075).
+    /// changes (D-1077).
     Generate,
     /// One of the checks row's links, by its place (D-652).
     CheckLink(usize),
@@ -777,7 +777,7 @@ impl ChangesList {
     }
 
     /// Tick `files` alone (those listed), as a commit of theirs takes
-    /// them (D-1075). Whether any is listed.
+    /// them (D-1077). Whether any is listed.
     pub fn check_only(&mut self, files: &[PathBuf]) -> bool {
         let any = self.entries.iter().any(|e| files.contains(&e.status.path));
         if any {
@@ -2132,7 +2132,7 @@ impl Commit {
             .collect()
     }
 
-    /// Tick `files` alone in the list (D-1075).
+    /// Tick `files` alone in the list (D-1077).
     pub fn check_only(&self, tree: &mut WidgetTree, files: &[PathBuf]) {
         let Some(ids) = *self.ids.borrow() else {
             return;

@@ -1194,15 +1194,18 @@ pub(crate) enum CtxAct {
     AgentAttach(usize, agents::Attachment),
     AgentCommit(usize, String, String),
     /// An agent session's Rename… and Delete (its project if another's,
-    /// its id, title; D-1075).
+    /// its id, title; D-1077).
     RenameSession(Option<PathBuf>, String, String),
     DeleteSession(Option<PathBuf>, String, String),
-    /// Another project's session opened in its own window (D-1075).
+    /// Another project's session opened in its own window (D-1077).
     OpenProjectSession(PathBuf, String),
-    /// A chat's agent asked for a summary or a commit message (D-1075):
-    /// by its chat, or by its session's id (Agent Sessions' menu).
+    /// Another project's session opened in this window (D-1084).
+    OpenAwaySession(PathBuf, String),
+    /// A chat's agent asked for a summary or a commit message (D-1077):
+    /// by its chat, or by its session's project (if another's) and id
+    /// (Agent Sessions' menu).
     AgentGenerate(usize, agents::Ask),
-    AgentGenerateSession(String, agents::Ask),
+    AgentGenerateSession(Option<PathBuf>, String, agents::Ask),
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
     /// A preset's new session (S26), by its index; save the shown
@@ -1273,7 +1276,7 @@ enum FilePrompt {
     /// A copy's name, where its own is taken (D-248): the file, the folder.
     CopyAs(PathBuf, PathBuf),
     /// An agent session's new title (its project if another's, its id;
-    /// D-261, D-1075).
+    /// D-261, D-1077).
     RenameSession(Option<PathBuf>, String),
     /// A table column's new title (D-387): the table view, the column.
     RenameColumn(WidgetId, usize),
@@ -2444,7 +2447,7 @@ pub struct Workbench {
     /// Projects to open, each in a new window or this one as the setting
     /// says, else as asked (`open_prompt`).
     projects_to_open: Vec<PathBuf>,
-    /// Agent sessions to show once their project opens (D-1075).
+    /// Agent sessions to show once their project opens (D-1077).
     project_sessions: Vec<(PathBuf, String)>,
     /// File ▸ Recent Projects (D-1072).
     recent_menu: recent_menu::RecentMenu,
@@ -9374,13 +9377,18 @@ impl Workbench {
             }
             CtxAct::Table(view, act) => self.run_table_act(tree, view, act),
             CtxAct::OpenProjectSession(root, id) => self.open_project_session(&root, &id),
+            CtxAct::OpenAwaySession(root, id) => {
+                for e in self.agents.open_away(tree, &root, &id) {
+                    self.agent_effect(tree, e);
+                }
+            }
             CtxAct::AgentGenerate(chat, ask) => {
                 for e in self.agents.ask(chat, ask) {
                     self.agent_effect(tree, e);
                 }
             }
-            CtxAct::AgentGenerateSession(id, ask) => {
-                for e in self.agents.ask_session(tree, &id, ask) {
+            CtxAct::AgentGenerateSession(project, id, ask) => {
+                for e in self.agents.ask_session(tree, project.as_deref(), &id, ask) {
                     self.agent_effect(tree, e);
                 }
             }
@@ -10538,7 +10546,7 @@ impl Workbench {
                         self.wait_on(vec![title], token);
                     }
                 }
-                // An agent session another window asked for (D-1075): its
+                // An agent session another window asked for (D-1077): its
                 // tab, and Agent Sessions.
                 "agent-session" if command.len() > 1 => {
                     for e in self.agents.open_session(tree, &command[1]) {
@@ -15593,7 +15601,7 @@ impl Workbench {
         self.projects_to_open.push(path.to_path_buf());
     }
 
-    /// Another project's agent session (D-1075): its project opened as
+    /// Another project's agent session (D-1077): its project opened as
     /// any is (or its window brought forward), the session shown there.
     fn open_project_session(&mut self, root: &std::path::Path, id: &str) {
         self.project_sessions
@@ -15602,7 +15610,7 @@ impl Workbench {
     }
 
     /// The command line opening `path`: with the agent session to show
-    /// there, if one was asked for (D-1075).
+    /// there, if one was asked for (D-1077).
     fn open_args(&mut self, path: &std::path::Path) -> Vec<String> {
         let mut args = vec![path.to_string_lossy().into_owned()];
         if let Some(k) = self.project_sessions.iter().position(|(r, _)| r == path) {
@@ -18172,13 +18180,17 @@ impl Workbench {
                     CtxAct::AgentGenerate(*chat, agents::Ask::CommitMessage),
                     CtxAct::AgentGenerate(*chat, agents::Ask::Summary),
                 ];
-                let entries: Vec<MenuEntry> = vec![
+                let mut entries: Vec<MenuEntry> = vec![
                     MenuRow::new("Review Code", 0).into(),
                     MenuRow::new("Undo All Changes", 1).into(),
                     MenuEntry::Separator,
-                    MenuRow::new("Generate Commit Message", 2).into(),
-                    MenuRow::new("Generate Summary", 3).into(),
                 ];
+                // Another project's session (D-1084): its changes aren't
+                // this project's to commit.
+                if !self.agents.is_away(*chat) {
+                    entries.push(MenuRow::new("Generate Commit Message", 2).into());
+                }
+                entries.push(MenuRow::new("Generate Summary", 3).into());
                 self.show_ctx_menu(tree, entries, acts, *at);
             }
             agents::Effect::Read {
@@ -18238,8 +18250,17 @@ impl Workbench {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
                 let mut acts = Vec::new();
                 let mut entries: Vec<MenuEntry> = Vec::new();
-                // Another project's (D-1075): opened in its window.
+                let terminal = match project {
+                    Some(root) => self.agents.is_terminal_session_in(root, id),
+                    None => self.agents.is_terminal_session(id),
+                };
+                // Another project's: opened here (D-1084), or in its own
+                // window (D-1077).
                 if let Some(root) = project {
+                    if !terminal {
+                        acts.push(CtxAct::OpenAwaySession(root.clone(), id.clone()));
+                        entries.push(MenuRow::new("Open", acts.len() - 1).into());
+                    }
                     acts.push(CtxAct::OpenProjectSession(root.clone(), id.clone()));
                     let name = root
                         .file_name()
@@ -18247,15 +18268,21 @@ impl Workbench {
                     entries.push(MenuRow::new(format!("Open in {name}"), acts.len() - 1).into());
                     entries.push(MenuEntry::Separator);
                 }
-                // Its agent asked, out of sight (D-1075): this project's
-                // sessions, not those in the agent's own interface.
-                if project.is_none() && !self.agents.is_terminal_session(id) {
+                // Its agent asked, out of sight (D-1077), not a session in
+                // the agent's own interface; a commit message only for
+                // this project's (its Commit window).
+                if !terminal {
+                    if project.is_none() {
+                        acts.push(CtxAct::AgentGenerateSession(
+                            None,
+                            id.clone(),
+                            agents::Ask::CommitMessage,
+                        ));
+                        entries
+                            .push(MenuRow::new("Generate Commit Message", acts.len() - 1).into());
+                    }
                     acts.push(CtxAct::AgentGenerateSession(
-                        id.clone(),
-                        agents::Ask::CommitMessage,
-                    ));
-                    entries.push(MenuRow::new("Generate Commit Message", acts.len() - 1).into());
-                    acts.push(CtxAct::AgentGenerateSession(
+                        project.clone(),
                         id.clone(),
                         agents::Ask::Summary,
                     ));
@@ -18303,6 +18330,11 @@ impl Workbench {
             agents::Effect::OpenProjectSession { root, id } => self.open_project_session(root, id),
             agents::Effect::CommitMessage { message, files } => {
                 self.agent_commit_message(tree, message, files);
+            }
+            agents::Effect::FocusWindow => {
+                if let Some(w) = tree.native_window() {
+                    w.focus_window();
+                }
             }
             agents::Effect::OpenFile(path) => {
                 if let Err(e) = self.open(tree, path) {
@@ -18483,13 +18515,18 @@ impl Workbench {
         path: &Path,
         content: &str,
     ) -> Result<Option<String>, String> {
-        let (path, real) = ide_tools::write_target(&self.root_dir, path)?;
+        // Another project's file, for its session open here (D-1084).
+        let root = self
+            .agents
+            .away_root_of(path)
+            .unwrap_or_else(|| self.root_dir.clone());
+        let (path, real) = ide_tools::write_target(&root, path)?;
         let path = path.as_path();
         let before = self.text_now(tree, path);
         if let Some(b) = &before {
             self.history.record(path, b, "Before an agent's edit");
         }
-        ide_tools::write_inside(&self.root_dir, &real, content.as_bytes())?;
+        ide_tools::write_inside(&root, &real, content.as_bytes())?;
         self.agent_wrote(path);
         if let Ok((disk, format)) = oxide_text::read_text(&real) {
             for (editor, p) in self.all_docs().into_iter().chain(self.tool_doc_list()) {
@@ -27548,7 +27585,7 @@ impl Workbench {
         true
     }
 
-    /// Generate Commit Message (D-1075): the ticked changes as a diff,
+    /// Generate Commit Message (D-1077): the ticked changes as a diff,
     /// for the default agent to write a message for.
     fn generate_commit_message(&mut self, tree: &mut WidgetTree) {
         let Some(repo) = self.git.repo.as_ref() else {
@@ -27573,7 +27610,7 @@ impl Workbench {
         }
     }
 
-    /// A commit message an agent wrote (D-1075): in the Commit window's
+    /// A commit message an agent wrote (D-1077): in the Commit window's
     /// message (shown), its files ticked.
     fn agent_commit_message(&mut self, tree: &mut WidgetTree, message: &str, files: &[PathBuf]) {
         if self.git.repo.is_none() {
@@ -38632,7 +38669,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An agent's commit message (D-1075) goes into the Commit window's
+    /// An agent's commit message (D-1077) goes into the Commit window's
     /// message, its files alone ticked; Generate with no agent that can
     /// start says so.
     #[test]
@@ -49396,7 +49433,7 @@ pub(crate) mod tests {
             .get_mut_quiet::<oxide_ui::tree::TreeView>(list)
             .unwrap();
         assert!(v.tree.mounts.is_empty(), "nothing mounted in it");
-        // A hidden root over the projects (D-1075): this one's row alone.
+        // A hidden root over the projects (D-1077): this one's row alone.
         assert_eq!(v.tree.nodes.len(), 2, "the project's row alone");
         let _ = std::fs::remove_dir_all(&dir);
     }

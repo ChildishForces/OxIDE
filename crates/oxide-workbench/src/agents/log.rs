@@ -90,7 +90,7 @@ pub(super) enum Entry {
         status: String,
         error: Option<String>,
     },
-    /// The session summed up by its agent when asked (D-1075), not sent
+    /// The session summed up by its agent when asked (D-1077), not sent
     /// to it: a card of its own.
     Summary {
         text: String,
@@ -2688,7 +2688,7 @@ fn changes_line(line: FoldLine, w: &Work, messages: bool) -> FoldLine {
     line
 }
 
-/// The session summed up (D-1075): "Summary" over the agent's words,
+/// The session summed up (D-1077): "Summary" over the agent's words,
 /// with Copy.
 fn summary_card(
     tree: &mut WidgetTree,

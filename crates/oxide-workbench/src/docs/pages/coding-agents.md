@@ -55,19 +55,30 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 ## The Agent Sessions window
 
-The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Another project's session opens in that project's window (opening the project if it isn't open, where **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in** says).
+The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Any project's session opens in this window, so you can follow sessions in several projects from one place. A session already open in another OxIDE window is shown there instead, and that window comes to the front.
 
 Under each session are the files it changed, colored by what happened to them (added, modified or deleted), with the lines added and removed. Double-click a file of an open session to see its diff in the session's review; a closed session's file opens in the editor. A session in a worktree lists what git says changed there.
 
-Right-click a session for **Rename…** and **Delete…** (deleting asks first), and, for this project's sessions, **Generate Commit Message** and **Generate Summary** (see [Summaries and commit messages](#summaries-and-commit-messages)). Another project's session has **Open in** its project instead.
+Right-click a session for **Rename…** and **Delete…** (deleting asks first), and **Generate Summary** (see [Summaries and commit messages](#summaries-and-commit-messages)); this project's sessions also have **Generate Commit Message**. Another project's session has **Open** (in this window) and **Open in** its project, which opens that project's window (opening the project if it isn't open, where **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in** says).
 
 ![The Agent Sessions tool window: New Session, and the sessions of this project](screenshot:agent-sessions)
 
-An open session's icon shows what it's doing: a spinner in its place while the agent starts, loads or works on it, and an orange dot on its corner while it waits for you to answer a question, review a plan or allow something. Rest the pointer on the icon to read the state (**Starting**, **Working** or **Needs input**). Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
+An open session's icon shows what it's doing, whichever window it's open in: a spinner in its place while the agent starts, loads or works on it, and an orange dot on its corner while it waits for you to answer a question, review a plan or allow something. Rest the pointer on the icon to read the state (**Starting**, **Working** or **Needs input**). Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
 
 While a session is open, its subagents (helper agents it launched) are listed under it, each with its kind and what it was asked, and its state on its icon: a spinner while it runs, a red error icon if it failed, and a check once it's done. A subagent that launched its own has them under it. Double-click a subagent, or select it and press Enter, to open it in a tab of its own: what it was asked, its messages and steps, then its report once it's done. The tab follows the subagent while it works. It's for reading: you can't send a subagent a message. Subagents aren't listed for sessions that aren't open.
 
 Sessions are remembered for the project in OxIDE's own state, never in the project folder.
+
+### Another project's session in this window
+
+A session of another project opened here works in its own project, as it would in that project's window:
+
+- Its agent runs in that project's folder, and may read and write files only there. Its header shows that project and its branch, and its files are named from that project's folder.
+- It's remembered with that project's sessions, so its project's window lists it too, with its state while it's open here.
+- The IDE's own tools for agents (see [The IDE's own tools for agents](#the-ides-own-tools-for-agents)) work on this window's project, so the agent isn't offered them. Settings a project gives its agents (such as a build folder) aren't applied either.
+- It works in the project's folder: worktree sessions are started from the project's own window.
+- **Generate Commit Message** is left out: its changes are committed from its own project's window.
+- `@` lists the project's files open in editors.
 
 ## Chatting with an agent
 
