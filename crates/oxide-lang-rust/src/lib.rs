@@ -35,6 +35,7 @@ pub mod runnables;
 pub mod server;
 pub mod templates;
 pub mod typing;
+pub mod unused_imports;
 
 use std::path::{Path, PathBuf};
 
@@ -111,6 +112,12 @@ impl Language for Rust {
                 // Its auto_import assist (D-601): "Import `std::…::HashSet`".
                 add: &["Import `"],
                 unresolved_codes: &[],
+                // Rust Glancer has no such fix: the compiler's warnings
+                // say which, and they're taken out here (D-1076).
+                unused: Some(oxide_workbench::language::UnusedImports {
+                    codes: &["unused_imports"],
+                    remove: unused_imports::removals,
+                }),
             }],
             // The colour scheme editor's preview (D-592).
             scheme_demos: vec![oxide_workbench::language::SchemeDemo {

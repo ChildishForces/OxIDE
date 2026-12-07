@@ -20,6 +20,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> ImportsContribution {
         add: &["Add import from", "Update import from", "Import '", "Add '"],
         // Cannot find name; … Did you mean; … a type; … a namespace.
         unresolved_codes: &["2304", "2552", "2503", "2582", "2583", "2591"],
+        unused: None,
     }
 }
 

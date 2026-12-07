@@ -182,6 +182,45 @@ pub fn commit_check() -> oxide_workbench::profile::CommitCheck {
     }
 }
 
+/// Reformat Code and formatting on save with rustfmt itself (D-1075),
+/// with the package's edition and the Code Style's options, where Rust
+/// Glancer serves: its formatting runs rustfmt without them.
+/// rust-analyzer's takes them, so with it this gives nothing.
+pub fn formatter() -> oxide_workbench::profile::Formatter {
+    oxide_workbench::profile::Formatter {
+        extensions: vec!["rs"],
+        command: std::rc::Rc::new(|settings: &Settings, file: &std::path::Path| {
+            if crate::server::analyzer_chosen(settings) {
+                return None;
+            }
+            Some(stdin_command(settings, file))
+        }),
+    }
+}
+
+/// rustfmt on its standard input, for `file`: its package's edition (2021
+/// outside one), the Code Style's options, run in the package's folder so
+/// it finds the project's `rustfmt.toml`.
+fn stdin_command(
+    settings: &Settings,
+    file: &std::path::Path,
+) -> oxide_workbench::profile::FormatCommand {
+    let package = crate::refactor::model::package_of(file);
+    let edition = package
+        .as_deref()
+        .map_or(2021, crate::refactor::model::package_edition);
+    let dir = package
+        .or_else(|| file.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut args = vec!["--edition".to_string(), edition.to_string()];
+    args.extend(super::code_style::rustfmt_extra(settings));
+    oxide_workbench::profile::FormatCommand {
+        program: "rustfmt".into(),
+        args,
+        dir,
+    }
+}
+
 /// rustfmt's arguments for a file of an `edition` package.
 pub fn rustfmt_args(edition: u16, extra: &[String], file: &std::path::Path) -> Vec<String> {
     let mut a = vec!["--edition".to_string(), edition.to_string()];
@@ -255,6 +294,57 @@ mod tests {
         );
         let c = super::commit_check();
         assert_eq!((c.title, c.setting), ("Run rustfmt", "rust.commit.rustfmt"));
+    }
+
+    /// Reformat Code's rustfmt (D-1075): with Rust Glancer, the package's
+    /// edition and the Code Style's options, in the package's folder; with
+    /// rust-analyzer, none (its formatting takes them).
+    #[test]
+    fn reformat_runs_rustfmt_with_the_code_style_where_rust_glancer_serves() {
+        use oxide_workbench::settings::{Scope, Settings};
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-fmt-formatter-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"a\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/lib.rs");
+        let mut s = Settings::default();
+        s.declare(super::super::code_style::settings());
+        s.declare(oxide_workbench::language::Language::contributions(&crate::Rust).settings);
+        s.set(
+            "rust.rustfmt.extra_args",
+            Some(serde_json::json!("--config max_width=80")),
+            Scope::Global,
+        );
+        let f = super::formatter();
+        assert_eq!(f.extensions, ["rs"]);
+        let c = (f.command)(&s, &file).expect("with Rust Glancer");
+        assert_eq!(c.program, "rustfmt");
+        assert_eq!(&c.args[..2], ["--edition", "2024"]);
+        assert!(c.args.windows(2).any(|w| w == ["--config", "max_width=80"]));
+        assert!(
+            !c.args.iter().any(|a| a.ends_with("lib.rs")),
+            "its text on stdin"
+        );
+        assert_eq!(c.dir, dir);
+        s.set(
+            crate::server::SERVER,
+            Some(serde_json::json!(crate::server::ANALYZER)),
+            Scope::Global,
+        );
+        assert!(
+            (f.command)(&s, &file).is_none(),
+            "rust-analyzer formats with them"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -303,6 +303,11 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.commit_checks.iter().cloned())
             .collect();
+        // Formatters ahead of the language servers (D-1075).
+        self.profile_formatters = parts
+            .iter()
+            .flat_map(|p| p.contributions.formatters.iter().cloned())
+            .collect();
         // The project's model, for agents (D-692), and its build files
         // (D-703).
         self.project_models = parts

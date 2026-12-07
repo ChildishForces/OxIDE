@@ -1929,6 +1929,28 @@ pub struct ImportsContribution {
     /// 2304, "Cannot find name"): their ranges are names to import too,
     /// for servers that don't mark them as tokens.
     pub unresolved_codes: &'static [&'static str],
+    /// The language's own removal of unused imports, for when its server
+    /// offers no `title` action (D-1076: Rust Glancer).
+    pub unused: Option<UnusedImports>,
+}
+
+/// A language's own removal of unused imports (D-1076): the diagnostics
+/// with `codes` mark them (their ranges and messages), and `remove` gives
+/// the edits that take them out of the file's text (byte ranges).
+#[derive(Clone, Copy, Debug)]
+pub struct UnusedImports {
+    pub codes: &'static [&'static str],
+    pub remove:
+        fn(&str, &[(std::ops::Range<usize>, String)]) -> Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// `path`'s language's own removal of unused imports, if it has one.
+pub fn unused_imports(imports: &[ImportsContribution], path: &Path) -> Option<UnusedImports> {
+    let ext = file_ext(path)?;
+    imports
+        .iter()
+        .find(|i| i.extensions.contains(&ext.as_str()))
+        .and_then(|i| i.unused)
 }
 
 /// `path`'s language's not-found diagnostic codes (S25).

@@ -78,6 +78,7 @@ pub mod endpoints_window;
 mod errors_dialog;
 pub mod extensions;
 mod external_diff;
+mod external_format;
 pub mod external_tools;
 mod external_tools_page;
 mod file_drops;
@@ -2773,6 +2774,9 @@ pub struct Workbench {
     check_docs: Vec<(WidgetId, PathBuf)>,
     check_docs_host: Option<WidgetId>,
     profile_commit_checks: Vec<profile::CommitCheck>,
+    /// Profiles' formatters (D-1075), and those running.
+    profile_formatters: Vec<profile::Formatter>,
+    external_format: external_format::ExternalFormat,
     /// Inspections (D-710): the languages' and the platform's, the active
     /// profiles', the profiles and severities, and the local runs.
     language_inspections: Vec<inspections::InspectionContribution>,
@@ -5099,6 +5103,8 @@ impl Workbench {
             check_docs: Vec::new(),
             check_docs_host: None,
             profile_commit_checks: Vec::new(),
+            profile_formatters: Vec::new(),
+            external_format: Default::default(),
             language_inspections: Vec::new(),
             profile_inspections: Vec::new(),
             inspection_store: Default::default(),
@@ -6090,7 +6096,9 @@ impl Workbench {
             if step == RunStep::FormatNext {
                 return Some((editor, RunStep::FormatNext, now));
             }
-            if self.analysis.save_format(tree, editor, run.selection) {
+            if self.start_external_format(tree, editor, external_format::Purpose::Save)
+                || self.analysis.save_format(tree, editor, run.selection)
+            {
                 return Some((editor, RunStep::Format, now));
             }
             if run.tell {
@@ -6168,6 +6176,11 @@ impl Workbench {
                                 run.step = Some((editor, RunStep::Resolve, now));
                             }
                         },
+                        // The server has no fix: the language's own removal,
+                        // from the warnings (D-1076), else nothing to do.
+                        Some((_, None)) if self.remove_unused_imports(tree, editor) => {
+                            run.step = self.run_step(tree, &run, editor, RunStep::FormatNext);
+                        }
                         Some((_, None)) => {
                             if run.tell && !run.reformat {
                                 self.notice = Some("Imports are already optimized".into());
@@ -6790,6 +6803,7 @@ impl Workbench {
             self.notice = Some("No language server for this file".into());
         }
         if let Some(editor) = self.pending_format.take()
+            && !self.start_external_format(tree, editor, external_format::Purpose::Reformat)
             && !self.analysis.format(tree, editor)
         {
             self.notice = Some("No formatter for this file".into());
@@ -6808,6 +6822,7 @@ impl Workbench {
             self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
+        self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
         let notices = std::mem::take(&mut self.analysis.notices);
@@ -21103,6 +21118,131 @@ impl Workbench {
     }
 
     /// The file a view shows, in any group.
+    /// Optimize Imports where the server has no fix (D-1076): the
+    /// language's own removal of the imports its warnings mark unused.
+    /// Whether it removed any.
+    fn remove_unused_imports(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(path) = self.path_of(editor) else {
+            return false;
+        };
+        let Some(u) = language::unused_imports(&self.imports, &path) else {
+            return false;
+        };
+        let marked: Vec<oxide_lsp::Diagnostic> = self
+            .analysis
+            .diagnostics_of(editor)
+            .iter()
+            .filter(|d| d.code.as_deref().is_some_and(|c| u.codes.contains(&c)))
+            .cloned()
+            .collect();
+        if marked.is_empty() {
+            return false;
+        }
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let text = e.buffer.text();
+        // Chars (the buffer's) to bytes (the language's) and back.
+        let bytes: Vec<usize> = text
+            .char_indices()
+            .map(|(b, _)| b)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let ranges: Vec<(oxide_lsp::Range, String)> =
+            marked.iter().map(|d| (d.range, String::new())).collect();
+        let unused: Vec<(std::ops::Range<usize>, String)> =
+            workspace_edit::char_edits(&e.buffer, &ranges)
+                .into_iter()
+                .zip(&marked)
+                .filter_map(|((r, _), d)| {
+                    Some((*bytes.get(r.start)?..*bytes.get(r.end)?, d.message.clone()))
+                })
+                .collect();
+        let edits = (u.remove)(&text, &unused);
+        if edits.is_empty() {
+            return false;
+        }
+        let char_of = |b: usize| bytes.partition_point(|&x| x < b);
+        let mut edits: Vec<(std::ops::Range<usize>, String)> = edits
+            .into_iter()
+            .map(|(r, t)| (char_of(r.start)..char_of(r.end), t))
+            .collect();
+        edits.sort_by_key(|(r, _)| r.start);
+        for r in e.apply_edits_keeping_caret(edits) {
+            tree.invalidate(r);
+        }
+        true
+    }
+
+    /// A profile's formatter for `editor`'s file (D-1075), as the
+    /// settings have it.
+    fn external_formatter(&self, editor: WidgetId) -> Option<profile::FormatCommand> {
+        let path = self.path_of(editor)?;
+        let ext = path.extension()?.to_str()?.to_string();
+        self.profile_formatters
+            .iter()
+            .filter(|f| f.extensions.contains(&ext.as_str()))
+            .find_map(|f| (f.command)(&self.settings, &path))
+    }
+
+    /// Format `editor`'s file with a profile's formatter, if one takes it
+    /// (D-1075): its answer lands where a server's would. False if none
+    /// does.
+    fn start_external_format(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        purpose: external_format::Purpose,
+    ) -> bool {
+        let Some(command) = self.external_formatter(editor) else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let (version, text) = (e.buffer.version(), e.buffer.text());
+        let env = self.project_env();
+        self.external_format.start(
+            command,
+            env,
+            editor,
+            version,
+            text,
+            purpose,
+            self.waker.clone(),
+        );
+        true
+    }
+
+    /// Profiles' formatters finished (D-1075): their edits where a
+    /// server's answer goes, if the text is still the one formatted.
+    fn poll_external_format(&mut self, tree: &mut WidgetTree) {
+        use external_format::Purpose;
+        for f in self.external_format.poll() {
+            let current = tree
+                .get_mut_quiet::<EditorView>(f.editor)
+                .is_some_and(|e| e.buffer.version() == f.version);
+            let edits = match (&f.result, current) {
+                (Ok(new), true) => Some(external_format::edits(&f.old, new)),
+                (Ok(_), false) => None,
+                (Err(why), _) => {
+                    self.notice = Some(why.clone());
+                    None
+                }
+            };
+            match f.purpose {
+                Purpose::Reformat => match edits {
+                    Some(edits) => self.analysis.format_result = Some((f.editor, edits)),
+                    None if f.result.is_ok() => {
+                        self.notice = Some("The file changed; reformat again".into());
+                    }
+                    None => {}
+                },
+                Purpose::Save => self.analysis.save_format_result = Some((f.editor, edits)),
+            }
+        }
+    }
+
     fn path_of(&self, editor: WidgetId) -> Option<PathBuf> {
         std::iter::once(&self.editors)
             .chain(&self.other_groups)
@@ -36889,6 +37029,7 @@ impl WindowDelegate for Workbench {
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
         let mut notices = std::mem::take(&mut self.analysis.notices);
@@ -44797,6 +44938,7 @@ pub(crate) mod tests {
             title: "Remove all unused imports",
             add: &["Import `"],
             unresolved_codes: &[],
+            unused: None,
         }];
         assert_eq!(
             language::imports_title(&langs, Path::new("a.rs")),

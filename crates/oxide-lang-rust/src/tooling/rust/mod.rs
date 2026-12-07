@@ -467,6 +467,8 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            // rustfmt with the Code Style's options, with Rust Glancer (D-1075).
+            formatters: vec![fmt::formatter()],
             // The Problems window's Rustfmt tab (S23).
             problem_tabs: vec![fmt::problems_tab()],
             // The toolchain missing (D-754), a file in no Cargo project

@@ -160,6 +160,11 @@ pub struct Contributions {
     /// Checks the Commit window runs on the files being committed
     /// (D-652): Rust's Run rustfmt.
     pub commit_checks: Vec<CommitCheck>,
+    /// Formatters Reformat Code and formatting on save use for files of
+    /// theirs, ahead of the language server, when they give a command
+    /// (D-1075: rustfmt with the Code Style's options, where Rust's server
+    /// formats without them).
+    pub formatters: Vec<Formatter>,
     /// Notifications over the editors for files (D-753, IntelliJ's
     /// `EditorNotificationProvider`): a file in no project of the tool's.
     pub editor_notices: Vec<EditorNotice>,
@@ -436,6 +441,31 @@ pub struct CommitCheck {
     pub title: &'static str,
     pub setting: &'static str,
     pub prepare: PrepareCheck,
+}
+
+/// A formatter a profile runs on a file's text (D-1075): `command` (on the
+/// UI thread, with the settings and the file) gives the program, its
+/// arguments and the folder it runs in, or nothing to leave the file to
+/// the language server. The text goes to its standard input; what it
+/// writes to its standard output is the text formatted. It formats the
+/// whole file, selection or not.
+#[derive(Clone)]
+pub struct Formatter {
+    /// The files it's for, by extension (`rs`).
+    pub extensions: Vec<&'static str>,
+    pub command: FormatterCommand,
+}
+
+/// A [`Formatter`]'s command for a file, as the settings have it.
+pub type FormatterCommand = Rc<dyn Fn(&Settings, &Path) -> Option<FormatCommand>>;
+
+/// The command a [`Formatter`] runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormatCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Where it runs (where it finds its configuration).
+    pub dir: PathBuf,
 }
 
 /// A tab a profile adds to the Problems tool window (S23, RustRover's
