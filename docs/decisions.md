@@ -13287,6 +13287,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Learned:** a release build left from before D-1064's `OXIDE_SNAPSHOT_SCALE` gave 1x pictures on the 1x main screen without any error; rebuilding fixed it. `cargo build --release -p oxide-app` before taking shots.
 - **Verified:** frames of the video looked at (the window's chrome, the resize, the note added, the iPhone), the poster in both themes; the Swift crate's simulator tests.
 
+### D-1068 · The problems widget counts every severity; what's after a folded line goes past its chip (user)
+
+- **What (Chris):** "when a problem like a typo appears and it's next to a line that has been folded, the message appears over the folded indicator", and "the problems indicator (top right) do not show spelling mistakes, etc".
+- **After a folded line:** the caret line's problem (D-598), debug values (D-167) and related places' labels (S21) were placed after the line's text, so on a collapsed fold's first line they were drawn over its `{...}` chip. They now start past the chip (`end_x` while drawing; `EditorView::line_end_x` for hit-testing debug values, from the same delimiters, now `fold_delimiters`).
+- **The widget, IntelliJ's inspection widget:** it counted errors and warnings only (D-590), so a file with typos, weak warnings or grammar errors showed "0 0", or nothing it had. It now shows each severity the file has, with its icon: errors, warnings (a user's severities with them, as before), weak warnings with grammar errors (the Problems window's grouping and icon, D-710), typos. Severities it hasn't are left out, as IntelliJ does, so the widget's width follows; with none shown (a level below All), a check. Its parts' hit-testing follows the width.
+- **Verified:** tests (`problems_widget_counts_every_severity`, `after_a_folded_line_is_past_its_chip`); a snapshot of a folded function whose first line has a comment typo: the message after `...}`, the widget with 1 warning and 1 typo.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

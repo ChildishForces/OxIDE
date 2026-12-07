@@ -493,11 +493,6 @@ impl EditorDiagnostic {
         }
     }
 
-    /// Counted as a warning in the problems widget (not weak, not a typo).
-    pub fn is_warning(&self) -> bool {
-        !self.error && matches!(self.look(), Look::Warning | Look::Custom { .. })
-    }
-
     /// The underline's colour and shape.
     fn underline(&self) -> (Color, Effect) {
         match self.look() {
@@ -598,7 +593,8 @@ impl ProblemLevel {
 
 /// The problems widget's parts (D-590): the counts (to the next problem),
 /// the level (to the next level), previous, next.
-const WIDGET_COUNTS: f32 = 84.0;
+/// One severity's icon and count in the problems widget.
+const WIDGET_COUNT: f32 = 42.0;
 const WIDGET_LEVEL: f32 = 46.0;
 const WIDGET_ARROW: f32 = 18.0;
 const WIDGET_H: f32 = 20.0;
@@ -3461,10 +3457,9 @@ impl EditorView {
         // What the level shows (D-590); the widget's counts may change.
         let widget = self.problems_widget();
         let floating = self.floating_rect();
-        let counts = |ds: &[EditorDiagnostic]| (ds.len(), ds.iter().filter(|d| d.error).count());
-        let counts_before = counts(&self.all_diagnostics);
+        let counts_before = self.problem_counts();
         self.all_diagnostics = diagnostics;
-        let counts_changed = counts(&self.all_diagnostics) != counts_before;
+        let counts_changed = self.problem_counts() != counts_before;
         let diagnostics: Vec<EditorDiagnostic> = self
             .all_diagnostics
             .iter()
@@ -3541,9 +3536,34 @@ impl EditorView {
             return None;
         }
         let t = self.text_rect();
-        let w = WIDGET_COUNTS + WIDGET_LEVEL + 2.0 * WIDGET_ARROW + 8.0;
+        let w = self.counts_w() + WIDGET_LEVEL + 2.0 * WIDGET_ARROW + 8.0;
         let r = Rect::new(t.x + t.w - w - 8.0, self.bounds.y + 4.0, w, WIDGET_H);
         (r.x > t.x).then_some(r)
+    }
+
+    /// How many problems of each severity the widget shows (IntelliJ's
+    /// inspection widget, D-590): errors, warnings, weak warnings (grammar
+    /// errors with them, as the Problems window has it), typos.
+    fn problem_counts(&self) -> [usize; 4] {
+        let mut n = [0; 4];
+        for d in &self.all_diagnostics {
+            let i = match d.look() {
+                _ if d.error => 0,
+                Look::Error | Look::Auto => 0,
+                Look::Warning | Look::Custom { .. } => 1,
+                Look::Weak | Look::Grammar => 2,
+                Look::Typo => 3,
+            };
+            n[i] += 1;
+        }
+        n
+    }
+
+    /// The widget's counts' width: a slot for each severity it has, or one
+    /// for the check it shows with none.
+    fn counts_w(&self) -> f32 {
+        let shown = self.problem_counts().iter().filter(|&&n| n > 0).count();
+        WIDGET_COUNT * shown.max(1) as f32
     }
 
     /// The floating button's place (S22): under the problems widget, at
@@ -3655,18 +3675,22 @@ impl EditorView {
                 .border(1.0, theme::BORDER.get()),
         );
         let style = oxide_ui::kit::widgets::ui_style(12.0);
-        let errors = self.all_diagnostics.iter().filter(|d| d.error).count();
-        let warnings = self
-            .all_diagnostics
-            .iter()
-            .filter(|d| d.is_warning())
-            .count();
         let mid = |h: f32| ((r.y + (r.h - h) / 2.0) * s).round() / s;
         let mut x = r.x + 6.0;
-        for (icon, n) in [
-            (oxide_ui::icons::problem_error(), errors),
-            (oxide_ui::icons::problem_warning(), warnings),
-        ] {
+        let icons = [
+            oxide_ui::icons::problem_error(),
+            oxide_ui::icons::problem_warning(),
+            oxide_ui::icons::problem_weak_warning(),
+            oxide_ui::icons::problem_typo(),
+        ];
+        let counts = self.problem_counts();
+        // Each severity it has, IntelliJ's: none, a check.
+        if counts.iter().all(|&n| n == 0) {
+            let icon = oxide_ui::icons::actions_checked();
+            cx.text
+                .paint_icon(cx.scene, icon, ((x * s).round() / s, mid(14.0)), 14.0, 1.0);
+        }
+        for (icon, n) in icons.into_iter().zip(counts).filter(|(_, n)| *n > 0) {
             cx.text
                 .paint_icon(cx.scene, icon, ((x * s).round() / s, mid(14.0)), 14.0, 1.0);
             let t = cx
@@ -3674,7 +3698,7 @@ impl EditorView {
                 .shape_line(&n.to_string(), &[], theme::TEXT.get(), &style, s);
             cx.text
                 .paint_line(cx.scene, &t, (x + 17.0, mid(t.height / s)));
-            x += WIDGET_COUNTS / 2.0;
+            x += WIDGET_COUNT;
         }
         let level = cx.text.shape_line(
             self.problem_level.label(),
@@ -3686,9 +3710,9 @@ impl EditorView {
         cx.text.paint_line(
             cx.scene,
             &level,
-            (r.x + 4.0 + WIDGET_COUNTS, mid(level.height / s)),
+            (r.x + 4.0 + self.counts_w(), mid(level.height / s)),
         );
-        let ax = r.x + 4.0 + WIDGET_COUNTS + WIDGET_LEVEL;
+        let ax = r.x + 4.0 + self.counts_w() + WIDGET_LEVEL;
         for (i, icon) in [
             oxide_ui::icons::chevron_up(),
             oxide_ui::icons::chevron_down(),
@@ -3712,10 +3736,11 @@ impl EditorView {
             return None;
         }
         let x = pos.0 - r.x - 4.0;
+        let counts = self.counts_w();
         let ends = [
-            WIDGET_COUNTS,
-            WIDGET_COUNTS + WIDGET_LEVEL,
-            WIDGET_COUNTS + WIDGET_LEVEL + WIDGET_ARROW,
+            counts,
+            counts + WIDGET_LEVEL,
+            counts + WIDGET_LEVEL + WIDGET_ARROW,
         ];
         Some(ends.iter().position(|&e| x < e).unwrap_or(3))
     }
@@ -4518,8 +4543,49 @@ impl EditorView {
         lines.into_iter().map(|l| self.row_rect(l)).collect()
     }
 
+    /// A collapsed fold's delimiters (D-216): the opening one ending its
+    /// first line (its byte there; it goes in the chip), and its last line
+    /// if that's only a closing delimiter (`}`, `});`, `*/`), not a folded
+    /// run's last comment or import.
+    fn fold_delimiters(&self, line: usize, last: usize) -> (Option<(usize, char)>, Option<String>) {
+        let text = self.buffer.line(line);
+        let head = text.trim_end();
+        let open = head
+            .chars()
+            .last()
+            .filter(|c| matches!(c, '{' | '(' | '['))
+            .map(|c| (head.len() - c.len_utf8(), c));
+        let close = self.buffer.line(last);
+        let close = close.trim();
+        let close = (!close.is_empty() && !close.chars().any(char::is_alphanumeric))
+            .then(|| close.to_string());
+        (open, close)
+    }
+
+    /// Where `line` ends on screen (window px): past its text, or past
+    /// its fold's chip when it's a collapsed fold's first line (the
+    /// editor's font is monospaced). What's drawn after a line (debug
+    /// values, its problem, related places' labels) starts there.
+    fn line_end_x(&self, line: usize) -> f32 {
+        let end = self.char_rect(self.buffer.line_col_to_char(line, usize::MAX));
+        let text_end = end.x;
+        let Some(last) = self.collapsed().iter().find(|f| f.1 == line).map(|f| f.2) else {
+            return text_end;
+        };
+        let (open, close) = self.fold_delimiters(line, last);
+        let x0 = match open {
+            Some((byte, _)) => {
+                let col = self.buffer.line(line)[..byte].chars().count();
+                self.char_rect(self.buffer.line_col_to_char(line, col)).x
+            }
+            None => text_end + 4.0,
+        };
+        let chars = 3 + usize::from(open.is_some()) + close.map_or(0, |c| c.chars().count());
+        text_end.max(x0 - 1.0 + chars as f32 * self.char_w + 6.0)
+    }
+
     /// The value part at `pos` (S22), and where it is: after its line's
-    /// text, three columns on, the parts a gap apart (the editor's font
+    /// text (or its fold's chip), three columns on, the parts a gap apart (the editor's font
     /// is monospaced).
     fn value_part_at(&self, pos: (f32, f32)) -> Option<(String, Rect)> {
         if self.debug_parts.is_empty() {
@@ -4530,7 +4596,7 @@ impl EditorView {
         let v = self.debug_parts.iter().find(|v| v.line == line)?;
         let end = self.buffer.line_col_to_char(line, usize::MAX);
         let r = self.char_rect(end);
-        let mut x = r.x + 3.0 * self.char_w;
+        let mut x = self.line_end_x(line) + 3.0 * self.char_w;
         for (i, p) in v.parts.iter().enumerate() {
             if i > 0 {
                 x += VALUE_GAP.len() as f32 * self.char_w;
@@ -8170,23 +8236,9 @@ impl Widget for EditorView {
             // A collapsed fold (D-212, D-216): its first line up to its
             // opening delimiter, then one chip holding the delimiters and
             // three dots, as RustRover's `{...}`. A click there opens it.
-            let fold = collapsed_at.get(&line).map(|&last| {
-                let text = self.buffer.line(line);
-                let head = text.trim_end();
-                // The opening delimiter ending the line goes in the chip.
-                let open = head
-                    .chars()
-                    .last()
-                    .filter(|c| matches!(c, '{' | '(' | '['))
-                    .map(|c| (head.len() - c.len_utf8(), c));
-                let close = self.buffer.line(last);
-                let close = close.trim();
-                // The last line, if it's only a closing delimiter (`}`,
-                // `});`, `*/`), not a folded run's last comment or import.
-                let close = (!close.is_empty() && !close.chars().any(char::is_alphanumeric))
-                    .then(|| close.to_string());
-                (open, close)
-            });
+            let fold = collapsed_at
+                .get(&line)
+                .map(|&last| self.fold_delimiters(line, last));
             match &fold {
                 Some((Some((byte, _)), _)) => {
                     let cut = text_x + shaped.x_for_byte(tp(*byte)) / s;
@@ -8201,6 +8253,9 @@ impl Widget for EditorView {
                 }
                 _ => cx.text.paint_line(cx.scene, &shaped, (text_x, y)),
             }
+            // Where the line ends on screen: its text, or a fold's chip
+            // after it; what's drawn after the line goes past it.
+            let mut end_x = text_x + shaped.width / s;
             if let Some((open, close)) = fold {
                 let x0 = match open {
                     Some((byte, _)) => text_x + shaped.x_for_byte(tp(byte)) / s,
@@ -8235,11 +8290,12 @@ impl Widget for EditorView {
                 }
                 cx.scene.quad(bg);
                 cx.text.paint_line(cx.scene, &chip, (x0 + 2.0, y));
+                end_x = end_x.max(x0 - 1.0 + w);
             }
             // Debug values at the end of the line (D-167), in parts (S22):
             // changed ones in their colour, each one's place kept.
             if let Some(v) = self.debug_parts.iter().find(|v| v.line == line) {
-                let mut x = text_x + shaped.width / s + 3.0 * self.char_w;
+                let mut x = end_x + 3.0 * self.char_w;
                 for (i, p) in v.parts.iter().enumerate() {
                     if i > 0 {
                         x += VALUE_GAP.len() as f32 * self.char_w;
@@ -8281,11 +8337,8 @@ impl Widget for EditorView {
                     .find(|(l, _)| *l == line)
                     .map_or(0.0, |(_, v)| (v.chars().count() as f32 + 3.0) * self.char_w);
                 let shaped_m = cx.text.shape_line(msg, &[], color, &self.style, s);
-                cx.text.paint_line(
-                    cx.scene,
-                    &shaped_m,
-                    (text_x + shaped.width / s + after + 3.0 * self.char_w, y),
-                );
+                cx.text
+                    .paint_line(cx.scene, &shaped_m, (end_x + after + 3.0 * self.char_w, y));
             }
             // The labels of the related places on this line (S21), after
             // the debug value and the problem.
@@ -8324,7 +8377,7 @@ impl Widget for EditorView {
                     cx.text.paint_line(
                         cx.scene,
                         &shaped_l,
-                        (text_x + shaped.width / s + (after + 3.0) * self.char_w, y),
+                        (end_x + (after + 3.0) * self.char_w, y),
                     );
                 }
             }
@@ -11353,8 +11406,11 @@ mod tests {
         let at = |part: f32| (w.x + 4.0 + part, w.y + w.h / 2.0);
         // The level: a click asks the owner for its menu (S19), which
         // sets errors only.
-        tree.mouse_down(at(WIDGET_COUNTS + 5.0), MouseButton::Left, 1);
-        tree.mouse_up(at(WIDGET_COUNTS + 5.0), MouseButton::Left);
+        assert_eq!(e.problem_counts(), [1, 1, 0, 0]);
+        let counts = e.counts_w();
+        assert_eq!(counts, 2.0 * WIDGET_COUNT, "an error and a warning");
+        tree.mouse_down(at(counts + 5.0), MouseButton::Left, 1);
+        tree.mouse_up(at(counts + 5.0), MouseButton::Left);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.take_level_menu().is_some() && e.take_level_menu().is_none());
         assert_eq!(e.problem_level(), ProblemLevel::All, "not cycled");
@@ -12207,6 +12263,57 @@ text
             look: Look::default(),
         }]);
         assert!(rects.contains(&chip_row), "the folded line's chip");
+    }
+
+    /// What's drawn after a collapsed fold's first line (the caret line's
+    /// problem, debug values, related places' labels) starts past the
+    /// fold's chip, not over it.
+    #[test]
+    fn after_a_folded_line_is_past_its_chip() {
+        let (mut tree, id) = folding_tree();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let text_end = e.char_rect(e.buffer.line_col_to_char(6, usize::MAX)).x;
+        assert_eq!(e.line_end_x(6), text_end, "not folded: its text's end");
+        e.collapse(6, 8);
+        let end = e.line_end_x(6);
+        assert!(
+            end > text_end + 3.0 * e.char_w,
+            "past the chip `{{...}}`: {end} vs {text_end}"
+        );
+    }
+
+    /// The problems widget counts every severity it's given, IntelliJ's:
+    /// weak warnings with grammar errors, typos, each only when there are
+    /// some; with none (fewer shown than all), a check.
+    #[test]
+    fn problems_widget_counts_every_severity() {
+        let (mut tree, id) = in_tree("one two\nthree\n");
+        let p = |look, error| EditorDiagnostic {
+            line: 0,
+            start: 0,
+            end: 3,
+            message: "a problem".into(),
+            error,
+            runtime: false,
+            look,
+        };
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_diagnostics(vec![p(Look::Typo, false), p(Look::Typo, false)]);
+        assert_eq!(e.problem_counts(), [0, 0, 0, 2], "typos alone show");
+        assert!(e.problems_widget().is_some());
+        assert_eq!(e.counts_w(), WIDGET_COUNT);
+        e.set_diagnostics(vec![
+            p(Look::Auto, true),
+            p(Look::Weak, false),
+            p(Look::Grammar, false),
+            p(Look::Typo, false),
+            p(Look::Typo, true),
+        ]);
+        assert_eq!(e.problem_counts(), [2, 0, 2, 1], "an error's an error");
+        assert_eq!(e.counts_w(), 3.0 * WIDGET_COUNT);
+        e.set_diagnostics(Vec::new());
+        e.set_problem_level(ProblemLevel::Errors);
+        assert_eq!(e.counts_w(), WIDGET_COUNT, "the check");
     }
 
     #[test]
