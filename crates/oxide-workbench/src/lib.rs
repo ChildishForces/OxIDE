@@ -1199,6 +1199,10 @@ pub(crate) enum CtxAct {
     DeleteSession(Option<PathBuf>, String, String),
     /// Another project's session opened in its own window (D-1075).
     OpenProjectSession(PathBuf, String),
+    /// A chat's agent asked for a summary or a commit message (D-1075):
+    /// by its chat, or by its session's id (Agent Sessions' menu).
+    AgentGenerate(usize, agents::Ask),
+    AgentGenerateSession(String, agents::Ask),
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
     /// A preset's new session (S26), by its index; save the shown
@@ -9370,6 +9374,16 @@ impl Workbench {
             }
             CtxAct::Table(view, act) => self.run_table_act(tree, view, act),
             CtxAct::OpenProjectSession(root, id) => self.open_project_session(&root, &id),
+            CtxAct::AgentGenerate(chat, ask) => {
+                for e in self.agents.ask(chat, ask) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::AgentGenerateSession(id, ask) => {
+                for e in self.agents.ask_session(tree, &id, ask) {
+                    self.agent_effect(tree, e);
+                }
+            }
             CtxAct::RenameSession(project, id, title) => {
                 let at = anchor();
                 let n = title.chars().count();
@@ -18155,10 +18169,15 @@ impl Workbench {
                 let acts = vec![
                     CtxAct::AgentChanges(*chat, false),
                     CtxAct::AgentChanges(*chat, true),
+                    CtxAct::AgentGenerate(*chat, agents::Ask::CommitMessage),
+                    CtxAct::AgentGenerate(*chat, agents::Ask::Summary),
                 ];
                 let entries: Vec<MenuEntry> = vec![
                     MenuRow::new("Review Code", 0).into(),
                     MenuRow::new("Undo All Changes", 1).into(),
+                    MenuEntry::Separator,
+                    MenuRow::new("Generate Commit Message", 2).into(),
+                    MenuRow::new("Generate Summary", 3).into(),
                 ];
                 self.show_ctx_menu(tree, entries, acts, *at);
             }
@@ -18228,6 +18247,21 @@ impl Workbench {
                     entries.push(MenuRow::new(format!("Open in {name}"), acts.len() - 1).into());
                     entries.push(MenuEntry::Separator);
                 }
+                // Its agent asked, out of sight (D-1075): this project's
+                // sessions, not those in the agent's own interface.
+                if project.is_none() && !self.agents.is_terminal_session(id) {
+                    acts.push(CtxAct::AgentGenerateSession(
+                        id.clone(),
+                        agents::Ask::CommitMessage,
+                    ));
+                    entries.push(MenuRow::new("Generate Commit Message", acts.len() - 1).into());
+                    acts.push(CtxAct::AgentGenerateSession(
+                        id.clone(),
+                        agents::Ask::Summary,
+                    ));
+                    entries.push(MenuRow::new("Generate Summary", acts.len() - 1).into());
+                    entries.push(MenuEntry::Separator);
+                }
                 acts.push(CtxAct::RenameSession(
                     project.clone(),
                     id.clone(),
@@ -18267,6 +18301,9 @@ impl Workbench {
             }
             agents::Effect::CloseTab(container) => self.close_tab(tree, *container),
             agents::Effect::OpenProjectSession { root, id } => self.open_project_session(root, id),
+            agents::Effect::CommitMessage { message, files } => {
+                self.agent_commit_message(tree, message, files);
+            }
             agents::Effect::OpenFile(path) => {
                 if let Err(e) = self.open(tree, path) {
                     self.notice = Some(format!("Can't open {}: {e}", path.display()));
@@ -27511,6 +27548,49 @@ impl Workbench {
         true
     }
 
+    /// Generate Commit Message (D-1075): the ticked changes as a diff,
+    /// for the default agent to write a message for.
+    fn generate_commit_message(&mut self, tree: &mut WidgetTree) {
+        let Some(repo) = self.git.repo.as_ref() else {
+            self.notice = Some("There's no Git repository".into());
+            return;
+        };
+        let Some((files, _, _)) = self.commit.commit_input(tree) else {
+            return;
+        };
+        let root = repo.root().to_path_buf();
+        let diff: String = files
+            .iter()
+            .map(|p| {
+                let rel = p.strip_prefix(&root).unwrap_or(p).to_string_lossy();
+                let old = repo.head_text(p);
+                let new = std::fs::read_to_string(p).ok();
+                oxide_git::patch::unified_text(&rel, old.as_deref(), new.as_deref())
+            })
+            .collect();
+        for e in self.agents.generate_commit_message(&diff, files) {
+            self.agent_effect(tree, e);
+        }
+    }
+
+    /// A commit message an agent wrote (D-1075): in the Commit window's
+    /// message (shown), its files ticked.
+    fn agent_commit_message(&mut self, tree: &mut WidgetTree, message: &str, files: &[PathBuf]) {
+        if self.git.repo.is_none() {
+            #[cfg(not(test))]
+            oxide_ui::clipboard::set(message);
+            self.notice = Some("There's no Git repository: the message is on the clipboard".into());
+            return;
+        }
+        let action = oxide_ui::kit::Action(format!("toolwindow.{}", "commit").into());
+        self.show_tool_window(tree, &action, false);
+        self.commit.set_message(tree, message);
+        if !files.is_empty() {
+            self.commit.check_only(tree, files);
+        }
+        self.notice = Some("The agent wrote a commit message".into());
+    }
+
     /// The Commit window's requests (D-154).
     fn run_commit(&mut self, tree: &mut WidgetTree) {
         self.sync_partials(tree);
@@ -27542,6 +27622,7 @@ impl Workbench {
                     }
                 }
                 commit::Request::History => self.show_message_history(tree),
+                commit::Request::Generate => self.generate_commit_message(tree),
                 commit::Request::Options => self.show_commit_options(tree),
                 // A conflicted file opens in the merge view (D-308).
                 commit::Request::Diff(p)
@@ -38548,6 +38629,63 @@ pub(crate) mod tests {
                 assert_eq!(git(&["log", "-1", "--format=%s"]), "three");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's commit message (D-1075) goes into the Commit window's
+    /// message, its files alone ticked; Generate with no agent that can
+    /// start says so.
+    #[test]
+    fn an_agents_commit_message_fills_the_commit_window() {
+        let dir = std::env::temp_dir().join(format!("oxide-agent-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(&a, "two\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let (a, b) = (a.canonicalize().unwrap(), b.canonicalize().unwrap());
+        let status = |p: &PathBuf| oxide_git::FileStatus {
+            path: p.clone(),
+            kind: oxide_git::StatusKind::Modified,
+        };
+        wb.commit.set_status(&mut tree, &[status(&a), status(&b)]);
+        wb.agent_commit_message(
+            &mut tree,
+            "Change a\n\nIt was one.",
+            std::slice::from_ref(&a),
+        );
+        let (ticked, message, _) = wb.commit.commit_input(&mut tree).unwrap();
+        assert_eq!(message, "Change a\n\nIt was one.");
+        assert_eq!(ticked, std::slice::from_ref(&a));
+        // No agent can start here: Generate says so.
+        wb.commit.push_request_for_tests(commit::Request::Generate);
+        wb.run_commit(&mut tree);
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("No coding agent")),
+            "{:?}",
+            wb.notice
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

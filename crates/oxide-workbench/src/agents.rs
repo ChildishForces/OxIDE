@@ -41,11 +41,13 @@ use serde_json::{Value, json};
 
 use crate::{Anchor, ToolWindow};
 
+mod asks;
 mod log;
 mod panes;
 mod plan;
 mod question;
 mod sessions;
+pub use asks::Ask;
 pub use log::MessageAct;
 use log::{Entry, Log, SubRow};
 use oxide_ui::kit::widgets::split;
@@ -745,6 +747,12 @@ pub enum Effect {
     OpenProjectSession { root: PathBuf, id: String },
     /// A file opened in an editor (a closed session's file).
     OpenFile(PathBuf),
+    /// A commit message an agent wrote (D-1075): into the Commit window,
+    /// with `files` ticked (all, if none).
+    CommitMessage {
+        message: String,
+        files: Vec<PathBuf>,
+    },
     /// A line for the status bar.
     Notice(String),
     /// An agent asks for a sign-in (S21): its ways, to choose from.
@@ -1092,6 +1100,9 @@ struct Chat {
     touched_key: u64,
     touched_paths: std::collections::HashSet<PathBuf>,
     dropped: std::collections::HashSet<PathBuf>,
+    /// A summary or commit message asked for before the session was
+    /// ready (D-1075).
+    pending_ask: Option<Ask>,
 }
 
 /// A subagent's own tab, opened from Agent Sessions: its work as a
@@ -1271,6 +1282,8 @@ pub struct Agents {
     /// Rows of the list opened by themselves once (projects, open
     /// sessions): after that, as you leave them.
     opened_once: std::collections::HashSet<String>,
+    /// Hidden sessions writing summaries and commit messages (D-1075).
+    sides: Vec<asks::Side>,
 }
 
 /// A file's icon by its name.
@@ -2520,6 +2533,7 @@ impl Agents {
             touched_key: 0,
             touched_paths: Default::default(),
             dropped: Default::default(),
+            pending_ask: None,
         };
         if let Err(e) = &self.agents[agent].command {
             let e = format!("{} can't start: {e}", self.agents[agent].name);
@@ -2695,7 +2709,9 @@ impl Agents {
         if let Some(wake) = wake.filter(|_| !self.held) {
             for i in 0..self.agents.len() {
                 // A chat's, or Test Connection's (S21).
-                let wanted = self.chats.iter().any(|c| c.agent == i) || self.testing == Some(i);
+                let wanted = self.chats.iter().any(|c| c.agent == i)
+                    || self.testing == Some(i)
+                    || self.sides_want(i);
                 if wanted
                     && self.runtimes[i].is_none()
                     && let Ok(cmd) = &self.agents[i].command
@@ -2766,6 +2782,8 @@ impl Agents {
                 out.extend(self.event(a, e));
             }
         }
+        // Summaries and commit messages asked for (D-1075).
+        out.extend(self.run_asks());
         // Sessions to open on a ready agent.
         for i in 0..self.chats.len() {
             let a = self.chats[i].agent;
@@ -3234,6 +3252,12 @@ impl Agents {
                 modes,
                 config,
             } => {
+                // A hidden session's (D-1075).
+                if let Some(effects) =
+                    self.side_opened(a, request, session_id.clone(), modes.as_ref())
+                {
+                    return effects;
+                }
                 let Some(i) = self
                     .chats
                     .iter()
@@ -3247,6 +3271,13 @@ impl Agents {
                     c.session = Some(id);
                 } else if c.loading {
                     c.session = Some(c.record.id.clone());
+                }
+                // Replayed: its summary, if it was summed up, after its
+                // history (D-1075).
+                if c.loading
+                    && let Some(text) = c.record.summary.clone()
+                {
+                    c.log.push(Entry::Summary { text });
                 }
                 c.loading = false;
                 c.modes = modes;
@@ -3294,6 +3325,10 @@ impl Agents {
                 update,
                 meta,
             } => {
+                if let Some(k) = self.side_of(a, &session_id) {
+                    self.side_update(k, update);
+                    return out;
+                }
                 if let Some(i) = self.chat_of(a, &session_id) {
                     let sub = self.agents[a]
                         .subagents
@@ -3325,6 +3360,13 @@ impl Agents {
                 request,
                 stop_reason,
             } => {
+                if let Some(k) = self.side_request(a, request) {
+                    return if stop_reason == "end_turn" {
+                        self.side_done(k)
+                    } else {
+                        self.side_failed(k, &stop_reason)
+                    };
+                }
                 if let Some(i) = self.chats.iter().position(|c| c.turn == Some(request)) {
                     self.chats[i].turn = None;
                     self.chats[i].log.end_turn();
@@ -3401,6 +3443,13 @@ impl Agents {
                         c.config = config.clone();
                     }
                 }
+            }
+            // A hidden session's request (D-1075).
+            AcpEvent::RequestFailed {
+                request, message, ..
+            } if self.side_request(a, request).is_some() => {
+                let k = self.side_request(a, request).expect("just seen");
+                out.extend(self.side_failed(k, &message));
             }
             // A sign-in that failed (S21).
             AcpEvent::RequestFailed {
@@ -3618,7 +3667,12 @@ impl Agents {
                 path,
                 content,
             } => {
-                if self.inside(&path) {
+                // A hidden session changes nothing (D-1075).
+                if self.side_of(a, &session_id).is_some() {
+                    if let Some(c) = self.client(a) {
+                        c.respond_error(&id, "this session may not change files");
+                    }
+                } else if self.inside(&path) {
                     let chat = self.chat_of(a, &session_id);
                     out.push(Effect::Write {
                         agent: a,
@@ -3670,6 +3724,7 @@ impl Agents {
                 }
             }
             AcpEvent::Exited { stderr } => {
+                out.extend(self.sides_ended(a));
                 for i in 0..self.chats.len() {
                     if self.chats[i].agent == a {
                         self.close_questions(i);
@@ -4278,6 +4333,10 @@ impl Agents {
                 ChatClick::Message(entry, act) => {
                     let text = match self.chats[i].log.entries.get(entry) {
                         Some(Entry::User { text, .. } | Entry::Agent { text }) => text.clone(),
+                        Some(Entry::Summary { text }) if act == MessageAct::Copy => {
+                            out.push(Effect::CopyText(text.clone()));
+                            continue;
+                        }
                         _ => continue,
                     };
                     match act {
@@ -7803,6 +7862,158 @@ mod tests {
                 "{out:?}"
             );
         }
+    }
+
+    /// A summary and a commit message written out of sight (D-1075): the
+    /// session forked, the fork put in a planning mode, asked, its answer
+    /// taken and the fork deleted; the session's own log has no new
+    /// message of yours. The Commit window's Generate asks a new session
+    /// with the diff. A hidden session's writes are refused.
+    #[test]
+    fn summaries_and_commit_messages_are_written_out_of_sight() {
+        let dir = std::env::temp_dir().join(format!("oxide-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls.log");
+        let script = format!(
+            r#"say() {{ printf '%s\n' "$1"; }}
+up() {{ say '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"'$sid'","update":'"$1"'}}}}'; }}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":false,"sessionCapabilities":{{"fork":{{}},"delete":{{}}}}}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) printf 'new s%s\n' "$id" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'"}}}}' ;;
+    *'"session/fork"'*) printf 'fork %s\n' "$sid" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"f'$id'","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}}}}}}' ;;
+    *'"session/set_mode"'*) printf 'mode %s\n' "$sid" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{}}}}' ;;
+    *'"session/delete"'*) printf 'delete %s\n' "$sid" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{}}}}' ;;
+    *'"session/prompt"'*'commit message'*) printf 'asked %s\n' "$sid" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":99,"method":"fs/write_text_file","params":{{"sessionId":"'$sid'","path":"{root}/sneaky.rs","content":"x"}}}}'
+      up '{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"```\nAdd the parser\n\nIt reads a.rs.\n```"}}}}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+    *'"session/prompt"'*'Summarize'*) up '{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"It changed a.rs."}}}}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+    *'"session/prompt"'*) up '{{"sessionUpdate":"tool_call","toolCallId":"c'$id'","title":"Edit","kind":"edit","status":"completed","content":[{{"type":"diff","path":"{root}/a.rs","oldText":"one","newText":"two"}}]}}'
+      up '{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Done."}}}}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+  esac
+done"#,
+            log = log.display(),
+            root = dir.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        set_composer(&mut tree, agents.chats[0].composer, "change a.rs");
+        agents.chats[0].clicks.borrow_mut().push(ChatClick::Send);
+        let mut effects: Vec<Effect> = Vec::new();
+        type Done = dyn Fn(&Agents, &[Effect]) -> bool;
+        fn wait(
+            agents: &mut Agents,
+            tree: &mut WidgetTree,
+            effects: &mut Vec<Effect>,
+            wake: &std::sync::Arc<dyn Fn() + Send + Sync>,
+            f: &Done,
+        ) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents, effects) && std::time::Instant::now() < end {
+                effects.extend(agents.poll(tree, Some(wake.clone())));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents, effects), "timed out: {effects:?}");
+        }
+        macro_rules! until {
+            ($agents:expr, $f:expr) => {
+                wait($agents, &mut tree, &mut effects, &wake, $f)
+            };
+        }
+        until!(&mut agents, &|a, _| {
+            a.chats[0].turn.is_none() && !a.chats[0].changes.is_empty()
+        });
+        let entries = agents.chats[0].log.entries.len();
+        // Asked for a commit message: a fork, in its planning mode.
+        let out = agents.ask(0, Ask::CommitMessage);
+        assert!(matches!(&out[..], [Effect::Notice(n)] if n.contains("commit message")));
+        until!(&mut agents, &|_, e| {
+            e.iter().any(|e| matches!(e, Effect::CommitMessage { .. }))
+        });
+        let (message, files) = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::CommitMessage { message, files } => Some((message.clone(), files.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            message, "Add the parser\n\nIt reads a.rs.",
+            "without its fence"
+        );
+        assert_eq!(files, [dir.join("a.rs")]);
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Write { .. })),
+            "its write refused: {effects:?}"
+        );
+        assert_eq!(
+            agents.chats[0].log.entries.len(),
+            entries,
+            "nothing added to the session's log"
+        );
+        // Asked for a summary: a card in the log, remembered.
+        agents.ask(0, Ask::Summary);
+        until!(&mut agents, &|a, _| a.chats[0].record.summary.is_some());
+        assert_eq!(
+            agents.chats[0].record.summary.as_deref(),
+            Some("It changed a.rs.")
+        );
+        assert!(matches!(
+            agents.chats[0].log.entries.last(),
+            Some(Entry::Summary { text }) if text == "It changed a.rs."
+        ));
+        // The Commit window's Generate: a new session, given the diff.
+        let diff = oxide_git::patch::unified_text("a.rs", Some("one\n"), Some("two\n"));
+        agents.generate_commit_message(&diff, vec![dir.join("a.rs")]);
+        assert!(agents.writing_commit_message());
+        effects.clear();
+        until!(&mut agents, &|_, e| {
+            e.iter().any(|e| matches!(e, Effect::CommitMessage { .. }))
+        });
+        assert!(!agents.writing_commit_message());
+        // Give the last delete a moment to be logged.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = calls.lines().collect();
+        let first = lines[0].strip_prefix("new ").unwrap();
+        assert_eq!(lines[1], format!("fork {first}"), "{calls}");
+        assert!(lines[2].starts_with("mode f"), "a planning mode: {calls}");
+        assert!(lines[3].starts_with("asked f"), "{calls}");
+        assert!(lines[4].starts_with("delete f"), "then deleted: {calls}");
+        // The summary's fork, and the Commit window's new session, go too.
+        let deletes = lines.iter().filter(|l| l.starts_with("delete ")).count();
+        assert_eq!(deletes, 3, "{calls}");
+        assert!(!dir.join("sneaky.rs").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

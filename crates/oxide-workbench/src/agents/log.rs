@@ -90,6 +90,11 @@ pub(super) enum Entry {
         status: String,
         error: Option<String>,
     },
+    /// The session summed up by its agent when asked (D-1075), not sent
+    /// to it: a card of its own.
+    Summary {
+        text: String,
+    },
 }
 
 impl Entry {
@@ -250,6 +255,18 @@ pub(super) fn with_changes(
             .then(|| Row::Changes(u, end - 1))
     };
     let mut out = Vec::with_capacity(rows.len() + users.len());
+    // A turn's changes go after its rows, before any summary at its end.
+    let put = |out: &mut Vec<Row>, c: Row| {
+        let at = out.len()
+            - out
+                .iter()
+                .rev()
+                .take_while(
+                    |r| matches!(r, Row::Entry(i) if matches!(entries[*i], Entry::Summary { .. })),
+                )
+                .count();
+        out.insert(at, c);
+    };
     let mut k = None::<usize>;
     for row in rows {
         if let Row::Entry(i) = row
@@ -258,7 +275,7 @@ pub(super) fn with_changes(
             if let Some(prev) = k
                 && let Some(c) = turn(prev)
             {
-                out.push(c);
+                put(&mut out, c);
             }
             k = users.iter().position(|&u| u == i);
         }
@@ -267,7 +284,7 @@ pub(super) fn with_changes(
     if let Some(prev) = k
         && let Some(c) = turn(prev)
     {
-        out.push(c);
+        put(&mut out, c);
     }
     out
 }
@@ -1381,6 +1398,7 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
             title, answered, ..
         } => (8, title, answered).hash(h),
         Entry::Compaction { status, error, .. } => (7, status, error).hash(h),
+        Entry::Summary { text } => (9, text).hash(h),
     }
 }
 
@@ -2204,6 +2222,7 @@ impl Log {
             Entry::Compaction { status, error, .. } => {
                 compaction_line(tree, parent, status, error.as_deref())
             }
+            Entry::Summary { text } => summary_card(tree, parent, text, i, clicks),
         }
     }
 
@@ -2667,6 +2686,45 @@ fn changes_line(line: FoldLine, w: &Work, messages: bool) -> FoldLine {
         );
     }
     line
+}
+
+/// The session summed up (D-1075): "Summary" over the agent's words,
+/// with Copy.
+fn summary_card(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    text: &str,
+    entry: usize,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) -> WidgetId {
+    let card = card(tree, parent, theme::BORDER);
+    let head = tree.add_child(card, Panel::new(row_style(6.0)));
+    tree.add_child(
+        head,
+        IconView(oxide_ui::icons::tool_window_agents().clone()),
+    );
+    tree.add_child(
+        head,
+        Label::new("Summary".to_string())
+            .color(FG)
+            .size(12.0)
+            .bold(),
+    );
+    tree.add_child(head, Panel::new(spacer()));
+    let c = clicks.clone();
+    tree.add_child(
+        head,
+        FlatButton::new(
+            None,
+            vec![("Copy".into(), theme::UI_TEXT.into())],
+            move || {
+                c.borrow_mut()
+                    .push(ChatClick::Message(entry, MessageAct::Copy))
+            },
+        ),
+    );
+    tree.add_child(card, DocPopup::embedded(text, None));
+    card
 }
 
 /// Files listed in a turn's changes before "Show N more" (Air's).

@@ -38,6 +38,9 @@ pub enum Request {
     History,
     /// Commit Options: the gear's popover (D-651).
     Options,
+    /// Generate Commit Message: a coding agent writes one for the ticked
+    /// changes (D-1075).
+    Generate,
     /// One of the checks row's links, by its place (D-652).
     CheckLink(usize),
     /// A partly ticked file ticked whole (D-653): its selection cleared.
@@ -771,6 +774,20 @@ impl ChangesList {
         } else {
             Request::Stage(files)
         });
+    }
+
+    /// Tick `files` alone (those listed), as a commit of theirs takes
+    /// them (D-1075). Whether any is listed.
+    pub fn check_only(&mut self, files: &[PathBuf]) -> bool {
+        let any = self.entries.iter().any(|e| files.contains(&e.status.path));
+        if any {
+            for e in &mut self.entries {
+                e.checked = files.contains(&e.status.path);
+                e.partial = false;
+            }
+            self.shaped.iter_mut().for_each(|s| *s = None);
+        }
+        any
     }
 
     /// The ticked files.
@@ -1780,12 +1797,16 @@ impl Commit {
                             oxide_ui::icons::general_settings().clone(),
                             "Commit Options".to_string(),
                         ),
+                        (
+                            oxide_ui::icons::tool_window_agents().clone(),
+                            "Generate Commit Message with an Agent".to_string(),
+                        ),
                     ])
                     .on_click(move |_, i| {
-                        r.borrow_mut().push(if i == 0 {
-                            Request::History
-                        } else {
-                            Request::Options
+                        r.borrow_mut().push(match i {
+                            0 => Request::History,
+                            1 => Request::Options,
+                            _ => Request::Generate,
                         });
                     }),
                 );
@@ -2109,6 +2130,20 @@ impl Commit {
                 r => Some(r),
             })
             .collect()
+    }
+
+    /// Tick `files` alone in the list (D-1075).
+    pub fn check_only(&self, tree: &mut WidgetTree, files: &[PathBuf]) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut_quiet::<ChangesList>(ids.list)
+            .is_some_and(|l| l.check_only(files))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+        }
     }
 
     /// What to commit: the ticked files and the message.
