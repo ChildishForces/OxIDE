@@ -432,6 +432,10 @@ mod native {
         /// Its Window and Help menus, made the system's again when it's
         /// activated (ADR 0022: the Window menu lists the app's windows).
         _roles: Vec<(MenuRole, Submenu)>,
+        /// The Window menu's items when last tidied (D-1073): tidied again
+        /// only when macOS has added some.
+        #[cfg(target_os = "macos")]
+        tidied: std::cell::Cell<isize>,
     }
 
     fn accelerator(k: &Keystroke) -> Option<KeyAccelerator> {
@@ -471,6 +475,81 @@ mod native {
             _ => return None,
         };
         Some(KeyAccelerator::new(mods, key))
+    }
+
+    /// `menu` without an item that repeats one above it, or separators
+    /// together or at either end (D-1073); window entries
+    /// (`makeKeyAndOrderFront:`) are kept, as two windows can share a
+    /// title.
+    #[cfg(target_os = "macos")]
+    fn tidy(menu: &objc2_app_kit::NSMenu) {
+        let window_entry = objc2::sel!(makeKeyAndOrderFront:);
+        let items: Vec<Row> = (0..menu.numberOfItems())
+            .filter_map(|i| menu.itemAtIndex(i))
+            .map(|item| {
+                if item.isSeparatorItem() {
+                    return Row::Separator;
+                }
+                let action = item.action();
+                Row::Item {
+                    title: item.title().to_string(),
+                    action: action.map(|a| a.name().to_string_lossy().into_owned()),
+                    submenu: item.hasSubmenu(),
+                    window: action == Some(window_entry),
+                }
+            })
+            .collect();
+        // From the end, so the indexes still hold.
+        for i in repeats(&items).into_iter().rev() {
+            menu.removeItemAtIndex(i as isize);
+        }
+    }
+
+    /// A menu's item, as `repeats` sees it.
+    #[derive(Clone, Debug, PartialEq)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) enum Row {
+        Separator,
+        Item {
+            title: String,
+            action: Option<String>,
+            submenu: bool,
+            /// One of the open windows' entries.
+            window: bool,
+        },
+    }
+
+    /// The rows to remove, in order: an item the same as one above it
+    /// (but a window's entry), a separator after another or at either end.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn repeats(rows: &[Row]) -> Vec<usize> {
+        let mut gone = Vec::new();
+        let mut seen: Vec<&Row> = Vec::new();
+        let mut after_separator = true;
+        let mut last_kept_separator = None;
+        for (i, row) in rows.iter().enumerate() {
+            match row {
+                Row::Separator if after_separator => gone.push(i),
+                Row::Separator => {
+                    after_separator = true;
+                    last_kept_separator = Some(i);
+                }
+                Row::Item { window, .. } => {
+                    if !*window && seen.contains(&row) {
+                        gone.push(i);
+                    } else {
+                        seen.push(row);
+                        after_separator = false;
+                    }
+                }
+            }
+        }
+        // A separator left last.
+        if after_separator && let Some(i) = last_kept_separator {
+            gone.push(i);
+            gone.sort_unstable();
+        }
+        gone
     }
 
     fn system(item: SystemItem) -> PredefinedMenuItem {
@@ -569,6 +648,8 @@ mod native {
                 _menu: menu,
                 items,
                 _roles: roles,
+                #[cfg(target_os = "macos")]
+                tidied: std::cell::Cell::new(-1),
             };
             if current {
                 installed.activate();
@@ -590,12 +671,45 @@ mod native {
                         MenuRole::App | MenuRole::Normal => {}
                     }
                 }
+                self.tidy_window_menu();
+            }
+        }
+
+        /// The Window menu without repeats (D-1073): macOS adds its own
+        /// items (Fill, Center, Move & Resize, Full Screen Tile) to the
+        /// menu each time it's made the app's Window menu, and a window's
+        /// menu is made it again whenever the window gets the keys, so
+        /// switching windows piled them up. An item like one above it (the
+        /// same title, action and submenu) is removed, and separators
+        /// left together or at the ends; the list of open windows macOS
+        /// keeps at the bottom is left alone.
+        #[cfg(target_os = "macos")]
+        fn tidy_window_menu(&self) {
+            use muda::ContextMenu;
+            use objc2_app_kit::NSMenu;
+            for (role, sub) in &self._roles {
+                if *role != MenuRole::Window {
+                    continue;
+                }
+                // SAFETY: muda's own `NSMenu` for the submenu, alive while
+                // the submenu is (it's ours, held in `_roles`).
+                let Some(menu) = (unsafe { (sub.ns_menu() as *const NSMenu).as_ref() }) else {
+                    continue;
+                };
+                if menu.numberOfItems() != self.tidied.get() {
+                    tidy(menu);
+                    self.tidied.set(menu.numberOfItems());
+                }
             }
         }
 
         /// Update enabled states; touches only items whose state changed.
         /// Returns how many changed.
         pub(crate) fn validate(&mut self, mut enabled: impl FnMut(&Action) -> bool) -> usize {
+            // macOS may add its Window items when it next shows the menu,
+            // not at once: looked at again here too (D-1073).
+            #[cfg(target_os = "macos")]
+            self.tidy_window_menu();
             let mut changed = 0;
             for (action, item, state) in &mut self.items {
                 let now = enabled(action);
@@ -612,6 +726,73 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn item(title: &str, action: &str) -> Row {
+            Row::Item {
+                title: title.into(),
+                action: Some(action.into()),
+                submenu: false,
+                window: false,
+            }
+        }
+
+        /// The Window menu after macOS added its items three times
+        /// (D-1073): one set kept, the separators tidied, our items and
+        /// two windows of the same title left.
+        #[test]
+        fn repeated_window_items_are_removed() {
+            let tiling = || {
+                vec![
+                    item("Fill", "_zoomFill:"),
+                    item("Center", "_zoomCenter:"),
+                    Row::Separator,
+                    Row::Item {
+                        title: "Move & Resize".into(),
+                        action: None,
+                        submenu: true,
+                        window: false,
+                    },
+                    Row::Separator,
+                ]
+            };
+            let window = |t: &str| Row::Item {
+                title: t.into(),
+                action: Some("makeKeyAndOrderFront:".into()),
+                submenu: false,
+                window: true,
+            };
+            let mut rows = Vec::new();
+            for _ in 0..3 {
+                rows.extend(tiling());
+            }
+            rows.extend([
+                item("Minimize", "performMiniaturize:"),
+                item("Zoom", "performZoom:"),
+                Row::Separator,
+                window("oxide-site"),
+                window("oxide-site"),
+                Row::Separator,
+            ]);
+            let gone = repeats(&rows);
+            let kept: Vec<&Row> = rows
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !gone.contains(i))
+                .map(|(_, r)| r)
+                .collect();
+            let mut want = tiling();
+            want.extend([
+                item("Minimize", "performMiniaturize:"),
+                item("Zoom", "performZoom:"),
+                Row::Separator,
+                window("oxide-site"),
+                window("oxide-site"),
+            ]);
+            assert_eq!(kept, want.iter().collect::<Vec<_>>());
+            assert!(gone.windows(2).all(|w| w[0] < w[1]), "in order");
+            // Nothing to do on a tidy menu.
+            assert!(repeats(&want).is_empty());
+        }
 
         #[test]
         fn keystrokes_become_logical_accelerators() {

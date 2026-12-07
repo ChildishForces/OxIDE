@@ -13328,6 +13328,13 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **The Dock:** `applicationDockMenu:` added to winit's app delegate class, beside `application:openURLs:` (`platform::set_dock_projects`, given `recent_menu::dock_projects` by the app): built each time the menu opens, so it's always current; each item its project's name (with where it is only when two share a name), its path as the tooltip; choosing one hands its path to the same open as the Finder's (an open project comes to the front). macOS adds the open windows below. Elsewhere, a no-op.
 - **Verified:** tests (`titles_say_where_and_tell_twins_apart`, `the_window_s_own_project_is_left_out_and_the_list_is_short`, `the_submenu_follows_open_and_maps_its_actions`). A snapshot with test projects, `alpha` open, `OXIDE_START_ACTIONS=ide.openRecentProject.0`: "Open beta in this window, or in a new one?" (`alpha`, the window's own, left out). Not verified here: the native menus themselves (this session's osascript has no Accessibility access to read them), so the menu bar's submenu and the Dock's menu are to be looked at in a live window.
 
+### D-1073 · The Window menu without macOS's items repeated (user)
+
+- **What (Chris):** "fix the window menu": a screenshot of Window listing macOS's own items (Fill, Center, Move & Resize, Full Screen Tile) about fifteen times over, before OxIDE's.
+- **Why:** macOS (since 15) adds those items to the menu an app makes its Window menu, each time it's made so. A window's menu is made the app's again whenever the window gets the keys (ADR 0022, `NativeMenu::activate`), and each window has its own, so moving between windows added another set each time.
+- **Decided:** after making it the Window menu, and when its menus are validated (macOS may add its items when it next shows the menu), the Window menu is tidied (`tidy`, `repeats`): an item the same as one above it (title, action, submenu) is removed, and separators together or at either end; the open windows' entries (`makeKeyAndOrderFront:`) are kept, as two windows can share a title. Looked at only when its number of items changed. Not opting out of macOS's items: they're the system's own, kept once.
+- **Verified:** `repeated_window_items_are_removed` (three sets of macOS's items, ours, two windows of one title: one set kept, the windows both). Not verified here: the live menu (this session's osascript can't read menus without Accessibility access); to be looked at by switching between two windows and opening Window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
