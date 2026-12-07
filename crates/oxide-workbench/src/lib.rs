@@ -1193,9 +1193,12 @@ pub(crate) enum CtxAct {
     AgentMcpServers,
     AgentAttach(usize, agents::Attachment),
     AgentCommit(usize, String, String),
-    /// An agent session's Rename… and Delete (its id, title).
-    RenameSession(String, String),
-    DeleteSession(String, String),
+    /// An agent session's Rename… and Delete (its project if another's,
+    /// its id, title; D-1075).
+    RenameSession(Option<PathBuf>, String, String),
+    DeleteSession(Option<PathBuf>, String, String),
+    /// Another project's session opened in its own window (D-1075).
+    OpenProjectSession(PathBuf, String),
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
     /// A preset's new session (S26), by its index; save the shown
@@ -1265,8 +1268,9 @@ enum FilePrompt {
     Rename(PathBuf),
     /// A copy's name, where its own is taken (D-248): the file, the folder.
     CopyAs(PathBuf, PathBuf),
-    /// An agent session's new title (its id, D-261).
-    RenameSession(String),
+    /// An agent session's new title (its project if another's, its id;
+    /// D-261, D-1075).
+    RenameSession(Option<PathBuf>, String),
     /// A table column's new title (D-387): the table view, the column.
     RenameColumn(WidgetId, usize),
     /// New SSH Session…'s host (D-444): `user@host`.
@@ -1382,7 +1386,11 @@ type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
 type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>);
 /// Delete's confirmation for an agent session (D-261): its dialog, the
 /// button chosen, the session's id.
-type SessionDelete = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, String);
+type SessionDelete = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    (Option<PathBuf>, String),
+);
 /// Accept's confirmation (D-267).
 type AcceptConfirm = (
     WidgetId,
@@ -2432,6 +2440,8 @@ pub struct Workbench {
     /// Projects to open, each in a new window or this one as the setting
     /// says, else as asked (`open_prompt`).
     projects_to_open: Vec<PathBuf>,
+    /// Agent sessions to show once their project opens (D-1075).
+    project_sessions: Vec<(PathBuf, String)>,
     /// File ▸ Recent Projects (D-1072).
     recent_menu: recent_menu::RecentMenu,
     /// This Window / New Window asked about a project: its folder, the
@@ -4484,7 +4494,8 @@ impl Workbench {
         tool_windows.push(endpoints_window.tool_window());
         // Coding agents (ADR 0014): their window on the right; the agents
         // themselves come later (`set_agents`).
-        let agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
+        let mut agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
+        agents.set_icon_for(icon_for.clone());
         tool_windows.push(agents.tool_window());
         // Live previews (D-352): at the right, sent from the gutter's ▶;
         // offered while a profile has some.
@@ -4937,6 +4948,7 @@ impl Workbench {
             close_asked: false,
             windows_asked: Vec::new(),
             projects_to_open: Vec::new(),
+            project_sessions: Vec::new(),
             recent_menu: Default::default(),
             open_prompt: None,
             consent_dialog: None,
@@ -7885,7 +7897,11 @@ impl Workbench {
                 Some(c) => {
                     tree.close_overlay(dialog);
                     if c == 0 {
-                        for e in self.agents.delete(&id) {
+                        let out = match &id.0 {
+                            Some(root) => self.agents.delete_in(root, &id.1),
+                            None => self.agents.delete(&id.1),
+                        };
+                        for e in out {
                             self.agent_effect(tree, e);
                         }
                     }
@@ -9353,7 +9369,8 @@ impl Workbench {
                 self.file_prompt_for = Some(FilePrompt::RenameColumn(view, col));
             }
             CtxAct::Table(view, act) => self.run_table_act(tree, view, act),
-            CtxAct::RenameSession(id, title) => {
+            CtxAct::OpenProjectSession(root, id) => self.open_project_session(&root, &id),
+            CtxAct::RenameSession(project, id, title) => {
                 let at = anchor();
                 let n = title.chars().count();
                 self.file_prompt.show_titled_with(
@@ -9364,9 +9381,9 @@ impl Workbench {
                     &title,
                     0..n,
                 );
-                self.file_prompt_for = Some(FilePrompt::RenameSession(id));
+                self.file_prompt_for = Some(FilePrompt::RenameSession(project, id));
             }
-            CtxAct::DeleteSession(id, title) => {
+            CtxAct::DeleteSession(project, id, title) => {
                 let what = format!("Delete the session \"{title}\"?");
                 let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
                     tree,
@@ -9376,7 +9393,7 @@ impl Workbench {
                     0,
                     1,
                 );
-                self.session_delete = Some((dialog, choice, id));
+                self.session_delete = Some((dialog, choice, (project, id)));
             }
         }
     }
@@ -9479,7 +9496,13 @@ impl Workbench {
                     Ok(()) => self.git_files_created(tree, vec![to]),
                 }
             }
-            FilePrompt::RenameSession(id) => self.agents.rename(&id, name),
+            FilePrompt::RenameSession(None, id) => self.agents.rename(&id, name),
+            FilePrompt::RenameSession(Some(root), id) => {
+                let out = self.agents.rename_in(&root, &id, name);
+                for e in out {
+                    self.agent_effect(tree, e);
+                }
+            }
             FilePrompt::SavePreset => {
                 if let Some(p) = self.agents.preset_from_shown(name) {
                     let mut lines = self.settings.list(agents::PRESETS_KEY);
@@ -10500,6 +10523,14 @@ impl Workbench {
                         let title = output.with_file_name(format!("Merge: {}", name(&output)));
                         self.wait_on(vec![title], token);
                     }
+                }
+                // An agent session another window asked for (D-1075): its
+                // tab, and Agent Sessions.
+                "agent-session" if command.len() > 1 => {
+                    for e in self.agents.open_session(tree, &command[1]) {
+                        self.agent_effect(tree, e);
+                    }
+                    self.show_tool_window(tree, &agents::action(), false);
                 }
                 // `oxide format` (S21): the files, one at a time.
                 "format" => match batch::format_files(&command[1..]) {
@@ -15548,6 +15579,25 @@ impl Workbench {
         self.projects_to_open.push(path.to_path_buf());
     }
 
+    /// Another project's agent session (D-1075): its project opened as
+    /// any is (or its window brought forward), the session shown there.
+    fn open_project_session(&mut self, root: &std::path::Path, id: &str) {
+        self.project_sessions
+            .push((root.to_path_buf(), id.to_string()));
+        self.open_project(root);
+    }
+
+    /// The command line opening `path`: with the agent session to show
+    /// there, if one was asked for (D-1075).
+    fn open_args(&mut self, path: &std::path::Path) -> Vec<String> {
+        let mut args = vec![path.to_string_lossy().into_owned()];
+        if let Some(k) = self.project_sessions.iter().position(|(r, _)| r == path) {
+            let (_, id) = self.project_sessions.remove(k);
+            args.extend(["--agent-session".into(), id]);
+        }
+        args
+    }
+
     /// The next project to open: to the host, or asked about first
     /// (This Window / New Window, with "don't ask again").
     fn run_open_project(&mut self, tree: &mut WidgetTree, cx: &Cx) {
@@ -15572,7 +15622,7 @@ impl Workbench {
                     );
                     self.save_settings();
                 }
-                let args = vec![p.path.to_string_lossy().into_owned()];
+                let args = self.open_args(&p.path);
                 if here {
                     cx.open_window_here(args);
                 } else {
@@ -15584,7 +15634,7 @@ impl Workbench {
             return;
         }
         let path = self.projects_to_open.remove(0);
-        let args = vec![path.to_string_lossy().into_owned()];
+        let args = self.open_args(&path);
         match self.settings.text(settings::OPEN_PROJECT_IN).as_str() {
             "new" => cx.open_window(args),
             "this" => cx.open_window_here(args),
@@ -18160,21 +18210,42 @@ impl Workbench {
                 let out = self.voice.toggle(tree, &self.settings, self.waker.as_ref());
                 self.voice_out(tree, out);
             }
-            agents::Effect::SessionMenu { id, title, at } => {
+            agents::Effect::SessionMenu {
+                id,
+                title,
+                project,
+                at,
+            } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-                let mut acts = vec![
-                    CtxAct::RenameSession(id.clone(), title.clone()),
-                    CtxAct::DeleteSession(id.clone(), title.clone()),
-                ];
-                let mut entries: Vec<MenuEntry> = vec![
-                    MenuRow::new("Rename…", 0).into(),
-                    MenuRow::new("Delete…", 1).into(),
-                ];
+                let mut acts = Vec::new();
+                let mut entries: Vec<MenuEntry> = Vec::new();
+                // Another project's (D-1075): opened in its window.
+                if let Some(root) = project {
+                    acts.push(CtxAct::OpenProjectSession(root.clone(), id.clone()));
+                    let name = root
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    entries.push(MenuRow::new(format!("Open in {name}"), acts.len() - 1).into());
+                    entries.push(MenuEntry::Separator);
+                }
+                acts.push(CtxAct::RenameSession(
+                    project.clone(),
+                    id.clone(),
+                    title.clone(),
+                ));
+                entries.push(MenuRow::new("Rename…", acts.len() - 1).into());
+                acts.push(CtxAct::DeleteSession(
+                    project.clone(),
+                    id.clone(),
+                    title.clone(),
+                ));
+                entries.push(MenuRow::new("Delete…", acts.len() - 1).into());
                 // A terminal session's changes (S26): Local History,
                 // from its label.
-                if self.agents.is_terminal_session(id) {
+                if project.is_none() && self.agents.is_terminal_session(id) {
                     acts.push(CtxAct::AgentTerminalChanges);
-                    entries.push(MenuRow::new("Show Changes in Local History", 2).into());
+                    entries
+                        .push(MenuRow::new("Show Changes in Local History", acts.len() - 1).into());
                 }
                 self.show_ctx_menu(tree, entries, acts, *at);
             }
@@ -18195,6 +18266,12 @@ impl Workbench {
                     .select_page(tree, agents::SETTINGS_PAGE);
             }
             agents::Effect::CloseTab(container) => self.close_tab(tree, *container),
+            agents::Effect::OpenProjectSession { root, id } => self.open_project_session(root, id),
+            agents::Effect::OpenFile(path) => {
+                if let Err(e) = self.open(tree, path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                }
+            }
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
             // An agent asks for a sign-in (S21): its ways, and an API key
             // where it takes one.
@@ -49181,7 +49258,8 @@ pub(crate) mod tests {
             .get_mut_quiet::<oxide_ui::tree::TreeView>(list)
             .unwrap();
         assert!(v.tree.mounts.is_empty(), "nothing mounted in it");
-        assert_eq!(v.tree.nodes.len(), 1, "the project's row alone");
+        // A hidden root over the projects (D-1075): this one's row alone.
+        assert_eq!(v.tree.nodes.len(), 2, "the project's row alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

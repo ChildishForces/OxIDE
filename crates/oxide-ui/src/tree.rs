@@ -2048,6 +2048,30 @@ impl TreeView {
         }
     }
 
+    /// Open node `n` and the nodes above it (for an owner that opens some
+    /// rows by itself, as Agent Sessions does a project), keeping the
+    /// selected node. Nothing happens for a node that can't open, or one
+    /// still to be read. Repaint the view afterwards.
+    pub fn expand_node(&mut self, n: u32) {
+        if n as usize >= self.tree.nodes.len() {
+            return;
+        }
+        let selected = self.selected_node();
+        let mut id = n;
+        loop {
+            let node = &self.tree.nodes[id as usize];
+            if node.expands() && !node.unloaded {
+                self.expanded[id as usize] = true;
+            }
+            if id == 0 {
+                break;
+            }
+            id = node.parent;
+        }
+        self.reset_rows();
+        self.selected = self.rows.iter().position(|&r| r == selected).unwrap_or(0);
+    }
+
     /// Replace the tree (the folder changed on disk), keeping which
     /// folders are expanded, the selected path (else the row index) and
     /// the scroll. Repaint the whole view afterwards.

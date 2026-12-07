@@ -45,9 +45,11 @@ mod log;
 mod panes;
 mod plan;
 mod question;
+mod sessions;
 pub use log::MessageAct;
 use log::{Entry, Log, SubRow};
 use oxide_ui::kit::widgets::split;
+pub use sessions::{Touched, store_of};
 
 /// An agent a crate contributes (Claude Code from `oxide-agent-claude`).
 pub struct AgentContribution {
@@ -460,7 +462,7 @@ pub fn action() -> Action {
 }
 
 /// A remembered session.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
     /// The agent's own id for it (empty until the agent gives one).
     pub id: String,
@@ -475,6 +477,10 @@ pub struct Record {
     pub worktree: Option<SessionWorktree>,
     /// It runs in the agent's own interface, in a Terminal tab (S26).
     pub terminal: bool,
+    /// The files it changed (D-1075), listed under it in Agent Sessions.
+    pub files: Vec<Touched>,
+    /// What it did, as its agent summed it up when asked (D-1075).
+    pub summary: Option<String>,
 }
 
 /// A session's own checkout (D-267): the git worktree, the folder the
@@ -525,6 +531,11 @@ enum Job {
         chat: WidgetId,
         changes: Result<oxide_git::worktree::Changes, String>,
     },
+    /// Other projects' sessions read (D-1075), as of a count of saves.
+    Others {
+        saves: u64,
+        others: Vec<(PathBuf, Vec<Record>)>,
+    },
 }
 
 fn now() -> u64 {
@@ -547,6 +558,12 @@ pub fn records_to_json(records: &[Record]) -> Value {
                 });
                 if r.terminal {
                     v["terminal"] = json!(true);
+                }
+                if !r.files.is_empty() {
+                    v["files"] = sessions::touched_to_json(&r.files);
+                }
+                if let Some(t) = &r.summary {
+                    v["summary"] = json!(t);
                 }
                 if let Some(w) = &r.worktree {
                     v["worktree"] = json!({
@@ -571,6 +588,8 @@ pub fn records_from_json(v: &Value) -> Vec<Record> {
                     created: r["created"].as_u64().unwrap_or(0),
                     updated: r["updated"].as_u64().unwrap_or(0),
                     terminal: r["terminal"].as_bool().unwrap_or(false),
+                    files: sessions::touched_from_json(&r["files"]),
+                    summary: r["summary"].as_str().map(str::to_string),
                     worktree: r.get("worktree").and_then(|w| {
                         Some(SessionWorktree {
                             tree: oxide_git::worktree::Worktree {
@@ -713,12 +732,19 @@ pub enum Effect {
         files: Vec<(PathBuf, Option<String>)>,
         skipped: Vec<PathBuf>,
     },
-    /// A session's menu in the Agents window (D-261): its id and title.
+    /// A session's menu in the Agents window (D-261): its id and title,
+    /// and its project if it's another's (D-1075).
     SessionMenu {
         id: String,
         title: String,
+        project: Option<PathBuf>,
         at: (f32, f32),
     },
+    /// Another project's session opened (D-1075): its project opened
+    /// (or brought forward), the session shown there.
+    OpenProjectSession { root: PathBuf, id: String },
+    /// A file opened in an editor (a closed session's file).
+    OpenFile(PathBuf),
     /// A line for the status bar.
     Notice(String),
     /// An agent asks for a sign-in (S21): its ways, to choose from.
@@ -1061,6 +1087,11 @@ struct Chat {
     /// Its subagents as Agent Sessions lists them, and the log's version
     /// they were found at.
     subs: (u64, Vec<SubRow>),
+    /// What its remembered files were last worked out from (D-1075), the
+    /// files its edits touched then, and those whose edits were undone.
+    touched_key: u64,
+    touched_paths: std::collections::HashSet<PathBuf>,
+    dropped: std::collections::HashSet<PathBuf>,
 }
 
 /// A subagent's own tab, opened from Agent Sessions: its work as a
@@ -1082,14 +1113,23 @@ struct SubagentTab {
 /// A row of Agent Sessions' tree, by node.
 #[derive(Clone, Debug, PartialEq)]
 enum PanelRow {
-    Project,
+    /// The tree's root (not shown).
+    Root,
+    /// A project: this one (`None`), or another (its folder; D-1075).
+    Project(Option<PathBuf>),
     /// A session (its id).
     Session(String),
-    /// A subagent of the open session in tab `chat` (its launch's id).
-    Subagent {
-        chat: WidgetId,
-        launch: String,
+    /// Another project's session (D-1075): its folder and the session's id.
+    Other { root: PathBuf, id: String },
+    /// A file a session changed (D-1075): the session's project (`None`:
+    /// this one), its id, the file.
+    File {
+        root: Option<PathBuf>,
+        id: String,
+        path: PathBuf,
     },
+    /// A subagent of the open session in tab `chat` (its launch's id).
+    Subagent { chat: WidgetId, launch: String },
 }
 
 /// The log's line for permission request `id`: answered as `record`.
@@ -1216,7 +1256,25 @@ pub struct Agents {
     /// Safe Mode (D-750): no agent starts (they read the project's own
     /// settings, hooks and servers) until the project is trusted.
     pub held: bool,
+    /// Other projects' sessions (D-1075): each recent project with its
+    /// sessions, newest first; the count of saves they were read at; a
+    /// read under way.
+    others: Vec<(PathBuf, Vec<Record>)>,
+    others_seen: Option<u64>,
+    others_busy: bool,
+    /// While it's here, this window owns its project's sessions file
+    /// (other windows send it renames and deletes).
+    alive: Option<std::sync::Arc<()>>,
+    /// A file's icon by its name (the workbench's), for files under
+    /// sessions.
+    icon_for: Option<IconFor>,
+    /// Rows of the list opened by themselves once (projects, open
+    /// sessions): after that, as you leave them.
+    opened_once: std::collections::HashSet<String>,
 }
+
+/// A file's icon by its name.
+pub type IconFor = Rc<dyn Fn(&str) -> Icon>;
 
 /// Project files matching a query, best first, at most a limit.
 pub type FileMatcher = Rc<dyn Fn(&str, usize) -> Vec<PathBuf>>;
@@ -1370,7 +1428,15 @@ impl Agents {
         next.open_files = self.open_files;
         next.held = self.held;
         next.other_mcp = self.other_mcp;
+        next.icon_for = self.icon_for;
+        next.opened_once = self.opened_once;
         next
+    }
+
+    /// Files' icons by name, for the files listed under sessions.
+    pub fn set_icon_for(&mut self, f: IconFor) {
+        self.icon_for = Some(f);
+        self.panel_dirty = true;
     }
 
     /// A chat waits for its agent to start (held in Safe Mode, D-750).
@@ -1560,6 +1626,7 @@ impl Agents {
             updated: t,
             worktree: None,
             terminal: true,
+            ..Default::default()
         });
         self.save();
         self.panel_dirty = true;
@@ -1750,6 +1817,15 @@ impl Agents {
     fn job_done(&mut self, tree: &mut WidgetTree, job: Job) -> Vec<Effect> {
         let id = match &job {
             Job::Worktree { chat, .. } | Job::Changes { chat, .. } => *chat,
+            Job::Others { saves, others } => {
+                self.others_busy = false;
+                self.others_seen = Some(*saves);
+                if *others != self.others {
+                    self.others = others.clone();
+                    self.panel_dirty = true;
+                }
+                return Vec::new();
+            }
         };
         let Some(i) = self.chats.iter().position(|c| c.container == id) else {
             // Its tab closed meanwhile: a worktree made for it goes.
@@ -1788,6 +1864,7 @@ impl Agents {
                 c.git = changes.ok();
                 c.shown_pane = 0;
             }
+            Job::Others { .. } => {}
         }
         Vec::new()
     }
@@ -2144,7 +2221,46 @@ impl Agents {
             .collect()
     }
 
-    fn save(&self) {
+    /// Another project's session renamed (D-1075): by the window that
+    /// owns its project if one's open in this process, else in its file.
+    pub fn rename_in(&mut self, root: &Path, id: &str, title: &str) -> Vec<Effect> {
+        self.other_op(
+            root,
+            sessions::Op::Rename {
+                id: id.to_string(),
+                title: title.to_string(),
+            },
+        )
+    }
+
+    /// Another project's session deleted (D-1075), as [`rename_in`].
+    pub fn delete_in(&mut self, root: &Path, id: &str) -> Vec<Effect> {
+        self.other_op(root, sessions::Op::Delete { id: id.to_string() })
+    }
+
+    fn other_op(&mut self, root: &Path, op: sessions::Op) -> Vec<Effect> {
+        if root == self.root {
+            return match op {
+                sessions::Op::Rename { id, title } => {
+                    self.rename(&id, &title);
+                    Vec::new()
+                }
+                sessions::Op::Delete { id } => self.delete(&id),
+            };
+        }
+        if sessions::send_op(root, op.clone()) {
+            return Vec::new();
+        }
+        let result = sessions::store_of(root)
+            .ok_or_else(|| "no state folder".to_string())
+            .and_then(|store| sessions::apply_to_file(&store, &op));
+        match result {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![Effect::Notice(format!("Can't change the session: {e}"))],
+        }
+    }
+
+    fn save(&mut self) {
         if let Some(p) = &self.store {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2153,6 +2269,13 @@ impl Agents {
                 p,
                 serde_json::to_string_pretty(&records_to_json(&self.records)).unwrap_or_default(),
             );
+            // Other windows list these (D-1075); this one needn't read
+            // the others again for its own save.
+            let before = sessions::saves();
+            sessions::saved();
+            if self.others_seen == Some(before) {
+                self.others_seen = Some(sessions::saves());
+            }
         }
     }
 
@@ -2272,6 +2395,7 @@ impl Agents {
             updated: now(),
             worktree: None,
             terminal: false,
+            ..Default::default()
         };
         let i = self.open_chat(tree, agent, record, false);
         vec![self.show_effect(i)]
@@ -2393,6 +2517,9 @@ impl Agents {
             shown: Default::default(),
             tab_title: String::new(),
             subs: (u64::MAX, Vec::new()),
+            touched_key: 0,
+            touched_paths: Default::default(),
+            dropped: Default::default(),
         };
         if let Err(e) = &self.agents[agent].command {
             let e = format!("{} can't start: {e}", self.agents[agent].name);
@@ -2433,6 +2560,36 @@ impl Agents {
         }
         // Chats whose tab was closed.
         self.chats.retain(|c| tree.contains(c.container));
+        // This window owns its project's sessions (D-1075): what other
+        // windows asked of them.
+        if self.store.is_some() {
+            if self.alive.is_none()
+                && let Some(w) = &self.wake
+            {
+                let alive = std::sync::Arc::new(());
+                sessions::register(&self.root, &alive, w.clone());
+                self.alive = Some(alive);
+            }
+            for op in sessions::take_ops(&self.root) {
+                match op {
+                    sessions::Op::Rename { id, title } => self.rename(&id, &title),
+                    sessions::Op::Delete { id } => out.extend(self.delete(&id)),
+                }
+            }
+            // Other projects' sessions, read again whenever a window saved
+            // its own (while the list is shown).
+            if self.panel.borrow().is_some()
+                && !self.others_busy
+                && self.others_seen != Some(sessions::saves())
+            {
+                self.others_busy = true;
+                let (root, saves) = (self.root.clone(), sessions::saves());
+                self.spawn_job(move || Job::Others {
+                    saves,
+                    others: sessions::read_others(&root, &crate::state::recent()),
+                });
+            }
+        }
         // The panel's clicks.
         let clicks: Vec<PanelClick> = self.panel_clicks.borrow_mut().drain(..).collect();
         for c in clicks {
@@ -2450,6 +2607,35 @@ impl Agents {
                     Some(PanelRow::Subagent { chat, launch }) => {
                         out.extend(self.open_subagent(tree, chat, &launch));
                     }
+                    // Another project's (D-1075): in its own window.
+                    Some(PanelRow::Other { root, id }) => {
+                        out.push(Effect::OpenProjectSession { root, id });
+                    }
+                    Some(PanelRow::File {
+                        root: Some(root),
+                        id,
+                        ..
+                    }) => out.push(Effect::OpenProjectSession { root, id }),
+                    // This project's: its edits as a diff while the
+                    // session's open (its tab shown), else the file.
+                    Some(PanelRow::File {
+                        root: None,
+                        id,
+                        path,
+                    }) => match self.chats.iter().position(|c| c.record.id == id) {
+                        Some(i) => {
+                            out.push(self.show_effect(i));
+                            self.chats[i]
+                                .clicks
+                                .borrow_mut()
+                                .push(ChatClick::ReviewPath(path));
+                        }
+                        None if path.exists() => out.push(Effect::OpenFile(path)),
+                        None => out.push(Effect::Notice(format!(
+                            "{} isn't there any more",
+                            path.display()
+                        ))),
+                    },
                     _ => {}
                 },
                 PanelClick::Configure => out.push(Effect::OpenSettings),
@@ -2474,15 +2660,33 @@ impl Agents {
                     let node = list
                         .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
                         .map(|v| v.selected_node());
-                    if let Some(n) = node
-                        && let Some(PanelRow::Session(id)) = self.panel_rows.get(n as usize)
-                        && let Some(r) = self.records.iter().find(|r| r.id == *id)
-                    {
-                        out.push(Effect::SessionMenu {
-                            id: r.id.clone(),
-                            title: r.title.clone(),
-                            at,
-                        });
+                    match node.and_then(|n| self.panel_rows.get(n as usize)) {
+                        Some(PanelRow::Session(id)) => {
+                            if let Some(r) = self.records.iter().find(|r| r.id == *id) {
+                                out.push(Effect::SessionMenu {
+                                    id: r.id.clone(),
+                                    title: r.title.clone(),
+                                    project: None,
+                                    at,
+                                });
+                            }
+                        }
+                        Some(PanelRow::Other { root, id }) => {
+                            let r = self
+                                .others
+                                .iter()
+                                .find(|(p, _)| p == root)
+                                .and_then(|(_, rs)| rs.iter().find(|r| r.id == *id));
+                            if let Some(r) = r {
+                                out.push(Effect::SessionMenu {
+                                    id: r.id.clone(),
+                                    title: r.title.clone(),
+                                    project: Some(root.clone()),
+                                    at,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -2634,8 +2838,74 @@ impl Agents {
             self.panel_dirty = true;
         }
         out.extend(self.sync_subtabs(tree));
+        for i in 0..self.chats.len() {
+            self.update_touched(i);
+        }
         self.sync_panel(tree);
         out
+    }
+
+    /// Chat `i`'s files as its session remembers them (D-1075), worked
+    /// out again when its edits or its worktree's changes move on: its
+    /// edits' files over those remembered, less those whose edits were
+    /// undone; a worktree's from git.
+    fn update_touched(&mut self, i: usize) {
+        use std::hash::{Hash, Hasher};
+        let c = &mut self.chats[i];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for ch in &c.changes {
+            (&ch.path, ch.steps.len(), ch.steps.last().map(|s| s.1.len())).hash(&mut h);
+        }
+        if let Some(g) = &c.git {
+            for f in g
+                .uncommitted
+                .iter()
+                .chain(g.commits.iter().flat_map(|c| &c.files))
+            {
+                (f.status, &f.path, f.added, f.removed).hash(&mut h);
+            }
+        }
+        (c.worktree.is_some(), c.git.is_some()).hash(&mut h);
+        let key = h.finish();
+        if key == c.touched_key {
+            return;
+        }
+        c.touched_key = key;
+        let paths: std::collections::HashSet<PathBuf> =
+            c.changes.iter().map(|ch| ch.path.clone()).collect();
+        for gone in c.touched_paths.difference(&paths) {
+            c.dropped.insert(gone.clone());
+        }
+        for p in &paths {
+            c.dropped.remove(p);
+        }
+        c.touched_paths = paths;
+        let files = match (&c.worktree, &c.git) {
+            (Some(w), Some(g)) => sessions::touched_of_git(g, &w.tree.path),
+            // Not known until git has been asked.
+            (Some(_), None) => return,
+            (None, _) => sessions::merge(
+                &c.record.files,
+                sessions::touched_of_edits(
+                    c.changes
+                        .iter()
+                        .map(|ch| (ch.path.as_path(), ch.steps.as_slice())),
+                ),
+                &c.dropped,
+            ),
+        };
+        if files == c.record.files {
+            return;
+        }
+        c.record.files = files.clone();
+        let id = c.record.id.clone();
+        if !id.is_empty()
+            && let Some(r) = self.records.iter_mut().find(|r| r.id == id)
+        {
+            r.files = files;
+            self.save();
+        }
+        self.panel_dirty = true;
     }
 
     fn open_record(&mut self, tree: &mut WidgetTree, r: usize) -> Vec<Effect> {
@@ -3660,6 +3930,7 @@ impl Agents {
             // In the same checkout as the session it's from.
             worktree: self.chats[i].worktree.clone(),
             terminal: false,
+            ..Default::default()
         };
         let k = self.open_chat(tree, a, record, false);
         let entries = self.chats[i].log.entries.clone();
@@ -5013,132 +5284,336 @@ impl Agents {
         {
             w.set_icon(Some(icon));
         }
-        let records = self.sorted_records();
-        let project = self.root.file_name().map_or_else(
-            || self.root.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
+        let mut b = PanelTree::default();
+        // This project, then each other recent one with sessions
+        // (D-1075), as Air lists every project's.
+        let name = |root: &Path| {
+            root.file_name().map_or_else(
+                || root.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        let here = b.project(
+            &name(&self.root),
+            "Opened as project",
+            PanelRow::Project(None),
         );
-        let mut nodes = vec![Node {
-            name: project.into(),
-            parent: 0,
-            children: Vec::new(),
-            is_dir: true,
-            depth: 0,
-            kind: None,
-            unloaded: false,
-            member: None,
-            nested: false,
-        }];
-        let mut rows = vec![PanelRow::Project];
-        // One column, how long ago; the state is the icon's (D-1039).
-        let mut details = vec![None];
-        let mut icons = vec![None];
-        let mut states = vec![None];
         let sparkle = oxide_ui::icons::tool_window_agents().clone();
-        for r in &records {
-            let n = nodes.len() as u32;
-            nodes[0].children.push(n);
-            nodes.push(Node {
-                name: r.title.clone().into(),
-                parent: 0,
-                children: Vec::new(),
-                is_dir: false,
-                depth: 1,
-                kind: None,
-                unloaded: false,
-                member: None,
-                nested: false,
-            });
-            rows.push(PanelRow::Session(r.id.clone()));
-            // Its state while it's open (D-474): the attention colour
-            // when it waits for you.
+        for r in self.sorted_records() {
+            // Its state while it's open (D-474), on its icon (D-1039).
             let state = self
                 .shown_states
                 .iter()
                 .find(|(id, _)| !id.is_empty() && *id == r.id)
                 .map_or(ChatState::Idle, |(_, s)| *s);
-            details.push(Some(vec![ago(r.updated)]));
-            states.push(state.node_state());
-            icons.push(
-                self.agents
-                    .iter()
-                    .find(|a| a.id == r.agent)
-                    .and_then(|a| a.icon.clone()),
+            let n = b.session(
+                here,
+                &r,
+                self.agent_icon(&r.agent),
+                PanelRow::Session(r.id.clone()),
             );
+            b.states[n as usize] = state.node_state();
             // Its subagents while it's open, each under the session or
             // the subagent that launched it.
-            let Some((_, chat, subs)) = self
+            let open = self
                 .shown_subs
                 .iter()
-                .find(|(id, _, _)| !id.is_empty() && *id == r.id)
-            else {
-                continue;
-            };
-            let busy = state != ChatState::Idle;
-            // The node at each depth so far: the session's, then the
-            // latest subagent's at each.
-            let mut path = vec![n];
-            for sub in subs {
-                let d = sub.depth as usize;
-                path.truncate(d);
-                let Some(&parent) = path.last() else { continue };
-                let k = nodes.len() as u32;
-                nodes[parent as usize].children.push(k);
-                nodes[parent as usize].is_dir = true;
-                nodes.push(Node {
-                    name: sub.title.clone().into(),
-                    parent,
-                    children: Vec::new(),
-                    is_dir: false,
-                    depth: 1 + sub.depth,
-                    kind: None,
-                    unloaded: false,
-                    member: None,
-                    nested: false,
-                });
-                path.push(k);
-                rows.push(PanelRow::Subagent {
-                    chat: *chat,
-                    launch: sub.launch.clone(),
-                });
-                // Working: a spinner; failed: the error icon; done: a
-                // check (D-1039).
-                let (icon, state) = if sub.failed {
-                    (oxide_ui::icons::status_error(), "Failed")
-                } else if sub.running && busy {
-                    (&sparkle, "Working")
-                } else if sub.running {
-                    (&sparkle, "")
-                } else {
-                    (oxide_ui::icons::actions_checked(), "Done")
-                };
-                details.push(None);
-                icons.push(Some(icon.clone()));
-                states.push((!state.is_empty()).then(|| NodeState {
-                    spinning: state == "Working",
-                    dot: None,
-                    text: state.into(),
-                }));
+                .find(|(id, _, _)| !id.is_empty() && *id == r.id);
+            if let Some((_, chat, subs)) = open {
+                b.open_sessions.push(n);
+                let busy = state != ChatState::Idle;
+                // The node at each depth so far: the session's, then the
+                // latest subagent's at each.
+                let mut path = vec![n];
+                for sub in subs {
+                    let d = sub.depth as usize;
+                    path.truncate(d);
+                    let Some(&parent) = path.last() else { continue };
+                    // Working: a spinner; failed: the error icon; done: a
+                    // check (D-1039).
+                    let (icon, state) = if sub.failed {
+                        (oxide_ui::icons::status_error(), "Failed")
+                    } else if sub.running && busy {
+                        (&sparkle, "Working")
+                    } else if sub.running {
+                        (&sparkle, "")
+                    } else {
+                        (oxide_ui::icons::actions_checked(), "Done")
+                    };
+                    let k = b.node(
+                        parent,
+                        &sub.title,
+                        Some(icon.clone()),
+                        PanelRow::Subagent {
+                            chat: *chat,
+                            launch: sub.launch.clone(),
+                        },
+                    );
+                    b.states[k as usize] = (!state.is_empty()).then(|| NodeState {
+                        spinning: state == "Working",
+                        dot: None,
+                        text: state.into(),
+                    });
+                    // Open, the subagents it launches show (once it has).
+                    b.open_sessions.push(k);
+                    path.push(k);
+                }
+            }
+            // The files it changed (D-1075), from the folder it works in.
+            let base = r
+                .worktree
+                .as_ref()
+                .map_or(self.root.as_path(), |w| w.cwd.as_path());
+            for f in &r.files {
+                b.file(n, f, base, self.icon_for.as_deref(), None, &r.id);
             }
         }
-        self.panel_rows = rows;
+        for (root, records) in &self.others {
+            let p = b.project(
+                &name(root),
+                &sessions::shown_path(root),
+                PanelRow::Project(Some(root.clone())),
+            );
+            for r in records {
+                let n = b.session(
+                    p,
+                    r,
+                    self.agent_icon(&r.agent),
+                    PanelRow::Other {
+                        root: root.clone(),
+                        id: r.id.clone(),
+                    },
+                );
+                let base = r
+                    .worktree
+                    .as_ref()
+                    .map_or(root.as_path(), |w| w.cwd.as_path());
+                for f in &r.files {
+                    b.file(n, f, base, self.icon_for.as_deref(), Some(root), &r.id);
+                }
+            }
+        }
+        // Projects and open sessions open by themselves the first time
+        // they're listed; after that they stay as you leave them.
+        let mut open_now: Vec<u32> = Vec::new();
+        for n in b.projects.iter().chain(&b.open_sessions) {
+            // Not until it has something to show.
+            if b.nodes[*n as usize].children.is_empty() {
+                continue;
+            }
+            let key = b.key(*n);
+            if self.opened_once.insert(key) {
+                open_now.push(*n);
+            }
+        }
+        self.panel_rows = b.rows;
         if let Some(v) = tree.get_mut::<TreeView>(list) {
             // Not rooted at the project's folder: the workbench takes a
             // tree rooted there for a Project view (and mounts Scratches
             // and Consoles in it). Its rows are named and opened by node.
+            v.set_hide_root(true);
             v.set_tree(FileTree {
                 root: PathBuf::new(),
-                nodes,
+                nodes: b.nodes,
                 mounts: Vec::new(),
             });
-            v.set_root_detail("Opened as project".into());
-            v.set_node_icons(icons);
-            v.set_node_states(states);
-            v.set_node_details(details);
-            v.set_node_detail_colors(Vec::new());
-            v.expand_all();
+            v.set_node_icons(b.icons);
+            v.set_node_spans(b.spans);
+            v.set_node_states(b.states);
+            v.set_node_details(b.details);
+            v.set_node_detail_colors(b.colors);
+            for n in open_now {
+                v.expand_node(n);
+            }
         }
         tree.set_needs_layout();
+    }
+
+    /// An agent's icon by its id.
+    fn agent_icon(&self, id: &str) -> Option<Icon> {
+        self.agents
+            .iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.icon.clone())
+    }
+}
+
+/// Agent Sessions' tree as it's built: its nodes and, by node, what each
+/// row is and how it shows.
+#[derive(Default)]
+struct PanelTree {
+    nodes: Vec<Node>,
+    rows: Vec<PanelRow>,
+    details: Vec<Option<Vec<String>>>,
+    colors: Vec<Option<Vec<Option<oxide_ui::theme::Paint>>>>,
+    icons: Vec<Option<Icon>>,
+    states: Vec<Option<NodeState>>,
+    spans: Vec<Option<oxide_ui::tree::NodeSpans>>,
+    /// The projects' nodes, and open sessions'.
+    projects: Vec<u32>,
+    open_sessions: Vec<u32>,
+}
+
+impl PanelTree {
+    /// A node under `parent` (the root, hidden, made first).
+    fn node(&mut self, parent: u32, name: &str, icon: Option<Icon>, row: PanelRow) -> u32 {
+        if self.nodes.is_empty() {
+            self.nodes.push(root_node(Vec::new()));
+            self.rows.push(PanelRow::Root);
+            self.details.push(None);
+            self.colors.push(None);
+            self.icons.push(None);
+            self.states.push(None);
+            self.spans.push(None);
+        }
+        let n = self.nodes.len() as u32;
+        let depth = if parent == 0 {
+            0
+        } else {
+            self.nodes[parent as usize].depth + 1
+        };
+        self.nodes[parent as usize].children.push(n);
+        self.nodes[parent as usize].is_dir = true;
+        self.nodes.push(Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            is_dir: false,
+            depth,
+            kind: None,
+            unloaded: false,
+            member: None,
+            nested: false,
+        });
+        self.rows.push(row);
+        self.details.push(None);
+        self.colors.push(None);
+        self.icons.push(icon);
+        self.states.push(None);
+        self.spans.push(None);
+        n
+    }
+
+    /// A project: its name in bold, then `detail` (where it is, or that
+    /// it's this window's).
+    fn project(&mut self, name: &str, detail: &str, row: PanelRow) -> u32 {
+        let text = format!("{name}  {detail}");
+        let n = self.node(0, &text, Some(oxide_ui::icons::folder().clone()), row);
+        self.nodes[n as usize].is_dir = true;
+        self.spans[n as usize] = Some(vec![
+            (
+                0..name.len(),
+                oxide_render::SpanStyle {
+                    color: theme::UI_TEXT.get(),
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                name.len()..text.len(),
+                oxide_render::SpanStyle {
+                    color: theme::UI_TEXT_SECONDARY.get(),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        self.projects.push(n);
+        n
+    }
+
+    /// A session: its agent's icon, its title, how long ago (at the
+    /// right, the files' second column).
+    fn session(&mut self, project: u32, r: &Record, icon: Option<Icon>, row: PanelRow) -> u32 {
+        let n = self.node(project, &r.title, icon, row);
+        self.details[n as usize] = Some(vec![String::new(), ago(r.updated)]);
+        n
+    }
+
+    /// A file a session changed: its name, the folder it's in from
+    /// `base` (muted), lines added and removed at the right.
+    fn file(
+        &mut self,
+        session: u32,
+        f: &Touched,
+        base: &Path,
+        icon_for: Option<&dyn Fn(&str) -> Icon>,
+        root: Option<&PathBuf>,
+        id: &str,
+    ) {
+        let name = f.path.file_name().map_or_else(
+            || f.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let dir = f
+            .path
+            .parent()
+            .map(|d| d.strip_prefix(base).unwrap_or(d).display().to_string())
+            .unwrap_or_default();
+        let text = if dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}  {dir}")
+        };
+        let icon = icon_for.map_or_else(|| oxide_ui::icons::doc_edit().clone(), |f| f(&name));
+        let n = self.node(
+            session,
+            &text,
+            Some(icon),
+            PanelRow::File {
+                root: root.cloned(),
+                id: id.to_string(),
+                path: f.path.clone(),
+            },
+        );
+        // Its name coloured as the Changes view colours a file's status:
+        // made, deleted, changed.
+        let color = if f.created {
+            theme::VCS_ADDED.get()
+        } else if f.deleted {
+            theme::VCS_DELETED.get()
+        } else {
+            theme::VCS_MODIFIED.get()
+        };
+        let mut spans = vec![(
+            0..name.len(),
+            oxide_render::SpanStyle {
+                color,
+                strikethrough: f.deleted,
+                ..Default::default()
+            },
+        )];
+        if text.len() > name.len() {
+            spans.push((
+                name.len()..text.len(),
+                oxide_render::SpanStyle {
+                    color: theme::UI_TEXT_SECONDARY.get(),
+                    ..Default::default()
+                },
+            ));
+        }
+        self.spans[n as usize] = Some(spans);
+        // Right-aligned: what's there in the last column.
+        let (a, r) = (format!("+{}", f.added), format!("\u{2212}{}", f.removed));
+        let (cols, colors) = match (f.added > 0, f.removed > 0) {
+            (true, true) => (vec![a, r], vec![Some(ADDED.into()), Some(REMOVED.into())]),
+            (true, false) => (vec![String::new(), a], vec![None, Some(ADDED.into())]),
+            (false, true) => (vec![String::new(), r], vec![None, Some(REMOVED.into())]),
+            (false, false) => (Vec::new(), Vec::new()),
+        };
+        self.details[n as usize] = (!cols.is_empty()).then_some(cols);
+        self.colors[n as usize] = (!colors.is_empty()).then_some(colors);
+    }
+
+    /// A row's place, by names from the top ("proj/Fix the build"), for
+    /// remembering which opened by themselves.
+    fn key(&self, mut n: u32) -> String {
+        let mut parts = Vec::new();
+        while n != 0 {
+            parts.push(self.nodes[n as usize].name.to_string());
+            n = self.nodes[n as usize].parent;
+        }
+        parts.reverse();
+        parts.join("/")
     }
 }
 
@@ -6786,6 +7261,14 @@ mod tests {
                 cwd: "/w/agent-1/app".into(),
                 repo: "/p".into(),
             }),
+            files: vec![Touched {
+                path: "/w/agent-1/app/main.rs".into(),
+                added: 3,
+                removed: 1,
+                created: false,
+                deleted: false,
+            }],
+            summary: Some("Fixed the build.".into()),
         }];
         assert_eq!(records_from_json(&records_to_json(&r)), r);
         assert_eq!(title_of("\n  Fix the build\nplease"), "Fix the build");
@@ -7084,7 +7567,8 @@ mod tests {
         assert_eq!(
             agents.panel_rows,
             [
-                PanelRow::Project,
+                PanelRow::Root,
+                PanelRow::Project(None),
                 PanelRow::Session("s".into()),
                 PanelRow::Subagent {
                     chat: agents.chats[0].container,
@@ -7098,7 +7582,7 @@ mod tests {
         );
         assert_eq!(tree.get_mut_quiet::<TreeView>(list).unwrap().row_count(), 4);
         // Opened: a tab of its own.
-        agents.panel_clicks.borrow_mut().push(PanelClick::Open(2));
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(3));
         let out = agents.poll(&mut tree, None);
         let Some(Effect::ShowTab {
             container, title, ..
@@ -7129,7 +7613,7 @@ mod tests {
         );
         // Opened again: the same tab.
         let container = *container;
-        agents.panel_clicks.borrow_mut().push(PanelClick::Open(2));
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(3));
         let out = agents.poll(&mut tree, None);
         assert!(
             out.iter()
@@ -7159,6 +7643,166 @@ mod tests {
         tree.remove(container);
         agents.poll(&mut tree, None);
         assert!(agents.subtabs.is_empty());
+    }
+
+    /// Agent Sessions as Air's (D-1075): each session's files under it,
+    /// remembered with it (and kept while its edits replay, gone once
+    /// undone); other projects' sessions after this one's, opened in
+    /// their own window.
+    #[test]
+    fn sessions_list_their_files_and_other_projects() {
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let root = PathBuf::from("/p/here");
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(root.clone(), vec![agent], None);
+        let list = tree.add(TreeView::new(FileTree {
+            root: Default::default(),
+            nodes: vec![root_node(Vec::new())],
+            mounts: Vec::new(),
+        }));
+        let top = tree.add(Panel::new(Style::default()));
+        *agents.panel.borrow_mut() = Some((top, list));
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].session = Some("s".into());
+        agents.chats[0].record.id = "s".into();
+        // Remembered with a file from before (its edits not replayed).
+        agents.chats[0].record.files = vec![Touched {
+            path: root.join("old.rs"),
+            added: 1,
+            removed: 0,
+            created: false,
+            deleted: false,
+        }];
+        agents.records.push(agents.chats[0].record.clone());
+        add_step(
+            &mut agents.chats[0],
+            &root.join("src/main.rs"),
+            (Some("a\n".into()), "b\nc\n".into()),
+        );
+        add_step(
+            &mut agents.chats[0],
+            &root.join("new.rs"),
+            (None, "x\n".into()),
+        );
+        let other = PathBuf::from("/p/there");
+        agents.others = vec![(
+            other.clone(),
+            vec![Record {
+                id: "o".into(),
+                agent: "fake".into(),
+                title: "Elsewhere".into(),
+                files: vec![Touched {
+                    path: other.join("lib.rs"),
+                    added: 2,
+                    removed: 3,
+                    created: false,
+                    deleted: false,
+                }],
+                ..Default::default()
+            }],
+        )];
+        agents.panel_dirty = true;
+        agents.poll(&mut tree, None);
+        let files: Vec<&Path> = agents.records[0]
+            .files
+            .iter()
+            .map(|f| f.path.as_path())
+            .collect();
+        assert_eq!(
+            files,
+            [
+                root.join("old.rs"),
+                root.join("src/main.rs"),
+                root.join("new.rs")
+            ],
+            "remembered over what was"
+        );
+        let file = |p: PathBuf, root: Option<PathBuf>, id: &str| PanelRow::File {
+            root,
+            id: id.into(),
+            path: p,
+        };
+        assert_eq!(
+            agents.panel_rows,
+            [
+                PanelRow::Root,
+                PanelRow::Project(None),
+                PanelRow::Session("s".into()),
+                file(root.join("old.rs"), None, "s"),
+                file(root.join("src/main.rs"), None, "s"),
+                file(root.join("new.rs"), None, "s"),
+                PanelRow::Project(Some(other.clone())),
+                PanelRow::Other {
+                    root: other.clone(),
+                    id: "o".into(),
+                },
+                file(other.join("lib.rs"), Some(other.clone()), "o"),
+            ]
+        );
+        let v = tree.get_mut_quiet::<TreeView>(list).unwrap();
+        // Both projects open by themselves, and the open session; the
+        // other project's session stays closed.
+        assert_eq!(v.row_count(), 7);
+        assert_eq!(v.node_name(4), Some("main.rs  src"));
+        assert_eq!(
+            v.node_details()[4].as_deref(),
+            Some(&["+2".to_string(), "\u{2212}1".to_string()][..])
+        );
+        assert_eq!(
+            v.node_details()[5].as_deref(),
+            Some(&[String::new(), "+1".to_string()][..]),
+            "a lone count at the right"
+        );
+        assert!(v.node_name(6).unwrap().starts_with("there  "));
+        // Undone: the file goes from what's remembered.
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::UndoFile(root.join("new.rs")));
+        agents.poll(&mut tree, None);
+        assert!(
+            !agents.records[0]
+                .files
+                .iter()
+                .any(|f| f.path == root.join("new.rs"))
+        );
+        // An open session's file: its diff, its tab shown.
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(4));
+        let out = agents.poll(&mut tree, None);
+        assert!(out.iter().any(|e| matches!(e, Effect::ShowTab { .. })));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Review { path, .. } if path.ends_with("src/main.rs"))),
+            "{out:?}"
+        );
+        // Another project's session and file: opened in its window.
+        let k = agents
+            .panel_rows
+            .iter()
+            .position(|r| matches!(r, PanelRow::Other { .. }))
+            .unwrap();
+        for n in [k, k + 1] {
+            agents.panel_clicks.borrow_mut().push(PanelClick::Open(n));
+            let out = agents.poll(&mut tree, None);
+            assert!(
+                out.iter()
+                    .any(|e| matches!(e, Effect::OpenProjectSession { root, id }
+                    if *root == other && id == "o")),
+                "{out:?}"
+            );
+        }
     }
 
     #[test]

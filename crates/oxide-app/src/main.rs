@@ -667,6 +667,9 @@ struct Start {
     /// `oxide diff a b [c]` or `oxide merge local remote base output`
     /// (S21): the command and its files' whole paths.
     command: Vec<String>,
+    /// `--agent-session ID`: the project's agent session to show (D-1075:
+    /// another window's Agent Sessions opened it).
+    agent_session: Option<String>,
 }
 
 impl Start {
@@ -734,6 +737,7 @@ impl Start {
                 // A window built again (S21: plugins applied).
                 "--reload" => start.reload = true,
                 "--new-instance" => start.new_instance = true,
+                "--agent-session" => start.agent_session = args.next(),
                 // Third-party plugins off for this run (S19): read by
                 // `plugins()`.
                 "--disable-plugins" => {}
@@ -805,6 +809,9 @@ impl Start {
         if self.welcome {
             args.push("--welcome".into());
         }
+        if let Some(id) = &self.agent_session {
+            args.extend(["--agent-session".into(), id.clone()]);
+        }
         if self.wait {
             args.push(oxide_ui::instance::WAIT.into());
         }
@@ -825,7 +832,11 @@ impl Start {
                 })
                 .collect(),
             wait: self.wait_token,
-            command: self.command.clone(),
+            // An agent session to show is the window's command (D-1075).
+            command: match &self.agent_session {
+                Some(id) if self.command.is_empty() => vec!["agent-session".into(), id.clone()],
+                _ => self.command.clone(),
+            },
         }
     }
 }
@@ -1435,6 +1446,14 @@ mod tests {
         assert_eq!(e.args()[0], "-e");
         assert_eq!(Start::parse(e.args()), e);
         assert_eq!(light_folder(&e.command), canon(&a).parent().unwrap());
+        // An agent session to show in the project (D-1075): a project's
+        // launch (not a command's), the session the window's command;
+        // handed over the same.
+        let g = Start::parse([s(&dir), "--agent-session".into(), "abc".into()]);
+        assert_eq!(g.paths, [canon(&dir)]);
+        assert!(g.command.is_empty(), "routed as a project");
+        assert_eq!(g.request().command, ["agent-session", "abc"]);
+        assert_eq!(Start::parse(g.args()), g);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
