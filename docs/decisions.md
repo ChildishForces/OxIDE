@@ -13400,6 +13400,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Decided:** `ui.popup` #242528 → #1e1f22 (D-1074 had it at the site's #242528): one step above the shell (#1b1c1f) and clear of the islands (#121314) it opens over, and beside the menus' #1e2024. Documentation's code in popups (`editor.doc_code`) is the popup's colour again (`"ui.popup"`), as it was before D-1074 took it 8 darker on its own. Borders (`popup_border` #4e5157) stay, so a popup's edge reads on the darker fill. Darcula and High Contrast set their own popups.
 - **Verified:** snapshots of Search Everywhere and a completion popup over the editor (below).
 
+### D-1082 · A tree row's name cut off by its detail columns fades out (user)
+
+- **What (Chris):** in a tree view, a name cut off by another column should fade out; one cut off by the view's edge shouldn't (Agent Sessions: a file's "lib.rs crates/oxide-lang-r…" before its +11 −1 fades, a long subagent row running past the panel doesn't).
+- **Decided:** `TextSystem::paint_line_fading_out(scene, line, origin, from, to)`: whole up to `from`, then each device pixel's column painted on its own clip at its own opacity, down to nothing at `to`, so the fade is smooth across glyphs and shows whatever is under the text (the selection, a file's tint, the panel) without knowing its colour. `TreeView` uses it for a label on a row with details that runs past where they start (8 px before them): faded over the last 24 px (`DETAIL_FADE`). A label that fits, a row without details, and rows clipped by the view's right edge are drawn as before. Applies to every tree with detail columns, so session titles cut by their time column fade too, as do the Build window's steps.
+- **Cost:** a faded row paints its line once plus 48 narrow passes at 2× (each emitting only the glyphs its clip reaches); not measured; only rows actually cut take it.
+- **Revisit:** if a fade is wanted at the view's edge too (rows there show in full on hover, D-230), or if a list with many cut rows shows up in frame times.
+- **Verified:** test `a_line_fades_out_column_by_column`; snapshots (1× and 2×) of Agent Sessions with a stand-in agent: a session title and a long file name fade into their columns, the others unchanged.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

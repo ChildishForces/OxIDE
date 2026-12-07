@@ -981,6 +981,39 @@ impl TextSystem {
         self.paint_line_with_opacity(scene, line, origin, 1.0);
     }
 
+    /// Like [`paint_line`](Self::paint_line), fading out to the right: in
+    /// full up to `from`, then fading linearly to nothing at `to` (logical
+    /// px), nothing after. Each device pixel's column is painted at its own
+    /// opacity (its own clip), so the fade is smooth across a glyph and
+    /// shows whatever is under the text, whatever its colour.
+    pub fn paint_line_fading_out(
+        &mut self,
+        scene: &mut Scene,
+        line: &ShapedLine,
+        origin: (f32, f32),
+        from: f32,
+        to: f32,
+    ) {
+        let scale = scene.scale;
+        let from = (from * scale).round() / scale;
+        let to = ((to * scale).round() / scale).max(from);
+        // Generous vertically: ink above and below the line box.
+        let (top, h) = (origin.1 - line.height / scale, 3.0 * line.height / scale);
+        let left = origin.0 - line.height / scale;
+        scene.push_clip(Rect::new(left, top, (from - left).max(0.0), h));
+        self.paint_line(scene, line, origin);
+        scene.pop_clip();
+        let steps = ((to - from) * scale).round() as usize;
+        for i in 0..steps {
+            let x = from + i as f32 / scale;
+            // The column's middle, so the last one isn't quite nothing.
+            let opacity = 1.0 - (i as f32 + 0.5) / steps as f32;
+            scene.push_clip(Rect::new(x, top, 1.0 / scale, h));
+            self.paint_line_with_opacity(scene, line, origin, opacity);
+            scene.pop_clip();
+        }
+    }
+
     /// Like [`paint_line`](Self::paint_line), multiplying every glyph's alpha
     /// by `opacity` (for fades).
     pub fn paint_line_with_opacity(
@@ -1488,6 +1521,41 @@ mod tests {
             free.glyphs
                 .iter()
                 .any(|g| (frac(g.x) - frac(free.glyphs[0].x)).abs() > 0.1)
+        );
+    }
+
+    /// A line fading out is whole up to the fade, each device pixel's
+    /// column across it fainter than the last, and nothing past it.
+    #[test]
+    fn a_line_fades_out_column_by_column() {
+        let mut text = TextSystem::new();
+        let white = Color::hex(0xffffff);
+        let line = text.shape_line("a long name cut off", &[], white, &style(), 2.0);
+        let mut scene = Scene::new(2.0);
+        text.paint_line_fading_out(&mut scene, &line, (0.0, 0.0), 20.0, 30.0);
+        let sprites = &scene.layers[0].sprites;
+        assert!(
+            sprites
+                .iter()
+                .all(|s| s.clip.x + s.clip.w <= 60.0 && s.color.a > 0.0),
+            "nothing past the fade's end (60 device px)"
+        );
+        let opacity_at = |x: f32| {
+            sprites
+                .iter()
+                .filter(|s| s.clip.x <= x && x < s.clip.x + s.clip.w)
+                .map(|s| s.color.a)
+                .fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))))
+        };
+        assert_eq!(opacity_at(10.0), Some(1.0), "whole before the fade");
+        let across: Vec<f32> = [41.0, 45.0, 50.0, 55.0, 59.0]
+            .iter()
+            .filter_map(|&x| opacity_at(x))
+            .collect();
+        assert_eq!(across.len(), 5, "every column across the fade is painted");
+        assert!(
+            across.windows(2).all(|w| w[1] < w[0]) && across[0] < 1.0,
+            "fainter and fainter: {across:?}"
         );
     }
 

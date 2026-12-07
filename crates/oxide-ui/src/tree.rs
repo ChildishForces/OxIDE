@@ -70,6 +70,9 @@ const DETAIL_GAP: f32 = 16.0;
 /// count; D-437).
 const DETAIL_LEAD_GAP: f32 = 2.0;
 const DETAIL_RIGHT: f32 = 14.0;
+/// A label cut off by the detail columns fades out over its last this
+/// many px before them (D-1082); one cut by the view's edge doesn't.
+const DETAIL_FADE: f32 = 24.0;
 /// How far the mouse moves with the button down before a row drags.
 const DRAG_START: f32 = 4.0;
 
@@ -3050,13 +3053,21 @@ impl Widget for TreeView {
                 .is_some_and(|c| c.iter().any(|t| !t.is_empty()));
             match details_left.filter(|_| has_details) {
                 Some(dl) => {
+                    let end = dl - 8.0;
                     cx.scene.push_clip(Rect::new(
                         bounds.x,
                         y,
-                        (dl - 8.0 - bounds.x).max(0.0),
+                        (end - bounds.x).max(0.0),
                         row_height(),
                     ));
-                    cx.text.paint_line(cx.scene, line, (lx, ly));
+                    // Cut off by the details: it fades out into them.
+                    if lx + line.width / s > end {
+                        let from = (end - DETAIL_FADE).max(bounds.x);
+                        cx.text
+                            .paint_line_fading_out(cx.scene, line, (lx, ly), from, end);
+                    } else {
+                        cx.text.paint_line(cx.scene, line, (lx, ly));
+                    }
                     cx.scene.pop_clip();
                 }
                 None => cx.text.paint_line(cx.scene, line, (lx, ly)),

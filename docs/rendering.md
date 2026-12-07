@@ -171,7 +171,7 @@ Painting is where glyphs become sprites. For each glyph:
 4. **Atlas lookup.** The cache key is `GlyphKey { font, font_index, glyph, size_bits, subpixel }`. A miss calls `rasterize()` (§3.3).
 5. **Sprite placement.** The glyph's bitmap carries a `left`/`top` bearing from the pen position, so the destination is `(floor(x) + left, baseline_y - top, w, h)`. Destination size equals bitmap size: one texel per pixel, no scaling.
 
-`paint_line_with_opacity` multiplies each glyph's alpha. The popup fade uses it, because colors are baked into the shaped runs.
+`paint_line_with_opacity` multiplies each glyph's alpha. The popup fade uses it, because colors are baked into the shaped runs. `paint_line_fading_out` fades a line out to the right, each device pixel's column on its own clip at its own opacity (a tree label cut off by its details, D-1082).
 
 ### 3.3 Rasterization (`TextSystem::rasterize`, swash)
 
