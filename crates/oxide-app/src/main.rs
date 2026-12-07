@@ -522,6 +522,8 @@ fn main() {
             project_window(&start, request, snapshot, true)
         }
     };
+    // The Dock icon's menu: the recent projects (D-1072).
+    oxide_ui::set_dock_projects(Box::new(oxide_workbench::recent_menu::dock_projects));
     oxide_ui::run_app(app, view, options);
 }
 

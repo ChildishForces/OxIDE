@@ -517,12 +517,8 @@ mod native {
             };
             debug_assert!(appended.is_ok(), "menu append failed: {appended:?}");
         }
-        #[cfg(target_os = "macos")]
-        match menu.role {
-            MenuRole::Window => sub.set_as_windows_menu_for_nsapp(),
-            MenuRole::Help => sub.set_as_help_menu_for_nsapp(),
-            MenuRole::App | MenuRole::Normal => {}
-        }
+        // Made the system's Window and Help menus when the menu bar is the
+        // app's (`activate`).
         if matches!(menu.role, MenuRole::Window | MenuRole::Help) {
             roles.push((menu.role, sub.clone()));
         }
@@ -530,14 +526,19 @@ mod native {
     }
 
     impl NativeMenu {
-        /// Build and install `bar` as the app's menu bar. `on_action` is
-        /// called (on the UI thread, from AppKit's event dispatch) with the
-        /// chosen item's action name.
+        /// Build `bar` and, if `current` (its window has the keys), make
+        /// it the app's menu bar; a window in the background builds its
+        /// menu without taking the menu bar from the one in front
+        /// (D-1072: every window's Recent Projects changes when one opens
+        /// a project), and makes it the app's when it gets the keys
+        /// (`activate`). `on_action` is called (on the UI thread, from
+        /// AppKit's event dispatch) with the chosen item's action name.
         pub(crate) fn install(
             bar: &MenuBar,
             keymap: &Keymap,
             registry: &ActionRegistry,
             window: &winit::window::Window,
+            current: bool,
             on_action: impl Fn(String) + Send + Sync + 'static,
         ) -> Self {
             let menu = muda::Menu::new();
@@ -552,10 +553,7 @@ mod native {
             }
             muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| on_action(e.id.0)));
             #[cfg(target_os = "macos")]
-            {
-                let _ = window;
-                menu.init_for_nsapp();
-            }
+            let _ = window;
             #[cfg(target_os = "windows")]
             {
                 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -567,11 +565,15 @@ mod native {
                     let _ = unsafe { menu.init_for_hwnd(w.hwnd.get()) };
                 }
             }
-            Self {
+            let installed = Self {
                 _menu: menu,
                 items,
                 _roles: roles,
+            };
+            if current {
+                installed.activate();
             }
+            installed
         }
 
         /// Make it the app's menu bar again: its window has the keys
@@ -645,6 +647,7 @@ impl NativeMenu {
         _keymap: &Keymap,
         _registry: &ActionRegistry,
         _window: &winit::window::Window,
+        _current: bool,
         _on_action: impl Fn(String) + Send + Sync + 'static,
     ) -> Self {
         Self

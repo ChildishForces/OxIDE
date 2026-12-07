@@ -687,6 +687,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 &self.keymap,
                 &self.registry,
                 &cx.window,
+                self.tree.is_window_focused(),
                 cx.menu_sender(),
             ));
             self.menu_keys = bar

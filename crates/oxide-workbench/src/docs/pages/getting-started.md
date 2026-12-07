@@ -119,6 +119,11 @@ To see the welcome screen while a project is open, choose **File ▸ Welcome Scr
 
 The title bar's project popup offers the same recent projects, search and buttons without leaving the project.
 
+Your recent projects are also in two menus:
+
+- **File ▸ Recent Projects**, after **Open…**, lists them newest first, each with the folder it's in (the window's own project is left out). Choose one to open it, asked where as above. **Clear Recent Projects**, at the bottom, empties the list; the projects themselves aren't touched.
+- The **Dock icon's menu** (right-click or Control-click OxIDE in the Dock) lists them by name above the open windows, with the folder when two share a name, and the full path as each one's tooltip. Choose one to open it; one that's already open comes to the front.
+
 ## Creating a new project
 
 Choose **File ▸ New Project…** ({{action:ide.newProject}}), or **New Project** on the welcome screen. The dialog asks for:

@@ -1087,6 +1087,116 @@ pub fn system_sounds() -> Vec<(std::path::PathBuf, String)> {
 static OPEN_PATHS: std::sync::OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>> =
     std::sync::OnceLock::new();
 
+/// The projects the Dock icon's menu lists (D-1072): (title, path) each,
+/// asked for each time the menu opens.
+static DOCK_PROJECTS: std::sync::OnceLock<DockProjects> = std::sync::OnceLock::new();
+
+/// What gives the Dock's projects: (title, path) each.
+type DockProjects = Box<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
+/// The projects for the Dock icon's menu (D-1072): `f` gives each one's
+/// title and path when the menu is opened, newest first; choosing one opens
+/// it as the Finder's open does (`on_open_paths`'s `f`). Call before the
+/// event loop runs; the menu is answered once `on_open_paths` has been
+/// called.
+pub fn set_dock_projects(f: DockProjects) {
+    let _ = DOCK_PROJECTS.set(f);
+}
+
+/// `applicationDockMenu:` (the Dock icon's menu, above the system's list
+/// of windows) and its items' action, on winit's delegate class, which
+/// answers neither.
+fn add_dock_menu(class: &objc2::runtime::AnyClass) {
+    use objc2::MainThreadOnly;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2_app_kit::{NSMenu, NSMenuItem};
+    use objc2_foundation::{MainThreadMarker, NSString};
+    extern "C-unwind" fn dock_menu(
+        this: *const AnyObject,
+        _sel: Sel,
+        _app: *const AnyObject,
+    ) -> *mut NSMenu {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return std::ptr::null_mut();
+        };
+        let projects = DOCK_PROJECTS.get().map(|f| f()).unwrap_or_default();
+        if projects.is_empty() {
+            return std::ptr::null_mut();
+        }
+        let menu = NSMenu::new(mtm);
+        // SAFETY: AppKit calls this on the delegate, alive while it asks.
+        let target = unsafe { this.as_ref() };
+        for (title, path) in projects {
+            // SAFETY: a plain item, its action the method added beside
+            // this one, its target the delegate.
+            unsafe {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(&title),
+                    Some(objc2::sel!(oxideOpenDockProject:)),
+                    &NSString::from_str(""),
+                );
+                item.setTarget(target);
+                let path = NSString::from_str(&path);
+                item.setToolTip(Some(&path));
+                item.setRepresentedObject(Some(&path));
+                menu.addItem(&item);
+            }
+        }
+        Retained::autorelease_return(menu)
+    }
+    extern "C-unwind" fn open_project(
+        _this: *const AnyObject,
+        _sel: Sel,
+        sender: *const AnyObject,
+    ) {
+        use objc2::msg_send;
+        // SAFETY: the sender is the menu item chosen; its represented
+        // object is the path set above.
+        let path: Option<Retained<AnyObject>> = unsafe {
+            let Some(item) = sender.as_ref() else {
+                return;
+            };
+            msg_send![item, representedObject]
+        };
+        let Some(path) = path.and_then(|p| p.downcast::<NSString>().ok()) else {
+            return;
+        };
+        if let Some(f) = OPEN_PATHS.get() {
+            f(vec![path.to_string()]);
+        }
+    }
+    let class = class as *const AnyClass as *mut AnyClass;
+    // SAFETY: methods winit's delegate class doesn't define (if it did,
+    // adding fails and leaves its own), with their type encodings.
+    unsafe {
+        let menu: Imp = std::mem::transmute(
+            dock_menu
+                as extern "C-unwind" fn(*const AnyObject, Sel, *const AnyObject) -> *mut NSMenu,
+        );
+        let open: Imp = std::mem::transmute(
+            open_project as extern "C-unwind" fn(*const AnyObject, Sel, *const AnyObject),
+        );
+        if !objc2::ffi::class_addMethod(
+            class,
+            objc2::sel!(applicationDockMenu:),
+            menu,
+            c"@@:@".as_ptr(),
+        )
+        .as_bool()
+        {
+            eprintln!("oxide: the app delegate already answers applicationDockMenu:");
+        }
+        let _ = objc2::ffi::class_addMethod(
+            class,
+            objc2::sel!(oxideOpenDockProject:),
+            open,
+            c"v@:@".as_ptr(),
+        );
+    }
+}
+
 /// Folders and files the Finder, the Dock or `open -a` hand the running app
 /// (`application:openURLs:`, which winit's app delegate doesn't answer):
 /// `f` gets their paths. Call once, after the event loop is made (it sets
@@ -1149,6 +1259,8 @@ pub fn on_open_paths(f: Box<dyn Fn(Vec<String>) + Send + Sync>) {
             eprintln!("oxide: the app delegate already answers application:openURLs:");
         }
     }
+    // The Dock icon's menu (D-1072), on the same delegate.
+    add_dock_menu(class);
 }
 
 /// Start the system's dictation (Edit ▸ Start Dictation…), which types

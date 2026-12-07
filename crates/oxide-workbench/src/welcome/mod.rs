@@ -46,6 +46,8 @@ pub struct Welcome {
     new: Option<NewProjectDialog>,
     clone: Option<CloneDialog>,
     open_asked: bool,
+    /// File ▸ Recent Projects (D-1072).
+    recent_menu: crate::recent_menu::RecentMenu,
     open_chosen: Rc<RefCell<Option<Option<PathBuf>>>>,
     /// Import Settings (D-903), while open.
     import: Option<crate::settings_import::ImportSettingsDialog>,
@@ -299,6 +301,7 @@ impl Welcome {
             new: None,
             clone: None,
             open_asked: false,
+            recent_menu: Default::default(),
             open_chosen: Rc::default(),
             import: None,
             search,
@@ -478,7 +481,25 @@ impl Welcome {
 }
 
 impl WindowDelegate for Welcome {
-    fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
+    /// File ▸ Recent Projects (D-1072), as the list changes.
+    fn actions(&mut self, registry: &mut ActionRegistry, menu: &mut Option<MenuBar>) -> bool {
+        self.recent_menu.install(registry, menu, None)
+    }
+
+    fn perform_action(&mut self, tree: &mut WidgetTree, cx: &mut Cx, action: &Action) -> bool {
+        // File ▸ Recent Projects (D-1072): opened as the list's are.
+        if let Some(p) = self.recent_menu.project(action) {
+            self.open(tree, cx, p);
+            return true;
+        }
+        if *action == crate::recent_menu::CLEAR {
+            for p in self.recent_menu.clear() {
+                if let Some(l) = tree.get_mut::<RecentList>(self.list) {
+                    l.remove(&p);
+                }
+            }
+            return true;
+        }
         if *action == NEW_PROJECT {
             if self.new.is_none() && self.clone.is_none() {
                 self.new = Some(NewProjectDialog::show(tree, self.templates.clone()));
@@ -528,6 +549,9 @@ impl WindowDelegate for Welcome {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        if let Some(ok) = self.recent_menu.validate(action) {
+            return ok;
+        }
         TITLES.iter().any(|(a, _)| a == action) || *action == customize::ALL_SETTINGS
     }
 

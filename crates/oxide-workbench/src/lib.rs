@@ -159,6 +159,7 @@ mod proxy;
 mod pull_requests;
 mod push_dialog;
 mod rebase_dialog;
+pub mod recent_menu;
 pub mod reformat_dialog;
 pub mod related;
 pub mod reload;
@@ -2430,6 +2431,8 @@ pub struct Workbench {
     /// Projects to open, each in a new window or this one as the setting
     /// says, else as asked (`open_prompt`).
     projects_to_open: Vec<PathBuf>,
+    /// File ▸ Recent Projects (D-1072).
+    recent_menu: recent_menu::RecentMenu,
     /// This Window / New Window asked about a project: its folder, the
     /// dialog, the choice and "don't ask again".
     open_prompt: Option<OpenPrompt>,
@@ -4930,6 +4933,7 @@ impl Workbench {
             close_asked: false,
             windows_asked: Vec::new(),
             projects_to_open: Vec::new(),
+            recent_menu: Default::default(),
             open_prompt: None,
             consent_dialog: None,
             safe: safe_mode::SafeMode {
@@ -33785,6 +33789,16 @@ impl Workbench {
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        // File ▸ Recent Projects (D-1072): one opened as the welcome
+        // screen's are, in this window or a new one as the setting says.
+        if let Some(p) = self.recent_menu.project(action) {
+            self.open_project(&p);
+            return true;
+        }
+        if *action == recent_menu::CLEAR {
+            let _ = self.recent_menu.clear();
+            return true;
+        }
         // The Problems list's (S23): copy, Jump to Source, its tabs.
         if self.find_refactor_focus
             && (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
@@ -35559,7 +35573,11 @@ impl WindowDelegate for Workbench {
         let tools = self.install_tool_actions(registry, menu);
         // Intentions given shortcuts (S23).
         let intentions = self.install_intention_actions(registry);
-        tools || intentions
+        // File ▸ Recent Projects (D-1072): the others, as the list changes.
+        let recent = self
+            .recent_menu
+            .install(registry, menu, Some(self.root_dir.as_path()));
+        tools || intentions || recent
     }
 
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
@@ -35599,6 +35617,9 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        if let Some(ok) = self.recent_menu.validate(action) {
+            return ok;
+        }
         if *action == problems::JUMP_TO_SOURCE || (self.problems_focus && *action == actions::COPY)
         {
             return self.problems_focus;

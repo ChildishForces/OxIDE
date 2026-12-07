@@ -188,6 +188,9 @@ mod other {
     /// event): none elsewhere yet.
     pub fn on_open_paths(_f: Box<dyn Fn(Vec<String>) + Send + Sync>) {}
 
+    /// The Dock icon's menu (D-1072): macOS's; none elsewhere.
+    pub fn set_dock_projects(_f: Box<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {}
+
     /// Not yet here (D-285): nothing chosen.
     pub fn choose_files(
         _window: &winit::window::Window,
