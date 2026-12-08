@@ -246,7 +246,7 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
 
 `.github/workflows/macos-dmg.yml` builds the same signed, notarized DMG on GitHub Actions (D-1104), on a `macos-26` runner (Apple Silicon, Xcode 26). It runs when a GitHub Release is published, or by hand (Actions ▸ macOS DMG ▸ Run workflow; D-1110).
 
-- **To release:** bump `version` in `Cargo.toml` and commit, then publish a GitHub Release on a matching tag (`v0.3.0`; GitHub can create the tag as you make the release). A tag that doesn't match the version fails the run. A draft doesn't start a build; publishing it does.
+- **To release:** publish a GitHub Release on a version tag (`v0.3.0`, or `v0.3.0-beta.1`; GitHub can create the tag as you make the release). The tag sets the version the app is built as: the run writes it into `Cargo.toml`'s workspace version, so every crate, About OxIDE, the app's `Info.plist` and the DMG's name have it (D-1115). The run doesn't commit it back: bump `Cargo.toml` yourself to keep the repository in step. A tag that isn't a version fails the run. A draft doesn't start a build; publishing it does.
 - **What a run gives:** the DMG as the run's artifact. A release's run also attaches it to that release when it's built, about an hour after publishing. The build number (`CFBundleVersion`) is the run's number.
 - **What it needs:** five repository secrets. The run fails without them; they're listed, with how to make each, at the top of the workflow:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;

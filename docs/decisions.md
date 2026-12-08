@@ -13846,3 +13846,18 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - if other agents report their own turns' ends: give them a `turn_end`. Until then, their resumed turns end only with Stop or a message.
   - if OxIDE adopts AIR.
+
+### D-1115 · A release's tag sets the version the app is built as (user)
+
+- **What (Chris):** "add setting the cargo versions + versions in Oxide App to the version of the tag."
+- **How:**
+  - When the DMG workflow runs for a published release, its tag without the `v` (`v0.3.0` → `0.3.0`) is written into `Cargo.toml`'s `[workspace.package] version`. This replaces D-1104's check that the tag matched it.
+  - Every workspace crate inherits that version, and the app reads it: About OxIDE and the HTTP client's user agent (`CARGO_PKG_VERSION`), and the `Info.plist` and the DMG's name (`make-app.sh`). `Cargo.lock` follows at the build, which isn't `--locked`.
+  - A tag must be `X.Y.Z`, optionally with a pre-release (`-beta.1`); anything else fails the run.
+  - A run started by hand keeps `Cargo.toml`'s version.
+  - The plugins (their own workspaces, their own versions) and `grammar-wasm-spike` aren't changed.
+- **Not done:** committing the version back. That would mean CI pushing to the repository. Bumping `Cargo.toml` stays a commit of your own, to keep the repository in step with the releases.
+- **Verified:** the substitution and the tag check, run locally on a copy of `Cargo.toml`: `0.3.0` and `0.3.0-beta.1` are accepted; `v0.3` and `0.3.0.1` are rejected. Not checked in a run: that needs a published release.
+- **Revisit:**
+  - if a pre-release's `-beta.1` in `CFBundleShortVersionString` matters (macOS shows it as it is; the App Store would refuse it, but OxIDE isn't there);
+  - if CI should commit the version back.
