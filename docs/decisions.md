@@ -13701,3 +13701,74 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - when GitHub's runners move to macOS 27: `hdiutil create`/`attach` print deprecation warnings there (use `diskutil image`);
   - for the roadmap's wider CI item (the checks and the performance budgets), which this doesn't do.
+
+### D-1105 · The third-party notices are the same on every machine
+
+- **What:** the v0.2.1 tag's CI run (D-1104) failed its check: the regenerated `THIRD-PARTY-NOTICES.txt` differed from the committed one.
+- **Why:** three crates (`cranelift-assembler-x64`, `tiny-keccak`, `wasmtime-internal-core`) have no `repository`. The script stored its crate list tab-separated, and `read` merges the tabs around an empty field. That shifted the crate's local folder into the repository column, and with it a path under the machine's cargo home.
+  - The list differed between machines.
+  - It put a home folder's path in the committed file.
+  - It sent `tiny-keccak` to the wrong license text.
+- **Fixed:**
+  - the list is `|`-separated, which `read` keeps exactly;
+  - `ROOT` is the real path (`pwd -P`): under a symlinked folder (`/tmp` is `/private/tmp`), the workspace's own crates weren't recognized;
+  - the CI step prints the diff when the check fails.
+- **Checked:** with a clean checkout of the tag and an empty `CARGO_HOME` (only `cargo fetch`, as on CI), the script writes the same file as here, byte for byte.
+
+### D-1106 · The third-party notices are written when the app is packaged, not kept in the repository (user)
+
+- **What (Chris):** after the v0.2.1 tag's CI run failed the notices check again, even with D-1105's fix: "Do we really need to check it as long as it's run in CI?" We don't.
+- **Why:** the notices matter only in the app, and only `tools/make-app.sh` builds the app, locally and on CI. Writing them there means they always match what was built. The checked-in copy needed its inputs hash, a test, a CI check, and a regeneration after each dependency change. And it never matched across machines: after D-1105 it still differed on the runner, though not here or in a clean local reproduction. Generating it removes that whole class of failure.
+- **Done:**
+  - `make-app.sh`'s assemble step runs `tools/third-party-notices.sh "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"`;
+  - the script takes the output path (default `target/THIRD-PARTY-NOTICES.txt`), fetches every platform's crates itself (`cargo fetch` for both lock files), and has no inputs hash;
+  - removed: the root's `THIRD-PARTY-NOTICES.txt`, `oxide-app`'s `tests/third_party_notices.rs` (and its `sha2` dev-dependency), and the workflow's check step;
+  - `NOTICE`, the README and `CLAUDE.md` follow.
+- **Not found:** why the runner's output still differed. With no file to compare, it no longer matters. If the notices on a CI build look wrong, compare a run's DMG with a local one.
+
+### D-1107 · CI imports Apple's Developer ID intermediates before looking for the signing identity
+
+- **What:** the DMG workflow's run failed with "MACOS_CERTIFICATE_P12 holds no Developer ID Application identity". Chris's secret is the base64 of his "Developer ID Application: Chris Schofield (TRC45844K7)", which `find-identity -v` lists on his Mac.
+- **Why (most likely):** that certificate is issued by "Developer ID Certification Authority" (G2). On his Mac, Xcode put that intermediate in the login keychain. The runner's new keychain doesn't have it, so the identity's chain can't be verified, and `find-identity -v` (valid only) leaves it out.
+  - The other cause with this symptom: a `.p12` exported from Keychain Access's Certificates category, which holds the certificate without its private key.
+- **Done:**
+  - The import step downloads Apple's `DeveloperIDG2CA.cer` and `DeveloperIDCA.cer` from apple.com/certificateauthority into the temporary keychain. Both URLs were checked, and G2's subject matches the certificate's issuer.
+  - If no valid identity is found even then, the step prints the identities (valid or not), the certificates' names and the number of private keys, and says what each case means. That output is names only, nothing secret.
+- **Not checked:** a run with the secret. That needs a push, and the `.p12` stays with Chris.
+
+### D-1108 · CI reads the notary key however it's pasted, and says which value Apple refused
+
+- **What:** after the right `.p12` went in, the run got past signing and failed at `notarytool store-credentials` with "Credential validation failed". The certificate was the cause of D-1107's failure after all: the secret held the Apple Distribution identity.
+- **Why:** Apple's message doesn't say which of the three values is wrong. The usual causes are these:
+  - the `.p8` pasted as text rather than base64;
+  - a trailing newline or space in an ID;
+  - a key ID that isn't the key's;
+  - the issuer ID given for an Individual key, which has none, or left out for a Team key.
+- **Done:**
+  - `NOTARY_KEY_P8` may be the file's base64 or its text.
+  - The IDs lose their whitespace.
+  - The decoded key must be a PEM private key, or the step stops and says so.
+  - The key ID's format (10 capitals and digits) and the issuer's (a UUID) are checked, with warnings.
+  - `NOTARY_ISSUER_ID` may be empty, for an Individual key.
+  - If Apple refuses, the step says what each value must be and how to check them locally (`notarytool history`).
+- **Not checked:** a run, which needs Chris's key; whether this notarytool accepts an Individual key (Apple's documentation says it does).
+
+### D-1109 · The DMG workflow's release step names the release it attached the DMG to
+
+- **What:** Chris's tag run went through the Draft release step, but the DMG wasn't on the release he looked at. The run can't be seen from here: the repository is private, and `gh` isn't installed locally.
+- **Why (likely):** the step attaches the DMG to the release of the tag that started the run (`v0.2.1`), creating a draft if there's none. A draft is listed apart from the published releases. A release made by hand on the older `0.2.1` tag (no `v`) is a different release.
+- **Done:**
+  - After uploading, the step prints the release's tag, whether it's a draft, its link and its assets, and adds them to the run's summary.
+  - It fails if the DMG isn't among the assets.
+- **Revisit:** if the DMG is missing from the release the step names.
+
+### D-1110 · The DMG is built when a GitHub Release is published, and attached to it (user)
+
+- **What:** the DMG workflow runs on `release: published` (and by hand), not on pushed `v*` tags. When it's built, it's attached to the release that started it (`gh release upload --clobber`). The workflow no longer makes draft releases. This supersedes D-1104's triggers and draft release, and D-1109's release step.
+- **Why:** Chris didn't like tags making draft releases beside the ones he makes; he makes the release, and the build fills it in.
+- **How it behaves:**
+  - GitHub doesn't run workflows for drafts, so a draft starts nothing; publishing it does.
+  - The release's tag must still match the workspace's version (`v<version>`).
+  - The release has no DMG for the hour or so the build takes. A failed build leaves it without one; re-run the job to try again.
+  - If the repository turns on immutable releases, assets can't be added after publishing, and this will need a draft-based flow instead.
+- **Not checked:** a run; it needs a published release.

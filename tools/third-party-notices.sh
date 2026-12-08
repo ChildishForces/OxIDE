@@ -1,8 +1,12 @@
 #!/bin/sh
 # Write THIRD-PARTY-NOTICES.txt: the licenses of everything OxIDE ships that
-# isn't its own (D-1102, D-1103).
+# isn't its own (D-1102, D-1103, D-1106).
 #
-#   tools/third-party-notices.sh
+#   tools/third-party-notices.sh [OUT]
+#
+# OUT defaults to target/THIRD-PARTY-NOTICES.txt. tools/make-app.sh writes it
+# into the app as it assembles it, so the notices always match what's built;
+# the file isn't kept in the repository.
 #
 # It covers:
 # - the crates the `oxide` binary links, on every platform: `cargo tree -p
@@ -15,19 +19,16 @@
 #   file under crates/, with the folder it covers.
 #
 # A crate's license, notice and copying files are read from cargo's registry
-# (or its git checkouts), so the crates must have been fetched (any build
-# does it). Identical texts are written once, with what they apply to. A crate
+# (or its git checkouts); the script fetches them first (`cargo fetch`, every
+# platform's). Identical texts are written once, with what they apply to. A crate
 # without a license file of its own gets its license's standard text from
 # another crate's (one named for it, as LICENSE-MIT, or the only file of a
 # crate under that license alone).
-#
-# The file starts with the SHA-256 of its inputs (both lock files and the
-# bundled license files); oxide-app's tests/third_party_notices.rs computes
-# it the same way and fails when they've changed and this wasn't run again.
 set -eu
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The real path (no symlinks), as cargo reports the workspace's own crates.
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
-OUT="$ROOT/THIRD-PARTY-NOTICES.txt"
+OUT="${1:-$ROOT/target/THIRD-PARTY-NOTICES.txt}"
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export LC_ALL=C
 TMP=$(mktemp -d)
@@ -44,6 +45,9 @@ is_license() {
         *) return 1 ;;
     esac
 }
+
+cargo fetch --locked --quiet
+cargo fetch --locked --quiet --manifest-path crates/oxide-lang-http/scripts/Cargo.toml
 
 # The license files bundled under crates/, sorted bytewise, relative paths.
 find crates \( -name target -o -name node_modules -o -name .git \) -prune -o -type f \
@@ -74,7 +78,8 @@ crate_dir() {
 }
 
 # Each shipped crate, as section, name, version, license, repository and
-# folder, tab-separated.
+# folder, separated by "|" (not tabs: `read` would merge the tabs around an
+# empty field, a crate without a repository, and shift the folder into it).
 crates() {
     section=$1
     shift
@@ -89,7 +94,7 @@ crates() {
             case "$rest" in *' ('*) src=${rest#* } ;; esac
             case "$src" in "($ROOT/"*) continue ;; esac # the workspace's own
             dir=$(crate_dir "$name" "$version" "$src")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$section" "$name" "$version" "$license" "$repo" "$dir"
+            printf '%s|%s|%s|%s|%s|%s\n' "$section" "$name" "$version" "$license" "$repo" "$dir"
         done
 }
 {
@@ -106,7 +111,7 @@ crates() {
 : > "$TMP/listing"
 line=0
 section=""
-while IFS="$TAB" read -r sec name version license repo dir; do
+while IFS='|' read -r sec name version license repo dir; do
     if [ "$sec" != "$section" ]; then
         section=$sec
         line=$((line + 1))
@@ -184,14 +189,9 @@ awk -F "$TAB" -v dir="$TMP/norm" '
 ' "$TMP/resolved"
 (cd "$TMP/norm" && ls | xargs shasum -a 256) | awk '{ print $2 "\t" $1 }' > "$TMP/hashes"
 
-sha=$({ for rel in Cargo.lock crates/oxide-lang-http/scripts/Cargo.lock $(cat "$TMP/bundled"); do
-    printf '%s\n' "$rel"
-    cat "$rel"
-done; } | shasum -a 256 | cut -d' ' -f1)
-
 # The listing, each line with the numbers of its texts, then each text once
 # with what it's for.
-awk -F "$TAB" -v norm="$TMP/norm" -v sha="$sha" '
+awk -F "$TAB" -v norm="$TMP/norm" '
     FILENAME == ARGV[1] { hash[$1] = $2; next }
     FILENAME == ARGV[2] {
         h = hash[FNR]
@@ -206,7 +206,6 @@ awk -F "$TAB" -v norm="$TMP/norm" -v sha="$sha" '
             dash = "------------------------------------------------------------------------------" }
     END {
         print "OxIDE: third-party notices"
-        print "inputs_sha256: " sha
         print ""
         print "OxIDE is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE)."
         print "It includes the third-party software listed below, under the licenses"
@@ -222,7 +221,8 @@ awk -F "$TAB" -v norm="$TMP/norm" -v sha="$sha" '
         }
     }
 ' "$TMP/hashes" "$TMP/resolved" "$TMP/listing" > "$TMP/out"
+mkdir -p "$(dirname "$OUT")"
 mv "$TMP/out" "$OUT"
-echo "wrote THIRD-PARTY-NOTICES.txt: $(wc -l < "$TMP/crates" | tr -d ' ') crates," \
+echo "wrote $OUT: $(wc -l < "$TMP/crates" | tr -d ' ') crates," \
     "$(sed 's|/[^/]*$||' "$TMP/bundled" | uniq | wc -l | tr -d ' ') bundled folders," \
     "$(grep -c '^#[0-9]*, for:' "$OUT") distinct texts, $(($(wc -c < "$OUT") / 1024)) KiB"
