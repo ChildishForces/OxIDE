@@ -5,7 +5,7 @@ edition = "2024"
 # tree-sitter's `wasm` feature (wasmtime 48) needs a newer compiler.
 rust-version = "1.97"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "Apache-2.0"
 
 # Its own workspace: in the main one, Cargo would turn tree-sitter's `wasm`
 # feature on for the product's tree-sitter too.

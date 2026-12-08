@@ -13612,3 +13612,19 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The README's status and documentation table follow.
   - Older entries in this log, and ADR 0019's and 0023's context, keep their text: their mentions of the removed files describe what was (as D-1037 did).
 - **Names:** UPPERCASE at the root (`README.md`, `ROADMAP.md`, `CLAUDE.md`, `AGENTS.md`), lowercase with hyphens in `docs/` (all were; the merged file follows).
+
+### D-1101 · License: Apache-2.0, superseding D-002 (user)
+
+- **What (Chris):** "Please update the license to show Apache 2." OxIDE is licensed under the Apache License, Version 2.0.
+- **Done:**
+  - `LICENSE` at the root holds the license's terms (the standard text, byte-identical to the copy kept with IntelliJ's icons).
+  - `NOTICE` gives the copyright line (as `Info.plist`'s: Chris Schofield, 2026) and points at the third-party code and assets, whose own license and notice files stay beside them.
+  - The workspace's `license` (which every crate inherits) and the standalone manifests (`plugins/text-tools`, `plugins/todo-inspection`, `spikes/grammar-wasm-spike`, `oxide-lang-http`'s `scripts`) say `Apache-2.0`.
+  - `CLAUDE.md` and the README say so. Older text recording D-002 (`phase0-report.md`, ADR 0019's context) is left as history.
+- **Checked:** every dependency's declared license is compatible. They are mostly MIT and/or Apache-2.0, with BSD, ISC, Zlib, Unicode, CC0 and BSL. Five crates are MPL-2.0 (`cssparser`, `cssparser-macros`, `dtoa-short`, `colored`, `option-ext`): file-level copyleft, which is fine unmodified. `r-efi` is offered under MIT. Every license file bundled in the crates (grammars, queries, schemas, IntelliJ's icons and keymaps) is MIT, Apache-2.0, BSD or ISC.
+- **Unchanged:**
+  - crates stay `publish = false`: whether to put them on crates.io is a separate choice;
+  - no per-file license headers (Apache-2.0 doesn't require them);
+  - the porting rule stands: IntelliJ's (Apache-2.0) and intellij-rust's (MIT) code keep their notices and are marked as modified.
+- **Rule from now on:** new dependencies must be Apache-2.0-compatible (permissive, or MPL-2.0); never GPL or AGPL.
+- **Revisit:** before outside contributions (a CLA or DCO), and when packaging should ship `LICENSE` and `NOTICE` inside the app and DMG.

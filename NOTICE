@@ -1,0 +1,12 @@
+OxIDE
+Copyright 2026 Chris Schofield
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes code and assets from other projects, each kept with its own
+license and notice files beside it, among them:
+- IntelliJ IDEA Community Edition (Apache-2.0), Copyright JetBrains s.r.o.;
+  ported code and the New UI icons, marked as modified where changed
+- intellij-rust (MIT)
+- tree-sitter grammars and highlight queries (MIT and others; see each
+  language crate's queries/ and grammar/ folders)
