@@ -13503,6 +13503,15 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
   - **Live snapshots:** an unaligned table drawn lined up (right and center columns), markers; a column marker's menu; Move Column Left moved it (and lined the text up); a row marker's menu with the caret in its first cell; narrow soft wrap keeping every cell. Agent Sessions with real sessions: titles run up to the time. The hairline could not be seen in a snapshot (the scripted `scroll:` steps didn't scroll that list; not looked into further): covered by the test.
   - **Docs:** Markdown's page has "Tables in the editor"; the `markdown-table` screenshot is new, `markdown-preview` retaken (its sample table now lined up, as OxIDE writes them); `workbench.md` has "Tables in the text".
 
+### D-1094 · A panic in one of Harper's grammar rules costs that text its grammar problems, not the session's
+
+- **What (Chris):** `cargo run` (the dev profile) panicked on the `local-inspections` thread: harper-core 3.2.0's `MultipleFrequencyAdverbs` compares the two adverbs it found with `eq_ch`, which `debug_assert!`s that its right-hand side is lowercase, and the second was "Never". In release the assert is compiled out (the comparison is then case-sensitive on the right: "always never" vs "always Never" differ; harmless).
+- **Found:** the panic happened while `check_as` held the `LINTER` lock, which it poisoned; every later check found the lock poisoned and returned nothing, so grammar checking stopped, silently, for the rest of the session. The run's other passes (spelling etc.) were lost with the thread, but later runs had them again.
+- **Done:** `check_as` runs `LintGroup::lint` under `catch_unwind`. On a panic, that text gets no grammar problems and the linter is dropped (it may be left half-way through a lint) and made again on the next check. The lock is taken even if poisoned. `[profile.dev]` keeps debug assertions on so Harper's other asserts still show up.
+- **Not done:** checking the rest of a text whose lint panicked (say, paragraph by paragraph): splitting Markdown at blank lines would read fenced code as prose. In a debug build each re-check of such text prints the panic again (the default hook); release builds don't hit this assert.
+- **Verified:** `a_panicking_rule_leaves_the_checker_working` (panicked as in the report before the fix; after it, the next check still finds "an test").
+- **Revisit:** when harper-core fixes the rule upstream (it should use `eq_ignore_ascii_case_chars`), on updating it.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

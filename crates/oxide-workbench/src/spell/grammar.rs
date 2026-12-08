@@ -159,9 +159,10 @@ pub fn check_as(text: &str, markdown: bool) -> Vec<Problem> {
         return Vec::new();
     }
     let key = DIALECT.lock().map(|d| d.clone()).unwrap_or_default();
-    let Ok(mut slot) = LINTER.lock() else {
-        return Vec::new();
-    };
+    // A panic in a rule (below) is caught while the lock is held; a
+    // poisoned lock is taken all the same, so one can't end grammar
+    // checking for the session.
+    let mut slot = LINTER.lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_none_or(|(k, _)| *k != key) {
         *slot = Some((key.clone(), linter_for(&key)));
     }
@@ -177,8 +178,16 @@ pub fn check_as(text: &str, markdown: bool) -> Vec<Problem> {
     let mut bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     bytes.push(text.len());
     let at = |c: usize| bytes.get(c).copied().unwrap_or(text.len());
-    let mut out: Vec<Problem> = linter
-        .lint(&doc)
+    // Harper's rules can panic on text they don't expect (harper-core
+    // 3.2's `MultipleFrequencyAdverbs` asserts on "always Never"): that
+    // text gets no grammar problems, and the linter, which may be left
+    // half-way through a lint, is made again next time (D-1094).
+    let lints = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| linter.lint(&doc)));
+    let Ok(lints) = lints else {
+        *slot = None;
+        return Vec::new();
+    };
+    let mut out: Vec<Problem> = lints
         .into_iter()
         .map(|lint| {
             let range = at(lint.span.start)..at(lint.span.end);
@@ -312,6 +321,21 @@ mod tests {
         assert!(check("Call `an test the the` here.").is_empty());
         let left = check_as("# noinspection shout\nalpha and beta\n", false);
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A rule of Harper's that panics ("Never" capitalized after another
+    /// adverb of frequency trips a `debug_assert!` in harper-core 3.2's
+    /// `MultipleFrequencyAdverbs`) costs that text its grammar results,
+    /// not the inspection thread or the checks after it (D-1094).
+    #[test]
+    fn a_panicking_rule_leaves_the_checker_working() {
+        set_dialect("american", crate::spell::English::American);
+        let _ = check("They always Never do.");
+        let found = check("This is an test.");
+        assert!(
+            found.iter().any(|p| p.fixes.iter().any(|f| f.1 == "a")),
+            "{found:?}"
+        );
     }
 
     #[test]
