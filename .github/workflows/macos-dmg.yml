@@ -98,6 +98,14 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/security
           rm -f "$RUNNER_TEMP/cert.p12"
+          # Apple's Developer ID intermediates (G2 issues today's certificates;
+          # the original, older ones): without the issuer, the identity's chain
+          # can't be verified and `find-identity -v` doesn't list it. A Mac
+          # with Xcode has them; a runner's new keychain doesn't (D-1107).
+          for ca in DeveloperIDG2CA DeveloperIDCA; do
+            curl -fsSL "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$KEYCHAIN" || true
+          done
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" >/dev/null
           # First in the search list, and the default (notarytool's profile).
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
@@ -105,7 +113,14 @@ jobs:
           id=$(security find-identity -v -p codesigning "$KEYCHAIN" \
             | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
           if [ -z "$id" ]; then
-            echo "::error::MACOS_CERTIFICATE_P12 holds no Developer ID Application identity"
+            # What's there, to tell a certificate without its private key from
+            # one whose chain doesn't verify (names only; nothing secret).
+            echo "Identities, valid or not:"
+            security find-identity -p codesigning "$KEYCHAIN" || true
+            echo "Certificates:"
+            security find-certificate -a "$KEYCHAIN" | sed -n 's/.*"labl"<blob>="\(.*\)"/  \1/p' || true
+            echo "Private keys: $(security dump-keychain "$KEYCHAIN" | grep -c 'class: 0x00000010' || true)"
+            echo "::error::MACOS_CERTIFICATE_P12 holds no valid Developer ID Application identity. If 'Private keys' is 0, export the certificate again from Keychain Access > My Certificates (with its key) as .p12. If an identity is listed above as invalid, its chain doesn't verify."
             exit 1
           fi
           echo "OXIDE_SIGN_ID=$id" >> "$GITHUB_ENV"

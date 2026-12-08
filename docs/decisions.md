@@ -13725,3 +13725,13 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - removed: the root's `THIRD-PARTY-NOTICES.txt`, `oxide-app`'s `tests/third_party_notices.rs` (and its `sha2` dev-dependency), and the workflow's check step;
   - `NOTICE`, the README and `CLAUDE.md` follow.
 - **Not found:** why the runner's output still differed. With no file to compare, it no longer matters. If the notices on a CI build look wrong, compare a run's DMG with a local one.
+
+### D-1107 · CI imports Apple's Developer ID intermediates before looking for the signing identity
+
+- **What:** the DMG workflow's run failed with "MACOS_CERTIFICATE_P12 holds no Developer ID Application identity". Chris's secret is the base64 of his "Developer ID Application: Chris Schofield (TRC45844K7)", which `find-identity -v` lists on his Mac.
+- **Why (most likely):** that certificate is issued by "Developer ID Certification Authority" (G2). On his Mac, Xcode put that intermediate in the login keychain. The runner's new keychain doesn't have it, so the identity's chain can't be verified, and `find-identity -v` (valid only) leaves it out.
+  - The other cause with this symptom: a `.p12` exported from Keychain Access's Certificates category, which holds the certificate without its private key.
+- **Done:**
+  - The import step downloads Apple's `DeveloperIDG2CA.cer` and `DeveloperIDCA.cer` from apple.com/certificateauthority into the temporary keychain. Both URLs were checked, and G2's subject matches the certificate's issuer.
+  - If no valid identity is found even then, the step prints the identities (valid or not), the certificates' names and the number of private keys, and says what each case means. That output is names only, nothing secret.
+- **Not checked:** a run with the secret. That needs a push, and the `.p12` stays with Chris.
