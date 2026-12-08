@@ -561,8 +561,12 @@ impl Stack {
             self.more = hidden;
         }
         let mut shared = self.shared.borrow_mut();
+        // Its width while any card is on screen, going ones too: the
+        // owner places it by its right edge, so its left (where the cards
+        // are drawn from) would jump right with the last one going.
         shared.size = match (shown, hidden) {
-            (0, _) => (0.0, 0.0),
+            _ if self.cards.is_empty() => (0.0, 0.0),
+            (0, _) => (WIDTH, 0.0),
             (_, 0) => (WIDTH, top),
             _ => (WIDTH, top + PILL_GAP + PILL_H),
         };
@@ -1210,9 +1214,13 @@ mod tests {
         s.retarget();
         assert_eq!(target(&s, 3), -(60.0 + MARGIN));
         assert_eq!(target(&s, 1), 0.0);
+        // The last one going: the stack keeps its width while it fades.
+        s.dismiss(1);
+        s.retarget();
+        assert_eq!(s.shared.borrow().size.0, WIDTH);
         settle(&mut s);
-        let ids: Vec<u64> = s.cards.iter().map(Card::id).collect();
-        assert_eq!(ids, [1], "faded, then dropped");
+        assert!(s.cards.is_empty());
+        assert_eq!(s.shared.borrow().size, (0.0, 0.0));
     }
 
     #[test]
