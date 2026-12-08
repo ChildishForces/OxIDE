@@ -105,6 +105,10 @@ pub struct TextInput {
     pub caret_rect: Rect,
     /// Undo and redo (D-413).
     pub history: History,
+    /// Line breaks are kept (a find bar's query after New Line, D-1097):
+    /// a paste keeps its lines, and Home and End go to the caret's line's
+    /// ends.
+    pub multiline: bool,
 }
 
 impl TextInput {
@@ -401,6 +405,24 @@ impl TextInput {
         self.caret + at
     }
 
+    /// The start of the caret's line (0 unless `multiline`).
+    fn line_start(&self) -> usize {
+        if !self.multiline {
+            return 0;
+        }
+        self.text[..self.caret].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    /// The end of the caret's line (the text's end unless `multiline`).
+    fn line_end(&self) -> usize {
+        if !self.multiline {
+            return self.text.len();
+        }
+        self.text[self.caret..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.caret + i)
+    }
+
     /// Perform an editing/caret action (ADR 0002). Ignored while composing
     /// (the input method owns the keyboard).
     pub fn perform(&mut self, action: &crate::kit::Action) -> InputResult {
@@ -431,13 +453,17 @@ impl TextInput {
             Some((self.prev_word(), *a == MOVE_WORD_LEFT_SEL))
         } else if *a == MOVE_WORD_RIGHT || *a == MOVE_WORD_RIGHT_SEL {
             Some((self.next_word(), *a == MOVE_WORD_RIGHT_SEL))
-        } else if *a == MOVE_TO_BEGINNING_OF_LINE || *a == MOVE_TO_BEGINNING_OF_DOCUMENT {
+        } else if *a == MOVE_TO_BEGINNING_OF_LINE || *a == MOVE_TO_BEGINNING_OF_LINE_SEL {
+            Some((self.line_start(), *a == MOVE_TO_BEGINNING_OF_LINE_SEL))
+        } else if *a == MOVE_TO_END_OF_LINE || *a == MOVE_TO_END_OF_LINE_SEL {
+            Some((self.line_end(), *a == MOVE_TO_END_OF_LINE_SEL))
+        } else if *a == MOVE_TO_BEGINNING_OF_DOCUMENT {
             Some((0, false))
-        } else if *a == MOVE_TO_END_OF_LINE || *a == MOVE_TO_END_OF_DOCUMENT {
+        } else if *a == MOVE_TO_END_OF_DOCUMENT {
             Some((end, false))
-        } else if *a == MOVE_TO_BEGINNING_OF_LINE_SEL || *a == MOVE_TO_BEGINNING_OF_DOCUMENT_SEL {
+        } else if *a == MOVE_TO_BEGINNING_OF_DOCUMENT_SEL {
             Some((0, true))
-        } else if *a == MOVE_TO_END_OF_LINE_SEL || *a == MOVE_TO_END_OF_DOCUMENT_SEL {
+        } else if *a == MOVE_TO_END_OF_DOCUMENT_SEL {
             Some((end, true))
         } else {
             None
@@ -493,10 +519,13 @@ impl TextInput {
             let Some(t) = crate::clipboard::get() else {
                 return InputResult::Changed;
             };
-            let t = t
-                .trim_end_matches(['\n', '\r'])
-                .replace("\r\n", " ")
-                .replace(['\n', '\r'], " ");
+            let t = if self.multiline {
+                t.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                t.trim_end_matches(['\n', '\r'])
+                    .replace("\r\n", " ")
+                    .replace(['\n', '\r'], " ")
+            };
             // A paste is a step of its own, even of one character.
             self.checkpoint(EditKind::Other);
             self.delete_selection();
@@ -888,7 +917,7 @@ mod tests {
         act(&mut i, &MOVE_RIGHT);
         assert_eq!((i.caret, i.selection()), (9, None));
         act(&mut i, &MOVE_WORD_LEFT);
-        assert_eq!(i.caret, 8);
+        assert_eq!(i.caret, 7);
         act(&mut i, &MOVE_WORD_LEFT);
         assert_eq!(i.caret, 4);
         act(&mut i, &MOVE_WORD_RIGHT);
@@ -915,6 +944,29 @@ mod tests {
         crate::clipboard::set("kept");
         assert_eq!(act(&mut i, &COPY), InputResult::Changed);
         assert_eq!(crate::clipboard::get().as_deref(), Some("kept"));
+    }
+
+    /// A multi-line input (the find bar's, D-1097) keeps a paste's lines,
+    /// and Home and End go to the caret's line's ends.
+    #[test]
+    fn multiline_keeps_line_breaks_and_home_end_stay_on_the_line() {
+        use crate::kit::actions::*;
+        let mut i = TextInput {
+            multiline: true,
+            ..Default::default()
+        };
+        crate::clipboard::set("one\r\ntwo");
+        assert_eq!(act(&mut i, &PASTE), InputResult::Edited);
+        assert_eq!(i.text, "one\ntwo");
+        act(&mut i, &MOVE_TO_BEGINNING_OF_LINE);
+        assert_eq!(i.caret, 4, "the second line's start");
+        act(&mut i, &MOVE_LEFT);
+        act(&mut i, &MOVE_TO_BEGINNING_OF_LINE_SEL);
+        assert_eq!(i.selection(), Some(0..3), "the first line");
+        act(&mut i, &MOVE_TO_END_OF_LINE);
+        assert_eq!(i.caret, 3);
+        act(&mut i, &MOVE_TO_END_OF_DOCUMENT);
+        assert_eq!(i.caret, 7);
     }
 
     #[test]

@@ -57,8 +57,6 @@ const EXCERPT: usize = 160;
 /// window is small.
 const WIDTH: f32 = 680.0;
 const HEIGHT: f32 = 560.0;
-/// The most recent searches kept.
-const HISTORY: usize = 20;
 /// A match in a row (IntelliJ's search result highlight).
 const MATCH_BG: oxide_ui::theme::Token = oxide_ui::theme::FIND_MATCH;
 
@@ -87,7 +85,7 @@ pub enum Context {
     ExceptCommentsAndStrings,
 }
 
-const CONTEXTS: [(Context, &str); 6] = [
+pub(crate) const CONTEXTS: [(Context, &str); 6] = [
     (Context::Anywhere, "Anywhere"),
     (Context::InComments, "In Comments"),
     (Context::InStrings, "In String Literals"),
@@ -772,7 +770,8 @@ pub struct FindInFiles {
     /// What's comment and string in a file (the search context, D-199).
     classify: Option<Classifier>,
     status: String,
-    history: Vec<String>,
+    /// The recent searches, the find bar's too (D-1097).
+    pub history: crate::find::History,
     /// Where its window was last (screen, logical px), remembered per
     /// project (ADR 0013).
     frame: Option<Rect>,
@@ -1233,13 +1232,7 @@ impl FindInFiles {
 
     /// Keep `text` as the most recent search.
     fn remember(&mut self, text: String) {
-        // Not blank ones: they'd show as an empty row.
-        if text.trim().is_empty() {
-            return;
-        }
-        self.history.retain(|t| *t != text);
-        self.history.insert(0, text);
-        self.history.truncate(HISTORY);
+        self.history.remember(&text);
     }
 
     /// The files `search` looks in.
@@ -1636,7 +1629,7 @@ impl FindInFiles {
                 let h = *h;
                 ui.history = None;
                 tree.close_overlay(h);
-                if let Some(text) = self.history.get(i).cloned() {
+                if let Some(text) = self.history.get(i) {
                     self.shared.borrow_mut().search.query.text = text.clone();
                     if let Some(f) = tree.get_mut::<SearchField>(ui.field) {
                         f.set_text(text);
@@ -1933,9 +1926,10 @@ impl FindInFiles {
         }
         let items = self
             .history
-            .iter()
+            .items()
+            .into_iter()
             .map(|t| PopupItem {
-                label: t.clone(),
+                label: t.replace('\n', " ⏎ "),
                 ..Default::default()
             })
             .collect();
@@ -2147,7 +2141,7 @@ fn glob(pattern: &str, name: &str) -> bool {
 
 /// `replacement` shaped like `matched` (Preserve Case): all capitals,
 /// a capital first, or as typed.
-fn preserve_case(matched: &str, replacement: &str) -> String {
+pub(crate) fn preserve_case(matched: &str, replacement: &str) -> String {
     let letters: Vec<char> = matched.chars().filter(|c| c.is_alphabetic()).collect();
     if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
         replacement.to_uppercase()

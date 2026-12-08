@@ -17,7 +17,7 @@ use oxide_terminal::{Found, TerminalView};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
-use oxide_ui::kit::widgets::{Button, Label, Panel, TextField, Toggle};
+use oxide_ui::kit::widgets::{IconBar, Label, Panel, SearchField};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, EventCx, Widget, WidgetId, WidgetTree, actions};
 use oxide_ui::theme;
 
@@ -129,6 +129,8 @@ pub(crate) struct FindBar {
     pub bar: WidgetId,
     field: WidgetId,
     count: WidgetId,
+    /// Previous and Next Occurrence.
+    nav: WidgetId,
     pub shared: Rc<RefCell<Shared>>,
     /// What was searched: the session's content version and the query.
     searched: Option<(u64, Query)>,
@@ -152,22 +154,70 @@ impl FindBar {
             shared: shared.clone(),
         });
         tree.insert_at(pane, 0, bar);
-        let s = shared.clone();
-        let mut field = TextField::new("Find")
-            .width(260.0)
-            .on_change(move |_, t| s.borrow_mut().query.text = t.to_string());
+        // The editor's find bar's parts (D-1097): the query with Match
+        // Case, Words and Regex in it, the count, the arrows, Close.
+        let (s1, s2) = (shared.clone(), shared.clone());
+        let mut field = SearchField::new("Search")
+            .toggle(
+                oxide_ui::icons::inline_match_case().clone(),
+                "Match Case",
+                query.case,
+            )
+            .toggle(
+                oxide_ui::icons::inline_words().clone(),
+                "Words",
+                query.words,
+            )
+            .toggle(
+                oxide_ui::icons::inline_regex().clone(),
+                "Regex",
+                query.regex,
+            )
+            .on_change(move |_, t| s1.borrow_mut().query.text = t.to_string())
+            .on_toggle(move |_, i, on| {
+                let q = &mut s2.borrow_mut().query;
+                match i {
+                    0 => q.case = on,
+                    1 => q.words = on,
+                    _ => q.regex = on,
+                }
+            });
         field.set_text(query.text.clone());
-        let n = query.text.chars().count();
-        field.select(0..n);
-        let field = tree.add_child(bar, field);
-        let toggle = |title: &str, on: bool, set: fn(&mut Query, bool)| {
-            let s = shared.clone();
-            Toggle::new(title, on).on_change(move |_, v| set(&mut s.borrow_mut().query, v))
-        };
-        tree.add_child(bar, toggle("Cc", query.case, |q, v| q.case = v));
-        tree.add_child(bar, toggle("W", query.words, |q, v| q.words = v));
-        tree.add_child(bar, toggle(".*", query.regex, |q, v| q.regex = v));
+        field.select(0..query.text.len());
+        let room = tree.add_child(
+            bar,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(300.0),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            }),
+        );
+        let field = tree.add_child(room, field);
         let count = tree.add_child(bar, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+        let s3 = shared.clone();
+        let nav = tree.add_child(
+            bar,
+            IconBar::new(vec![
+                (
+                    oxide_ui::icons::arrow_up().clone(),
+                    "Previous Occurrence".into(),
+                ),
+                (
+                    oxide_ui::icons::arrow_down().clone(),
+                    "Next Occurrence".into(),
+                ),
+            ])
+            .small_hover()
+            .on_click(move |_, i| {
+                s3.borrow_mut()
+                    .requests
+                    .push(if i == 0 { Request::Up } else { Request::Down })
+            }),
+        );
         tree.add_child(
             bar,
             Panel::new(Style {
@@ -175,19 +225,23 @@ impl FindBar {
                 ..Default::default()
             }),
         );
-        let req = |r: Request| {
-            let s = shared.clone();
-            move |_: &mut EventCx| s.borrow_mut().requests.push(r)
-        };
-        tree.add_child(bar, Button::new("↑").on_click(req(Request::Up)));
-        tree.add_child(bar, Button::new("↓").on_click(req(Request::Down)));
-        tree.add_child(bar, Button::new("×").on_click(req(Request::Close)));
+        let s4 = shared.clone();
+        tree.add_child(
+            bar,
+            IconBar::new(vec![(
+                oxide_ui::icons::close_small().clone(),
+                "Close".into(),
+            )])
+            .small_hover()
+            .on_click(move |_, _| s4.borrow_mut().requests.push(Request::Close)),
+        );
         tree.set_focus(Some(field));
         tree.set_needs_layout();
         Self {
             bar,
             field,
             count,
+            nav,
             shared,
             searched: None,
             searched_at: None,
@@ -200,12 +254,12 @@ impl FindBar {
     pub fn focus(&mut self, tree: &mut WidgetTree, seed: Option<String>) {
         if let Some(seed) = seed {
             self.shared.borrow_mut().query.text = seed.clone();
-            if let Some(f) = tree.get_mut::<TextField>(self.field) {
+            if let Some(f) = tree.get_mut::<SearchField>(self.field) {
                 f.set_text(seed);
             }
         }
-        if let Some(f) = tree.get_mut_quiet::<TextField>(self.field) {
-            let n = f.text().chars().count();
+        if let Some(f) = tree.get_mut_quiet::<SearchField>(self.field) {
+            let n = f.text().len();
             f.select(0..n);
         }
         tree.set_focus(Some(self.field));
@@ -376,6 +430,23 @@ impl FindBar {
             (_, n, None) => format!("{n} results"),
         };
         crate::set_label(tree, self.count, text);
+        // The arrows only with somewhere to go; a bad pattern's border red.
+        if let Some(b) = tree.get_mut_quiet::<IconBar>(self.nav) {
+            let mut damage: Vec<oxide_render::Rect> = Vec::new();
+            damage.extend(b.set_enabled(0, n > 0));
+            damage.extend(b.set_enabled(1, n > 0));
+            for r in damage {
+                tree.invalidate(r);
+            }
+        }
+        let bad = self.error.is_some();
+        if tree
+            .get_mut_quiet::<SearchField>(self.field)
+            .is_some_and(|f| f.error != bad)
+            && let Some(f) = tree.get_mut::<SearchField>(self.field)
+        {
+            f.error = bad;
+        }
     }
 }
 

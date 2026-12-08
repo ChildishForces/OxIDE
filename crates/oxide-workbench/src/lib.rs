@@ -6939,29 +6939,51 @@ impl Workbench {
                 self.jump(tree, &path, Some((line, col)));
             }
             find_in_files::Outcome::FindWindow(name, results, new_tab, search) => {
-                let text_of = |p: &Path| match texts.get(p) {
-                    Some(t) => Some(t.to_string()),
-                    None => oxide_text::read_text(p).ok().map(|(t, _)| t),
-                };
-                let root = self.root_dir.clone();
-                self.set_usage_looks(tree);
-                self.usages.show_titled(
-                    tree,
-                    usages::Kind::Occurrences,
-                    &name,
-                    results,
-                    &root,
-                    &text_of,
-                    new_tab,
-                );
-                self.usages
-                    .set_rerun(tree, usages::Rerun::Occurrences(search));
-                self.show_tool_window(tree, &usages::Usages::action(), true);
-                if let Some(list) = self.usages.list() {
-                    tree.set_focus(Some(list));
-                }
+                drop(texts);
+                self.show_occurrences(tree, &name, results, new_tab, search);
             }
             find_in_files::Outcome::Edit(edit) => self.apply_edit(tree, &edit),
+        }
+    }
+
+    /// A search's occurrences in the Find window (Find in Files' and the
+    /// find bar's Open in Find Window), focused, its Rerun searching again.
+    fn show_occurrences(
+        &mut self,
+        tree: &mut WidgetTree,
+        name: &str,
+        results: Vec<usages::Usage>,
+        new_tab: bool,
+        search: find_in_files::Search,
+    ) {
+        let texts: std::collections::HashMap<PathBuf, ropey::Rope> = self
+            .all_docs()
+            .iter()
+            .filter_map(|(e, p)| {
+                tree.get_mut_quiet::<EditorView>(*e)
+                    .map(|v| (p.clone(), v.buffer.rope().clone()))
+            })
+            .collect();
+        let text_of = |p: &Path| match texts.get(p) {
+            Some(t) => Some(t.to_string()),
+            None => oxide_text::read_text(p).ok().map(|(t, _)| t),
+        };
+        let root = self.root_dir.clone();
+        self.set_usage_looks(tree);
+        self.usages.show_titled(
+            tree,
+            usages::Kind::Occurrences,
+            name,
+            results,
+            &root,
+            &text_of,
+            new_tab,
+        );
+        self.usages
+            .set_rerun(tree, usages::Rerun::Occurrences(search));
+        self.show_tool_window(tree, &usages::Usages::action(), true);
+        if let Some(list) = self.usages.list() {
+            tree.set_focus(Some(list));
         }
     }
 
@@ -34478,12 +34500,17 @@ impl Workbench {
             let Some(d) = self.editors.active() else {
                 return false;
             };
+            let editor = d.editor;
             let seed = tree
-                .get_mut_quiet::<EditorView>(d.editor)
+                .get_mut_quiet::<EditorView>(editor)
                 .map(|e| e.buffer.selected_text());
             let group = self.editors.container;
+            // One list of recent searches with Find in Files (IntelliJ's),
+            // and the syntax's comments and strings for the filter.
+            self.find.history = self.find_in_files.history.clone();
+            self.find.set_classifier(self.syntax.classifier());
             self.find
-                .open(tree, group, seed, *action == actions::REPLACE);
+                .open(tree, group, Some(editor), seed, *action == actions::REPLACE);
             return true;
         }
         // Local History (D-219): the active file's revisions, to compare
@@ -37030,11 +37057,17 @@ impl WindowDelegate for Workbench {
         step.done("run_git");
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
-            let editor = self.editors.active().map(|d| d.editor);
-            if self.find.sync(tree, editor)
-                && let Some(e) = editor
-            {
-                tree.set_focus(Some(e));
+            let active = self.editors.active().map(|d| (d.editor, d.path.clone()));
+            match self.find.sync(tree, active.clone()) {
+                find::Outcome::None => {}
+                find::Outcome::Closed => {
+                    if let Some((e, _)) = active {
+                        tree.set_focus(Some(e));
+                    }
+                }
+                find::Outcome::FindWindow(name, results, search) => {
+                    self.show_occurrences(tree, &name, results, false, search);
+                }
             }
         }
         // Previews follow their texts and view menus (D-316).

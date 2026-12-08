@@ -455,12 +455,13 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Search field",
             icon: icons::general_search,
-            lead: "A search box: a magnifying glass, the query, a clear button, and option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup. A leading button (search history) can take the glass's place. Small and dark (recessed) for a filter above a pane's list, as the Git log's branches.",
+            lead: "A search box: a magnifying glass, the query, a clear button, and option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup. A leading button (search history) can take the glass's place. Small and dark (recessed) for a filter above a pane's list, as the Git log's branches. Multi-line, as the find bar's: a New Line button before the toggles, and the field grows a line for each line break.",
             api: "kit::widgets::SearchField",
-            refs: &["D-432"],
+            refs: &["D-432", "D-1097"],
             knobs: &[
                 Knob::Text("Placeholder", "Search"),
                 Knob::Toggle("Options", true),
+                Knob::Toggle("Multi-line", false),
                 Knob::Toggle("Bare", false),
                 Knob::Choice("Size", &["Regular", "Small"], 0),
                 Knob::Choice("Look", &["Default", "Dark"], 0),
@@ -1835,8 +1836,21 @@ fn text_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
 
 // ── Search field ───────────────────────────────────────────────────────
 
+/// Room for a search field that may grow (a multi-line one).
+fn growing(w: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        size: Size {
+            width: Dimension::length(w),
+            height: Dimension::auto(),
+        },
+        ..Default::default()
+    }
+}
+
 fn play_search(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
-    let holder = tree.add_child(at, Panel::new(sized(420.0, 34.0)));
+    let holder = tree.add_child(at, Panel::new(growing(420.0)));
     let (r1, r2) = (cx.requests.clone(), cx.requests.clone());
     let mut f = SearchField::new(k.text("Placeholder"))
         .on_change(move |_, t| log(&r1, format!("Search: {t}")))
@@ -1846,6 +1860,9 @@ fn play_search(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
             .toggle(icons::inline_match_case().clone(), "Match Case", false)
             .toggle(icons::inline_words().clone(), "Words", false)
             .toggle(icons::inline_regex().clone(), "Regex", true);
+    }
+    if k.on("Multi-line") {
+        f = f.multiline();
     }
     if k.on("Bare") {
         f = f.bare();
@@ -1863,6 +1880,9 @@ fn code_search(k: &Knobs) -> String {
     let mut s = format!("SearchField::new({})", lit(k.text("Placeholder")));
     if k.on("Options") {
         s += "\n    .toggle(icons::inline_match_case().clone(), \"Match Case\", false)\n    .toggle(icons::inline_words().clone(), \"Words\", false)\n    .toggle(icons::inline_regex().clone(), \"Regex\", true)";
+    }
+    if k.on("Multi-line") {
+        s += "\n    .multiline()";
     }
     if k.on("Bare") {
         s += "\n    .bare()";
@@ -1889,6 +1909,20 @@ fn search_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
             .on_change(move |_, t| log(&r1, format!("Search: {t}")))
             .on_toggle(move |_, i, on| log(&r2, format!("Search toggle {i}: {on}"))),
     );
+    let b = section(
+        tree,
+        doc,
+        "Multi-line, with recent searches (the find bar's)",
+    );
+    let holder = tree.add_child(b, Panel::new(growing(420.0)));
+    let mut multi = SearchField::new("Search")
+        .multiline()
+        .leading(icons::inline_search_history().clone(), |_, _| {})
+        .toggle(icons::inline_match_case().clone(), "Match Case", false)
+        .toggle(icons::inline_words().clone(), "Words", false)
+        .toggle(icons::inline_regex().clone(), "Regex", false);
+    multi.set_text("fn main() {\n    println!");
+    tree.add_child(holder, multi);
     let b = section(tree, doc, "Bare (a popup's)");
     let holder = tree.add_child(b, Panel::new(sized(420.0, 34.0)));
     tree.add_child(holder, SearchField::new("Type to filter").bare());

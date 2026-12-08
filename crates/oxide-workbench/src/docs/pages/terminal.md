@@ -67,13 +67,13 @@ Press {{keys:editor.find}} while the terminal has the focus: a find bar opens ov
 
 | To | Do this |
 |---|---|
-| Go to the match above | Enter, {{keys:editor.findNext}}, or ↑ in the bar |
-| Go to the match below | Shift-Enter, {{keys:editor.findPrevious}}, or ↓ in the bar |
-| Match case, whole words, or a regular expression | Turn on **Cc**, **W** or **.\*** in the bar |
+| Go to the match above | Enter, {{keys:editor.findNext}}, or the bar's up arrow |
+| Go to the match below | Shift-Enter, {{keys:editor.findPrevious}}, or the bar's down arrow |
+| Match case, whole words, or a regular expression | Turn on **Cc**, **W** or **.\*** in the search field |
 | Copy the match | {{keys:copy}}: the current match is the selection |
 | Close the bar | Escape, or × |
 
-The bar shows which match you're on and how many there are. As new output arrives, the search runs again and stays on the match you were on. If text is selected when you open the bar, it's what's searched for.
+The bar shows which match you're on and how many there are; the arrows are dimmed while there are none, and an invalid regular expression turns the field's border red. As new output arrives, the search runs again and stays on the match you were on. If text is selected when you open the bar, it's what's searched for.
 
 ## Moving between commands
 

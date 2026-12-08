@@ -4,6 +4,10 @@
 //! button while there's text, and icon toggles on the right (Match Case,
 //! Words, Regex; Preserve Case for a replacement). A toggle that's on sits
 //! on a blue square.
+//!
+//! `multiline()` (the find bar's, D-1097) adds IntelliJ's New Line button
+//! before the toggles: it puts a line break in the text, and the field
+//! grows a line for each, its buttons staying on the first.
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +32,9 @@ const GLASS_X: f32 = 8.0;
 const GLASS_GAP: f32 = 6.0;
 const ICON: f32 = 16.0;
 const GAP: f32 = 2.0;
+/// A [`multiline`](SearchField::multiline) field's lines: each after the
+/// first adds this much.
+pub const LINE_H: f32 = 18.0;
 /// A toggle that's on (IntelliJ's selected inline button).
 const ON: crate::theme::Token = theme::TOGGLE_ON;
 const HOVER: crate::theme::Token = theme::TOGGLE_HOVER;
@@ -53,6 +60,8 @@ pub struct Caret {
 enum Part {
     Leading,
     Clear,
+    /// A multi-line field's New Line.
+    NewLine,
     Toggle(usize),
 }
 
@@ -72,7 +81,11 @@ pub struct SearchField {
     hover: Option<Part>,
     /// A press on the text: dragging selects (D-413).
     mouse: Option<crate::text_input::MouseSelect>,
-    shaped: Option<(f32, ShapedLine)>,
+    /// The text's lines as last drawn: the scale, and each line's first
+    /// byte and its shaping.
+    shaped: Option<(f32, Vec<(usize, ShapedLine)>)>,
+    /// The lines it was last measured for (a multi-line field grows).
+    lines: usize,
     blink_epoch: Instant,
     caret_rect: Option<Rect>,
     bounds: Rect,
@@ -100,6 +113,7 @@ impl SearchField {
             hover: None,
             mouse: None,
             shaped: None,
+            lines: 1,
             blink_epoch: Instant::now(),
             caret_rect: None,
             bounds: Rect::default(),
@@ -121,6 +135,28 @@ impl SearchField {
     pub fn dark(mut self) -> Self {
         self.dark = true;
         self
+    }
+
+    /// Line breaks allowed: a New Line button before the toggles puts one
+    /// in, a paste keeps its lines, and the field grows a line for each
+    /// (IntelliJ's find bar, D-1097).
+    pub fn multiline(mut self) -> Self {
+        self.input.multiline = true;
+        self
+    }
+
+    /// Its lines (1 unless multi-line text has breaks).
+    pub fn line_count(&self) -> usize {
+        if self.input.multiline {
+            self.input.text.matches('\n').count() + 1
+        } else {
+            1
+        }
+    }
+
+    /// The height of its first line (a single-line field's).
+    fn base_h(&self) -> f32 {
+        if self.small { SMALL_HEIGHT } else { HEIGHT }
     }
 
     /// Without a frame or background: the search row of a popup that
@@ -175,8 +211,17 @@ impl SearchField {
         let text = text.into();
         if text != self.input.text {
             self.input.set_text(text);
+            // `lines` stays: the next edit compares with what was measured
+            // (an owner setting the text reaches it through `get_mut`).
             self.shaped = None;
         }
+    }
+
+    /// Select `range` (bytes) of the text, the caret at its end.
+    pub fn select(&mut self, range: std::ops::Range<usize>) {
+        let end = range.end.min(self.input.text.len());
+        self.input.anchor = Some(range.start.min(end));
+        self.input.caret = end;
     }
 
     pub fn toggle_on(&self, i: usize) -> bool {
@@ -192,7 +237,7 @@ impl SearchField {
     /// The rects of the parts, in `b`: leading icon, clear button (only
     /// with text), toggles right to left from the end.
     fn parts(&self, b: Rect) -> Vec<(Part, Rect)> {
-        let y = b.y + (b.h - BTN) / 2.0;
+        let y = b.y + (self.base_h() - BTN) / 2.0;
         let mut v = Vec::new();
         if self.leading.is_some() {
             v.push((Part::Leading, Rect::new(b.x + 4.0, y, BTN + 6.0, BTN)));
@@ -201,6 +246,11 @@ impl SearchField {
         for i in (0..self.toggles.len()).rev() {
             x -= BTN;
             v.push((Part::Toggle(i), Rect::new(x, y, BTN, BTN)));
+            x -= GAP;
+        }
+        if self.input.multiline {
+            x -= BTN;
+            v.push((Part::NewLine, Rect::new(x, y, BTN, BTN)));
             x -= GAP;
         }
         if !self.input.text.is_empty() {
@@ -227,14 +277,18 @@ impl SearchField {
         Rect::new(left, b.y, (right - left).max(0.0), b.h)
     }
 
-    /// The text's byte under `x` (logical px).
-    fn byte_at(&self, x: f32) -> usize {
+    /// The text's byte under `pos` (logical px): on the line at its
+    /// height, at its x.
+    fn byte_at(&self, pos: (f32, f32)) -> usize {
         let t = self.text_rect(self.bounds);
         match &self.shaped {
-            Some((scale, line)) => line
-                .byte_for_x((x - t.x) * scale)
-                .min(self.input.text.len()),
-            None => self.input.text.len(),
+            Some((scale, lines)) if !lines.is_empty() => {
+                let top = self.bounds.y + (self.base_h() - LINE_H) / 2.0;
+                let i = (((pos.1 - top) / LINE_H).floor().max(0.0) as usize).min(lines.len() - 1);
+                let (start, line) = &lines[i];
+                (start + line.byte_for_x((pos.0 - t.x) * scale)).min(self.input.text.len())
+            }
+            _ => self.input.text.len(),
         }
     }
 
@@ -247,6 +301,12 @@ impl SearchField {
 
     fn edited(&mut self, cx: &mut EventCx) {
         cx.accessibility_changed();
+        // A line more or fewer: a multi-line field's height changed.
+        let n = self.line_count();
+        if n != self.lines {
+            self.lines = n;
+            cx.set_needs_measure();
+        }
         if let Some(f) = &mut self.on_change {
             f(cx, &self.input.text);
         }
@@ -263,7 +323,7 @@ impl Widget for SearchField {
         Style {
             size: taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(if self.small { SMALL_HEIGHT } else { HEIGHT }),
+                height: Dimension::length(self.base_h() + (self.line_count() - 1) as f32 * LINE_H),
             },
             flex_shrink: 0.0,
             ..Default::default()
@@ -274,6 +334,7 @@ impl Widget for SearchField {
         match self.part_at(pos)? {
             Part::Leading => Some("Recent Searches".into()),
             Part::Clear => Some("Clear".into()),
+            Part::NewLine => Some("New Line".into()),
             Part::Toggle(i) => self.toggles.get(i).map(|t| t.1.clone()),
         }
     }
@@ -331,6 +392,7 @@ impl Widget for SearchField {
                 Part::Leading => self.leading.clone(),
                 Part::Clear if hovered => Some(crate::icons::close_small_hovered().clone()),
                 Part::Clear => Some(crate::icons::close_small().clone()),
+                Part::NewLine => Some(crate::icons::inline_new_line().clone()),
                 Part::Toggle(i) => self.toggles.get(i).map(|t| t.0.clone()),
             };
             if let Some(icon) = icon {
@@ -339,55 +401,73 @@ impl Widget for SearchField {
                 cx.text.paint_icon(cx.scene, &icon, at, w, 1.0);
             }
         }
-        // The text, clipped to its room.
+        // The text, clipped to its room: a line each (one unless the
+        // field is multi-line), the first centred in the first row.
         let t = self.text_rect(b);
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
+        let base = self.base_h();
         cx.scene.push_clip(t);
-        let line = if display.is_empty() {
+        let mut lines: Vec<(usize, ShapedLine)> = Vec::new();
+        // The caret's line and its x in it.
+        let mut caret_at: Option<(usize, f32)> = None;
+        if display.is_empty() {
             let l = cx
                 .text
                 .shape_line(&self.placeholder, &[], theme::TEXT_MUTED.get(), &style, s);
-            let y = snap(b.y + (b.h - l.height / s) / 2.0);
+            let y = snap(b.y + (base - l.height / s) / 2.0);
             cx.text.paint_line(cx.scene, &l, (t.x, y));
             // The caret sits at the start of an empty field.
-            let mut empty = cx.text.shape_line("", &[], theme::TEXT.get(), &style, s);
-            empty.height = l.height;
-            Some(empty)
+            caret_at = Some((0, 0.0));
         } else {
-            let l = cx
-                .text
-                .shape_line(&display, &[], theme::UI_TEXT.get(), &style, s);
-            let y = snap(b.y + (b.h - l.height / s) / 2.0);
-            // The selection (D-194), behind the text.
-            if preedit.is_none()
-                && let Some(r) = self.input.selection()
-            {
-                let color = if focused {
-                    theme::SELECTION
-                } else {
-                    theme::SELECTION_INACTIVE
-                };
-                let h = l.height / s;
-                cx.scene.quad(Quad::fill(
-                    crate::text_input::selection_rect(&l, s, (t.x, y), h, r),
-                    color.get(),
-                ));
+            let sel = preedit.is_none().then(|| self.input.selection()).flatten();
+            let color = if focused {
+                theme::SELECTION
+            } else {
+                theme::SELECTION_INACTIVE
+            };
+            let mut start = 0;
+            for (i, text) in display.split('\n').enumerate() {
+                let end = start + text.len();
+                let l = cx
+                    .text
+                    .shape_line(text, &[], theme::UI_TEXT.get(), &style, s);
+                let y = snap(b.y + (base - l.height / s) / 2.0 + i as f32 * LINE_H);
+                // The selection (D-194), behind the text; a selected line
+                // break shows as a sliver at the line's end.
+                if let Some(r) = &sel
+                    && r.start <= end
+                    && r.end > start
+                {
+                    let local = r.start.max(start) - start..r.end.min(end) - start;
+                    let h = l.height / s;
+                    cx.scene.quad(Quad::fill(
+                        crate::text_input::selection_rect(&l, s, (t.x, y), h, local),
+                        color.get(),
+                    ));
+                }
+                cx.text.paint_line(cx.scene, &l, (t.x, y));
+                if let Some(r) = &preedit
+                    && r.start >= start
+                    && r.start <= end
+                {
+                    let x0 = t.x + l.x_for_byte(r.start - start) / s;
+                    let x1 = t.x + l.x_for_byte(r.end.min(end) - start) / s;
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(x0, b.y + base - 7.0 + i as f32 * LINE_H, x1 - x0, 1.0),
+                        theme::TEXT.get(),
+                    ));
+                }
+                if caret >= start && caret <= end {
+                    caret_at = Some((i, l.x_for_byte(caret - start) / s));
+                }
+                lines.push((start, l));
+                start = end + 1;
             }
-            cx.text.paint_line(cx.scene, &l, (t.x, y));
-            if let Some(r) = preedit {
-                let x0 = t.x + l.x_for_byte(r.start) / s;
-                let x1 = t.x + l.x_for_byte(r.end) / s;
-                cx.scene.quad(Quad::fill(
-                    Rect::new(x0, b.y + b.h - 7.0, x1 - x0, 1.0),
-                    theme::TEXT.get(),
-                ));
-            }
-            Some(l)
-        };
-        if let Some(l) = &line {
-            let x = t.x + l.x_for_byte(caret.min(display.len())) / s;
-            let caret_rect = Rect::new(x, b.y + 7.0, 1.5, b.h - 14.0);
+        }
+        if let Some((i, x)) = caret_at {
+            let top = b.y + 7.0 + i as f32 * LINE_H;
+            let caret_rect = Rect::new(t.x + x, top, 1.5, base - 14.0);
             self.caret_rect = Some(caret_rect);
             if focused {
                 let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
@@ -398,7 +478,7 @@ impl Widget for SearchField {
             }
         }
         cx.scene.pop_clip();
-        self.shaped = line.filter(|_| !display.is_empty()).map(|l| (s, l));
+        self.shaped = (!lines.is_empty()).then_some((s, lines));
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -437,6 +517,10 @@ impl Widget for SearchField {
                         self.set_text("");
                         self.edited(cx);
                     }
+                    Some(Part::NewLine) => {
+                        self.input.insert("\n");
+                        self.edited(cx);
+                    }
                     Some(Part::Toggle(i)) => {
                         let on = !self.toggle_on(i);
                         self.set_toggle(i, on);
@@ -447,7 +531,7 @@ impl Widget for SearchField {
                     // The text: a click places the caret (⇧ extends), a
                     // double-click selects a word, a triple-click all.
                     None if self.input.preedit.is_none() => {
-                        let at = self.byte_at(pos.0);
+                        let at = self.byte_at(*pos);
                         let shift = cx.modifiers().shift_key();
                         self.mouse = Some(self.input.mouse_down(at, *pos, *click_count, shift));
                     }
@@ -458,7 +542,7 @@ impl Widget for SearchField {
                 true
             }
             Event::MouseDragged { pos } if self.mouse.is_some() => {
-                let at = self.byte_at(pos.0);
+                let at = self.byte_at(*pos);
                 if let Some(m) = &mut self.mouse
                     && self.input.mouse_drag(m, at, *pos)
                 {
@@ -580,6 +664,64 @@ mod tests {
         );
         assert!(t.x >= 4.0 + BTN + 6.0, "and starts after the leading icon");
         assert!(f.toggle_on(1) && !f.toggle_on(0));
+    }
+
+    /// A multi-line field (D-1097): New Line sits before the toggles and
+    /// puts a line break in; the field grows a line for each, its buttons
+    /// staying on the first, and a click finds the line under it.
+    #[test]
+    fn a_multiline_field_grows_and_hit_tests_by_line() {
+        let mut f = SearchField::new("Search").multiline().toggle(
+            crate::icons::inline_regex().clone(),
+            "Regex",
+            false,
+        );
+        let b = Rect::new(0.0, 0.0, 300.0, HEIGHT);
+        let parts = f.parts(b);
+        let new_line = parts.iter().find(|(p, _)| *p == Part::NewLine).unwrap().1;
+        let regex = parts.iter().find(|(p, _)| *p == Part::Toggle(0)).unwrap().1;
+        assert!(
+            new_line.x + new_line.w <= regex.x,
+            "New Line before the toggles"
+        );
+        assert_eq!(f.style().size.height, Dimension::length(HEIGHT));
+        f.input.insert("ab");
+        f.input.insert("\n");
+        f.input.insert("cd");
+        assert_eq!(f.line_count(), 2);
+        assert_eq!(f.style().size.height, Dimension::length(HEIGHT + LINE_H));
+        let tall = Rect::new(0.0, 0.0, 300.0, HEIGHT + LINE_H);
+        let y = |r: Rect| r.y;
+        assert_eq!(
+            f.parts(tall).iter().map(|(_, r)| y(*r)).fold(0.0, f32::max),
+            (HEIGHT - BTN) / 2.0,
+            "the buttons stay on the first line"
+        );
+        // Lay the lines out as drawn: a click on the second line lands in
+        // it.
+        let mut ts = oxide_render::TextSystem::new();
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let lines = ["ab", "cd"]
+            .iter()
+            .scan(0, |at, t| {
+                let start = *at;
+                *at += t.len() + 1;
+                Some((
+                    start,
+                    ts.shape_line(t, &[], theme::UI_TEXT.get(), &style, 1.0),
+                ))
+            })
+            .collect();
+        f.shaped = Some((1.0, lines));
+        f.bounds = tall;
+        let t = f.text_rect(tall);
+        assert_eq!(f.byte_at((t.x, HEIGHT / 2.0)), 0, "the first line");
+        assert_eq!(f.byte_at((t.x, HEIGHT / 2.0 + LINE_H)), 3, "the second");
+        assert_eq!(f.byte_at((t.x + 200.0, HEIGHT + LINE_H - 1.0)), 5);
+        // A one-line field has no New Line.
+        let one = SearchField::new("Find");
+        assert!(!one.parts(b).iter().any(|(p, _)| *p == Part::NewLine));
+        assert_eq!(one.line_count(), 1);
     }
 
     /// Without a leading button the field shows a magnifying glass, and
