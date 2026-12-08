@@ -1,0 +1,248 @@
+# OxIDE
+
+A JetBrains-class IDE written entirely in Rust: no webview, no JavaScript, no JVM.
+
+OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, settings, run configurations, inspections, debugger and Git. Its own GPU renderer and widget toolkit draw everything, and it runs at 120 Hz while staying near 0% CPU when idle. Rust is the flagship language, and RustRover is the reference for how things should work. Some forty more languages come built in, each in its own crate, and plugins can add more.
+
+> **Status:** pre-release (version 0.2.0), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done. Stages S1 to S26 of closing the gaps to RustRover ([`GAPS.md`](GAPS.md)) are also done. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), then AI completion, database tools and a plugin marketplace.
+
+---
+
+## Contents
+
+- [Requirements](#requirements)
+- [Building and running](#building-and-running)
+- [The `oxide` command](#the-oxide-command)
+- [What's in it](#whats-in-it)
+- [Languages](#languages)
+- [Coding agents](#coding-agents)
+- [Plugins](#plugins)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Developing OxIDE](#developing-oxide)
+- [Documentation](#documentation)
+- [Packaging a release](#packaging-a-release)
+- [License](#license)
+
+---
+
+## Requirements
+
+- **macOS 14 or later.** Apple Silicon is the release target. The code is cross-platform by construction (D-003): platform code sits behind `cfg` in `platform` modules, and every dependency also supports Windows and Linux. Those platforms aren't built or tested yet.
+- **Rust 1.97 or later** (the workspace's MSRV, needed by wasmtime; D-378). Exception: `spikes/ra-spike` needs 1.98.
+- **For plugins:** the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
+- **Language tools aren't bundled.** OxIDE uses what's installed, as RustRover does:
+  - Rust: rustup with rust-analyzer (`rustup component add rust-analyzer`)
+  - Swift: Xcode
+  - TypeScript and JavaScript: Node, Bun or Deno, plus the project's TypeScript (or TypeScript 7)
+  - Java, Kotlin and Groovy: a JDK. Java's language server is prebuilt in `servers/intellij-lsp/dist/`.
+  - C#: the .NET SDK
+  - Other languages: their usual language server on your `PATH`
+  - Git, for version control
+
+## Building and running
+
+```sh
+cargo build --release -p oxide-app
+./target/release/oxide                 # the welcome screen, or the projects you had open
+./target/release/oxide path/to/project # open a folder as the project
+```
+
+Release builds are the ones to use: debug builds work, but they're much slower to draw and to analyze.
+
+A sample project to try it on is in `fixtures/axum-service`. Live typing tests belong in a copy of it, because the workbench autosaves (D-076).
+
+To see every reusable widget, use the UI kitchen sink and style guide:
+
+```sh
+cargo run --release -p oxide-ui --example kitchen-sink [-- --story Tabs] [--light]
+```
+
+## The `oxide` command
+
+```text
+oxide [--wait] [DIR | [--line N] [--column M] FILE[:N[:M]]] [FILE…]
+oxide -e [--wait] FILE…           LightEdit: files in a window without their project
+oxide diff A B                    compare two files
+oxide merge LOCAL REMOTE BASE OUT three-way merge (waits until it's done)
+oxide format [-r] [-m *.rs,*.toml] PATH…
+oxide inspect PROJECT OUTPUT [-d FOLDER]
+oxide http …                      run .http request files without a window
+oxide docs export FILE [IMAGES]   the user documentation as JSON, for the website
+oxide mcp                         the documentation as an MCP server, over stdin/stdout
+```
+
+- **Opening files:** opening a file opens its project. The project is what a profile sees (its Cargo workspace, say), or else the nearest folder above the file with `.git`, or else the file's folder (D-127).
+- **`--wait`** returns once the files are closed, so OxIDE can be your `$EDITOR`, `git` editor or merge tool.
+- **One process:** a second `oxide` hands its request to the one already running, which opens one window per project (ADR 0022).
+
+## What's in it
+
+The [user documentation](crates/oxide-workbench/src/docs/pages/) covers each area in full, and **Help ▸ OxIDE Documentation** shows it in the app. In short:
+
+| Area | What you get |
+|---|---|
+| **Editor** | Multiple carets, folding, soft wrap, sticky lines, minimap, inlay hints, code vision, bookmarks, splits and editor windows, live templates, spelling and grammar, Local History |
+| **Code insight** | Completion with auto-import, Parameter Info, Quick Documentation, semantic highlighting, go to declaration, implementations and usages, Call Hierarchy, File Structure, breadcrumbs |
+| **Refactoring** | Rename, Extract and Inline, Change Signature, Move, Refactor This, intentions and quick fixes, Reformat and Optimize Imports |
+| **Inspections** | Profiles and severities, suppression, Inspect Code, Code Cleanup, and the Problems tool window |
+| **Search** | Search Everywhere (files, classes, symbols, actions, text), Find in Files backed by a trigram index, scopes, the find bar, and the Find tool window |
+| **Run and debug** | Run configurations and templates, gutter run markers, the run widget, a test runner, coverage, and a DAP debugger with breakpoints, watches, Evaluate, memory view and disassembly |
+| **Git** | Commit tool window, log, branches, diff and merge views, blame, gutter change markers, stash, clone |
+| **Tools** | Terminal (tabs, splits, search, command completion), external tools, an HTTP client, diagrams (Mermaid, PlantUML, project structure), file previews (Markdown, CSV as tables, images, fonts, archives), and live UI previews |
+| **Workbench** | IntelliJ's tool windows (six anchors, dragged anywhere), settings with a searchable UI and `settings.toml`, Import Settings from VS Code and JetBrains IDEs, keymaps from other editors, themes (dark, light, your own, following the system), Zoom IDE, accessibility (VoiceOver), and voice input with Whisper |
+
+## Languages
+
+Every language is a crate, `crates/oxide-lang-<name>`. A crate supplies the language's grammar and highlighting, symbols, icons, language server, debug adapter and run configuration templates. It also supplies its **tooling profiles**, which are active only when they detect the project (ADR 0006, ADR 0021).
+
+| Language crate | Covers | Tooling profiles |
+|---|---|---|
+| `rust` (flagship) | Rust | Cargo |
+| `swift` | Swift | SwiftPM and Xcode, with live previews |
+| `typescript` | JavaScript, JSX, TypeScript, TSX | Node, Bun or Deno |
+| `python` | Python | uv, Poetry, pip environments |
+| `go` | Go, go.mod, go.sum, go.work | modules and workspaces |
+| `java` | Java (IntelliJ's own analysis, through `servers/intellij-lsp`) | Gradle, Maven, the machine's JDKs |
+| `kotlin`, `groovy` | Kotlin, Gradle Kotlin scripts; Groovy, Gradle scripts, Jenkinsfiles | Java's |
+| `csharp` | C# (Roslyn) | .NET solutions, projects, NuGet |
+| `c` | C and C++ | |
+| `web`, `html`, `css` | Svelte, Vue, Astro; HTML; CSS, SCSS, LESS | |
+| Data and config | JSON, TOML, YAML, XML, CSV/TSV, INI/git config/properties/`.env`/EditorConfig/ignore files, Protocol Buffers, GraphQL, SQL, HCL/Terraform, Nix, Starlark/Bazel | |
+| Scripts and build files | Bash, PowerShell, Windows batch, Perl, Ruby, Lua, Dockerfiles, Makefiles, justfiles | |
+| Documents | Markdown (with tables, Mermaid, PlantUML), reStructuredText, patches, `.http` request files | |
+| Other | WGSL, GLSL and Metal shaders; WIT; regular expressions (injected into other languages' patterns) | |
+
+Platform crates never name a language or a tool. `crates/oxide-workbench/tests/profile_boundary.rs` fails the build if one does, or if a language crate runs processes outside its `run.rs` and `tooling/`.
+
+## Coding agents
+
+Claude Code, Codex, Gemini CLI and opencode run inside OxIDE over the Agent Client Protocol (`oxide-acp`, ADR 0014; each agent in an `oxide-agent-<name>` crate). OxIDE gives them:
+
+- sessions with a chat, file, folder, commit and picture attachments, and skills;
+- permissions, questions and plans;
+- a review of each change, with notes for the agent and undo;
+- worktrees.
+
+OxIDE is also an **MCP server** for agents, inside the app and outside it. Its tools cover problems, symbols, rename, reformat, build, call hierarchy, run configurations, the terminal, files, search, git and the debugger. `oxide mcp` serves the documentation to agents outside the IDE.
+
+## Plugins
+
+Plugins are **WASM components** described in WIT (`wit/`). They run on wasmtime, each in its own store, with no filesystem or network access and an epoch deadline (ADR 0018). A plugin can add:
+
+- a language pack (grammars compiled to WASM, queries, file types);
+- components with commands;
+- keymaps;
+- themes.
+
+A plugin language becomes the same `LanguageContributions` as a built-in one. The examples are `plugins/lang-zig` and `plugins/text-tools`, and [`docs/plugins.md`](docs/plugins.md) explains how to write one.
+
+## Architecture
+
+| Layer | Crate | Notes |
+|---|---|---|
+| Rendering | `oxide-render` | Its own wgpu renderer: instanced SDF quads, an atlas of glyph sprites and a backdrop blur. Text matched to the platform (Core Text's weight on macOS). [`docs/rendering.md`](docs/rendering.md) |
+| UI toolkit | `oxide-ui` | AppKit-style retained widgets (ADR 0001), a SwiftUI-style declarative layer for forms (ADR 0003), keymap → actions → responder chain (ADR 0002), native menus (muda), AccessKit, IME, themes as tokens (ADR 0017), motion tokens, and incremental layout (taffy). Partial redraws and scroll blits are verified pixel-exact against full redraws. [`docs/ui-kit.md`](docs/ui-kit.md), [`docs/ui.md`](docs/ui.md) |
+| Text and editor | `oxide-text`, `oxide-editor` | Rope buffer, multiple carets, undo groups, markers that follow edits, folding, wrap, inlays |
+| Syntax | `oxide-syntax` | tree-sitter with injections as layers. Parsing never blocks typing: big files parse on a syntax thread (D-077, ADR 0005) |
+| Analysis | `oxide-lsp`, `oxide-dap` | Language servers over LSP (rust-analyzer runs out of process, D-065) and debug adapters over DAP. The UI thread only queues requests and gets results as events |
+| Core | salsa | A three-tier thread model: the UI thread, an analysis thread that owns the database, and workers on snapshots, with cooperative cancellation. [`docs/core.md`](docs/core.md) |
+| Services | `oxide-git`, `oxide-terminal`, `oxide-index`, `oxide-net`, `oxide-voice` | Git, a terminal emulator, Find in Files' trigram index (ADR 0012), the one HTTP client (rustls), and voice input (Whisper) |
+| Workbench | `oxide-workbench` | The IDE frame: tool windows, editor tabs, every IDE feature, settings, the documentation. [`docs/workbench.md`](docs/workbench.md) |
+| App | `oxide-app` | The `oxide` binary: the languages, profiles, agents and plugins it installs, and the CLI |
+
+### Performance budgets
+
+These are measured, and the numbers are in [`docs/decisions.md`](docs/decisions.md):
+
+- **Frames:** 120 Hz, with a frame's CPU well under 8.33 ms.
+- **Idle:** about 0% CPU, or about 0.7% with a blinking caret.
+- **Startup:** under a second to a usable window.
+- **Typing:** an edit never waits on analysis.
+
+The [Phase 0 report](docs/phase0-report.md) has the spikes' measurements, including a 100k-line file and a 100k-node tree.
+
+### Dependencies
+
+OxIDE is pure Rust except for a few approved exceptions:
+
+- tree-sitter's runtime and grammars;
+- `ring`, as rustls's crypto provider;
+- fontconfig and native GTK/KDE menus on Linux;
+- platform bindings such as objc2.
+
+A new C or C++ dependency needs a decision entry first. Code ported from IntelliJ Community (Apache-2.0) or intellij-rust (MIT) keeps its license and NOTICE text.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `crates/` | The product: platform crates, one crate per language, agents, `oxide-keymaps` (other editors' keymaps), `oxide-import` (VS Code and JetBrains settings), `oxide-plugins`, `oxide-app` |
+| `spikes/` | Experiments that measure and verify: `render-spike`, `ui-spike`, `kit-spike`, `editor-spike` (the damage verifiers and benchmarks), `core-spike`, `lsp-spike`, `plugin-spike`, and more. Each has a README |
+| `servers/intellij-lsp/` | Java's language server: an IntelliJ Community plugin in Kotlin, shipped prebuilt in `dist/` (ADR 0019) |
+| `plugins/` | Example plugins |
+| `wit/` | The plugin interface (`oxide:plugin`) |
+| `fixtures/` | Sample projects to measure against, each its own Cargo workspace |
+| `tools/` | `make-app.sh` (the macOS app and DMG), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
+| `packaging/` | The macOS bundle's `Info.plist`, entitlements and icon |
+| `docs/` | Decisions, ADRs, and the how-it-works docs |
+
+## Developing OxIDE
+
+The working rules are in [`CLAUDE.md`](CLAUDE.md) (`AGENTS.md` points there), and they apply to people and agents alike. The essentials:
+
+- **Branch:** work on the current phase branch, and commit at each working milestone.
+- **Decisions:** log each non-trivial decision in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN`. Big, hard-to-reverse choices get an ADR in [`docs/adr/`](docs/adr/).
+- **Docs:** keep the how-it-works docs and the user documentation current, and retake screenshots a change shows.
+
+**Before every commit:**
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --release --all-targets   # zero warnings
+cargo test --workspace
+```
+
+**Verifying drawing and layout:**
+
+```sh
+cargo run --release -p editor-spike -- --verify-partial   # partial redraws vs full ones, pixel-exact
+cargo run --release -p ui-spike     -- --verify-partial
+cargo run --release -p kit-spike    -- --verify-partial
+OXIDE_VERIFY_LAYOUT=panic cargo test --workspace          # incremental layout vs a fresh one
+```
+
+**Seeing the app without a screen:** `oxide --snapshot out.png` renders a project window headlessly. You can script it with `OXIDE_SNAPSHOT_INPUT` (actions, typing, clicks, keys) and size it with `OXIDE_SNAPSHOT_SIZE`.
+
+**Finding what's slow:**
+- `OXIDE_TRACE_STALLS=1` names slow frames and inputs.
+- `OXIDE_TRACE_STEPS=1` gives the cost of each per-frame step.
+- `OXIDE_LOG_ACTIONS=1` logs keys and actions.
+- `OXIDE_BENCH_ACTIONS` drives actions frame by frame.
+
+All of these are described under "Verification" in `CLAUDE.md`.
+
+## Documentation
+
+| Where | What |
+|---|---|
+| [`crates/oxide-workbench/src/docs/pages/`](crates/oxide-workbench/src/docs/pages/) | The user documentation, shown in **Help ▸ OxIDE Documentation**. Each language's pages are in its crate's `docs/` |
+| [`PLAN.md`](PLAN.md) | The overall plan and phases |
+| [`ROADMAP.md`](ROADMAP.md) | What's left to build |
+| [`GAPS.md`](GAPS.md) | What RustRover's documentation describes that OxIDE lacks |
+| [`docs/decisions.md`](docs/decisions.md) | Every decision, `D-001` onward, with why and when to revisit |
+| [`docs/adr/`](docs/adr/) | Architecture decision records |
+| [`docs/phase0-report.md`](docs/phase0-report.md) | The architecture spikes' results |
+| `docs/*.md` | How it works: rendering, UI kit, UI host, core, workbench, plugins |
+
+## Packaging a release
+
+```sh
+tools/make-app.sh [--build N] [--no-notarize] [STEP…]
+```
+
+This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (macOS 14+). The app and DMG are signed with the keychain's Developer ID certificate, notarized and stapled (D-375). The steps (`build`, `icon`, `assemble`, `sign`, `notarize-app`, `dmg`, `notarize-dmg`, `check`) can run one at a time; the project's **OxIDE.app (signed)** pipeline in `.oxide/run.toml` runs them in the Build window.
+
+## License
+
+Proprietary (D-002). All rights reserved; there is no LICENSE file, and the crates are `publish = false`. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
