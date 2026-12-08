@@ -88,6 +88,7 @@ jobs:
           cargo fetch --locked --manifest-path crates/oxide-lang-http/scripts/Cargo.toml
           tools/third-party-notices.sh
           git diff --exit-code THIRD-PARTY-NOTICES.txt || {
+            git diff THIRD-PARTY-NOTICES.txt | head -100
             echo "::error::THIRD-PARTY-NOTICES.txt is out of date: run tools/third-party-notices.sh and commit it"
             exit 1
           }

@@ -13701,3 +13701,16 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - when GitHub's runners move to macOS 27: `hdiutil create`/`attach` print deprecation warnings there (use `diskutil image`);
   - for the roadmap's wider CI item (the checks and the performance budgets), which this doesn't do.
+
+### D-1105 · The third-party notices are the same on every machine
+
+- **What:** the v0.2.1 tag's CI run (D-1104) failed its check: the regenerated `THIRD-PARTY-NOTICES.txt` differed from the committed one.
+- **Why:** three crates (`cranelift-assembler-x64`, `tiny-keccak`, `wasmtime-internal-core`) have no `repository`. The script stored its crate list tab-separated, and `read` merges the tabs around an empty field. That shifted the crate's local folder into the repository column, and with it a path under the machine's cargo home.
+  - The list differed between machines.
+  - It put a home folder's path in the committed file.
+  - It sent `tiny-keccak` to the wrong license text.
+- **Fixed:**
+  - the list is `|`-separated, which `read` keeps exactly;
+  - `ROOT` is the real path (`pwd -P`): under a symlinked folder (`/tmp` is `/private/tmp`), the workspace's own crates weren't recognized;
+  - the CI step prints the diff when the check fails.
+- **Checked:** with a clean checkout of the tag and an empty `CARGO_HOME` (only `cargo fetch`, as on CI), the script writes the same file as here, byte for byte.

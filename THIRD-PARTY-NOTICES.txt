@@ -142,7 +142,7 @@ coreaudio-rs 0.14.2  MIT/Apache-2.0  https://github.com/RustAudio/coreaudio-rs.g
 cpal 0.18.2  Apache-2.0  https://github.com/RustAudio/cpal  [#33]
 cpufeatures 0.2.17  MIT OR Apache-2.0  https://github.com/RustCrypto/utils  [#6, #91]
 cpufeatures 0.3.1  MIT OR Apache-2.0  https://github.com/RustCrypto/utils  [#6, #82]
-cranelift-assembler-x64 0.135.10  Apache-2.0 WITH LLVM-exception  /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cranelift-assembler-x64-0.135.10  [#1]
+cranelift-assembler-x64 0.135.10  Apache-2.0 WITH LLVM-exception    [#1]
 cranelift-bforest 0.135.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#17]
 cranelift-bitset 0.135.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#1]
 cranelift-codegen 0.135.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#17]
@@ -679,7 +679,7 @@ thiserror 1.0.69  MIT OR Apache-2.0  https://github.com/dtolnay/thiserror  [#14,
 thiserror 2.0.21  MIT OR Apache-2.0  https://github.com/dtolnay/thiserror  [#14, #5]
 thiserror-impl 1.0.69  MIT OR Apache-2.0  https://github.com/dtolnay/thiserror  [#14, #5]
 thiserror-impl 2.0.21  MIT OR Apache-2.0  https://github.com/dtolnay/thiserror  [#14, #5]
-tiny-keccak 2.0.2  CC0-1.0  /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tiny-keccak-2.0.2  [#245]
+tiny-keccak 2.0.2  CC0-1.0    [#84]
 tiny-skia 0.11.4  BSD-3-Clause  https://github.com/RazrFalcon/tiny-skia  [#341]
 tiny-skia 0.12.0  BSD-3-Clause  https://github.com/linebender/tiny-skia  [#341]
 tiny-skia-path 0.11.4  BSD-3-Clause  https://github.com/RazrFalcon/tiny-skia/tree/master/path  [#341]
@@ -798,7 +798,7 @@ wasmtime-environ 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/byt
 wasmtime-internal-c-api-macros 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#1]
 wasmtime-internal-component-macro 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#1]
 wasmtime-internal-component-util 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#1]
-wasmtime-internal-core 48.0.10  Apache-2.0 WITH LLVM-exception  /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wasmtime-internal-core-48.0.10  [#1]
+wasmtime-internal-core 48.0.10  Apache-2.0 WITH LLVM-exception    [#1]
 wasmtime-internal-cranelift 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#17]
 wasmtime-internal-fiber 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#17]
 wasmtime-internal-jit-icache-coherence 48.0.10  Apache-2.0 WITH LLVM-exception  https://github.com/bytecodealliance/wasmtime  [#1]
@@ -7721,6 +7721,7 @@ DEALINGS IN THE SOFTWARE.
 #84, for:
   constant_time_eq 0.6.2 (LICENSE-CC0)
   dunce 1.0.5 (LICENSE)
+  tiny-keccak 2.0.2 (LICENSE)
 ------------------------------------------------------------------------------
 
 Creative Commons Legal Code
@@ -16824,7 +16825,6 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 #245, for:
   notify 9.0.0 (LICENSE-CC0)
-  tiny-keccak 2.0.2 (CC0-1.0, standard text)
 ------------------------------------------------------------------------------
 
 Creative Commons CC0 1.0 Universal

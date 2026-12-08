@@ -25,7 +25,8 @@
 # bundled license files); oxide-app's tests/third_party_notices.rs computes
 # it the same way and fails when they've changed and this wasn't run again.
 set -eu
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The real path (no symlinks), as cargo reports the workspace's own crates.
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
 OUT="$ROOT/THIRD-PARTY-NOTICES.txt"
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
@@ -74,7 +75,8 @@ crate_dir() {
 }
 
 # Each shipped crate, as section, name, version, license, repository and
-# folder, tab-separated.
+# folder, separated by "|" (not tabs: `read` would merge the tabs around an
+# empty field, a crate without a repository, and shift the folder into it).
 crates() {
     section=$1
     shift
@@ -89,7 +91,7 @@ crates() {
             case "$rest" in *' ('*) src=${rest#* } ;; esac
             case "$src" in "($ROOT/"*) continue ;; esac # the workspace's own
             dir=$(crate_dir "$name" "$version" "$src")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$section" "$name" "$version" "$license" "$repo" "$dir"
+            printf '%s|%s|%s|%s|%s|%s\n' "$section" "$name" "$version" "$license" "$repo" "$dir"
         done
 }
 {
@@ -106,7 +108,7 @@ crates() {
 : > "$TMP/listing"
 line=0
 section=""
-while IFS="$TAB" read -r sec name version license repo dir; do
+while IFS='|' read -r sec name version license repo dir; do
     if [ "$sec" != "$section" ]; then
         section=$sec
         line=$((line + 1))
