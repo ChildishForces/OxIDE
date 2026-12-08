@@ -163,6 +163,8 @@ impl Language for Shaders {
             shader_previews: vec![oxide_workbench::language::ShaderPreviewContribution {
                 extensions: ["wgsl", "glsl", "vert", "frag", "vs", "fs", "metal"].to_vec(),
                 prepare: preview::prepare,
+                // The header's info line (D-1112).
+                info: Some(shader_info),
             }],
             comments: vec![CommentContribution {
                 extensions: all.clone(),
@@ -318,6 +320,22 @@ fn metal() -> Result<oxide_syntax::Grammar, String> {
             .with_folds(&[], &["comment", "preproc_include"])
             .with_symbols(C_SYMBOLS),
     )
+}
+
+/// The shader preview header's part of the info line (D-1112): the
+/// shading language, and the stage a GLSL file's extension names.
+fn shader_info(path: &std::path::Path, _: &str) -> String {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "wgsl" => "WGSL".into(),
+        "metal" => "Metal".into(),
+        "vert" | "vs" => "GLSL \u{b7} vertex shader".into(),
+        "frag" | "fs" => "GLSL \u{b7} fragment shader".into(),
+        _ => "GLSL".into(),
+    }
 }
 
 #[cfg(test)]

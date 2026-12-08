@@ -27,7 +27,7 @@ Settings ▸ Editor ▸ Previews sets how rendered previews (documents and diagr
 
 ## Choosing what the tab shows
 
-Three buttons at the right end of the tab row choose the view; the one showing is highlighted, and each names its view when you hover it:
+A previewed file's tab has a header across the top, as the image and font viewers do. On the left, a line about the file: what it is (for example, "Markdown · 1,939 words", "Mermaid · sequence diagram" or "SVG · 64 × 48"), a table's rows and columns, then its lines and size, updated as you type. On the right, three buttons choose the view; the one showing is highlighted, and each names its view when you hover it:
 
 | View | What it shows |
 |---|---|
@@ -35,7 +35,7 @@ Three buttons at the right end of the tab row choose the view; the one showing i
 | **Editor and Preview** | both, side by side (the default); its icon shows the preview below the editor when the preview is set to go there |
 | **Preview** | the rendered document alone, filling the tab |
 
-Tabs that don't fit before the buttons fade out at the row's edge. With the tab row hidden or at the side or bottom of the editor, the buttons float at the top right of the editor instead, and with the editor alone they move left so they stay clear of the minimap and scrollbar. The preview isn't drawn while it's hidden.
+The header stays in every view, with the editor or the preview below it, so nothing covers the editor's top right (where the problems count is). The preview isn't drawn while it's hidden.
 
 ## Diagrams in documents
 

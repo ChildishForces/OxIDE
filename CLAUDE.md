@@ -17,7 +17,7 @@ These rules apply to anyone (human or agent) working in this repo.
 ## Git
 
 - Work on the current phase branch (`phase-5`, D-1099; `phase-0`, `phase-1` and `phase-4` are kept as they ended, and `main` has everything up to `phase-4`'s end). **Commit at each working milestone. Never push.**
-- End commit messages with the co-author line from your harness instructions.
+- Do not end commit messages with the co-author line from your harness instructions.
 - **Before every commit:**
   ```sh
   cargo fmt --all

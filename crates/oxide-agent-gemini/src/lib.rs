@@ -21,6 +21,7 @@ pub fn agent() -> AgentContribution {
         default_enabled: false,
         limits: None,
         subagents: None,
+        turn_end: None,
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: Some("GEMINI_API_KEY"),

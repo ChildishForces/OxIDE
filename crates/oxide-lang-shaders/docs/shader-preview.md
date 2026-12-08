@@ -27,7 +27,7 @@ A fragment shader on its own gets the preview's vertex stage. That stage hands i
 
 - **Square** (the default) draws the shader on a square plane, as large as fits and centered, so `resolution` is the same both ways. **Fill** stretches the plane to fill the picture. **Sphere** draws it on a sphere: drag over the picture to turn it.
 - **Pause** stops the clock (the button becomes **Play**); **Restart** sets it back to 0.
-- When the preview is too narrow for the whole toolbar, Square, Fill and Sphere are hidden first, then Pause and Restart, so they never run under the view menu at the top right.
+- When the preview is too narrow for the whole toolbar, Square, Fill and Sphere are hidden first, then Pause and Restart, rather than overlapping.
 
 The picture is drawn with four samples a pixel, so the sphere's outline and other edges are smooth.
 

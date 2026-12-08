@@ -2269,6 +2269,8 @@ pub struct Workbench {
     /// The other groups of a split (D-107), in no particular order (the
     /// tree has their places).
     other_groups: Vec<EditorArea>,
+    /// The focus as `follow_focus` last saw it (D-1113).
+    followed_focus: Option<WidgetId>,
     /// Holds the groups: one group, or a tree of splits of them (D-340).
     groups_box: WidgetId,
     /// The splits between groups (their gaps follow the density).
@@ -4873,6 +4875,7 @@ impl Workbench {
             root_dir,
             editors,
             other_groups: Vec::new(),
+            followed_focus: None,
             groups_box,
             group_splits: Vec::new(),
             closing_splits: Vec::new(),
@@ -17842,6 +17845,7 @@ impl Workbench {
             default_enabled: false,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -21660,18 +21664,39 @@ impl Workbench {
         }
     }
 
-    /// Follow the focus into another group (a click in its editor or tab
-    /// bar).
+    /// The group last interacted with is current, so files open there
+    /// (D-1113): a click anywhere in a group (its editor, tab bar, preview,
+    /// header or viewer, whether or not that takes the focus), or the focus
+    /// moving into one (keys, Next Splitter). The focus is followed only
+    /// when it moves: a click in a preview leaves it in the other group's
+    /// editor, and that mustn't take the group back.
     fn follow_focus(&mut self, tree: &mut WidgetTree) {
-        let Some(f) = tree.focused() else { return };
+        let pressed = tree.take_last_press();
+        let focus = tree.focused();
+        let moved = focus != self.followed_focus;
+        self.followed_focus = focus;
+        let into = |tree: &WidgetTree, w: WidgetId, groups: &[EditorArea]| {
+            groups
+                .iter()
+                .position(|g| tree.is_descendant_or_self(w, g.container))
+        };
+        if let Some(w) = pressed
+            && !tree.is_descendant_or_self(w, self.editors.container)
+            && let Some(i) = into(tree, w, &self.other_groups)
+        {
+            self.switch_group(i);
+            return;
+        }
+        if pressed.is_some_and(|w| tree.is_descendant_or_self(w, self.editors.container)) {
+            return;
+        }
+        let Some(f) = focus.filter(|_| moved) else {
+            return;
+        };
         if tree.is_descendant_or_self(f, self.editors.container) {
             return;
         }
-        if let Some(i) = self
-            .other_groups
-            .iter()
-            .position(|g| tree.is_descendant_or_self(f, g.container))
-        {
+        if let Some(i) = into(tree, f, &self.other_groups) {
             self.switch_group(i);
         }
     }
@@ -47894,6 +47919,49 @@ pub(crate) mod tests {
         d.at = (-50.0, -50.0);
         wb.drop_text_between_editors(&mut tree, source, &docs, d);
         assert_eq!(text_of(&mut tree, source), b0[3..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files open in the group last interacted with (D-1113): a click in
+    /// a group where nothing takes the focus (its tab row's empty end)
+    /// makes it current, and the focus left in the other group's editor
+    /// doesn't take it back; the focus moving into a group does.
+    #[test]
+    fn the_group_last_clicked_is_where_files_open() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let left = wb.editors.docs[0].editor;
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        let right = wb.editors.docs[0].editor;
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1400.0, 800.0), 1.0, &mut text);
+        tree.set_focus(Some(right));
+        wb.follow_focus(&mut tree);
+        assert!(wb.editors.contains(right));
+        // The left group's tab row, past its tabs.
+        let bar = tree.frame(wb.other_groups[0].tab_bar);
+        let at = (bar.x + bar.w - 60.0, bar.y + bar.h / 2.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        wb.follow_focus(&mut tree);
+        assert!(wb.editors.contains(left), "the group clicked is current");
+        wb.follow_focus(&mut tree);
+        assert!(wb.editors.contains(left), "and stays so");
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        assert!(wb.editors.docs.iter().any(|d| d.path.ends_with("b.txt")));
+        assert!(
+            !wb.other_groups[0]
+                .docs
+                .iter()
+                .any(|d| d.path.ends_with("b.txt"))
+        );
+        // A frame later (the focus in b.txt's new tab), still the left.
+        wb.follow_focus(&mut tree);
+        assert!(wb.editors.contains(left));
+        // The focus moved into the right group: it's current again.
+        tree.set_focus(Some(right));
+        wb.follow_focus(&mut tree);
+        assert!(wb.editors.contains(right));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

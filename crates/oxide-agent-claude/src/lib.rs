@@ -37,6 +37,7 @@ pub fn agent() -> AgentContribution {
         default_enabled: true,
         limits: Some(limits),
         subagents: Some(subagents),
+        turn_end: Some(turn_end),
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: Some("ANTHROPIC_API_KEY"),
@@ -45,6 +46,29 @@ pub fn agent() -> AgentContribution {
             resume: &["--continue"],
         }),
     }
+}
+
+/// Whether an update ends Claude Code's turn (D-1114), for turns it
+/// begins on its own, which no prompt's response ends. Each turn ends with
+/// a `usage_update` carrying the turn's cost (its SDK result), and the
+/// result's origin when there is one (`_claude/origin`; traced through
+/// `claude-agent-acp` 0.115.1: `task-notification` for a monitor's or a
+/// background command's report; a scheduled wakeup has none).
+pub fn turn_end(u: &oxide_acp::SessionUpdate) -> Option<Option<&'static str>> {
+    let oxide_acp::SessionUpdate::Usage {
+        cost: Some(_),
+        meta,
+        ..
+    } = u
+    else {
+        return None;
+    };
+    // Only the origin traced is named; others (`peer`, `coordinator`,
+    // `observer`) say just that it resumed.
+    Some(
+        (meta["_claude/origin"]["kind"].as_str() == Some("task-notification"))
+            .then_some("a background task reported back"),
+    )
 }
 
 /// Claude Code as a client of the IDE's MCP server (D-693): its user
@@ -173,6 +197,43 @@ pub fn command(dirs: &[PathBuf], root: Option<&std::path::Path>) -> Result<Agent
 
 #[cfg(test)]
 mod tests {
+    /// A turn's end (D-1114), as traced: the `usage_update` with the
+    /// turn's cost; a monitor's or background command's report names its
+    /// origin; other usage updates end nothing.
+    #[test]
+    fn a_turn_ends_with_its_cost() {
+        let usage = |cost: bool, meta: Value| oxide_acp::SessionUpdate::Usage {
+            used: 31159,
+            size: 1_000_000,
+            cost: cost.then(|| (0.145407, "USD".to_string())),
+            meta,
+        };
+        let model = serde_json::json!({ "_claude/model": "claude-opus-5-5" });
+        assert_eq!(turn_end(&usage(false, model.clone())), None);
+        assert_eq!(
+            turn_end(&usage(
+                true,
+                serde_json::json!({
+                    "_claude/origin": { "kind": "task-notification", "producer": "session-task" },
+                    "_claude/model": "claude-opus-5-5",
+                })
+            )),
+            Some(Some("a background task reported back"))
+        );
+        assert_eq!(
+            turn_end(&usage(
+                true,
+                serde_json::json!({ "_claude/origin": { "kind": "human" } })
+            )),
+            Some(None)
+        );
+        assert_eq!(turn_end(&usage(true, model)), Some(None));
+        assert_eq!(
+            turn_end(&oxide_acp::SessionUpdate::AgentChunk("FIRED".into())),
+            None
+        );
+    }
+
     use super::*;
 
     /// Subagents as the adapter reports them (0.115, traced; D-1091): a

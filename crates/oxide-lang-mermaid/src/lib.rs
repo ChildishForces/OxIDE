@@ -48,6 +48,8 @@ impl Language for Mermaid {
                 to_markup: |text| format!("```mermaid\n{}\n```\n", text.trim_end()),
                 sync_scroll: None,
                 anchor_line: None,
+                // The header's info line (D-1112).
+                info: Some(info),
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["mmd", "mermaid"],
@@ -187,5 +189,73 @@ mod tests {
         }
         assert!(render("flowchart LR\n  A --> \n  [[[", &colors()).is_err());
         assert!(render("hello there", &colors()).is_err());
+    }
+}
+
+/// The preview header's part of the info line (D-1112): "Mermaid" and the
+/// diagram's kind, from its first statement (after front matter and
+/// `%%` comments and directives).
+fn info(_: &std::path::Path, text: &str) -> String {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    if lines.peek() == Some(&"---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if l == "---" {
+                break;
+            }
+        }
+    }
+    let first = lines
+        .find(|l| !l.starts_with("%%"))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or("");
+    let kind = match first {
+        "graph" | "flowchart" | "flowchart-elk" => "flowchart",
+        "sequenceDiagram" => "sequence diagram",
+        "classDiagram" | "classDiagram-v2" => "class diagram",
+        "stateDiagram" | "stateDiagram-v2" => "state diagram",
+        "erDiagram" => "entity relationship diagram",
+        "journey" => "user journey",
+        "gantt" => "Gantt chart",
+        "pie" => "pie chart",
+        "quadrantChart" => "quadrant chart",
+        "requirementDiagram" => "requirement diagram",
+        "gitGraph" => "Git graph",
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => "C4 diagram",
+        "mindmap" => "mind map",
+        "timeline" => "timeline",
+        "sankey-beta" | "sankey" => "Sankey diagram",
+        "xychart-beta" | "xychart" => "XY chart",
+        "block-beta" | "block" => "block diagram",
+        "packet-beta" | "packet" => "packet diagram",
+        "kanban" => "Kanban board",
+        "architecture-beta" | "architecture" => "architecture diagram",
+        "radar-beta" | "radar" => "radar chart",
+        _ => return "Mermaid".into(),
+    };
+    format!("Mermaid \u{b7} {kind}")
+}
+
+#[cfg(test)]
+mod info_tests {
+    #[test]
+    fn the_diagram_kind_from_its_first_statement() {
+        let p = std::path::Path::new("a.mmd");
+        assert_eq!(
+            super::info(
+                p,
+                "---\ntitle: T\n---\n%% c\nsequenceDiagram\n  A->>B: hi\n"
+            ),
+            "Mermaid \u{b7} sequence diagram"
+        );
+        assert_eq!(
+            super::info(p, "graph TD\nA-->B\n"),
+            "Mermaid \u{b7} flowchart"
+        );
+        assert_eq!(super::info(p, ""), "Mermaid");
     }
 }

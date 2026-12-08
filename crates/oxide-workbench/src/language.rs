@@ -589,6 +589,9 @@ pub struct ShaderPreviewContribution {
         oxide_render::shader_preview::Program,
         Vec<oxide_render::shader_preview::CompileError>,
     >,
+    /// The language's part of the header's info line (D-1112), as
+    /// `PreviewContribution::info`.
+    pub info: Option<fn(&std::path::Path, &str) -> String>,
 }
 
 #[derive(Clone)]
@@ -601,6 +604,24 @@ pub struct PreviewContribution {
     /// The line of the heading a link's `#anchor` names in a document's
     /// text, for links between documents in the preview (D-672).
     pub anchor_line: Option<fn(&str, &str) -> Option<usize>>,
+    /// The language's part of the header's info line (D-1112), before the
+    /// lines and size every previewed file shows: what the text is
+    /// ("Markdown · 1,204 words"). Cheap: run when the text changes.
+    pub info: Option<fn(&std::path::Path, &str) -> String>,
+}
+
+/// `n` and the noun for it, its digits grouped: "1 line", "1,204 words"
+/// (D-1112).
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{grouped} {}", if n == 1 { one } else { many })
 }
 
 /// How OxIDE talks to a debug adapter (D-416).

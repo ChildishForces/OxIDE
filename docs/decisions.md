@@ -13772,3 +13772,77 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The release has no DMG for the hour or so the build takes. A failed build leaves it without one; re-run the job to try again.
   - If the repository turns on immutable releases, assets can't be added after publishing, and this will need a draft-based flow instead.
 - **Not checked:** a run; it needs a published release.
+
+### D-1111 · The selected tab stays in view when its bar narrows or shows the close-all button (user)
+
+- **What (Chris):** "When the tab bar reaches the end of a split pane the close button cuts it off. Let's do the same thing we did with the editor/preview buttons", with a screenshot of a tab cut off at a split's right edge.
+- **Cause:** D-1095's switcher room (`set_trailing`) scrolls the selected tab clear of it, but two other changes to a bar's room didn't:
+  - D-344's close-all button showing (`set_close_all`) only clamped the scroll;
+  - a narrower bar (a split halving it, a resize) scrolled nothing.
+  So after a split, a pane's selected tab could end up under the close-all button or off the edge entirely. A snapshot showed epsilon's contents under a tab row showing delta.
+- **Done:**
+  - `set_close_all` scrolls to the selected tab, as `set_trailing` does.
+  - A bar drawn at another width scrolls to it again once its tabs are placed. A wider bar no longer stays scrolled past its last tab.
+  - A tab wider than the room left shows its start (its icon and title) rather than its end, which a narrow pane showed before.
+  - Tabs still fade out before the buttons, as in D-1095.
+- **Verified:**
+  - Test `the_selected_tab_stays_in_view_when_the_bar_narrows_or_shows_close_all` covers a bar narrowed from 1000 to 500 px, the close-all button shown, a 150 px bar narrower than the tab, and a wide bar not scrolled.
+  - App snapshots split five long-named Markdown files at 900 and 1500 px wide, and five text files (close-all only) at 1200. They show the selected tab in both panes, faded before the switcher and the close-all button.
+
+### D-1112 · Previewed tabs get the viewers' header: an info line and the view switcher, superseding D-1095's switcher in the tab row (user)
+
+- **What (Chris):** "when we switch to editor only on an editor pane with problems, they overlap. We should probably use the same kind of header that we have for variable fonts for all viewers, including MD", with a recording. In editor-only mode, the switcher's tooltip ("Editor") dropped onto the problems widget at the editor's top right. With no tab row at the top, D-1095's floating switcher sat there itself.
+- **Chris's choices** (asked):
+  - the switcher moves into the header (rather than staying in the tab row as well);
+  - the header spans the editor and the preview;
+  - its left side is an info line, as the viewers' is.
+- **How:**
+  - Each previewed tab (documents, diagrams, SVG, tables, shaders) has `viewers::header` (D-544's row, now shared with the image, font, archive and hex viewers) above its split, in every mode. Its right side holds D-1095's three buttons (`IconBar`: Editor / Editor and Preview / Preview, or Text / Text and Table / Table; the side-by-side icon follows S25's layout), with the tab's mode pressed. The editor and the preview sit below it, so nothing floats over the editor.
+  - The group's `Switcher` is removed, along with the tab row's room for it (`set_trailing` is still `TabBar` API, now unused by the editor). The shader toolbar's `reserve_right` is a fixed 10 px margin.
+- **The info line:** the language's part (`PreviewContribution::info`, `ShaderPreviewContribution::info`), a table's rows × columns, then the text's lines and size. `editors::sync_header` writes it again when the text's version or a table's shape changes, only while the tab shows. The languages' parts:
+  - Markdown: its words, outside fenced code and front matter;
+  - Mermaid: the diagram's kind, from its first statement;
+  - PlantUML: the number of diagrams, when there are several;
+  - SVG: its size, from `width`/`height` or `viewBox`;
+  - shaders: the language, and GLSL's stage from the extension.
+  `language::counted` groups digits ("1,939 words").
+- **Verified:**
+  - Tests:
+    - `a_previewed_tab_has_a_header_with_its_info_and_switcher`: the info at the left and the switcher at the right; the editor below; a click to Editor keeps the header with the editor below it; an edit updates the info; a tab without a preview has none;
+    - the four languages' info tests.
+  - App snapshots of `ROADMAP.md` in all three modes, including editor-only with the pointer on the Editor button: its tooltip sits beside the problems widget, not over it. Also Mermaid, SVG, CSV and WGSL tabs.
+  - Retaken documentation screenshots, both themes: `markdown-preview`, `markdown-table`, `table-view`, `plantuml-preview`, `shader-preview`. The `file-previews`, PlantUML and shader pages are updated, as are `workbench.md` and `ui-kit.md`.
+- **Revisit:**
+  - if the header should hold more of a preview's own tools (the shader's Square/Fill/Sphere and Pause, a table's filter), which stay in the preview's pane for now;
+  - Markdown's formatting actions, which could go at its left as IntelliJ's old Markdown toolbar had them.
+
+### D-1113 · Files open in the editor group last interacted with, not only the one last focused (user)
+
+- **What (Chris):** "when opening a file it should open in the last interacted with editor pane, not the newest."
+- **Cause:** files open in the current group, which followed the keyboard focus only (`follow_focus`). Clicking inside a group on something that doesn't take the focus left the previous group current: a Markdown or diagram preview, a previewed tab's header (D-1112), an image or font viewer, a table. That was usually the newest group, since a split makes its new group current. Reproduced: open `doc.md`, Split Right, click the left pane's preview, Go to File `beta`: it opened on the right.
+- **How:**
+  - `WidgetTree` records the widget under each mouse press (`take_last_press`).
+  - `follow_focus` makes the group holding the last press current.
+  - Otherwise, the focus is followed only when it moves (`Workbench::followed_focus`). Without that, the focus still in the other group's editor would take the group back on the next frame.
+  - Keys and Next Splitter still move the current group through the focus.
+- **Verified:**
+  - `the_group_last_clicked_is_where_files_open` covers a click past the left group's tabs (nothing focused there) with the focus in the right group's editor: the left group becomes current, stays so a frame later, and `b.txt` opens there; the focus moving into the right group then makes that current.
+  - The app reproduction above now opens `beta.txt` on the left.
+
+### D-1114 · A turn the agent starts on its own is a turn of its own in the chat
+
+- **What (Chris):** "It seems that monitors don't actually resume the chat."
+- **Cause:** I traced the Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.1) with a scratch client declaring OxIDE's capabilities. When a Monitor fires or a background task reports back, the agent wakes after the prompt's response. Its reply comes as ordinary `session/update`s, with no prompt open. The turn ends with a `usage_update` that carries a `cost`, and its `_meta["_claude/origin"].kind` is `task-notification` (`human` for a prompt; a scheduled wakeup has none). OxIDE folded the reply into the finished turn, showed no working state, and never ended it.
+- **How:**
+  - When a message, thought or tool call arrives with no turn open and no session loading, the chat opens a *resumed* turn (`Chat::resumed`): an `Entry::User { resumed: true }`, drawn as a note, "The agent resumed on its own". Summaries leave it out.
+  - `Chat::working` (a prompt open or a resumed turn) drives the state, the tab spinner, the working line, Interrupt and the queue.
+  - The agent's contribution reads when such a turn ends (`AgentContribution::turn_end`, `None` for agents whose end can't be told). Claude's reads the cost-bearing `usage_update` and names the cause, "a background task reported back", for `task-notification`. The note then reads "The agent resumed on its own: …".
+  - Stop ends a resumed turn ("Stopped"). A message sent during it ends it before the message starts its own turn.
+- **Not chosen:** the adapter's AIR `asyncTasks` capability (`_meta.jetbrains.air`), which would announce such turns (`async_task_spawned`, taskType `turn`). Declaring AIR changes other behaviour too, among them the subagent protocol ("air" instead of "rfd"), which D-1091 relies on.
+- **Verified:**
+  - Tests: `a_turn_the_agent_begins_on_its_own_is_a_turn_of_its_own` (agents.rs) and `a_turn_ends_with_its_cost` (oxide-agent-claude).
+  - The trace above for the adapter's messages.
+  - Not checked in a live session with a real monitor: the snapshot harness has no way to wait on one.
+- **Revisit:**
+  - if other agents report their own turns' ends: give them a `turn_end`. Until then, their resumed turns end only with Stop or a message.
+  - if OxIDE adopts AIR.

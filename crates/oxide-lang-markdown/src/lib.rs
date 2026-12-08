@@ -179,6 +179,8 @@ impl Language for Markdown {
                 // documents' headings (D-672).
                 sync_scroll: Some(SYNC_SCROLL),
                 anchor_line: Some(links::anchor_line),
+                // The header's info line (D-1112).
+                info: Some(info),
             }],
             settings: settings(),
             docs: vec![
@@ -376,5 +378,59 @@ mod spelling_tests {
             t.elapsed()
         );
         assert_eq!(found.len(), 1000);
+    }
+}
+
+/// The preview header's part of the info line (D-1112): "Markdown" and
+/// the prose's words, outside fenced code blocks and front matter.
+fn info(_: &std::path::Path, text: &str) -> String {
+    let mut words = 0;
+    let mut fence: Option<&str> = None;
+    let mut lines = text.lines().peekable();
+    // YAML front matter, at the very start.
+    if lines.peek().is_some_and(|l| l.trim_end() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if matches!(l.trim_end(), "---" | "...") {
+                break;
+            }
+        }
+    }
+    for line in lines {
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+            continue;
+        }
+        if t.starts_with("```") {
+            fence = Some("```");
+            continue;
+        }
+        if t.starts_with("~~~") {
+            fence = Some("~~~");
+            continue;
+        }
+        words += t
+            .split_whitespace()
+            .filter(|w| w.chars().any(char::is_alphanumeric))
+            .count();
+    }
+    format!(
+        "Markdown \u{b7} {}",
+        oxide_workbench::language::counted(words, "word", "words")
+    )
+}
+
+#[cfg(test)]
+mod info_tests {
+    #[test]
+    fn words_leave_out_code_and_front_matter() {
+        let text = "---\ntitle: A B C\n---\n# Hello world\n\n```rust\nfn main() {}\n```\nOne, two - three.\n";
+        assert_eq!(
+            super::info(std::path::Path::new("a.md"), text),
+            "Markdown \u{b7} 5 words"
+        );
     }
 }

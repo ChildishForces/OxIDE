@@ -42,6 +42,8 @@ impl Language for PlantUml {
                 to_markup: |text| format!("```plantuml\n{}\n```\n", text.trim_end()),
                 sync_scroll: None,
                 anchor_line: None,
+                // The header's info line (D-1112).
+                info: Some(info),
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),
@@ -67,4 +69,35 @@ impl Language for PlantUml {
 /// what's happening meanwhile.
 pub fn render(source: &str, colors: &DiagramColors) -> Result<String, String> {
     tooling::plantuml::render(source, colors.dark)
+}
+
+/// The preview header's part of the info line (D-1112): "PlantUML" and
+/// how many diagrams the file holds (`@start…` blocks), when it's more
+/// than one.
+fn info(_: &std::path::Path, text: &str) -> String {
+    let diagrams = text
+        .lines()
+        .filter(|l| l.trim_start().to_ascii_lowercase().starts_with("@start"))
+        .count();
+    if diagrams > 1 {
+        format!(
+            "PlantUML \u{b7} {}",
+            oxide_workbench::language::counted(diagrams, "diagram", "diagrams")
+        )
+    } else {
+        "PlantUML".into()
+    }
+}
+
+#[cfg(test)]
+mod info_tests {
+    #[test]
+    fn diagrams_counted_when_several() {
+        let p = std::path::Path::new("a.puml");
+        assert_eq!(super::info(p, "@startuml\nA -> B\n@enduml\n"), "PlantUML");
+        assert_eq!(
+            super::info(p, "@startuml\n@enduml\n@startmindmap\n@endmindmap\n"),
+            "PlantUML \u{b7} 2 diagrams"
+        );
+    }
 }
