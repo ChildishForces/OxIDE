@@ -13461,6 +13461,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
   - **×, as a tab's (Chris):** IntelliJ's `closeSmall`, hovered its circled variant (a grey disc, the × on it), drawn at the button's 20 px; not the square white-ish hover fill it had.
 - **Verified:** `oxide-ui` tests (`they_stack_newest_in_front_and_open_out_when_hovered` now with a fourth waiting, "+1 more", all four opened out and two with "+2 more" in a short area; `one_going_moves_down_as_the_others_close_up`); recorded frames of the kitchen sink: five arriving, opening out, closing (no card's text over another), × sending the front one down out of the area as the others come down. **Not verified:** a live window at 120 Hz, swiping.
 
+### D-1090 · Minimum contrast leaves Powerline glyphs alone and moves text away from its background (user)
+
+- **What (Chris):** with a Nerd Font prompt theme (Powerlevel10k), "the foreground colours are treated differently if over a coloured background".
+- **Found:** D-453's minimum contrast (4.5 by default) changed every cell's foreground. A Powerline separator is drawn in its segment's colour on the next segment's (or the default) background on purpose, so it was "fixed": the blue arrow on the yellow segment turned near white, the black arrow before the status segment grey. And it always moved text towards white on a dark-ish background, so text darker than its background (black on the mid yellow) washed out through the background's colour before it got lighter.
+- **Done:** box drawing (U+2500 to U+259F), Symbols for Legacy Computing (U+1FB00 to U+1FBFF) and Powerline's separators (U+E0A0 to U+E0A3, U+E0B0 to U+E0D7) keep the program's colour (`keeps_its_colour`; the same set Ghostty exempts from its `minimum-contrast`). `with_contrast` moves text away from its background on its own side (darker text darkens), taking the other side only when its own can't reach the ratio and the other gets closer. Nerd Font icons elsewhere in the private use area are still text and still adjusted.
+- **Verified:** the test of D-453 now also has near-black on the dark theme's yellow darkening, and the exempt glyphs. `oxide-terminal`'s tests and clippy.
+- **Not verified:** live with Chris's prompt (a terminal snapshot would run the real shell configuration).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

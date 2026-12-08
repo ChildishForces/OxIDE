@@ -144,7 +144,22 @@ pub fn with_contrast(fg: Color, bg: Color, ratio: f32) -> Color {
     if contrast(fg, bg) >= ratio {
         return fg;
     }
-    let to = if lum(bg) < 0.5 { 1.0 } else { 0.0 };
+    // Away from the background on the text's own side (black text on a
+    // mid yellow darkens, never passing through the yellow), unless only
+    // the other side gets there or gets closer.
+    let white = Color::rgba(1.0, 1.0, 1.0, fg.a);
+    let black = Color::rgba(0.0, 0.0, 0.0, fg.a);
+    let (own, other) = if lum(fg) >= lum(bg) {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    let best = |to: f32| contrast(if to == 1.0 { white } else { black }, bg);
+    let to = if best(own) >= ratio || best(own) >= best(other) {
+        own
+    } else {
+        other
+    };
     let mix = |t: f32| {
         Color::rgba(
             fg.r + (to - fg.r) * t,
@@ -165,6 +180,16 @@ pub fn with_contrast(fg: Color, bg: Color, ratio: f32) -> Color {
     }
     mix(hi)
 }
+/// Glyphs drawn to meet their neighbours' backgrounds, whose colour is
+/// left as the program set it whatever the contrast: box drawing, block
+/// elements, Symbols for Legacy Computing and Powerline's separators
+/// (a prompt's arrow is its segment's colour on the next one's; Ghostty
+/// leaves the same ones alone).
+fn keeps_its_colour(c: char) -> bool {
+    matches!(c as u32,
+        0x2500..=0x259F | 0x1FB00..=0x1FBFF | 0xE0A0..=0xE0A3 | 0xE0B0..=0xE0D7)
+}
+
 /// Lines of scrollback.
 const HISTORY: usize = 10_000;
 
@@ -2111,7 +2136,7 @@ impl Widget for TerminalView {
                 text.push(if c == '\0' { ' ' } else { c });
                 let mut color = fg.unwrap_or(FOREGROUND.get());
                 // Readable on its background (D-453).
-                if let Some(ratio) = min_contrast {
+                if let Some(ratio) = min_contrast.filter(|_| !keeps_its_colour(c)) {
                     color = with_contrast(color, bg.unwrap_or(theme::BG.get()), ratio);
                 }
                 let style = SpanStyle {
@@ -2668,6 +2693,18 @@ mod tests {
             super::with_contrast(pale, light, 4.5).r < pale.r,
             "darkened"
         );
+        // Black text on a mid yellow darkens (towards black), it isn't
+        // washed out towards white through the yellow (a prompt's segment).
+        let yellow = Color::rgba(0.65, 0.54, 0.05, 1.0);
+        let near_black = Color::rgba(0.3, 0.3, 0.3, 1.0);
+        assert!(super::with_contrast(near_black, yellow, 4.5).r < near_black.r);
+        // Powerline's arrows and box drawing keep the program's colour.
+        assert!(super::keeps_its_colour('\u{e0b0}'));
+        assert!(super::keeps_its_colour('\u{e0b6}'));
+        assert!(super::keeps_its_colour('╭'));
+        assert!(super::keeps_its_colour('█'));
+        assert!(!super::keeps_its_colour('a'));
+        assert!(!super::keeps_its_colour('\u{f113}'), "icons are text");
     }
 
     #[test]

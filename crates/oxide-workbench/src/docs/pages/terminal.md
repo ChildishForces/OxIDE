@@ -169,7 +169,7 @@ Holding ⌘ over a link also shows where it goes in a tooltip: the web address, 
 | **Shell path** | The shell new sessions start, as a login shell. Empty: your own (`$SHELL`). |
 | **Default tab name** | What new sessions' tabs are called ("Local", then "Local (2)" and so on). |
 | **Use the program's title as the tab's name** | Programs can set a title (a running command, the folder). Show it in place of the tab's name never, while a command is running, or always. |
-| **Enforce minimum contrast ratio** | Text too close in color to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
+| **Enforce minimum contrast ratio** | Text too close in color to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). Box drawing, blocks and Powerline's separators keep their colors, so a prompt's segments still meet. |
 | **Audible bell** | A program's bell plays your Mac's alert sound. |
 | **Show separators between commands** | A line above each prompt after a command, red after a failed one (zsh, bash and fish). |
 | **Run Commands using IDE** | Commands OxIDE can run are underlined, and {{keys:terminal.runWithIde}} runs them as run configurations. |
