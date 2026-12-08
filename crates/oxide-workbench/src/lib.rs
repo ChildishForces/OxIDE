@@ -17845,6 +17845,7 @@ impl Workbench {
             default_enabled: false,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,

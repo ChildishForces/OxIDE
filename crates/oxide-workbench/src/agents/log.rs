@@ -41,11 +41,16 @@ pub(super) fn now_ms() -> u64 {
 /// What a log holds.
 #[derive(Clone, Debug)]
 pub(super) enum Entry {
-    /// Your message: sent, and when its turn ended.
+    /// Your message: sent, and when its turn ended. `resumed`: not
+    /// yours but the start of a turn the agent began on its own (a
+    /// monitor firing, a background task finishing; D-1114), `text`
+    /// saying so. It starts a turn as your message does (its work folds,
+    /// its time is the turn's), and is drawn as a line, not a message.
     User {
         text: String,
         at: u64,
         done: Option<u64>,
+        resumed: bool,
     },
     Agent {
         text: String,
@@ -1371,7 +1376,7 @@ fn hash(h: &impl Hash) -> u64 {
 /// updated in place).
 fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
     match e {
-        Entry::User { text, .. } => (0, text).hash(h),
+        Entry::User { text, resumed, .. } => (0, text, resumed).hash(h),
         Entry::Agent { .. } => 1.hash(h),
         Entry::Thought { text, done, .. } => (2, text, done.is_some()).hash(h),
         Entry::Tool { call, done, .. } => {
@@ -1705,6 +1710,7 @@ impl Log {
             text: prompt,
             at,
             done: if running { None } else { done.or(Some(at)) },
+            resumed: false,
         }];
         entries.extend(self.children.get(launch).into_iter().flatten().cloned());
         if !running && let Some(text) = self.sub_report(call) {
@@ -2224,6 +2230,12 @@ impl Log {
         let k = key.clone();
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
         match &self.entries[i] {
+            // A turn the agent began on its own (D-1114): a line saying so.
+            Entry::User {
+                text,
+                resumed: true,
+                ..
+            } => note(tree, parent, text, false),
             Entry::User { text, .. } => {
                 let row = user_bubble(tree, parent, text, self.asker.as_deref());
                 with_menu(tree, row, clicks, i)
@@ -3256,6 +3268,7 @@ pub(super) mod tests {
             text: "do it".into(),
             at: 1_000,
             done: Some(73_000),
+            resumed: false,
         }
     }
     fn agent(t: &str) -> Entry {
@@ -3514,6 +3527,7 @@ pub(super) mod tests {
                 text: "fix https://github.com/a/b/issues/3 like https://blog.dev/post".into(),
                 at: 0,
                 done: None,
+                resumed: false,
             },
             fetched,
         ];
@@ -3651,6 +3665,7 @@ pub(super) mod tests {
                 text: format!("q{k}"),
                 at: 1,
                 done: Some(2),
+                resumed: false,
             });
         }
         let specs = log.specs(false, Path::new("/p"));
@@ -3680,6 +3695,7 @@ pub(super) mod tests {
             text: "hi".into(),
             at: 1_000,
             done: None,
+            resumed: false,
         });
         log.stream(true, "Hello");
         log.sync(&mut tree, doc, &clicks, true, root);

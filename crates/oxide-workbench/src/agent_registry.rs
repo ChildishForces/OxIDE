@@ -697,6 +697,7 @@ pub fn contribution(i: &Installed) -> crate::agents::AgentContribution {
         default_enabled: true,
         limits: None,
         subagents: None,
+        turn_end: None,
         mcp_client: None,
         skills: None,
         api_key_env: None,

@@ -13757,3 +13757,21 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Verified:**
   - `the_group_last_clicked_is_where_files_open` covers a click past the left group's tabs (nothing focused there) with the focus in the right group's editor: the left group becomes current, stays so a frame later, and `b.txt` opens there; the focus moving into the right group then makes that current.
   - The app reproduction above now opens `beta.txt` on the left.
+
+### D-1114 · A turn the agent starts on its own is a turn of its own in the chat
+
+- **What (Chris):** "It seems that monitors don't actually resume the chat."
+- **Cause:** I traced the Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.1) with a scratch client declaring OxIDE's capabilities. When a Monitor fires or a background task reports back, the agent wakes after the prompt's response. Its reply comes as ordinary `session/update`s, with no prompt open. The turn ends with a `usage_update` that carries a `cost`, and its `_meta["_claude/origin"].kind` is `task-notification` (`human` for a prompt; a scheduled wakeup has none). OxIDE folded the reply into the finished turn, showed no working state, and never ended it.
+- **How:**
+  - When a message, thought or tool call arrives with no turn open and no session loading, the chat opens a *resumed* turn (`Chat::resumed`): an `Entry::User { resumed: true }`, drawn as a note, "The agent resumed on its own". Summaries leave it out.
+  - `Chat::working` (a prompt open or a resumed turn) drives the state, the tab spinner, the working line, Interrupt and the queue.
+  - The agent's contribution reads when such a turn ends (`AgentContribution::turn_end`, `None` for agents whose end can't be told). Claude's reads the cost-bearing `usage_update` and names the cause, "a background task reported back", for `task-notification`. The note then reads "The agent resumed on its own: …".
+  - Stop ends a resumed turn ("Stopped"). A message sent during it ends it before the message starts its own turn.
+- **Not chosen:** the adapter's AIR `asyncTasks` capability (`_meta.jetbrains.air`), which would announce such turns (`async_task_spawned`, taskType `turn`). Declaring AIR changes other behaviour too, among them the subagent protocol ("air" instead of "rfd"), which D-1091 relies on.
+- **Verified:**
+  - Tests: `a_turn_the_agent_begins_on_its_own_is_a_turn_of_its_own` (agents.rs) and `a_turn_ends_with_its_cost` (oxide-agent-claude).
+  - The trace above for the adapter's messages.
+  - Not checked in a live session with a real monitor: the snapshot harness has no way to wait on one.
+- **Revisit:**
+  - if other agents report their own turns' ends: give them a `turn_end`. Until then, their resumed turns end only with Stop or a message.
+  - if OxIDE adopts AIR.

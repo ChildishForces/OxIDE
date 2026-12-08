@@ -229,7 +229,11 @@ impl Agents {
                     .entries
                     .iter()
                     .filter_map(|e| match e {
-                        Entry::User { text, .. } => Some(format!("User: {text}\n\n")),
+                        Entry::User {
+                            text,
+                            resumed: false,
+                            ..
+                        } => Some(format!("User: {text}\n\n")),
                         Entry::Agent { text } if !text.trim().is_empty() => {
                             Some(format!("Agent: {text}\n\n"))
                         }

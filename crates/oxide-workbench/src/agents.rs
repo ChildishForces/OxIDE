@@ -88,7 +88,19 @@ pub struct AgentContribution {
     /// Its own command line's interface (S26): a session can run there,
     /// in a Terminal tab, instead of the chat.
     pub terminal: Option<TerminalCommand>,
+    /// Whether an update ends a turn, for turns the agent begins on its
+    /// own with no prompt open (D-1114: a monitor firing, a background
+    /// task finishing), which no prompt's response ends. `None`: such
+    /// turns aren't followed (their output joins the last turn).
+    pub turn_end: Option<TurnEndReader>,
 }
+
+/// Reads whether an update ends the agent's turn (D-1114), and what began
+/// it if the update says (`Some(None)`: ended, cause unknown).
+pub type TurnEndReader = fn(&SessionUpdate) -> Option<Option<&'static str>>;
+
+/// The line that starts a turn the agent began on its own (D-1114).
+const RESUMED: &str = "The agent resumed on its own";
 
 /// Works out how to start an agent in a project's folder (D-1089).
 pub type Resolver = fn(&Path) -> Result<AgentCommand, String>;
@@ -922,6 +934,12 @@ enum ChatClick {
 }
 
 impl Chat {
+    /// The agent works: on your prompt, or on a turn it began on its own
+    /// (D-1114).
+    fn working(&self) -> bool {
+        self.turn.is_some() || self.resumed
+    }
+
     /// What it's doing (D-474). Waiting for you wins over working: the
     /// agent's turn is still under way while it asks.
     fn state(&mut self) -> ChatState {
@@ -939,12 +957,12 @@ impl Chat {
         // replayed session waits for nothing.
         let asks = !self.asks.is_empty()
             || !self.plans.is_empty()
-            || (self.unanswered.1 && self.turn.is_some());
+            || (self.unanswered.1 && self.working());
         if asks {
             ChatState::NeedsInput
         } else if self.opening.is_some() {
             ChatState::Starting
-        } else if self.turn.is_some() {
+        } else if self.working() {
             ChatState::Working
         } else {
             ChatState::Idle
@@ -1007,6 +1025,8 @@ struct Chat {
     needs_sign_in: bool,
     /// The turn under way.
     turn: Option<RequestId>,
+    /// A turn the agent began on its own is under way (D-1114).
+    resumed: bool,
     /// Prompts waiting: typed before the session was ready, or while the
     /// agent works (D-261: Air's queue), with their attachments.
     queued: Vec<(String, Vec<Attachment>)>,
@@ -2774,6 +2794,7 @@ impl Agents {
             opening: None,
             needs_sign_in: false,
             turn: None,
+            resumed: false,
             queued: Vec::new(),
             attachments: Vec::new(),
             commands: Vec::new(),
@@ -3397,7 +3418,7 @@ impl Agents {
         self.subtabs.retain(|t| tree.contains(t.container));
         for t in &mut self.subtabs {
             let chat = self.chats.iter().find(|c| c.container == t.chat);
-            let busy = chat.is_some_and(|c| c.turn.is_some());
+            let busy = chat.is_some_and(Chat::working);
             if let Some(c) = chat
                 && c.log.version != t.seen
             {
@@ -3731,9 +3752,13 @@ impl Agents {
                             }
                         }
                         None => {
+                            let ends = self.resume_or_end(a, i, &update);
                             // A new message: a new reply (D-1091).
                             self.chats[i].log.message(message_id.as_deref());
-                            self.update(i, update)
+                            self.update(i, update);
+                            if let Some(cause) = ends {
+                                self.end_resumed(i, cause);
+                            }
                         }
                     }
                 }
@@ -4163,6 +4188,75 @@ impl Agents {
             .cloned()
     }
 
+    /// A turn the agent begins on its own (D-1114): its first output with
+    /// no prompt open (and none on its way) starts a turn of its own in
+    /// the transcript, and the chat works until the agent's update that
+    /// ends it, whose cause this returns (`Some`: it ends with `u`).
+    fn resume_or_end(
+        &mut self,
+        a: usize,
+        i: usize,
+        u: &SessionUpdate,
+    ) -> Option<Option<&'static str>> {
+        let read = self.agents[self.agent_of(a)].turn_end?;
+        let c = &mut self.chats[i];
+        if c.turn.is_some() || c.loading {
+            return None;
+        }
+        if c.resumed {
+            return read(u);
+        }
+        let output = matches!(
+            u,
+            SessionUpdate::AgentChunk(_)
+                | SessionUpdate::ThoughtChunk(_)
+                | SessionUpdate::ToolCall(_)
+        );
+        if !output {
+            return None;
+        }
+        c.log.end_turn();
+        c.log.push(Entry::User {
+            text: RESUMED.into(),
+            at: log::now_ms(),
+            done: None,
+            resumed: true,
+        });
+        c.resumed = true;
+        c.record.updated = now();
+        self.panel_dirty = true;
+        None
+    }
+
+    /// The turn the agent began on its own ended (D-1114): its line names
+    /// what began it, when the agent said, and the chat is done, with the
+    /// sound a turn's end makes.
+    fn end_resumed(&mut self, i: usize, cause: Option<&'static str>) {
+        let c = &mut self.chats[i];
+        if !std::mem::take(&mut c.resumed) {
+            return;
+        }
+        if let Some(cause) = cause
+            && let Some(Entry::User {
+                text,
+                resumed: true,
+                ..
+            }) = c
+                .log
+                .entries
+                .iter_mut()
+                .rev()
+                .find(|e| matches!(e, Entry::User { .. }))
+        {
+            *text = format!("{RESUMED}: {cause}");
+        }
+        c.log.end_turn();
+        if c.queued.is_empty() {
+            crate::sounds::event(crate::sounds::SoundEvent::AgentFinished);
+        }
+        self.panel_dirty = true;
+    }
+
     /// A session's update into its transcript.
     fn update(&mut self, i: usize, u: SessionUpdate) {
         let c = &mut self.chats[i];
@@ -4188,6 +4282,7 @@ impl Agents {
                             text: t,
                             at,
                             done: c.loading.then_some(0),
+                            resumed: false,
                         });
                     }
                 }
@@ -4406,10 +4501,15 @@ impl Agents {
             let names: Vec<String> = att.iter().map(|a| format!("`{}`", a.label())).collect();
             shown.push_str(&format!("\n\n📎 {}", names.join(", ")));
         }
+        // A turn the agent began on its own ends as yours starts (D-1114).
+        if std::mem::take(&mut c.resumed) {
+            c.log.end_turn();
+        }
         c.log.push(Entry::User {
             text: shown,
             at: log::now_ms(),
             done: None,
+            resumed: false,
         });
         let Some(session) = c.session.clone() else {
             return;
@@ -4524,7 +4624,7 @@ impl Agents {
                     if k < c.queued.len() {
                         let q = c.queued.remove(k);
                         c.queued.insert(0, q);
-                        if c.turn.is_some()
+                        if c.working()
                             && let (Some(s), Some(cl)) = (&session, self.client(a))
                         {
                             cl.cancel(s);
@@ -4706,7 +4806,10 @@ impl Agents {
                 ChatClick::ShowEarlier => self.show_earlier(tree, i),
                 ChatClick::MessageMenu(entry, at) => {
                     let c = &self.chats[i];
-                    let user = matches!(c.log.entries.get(entry), Some(Entry::User { .. }));
+                    let user = matches!(
+                        c.log.entries.get(entry),
+                        Some(Entry::User { resumed: false, .. })
+                    );
                     out.push(Effect::MessageMenu {
                         chat: i,
                         entry,
@@ -4796,6 +4899,16 @@ impl Agents {
                 ChatClick::Stop => {
                     if let (Some(s), Some(c)) = (&session, self.client(a)) {
                         c.cancel(s);
+                    }
+                    // A turn the agent began on its own has no prompt to
+                    // answer the cancel: it ends here (D-1114).
+                    let c = &mut self.chats[i];
+                    if c.turn.is_none() && std::mem::take(&mut c.resumed) {
+                        c.log.end_turn();
+                        c.log.push(Entry::Note {
+                            text: "Stopped".into(),
+                            error: false,
+                        });
                     }
                 }
                 ChatClick::Permission(k, option, name) => {
@@ -4911,7 +5024,7 @@ impl Agents {
                 c.log.can_fork = can_fork;
                 c.log.dirty = true;
             }
-            let busy = c.turn.is_some();
+            let busy = c.working();
             let root = c.home.as_deref().unwrap_or(&self.root);
             c.log.sync(tree, c.doc, &c.clicks, busy, root);
         }
@@ -4972,7 +5085,7 @@ impl Agents {
             c.shown = shown;
             tree.set_needs_layout();
         }
-        let working = c.turn.is_some();
+        let working = c.working();
         let status = if c.preparing {
             "Creating worktree…"
         } else if c.opening.is_some()
@@ -5156,7 +5269,7 @@ impl Agents {
             })
             .collect();
         // Interrupt shows while the agent works (D-279).
-        let working = c.turn.is_some();
+        let working = c.working();
         if !queue.is_empty() {
             queue.push(format!("working:{working}"));
         }
@@ -7597,6 +7710,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -7845,6 +7959,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: Some(read),
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -7990,6 +8105,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: Some(read),
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8133,6 +8249,150 @@ mod tests {
         assert!(agents.subtabs.is_empty());
     }
 
+    /// A turn the agent begins on its own (D-1114), as traced through
+    /// Claude Code's adapter: a prompt starts a monitor and ends; when the
+    /// monitor fires, the agent's reply comes with no prompt open. It
+    /// starts a turn of its own (a line, not your message), the chat works
+    /// until the update that ends it (the turn's cost), and the line then
+    /// names what began it. An agent that can't say when such a turn ends
+    /// keeps the old behavior; Stop ends one; your prompt ends one.
+    #[test]
+    fn a_turn_the_agent_begins_on_its_own_is_a_turn_of_its_own() {
+        fn ends(u: &SessionUpdate) -> Option<Option<&'static str>> {
+            let SessionUpdate::Usage {
+                cost: Some(_),
+                meta,
+                ..
+            } = u
+            else {
+                return None;
+            };
+            Some((meta["origin"] == "task").then_some("a task reported back"))
+        }
+        let agent = |turn_end: Option<TurnEndReader>| AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let send = |agents: &mut Agents, update: SessionUpdate, id: &str| {
+            agents.event(
+                0,
+                AcpEvent::Update {
+                    session_id: "s".into(),
+                    update,
+                    meta: Value::Null,
+                    message_id: Some(id.into()),
+                },
+            );
+        };
+        let usage = |origin: &str| SessionUpdate::Usage {
+            used: 1,
+            size: 10,
+            cost: Some((0.1, "USD".into())),
+            meta: json!({ "origin": origin }),
+        };
+        // A prompt's turn: the monitor started, its reply, its end.
+        let prompted = |agents: &mut Agents| {
+            let c = &mut agents.chats[0];
+            c.session = Some("s".into());
+            c.log.push(Entry::User {
+                text: "Watch it".into(),
+                at: log::now_ms(),
+                done: None,
+                resumed: false,
+            });
+            c.turn = Some(7);
+            send(agents, SessionUpdate::AgentChunk("WAITING".into()), "m1");
+            send(agents, usage("human"), "m1");
+            agents.event(
+                0,
+                AcpEvent::PromptDone {
+                    request: 7,
+                    stop_reason: "end_turn".into(),
+                },
+            );
+            assert!(!agents.chats[0].working());
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent(Some(ends))], None);
+        agents.new_session(&mut tree, Some(0));
+        prompted(&mut agents);
+        // The monitor fired: the reply, with no prompt open.
+        send(&mut agents, SessionUpdate::AgentChunk("FIRED".into()), "m2");
+        let c = &mut agents.chats[0];
+        assert!(c.working(), "working again");
+        assert_eq!(c.state(), ChatState::Working);
+        let n = c.log.entries.len();
+        assert!(matches!(
+            &c.log.entries[n - 2],
+            Entry::User { resumed: true, done: None, text, .. } if text == RESUMED
+        ));
+        assert!(matches!(&c.log.entries[n - 1], Entry::Agent { text } if text == "FIRED"));
+        // Two turns: the first's reply is still its answer.
+        let rows = log::rows(&c.log.entries, true);
+        let turns = rows
+            .iter()
+            .filter(|r| matches!(r, log::Row::Entry(u) if matches!(c.log.entries[*u], Entry::User { .. })))
+            .count();
+        assert_eq!(turns, 2);
+        // Its end: done, and the line says what began it.
+        send(&mut agents, usage("task"), "m2");
+        let c = &agents.chats[0];
+        assert!(!c.working());
+        assert!(matches!(
+            &c.log.entries[n - 2],
+            Entry::User { resumed: true, done: Some(_), text, .. }
+                if text == "The agent resumed on its own: a task reported back"
+        ));
+        // Stopped: it ends with a note.
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(ToolCall {
+                id: "t".into(),
+                title: "Read".into(),
+                kind: "read".into(),
+                status: "pending".into(),
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                output: None,
+                exit_code: None,
+            }),
+            "m3",
+        );
+        assert!(agents.chats[0].working());
+        agents.chats[0].clicks.borrow_mut().push(ChatClick::Stop);
+        let _ = agents.poll(&mut tree, None);
+        assert!(!agents.chats[0].working());
+        assert!(matches!(
+            agents.chats[0].log.entries.last(),
+            Some(Entry::Note { text, .. }) if text == "Stopped"
+        ));
+        // An agent that can't say when such a turn ends: as before.
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent(None)], None);
+        agents.new_session(&mut tree, Some(0));
+        prompted(&mut agents);
+        send(&mut agents, SessionUpdate::AgentChunk("FIRED".into()), "m2");
+        assert!(!agents.chats[0].working());
+        assert!(
+            !agents.chats[0]
+                .log
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::User { resumed: true, .. }))
+        );
+    }
+
     /// A background subagent (D-1091): its launch ends as it starts, and
     /// says only that; the subagent works on, its messages and steps
     /// under the launch, until it hands back its report, which is then
@@ -8158,6 +8418,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: Some(read),
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8314,6 +8575,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8519,6 +8781,7 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8591,6 +8854,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8732,6 +8996,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8842,6 +9107,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8891,6 +9157,7 @@ done"#,
             text: "third".into(),
             at: 0,
             done: None,
+            resumed: false,
         });
         agents.update(0, SessionUpdate::UserChunk(" more".into()));
         assert_eq!(users(&agents), ["first", "third", " more"]);
@@ -8952,6 +9219,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9088,6 +9356,7 @@ done"##,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9190,6 +9459,7 @@ done"#;
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9272,6 +9542,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: Some("FAKE_API_KEY"),
@@ -9355,6 +9626,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9617,6 +9889,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9733,6 +10006,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9768,6 +10042,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9830,6 +10105,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9888,6 +10164,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9933,6 +10210,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9971,6 +10249,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10022,6 +10301,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10037,6 +10317,7 @@ done"#,
                 text: format!("Question {k}: what does the service do, in some detail please?"),
                 at: 1,
                 done: Some(2),
+                resumed: false,
             });
             c.log.stream(true, reply);
         }
@@ -10084,6 +10365,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10104,6 +10386,7 @@ done"#,
                 text: format!("Question {k}: what does the service do, and where does its state live? Please go into some detail."),
                 at: 1,
                 done: Some(2),
+                resumed: false,
             });
             c.log.stream(true, &reply);
         }
@@ -10153,6 +10436,7 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10171,6 +10455,7 @@ done"#,
             text: "Explain it all".into(),
             at: 1,
             done: None,
+            resumed: false,
         });
         let container = agents.chats[0].container;
         tree.set_root(container);
@@ -10216,6 +10501,7 @@ done"#,
             default_enabled: on,
             limits: None,
             subagents: None,
+            turn_end: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
