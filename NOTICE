@@ -5,7 +5,8 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 It includes software and assets from other projects. Their licenses and
 notices (the NOTICE files of included Apache-2.0 works among them) are in
-THIRD-PARTY-NOTICES.txt, and beside the bundled files in the source tree.
+the app's THIRD-PARTY-NOTICES.txt (written by tools/third-party-notices.sh),
+and beside the bundled files in the source tree.
 Among them:
 - IntelliJ IDEA Community Edition (Apache-2.0), Copyright JetBrains s.r.o.:
   ported code, keymaps and the New UI icons, marked as modified where changed

@@ -4,7 +4,7 @@ A JetBrains-class IDE written entirely in Rust: no webview, no JavaScript, no JV
 
 OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, settings, run configurations, inspections, debugger and Git. Its own GPU renderer and widget toolkit draw everything, and it runs at 120 Hz while staying near 0% CPU when idle. Rust is the flagship language, and RustRover is the reference for how things should work. Some forty more languages come built in, each in its own crate, and plugins can add more.
 
-> **Status:** pre-release (version 0.2.0), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done, as are the stages (S1 to S16, S19 to S26) that closed most of the gaps to RustRover. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), the Windows and Linux ports, more languages, then AI completion, database tools and a plugin marketplace.
+> **Status:** pre-release (version 0.2.1), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done, as are the stages (S1 to S16, S19 to S26) that closed most of the gaps to RustRover. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), the Windows and Linux ports, more languages, then AI completion, database tools and a plugin marketplace.
 
 ---
 
@@ -183,7 +183,7 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 | `plugins/` | Example plugins |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against, each its own Cargo workspace |
-| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (`THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
+| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (the app's `THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
 | `packaging/` | The macOS bundle's `Info.plist`, entitlements, icon, About panel credits (`Credits.rtf`) and the DMG's read-me |
 | `docs/` | Decisions, ADRs, and the how-it-works docs |
 
@@ -244,15 +244,14 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
 
 ### On CI
 
-`.github/workflows/macos-dmg.yml` builds the same signed, notarized DMG on GitHub Actions (D-1104), on a `macos-26` runner (Apple Silicon, Xcode 26). It runs when a version tag is pushed, or by hand (Actions ▸ macOS DMG ▸ Run workflow).
+`.github/workflows/macos-dmg.yml` builds the same signed, notarized DMG on GitHub Actions (D-1104), on a `macos-26` runner (Apple Silicon, Xcode 26). It runs when a GitHub Release is published, or by hand (Actions ▸ macOS DMG ▸ Run workflow; D-1110).
 
-- **To release:** bump `version` in `Cargo.toml`, commit, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). A tag that doesn't match the version fails the run.
-- **What a run gives:** the DMG as the run's artifact. A tag's run also attaches it to a **draft** GitHub Release with generated notes, for you to review and publish. The build number (`CFBundleVersion`) is the run's number.
-- **What a run checks:** that `THIRD-PARTY-NOTICES.txt` is current.
+- **To release:** bump `version` in `Cargo.toml` and commit, then publish a GitHub Release on a matching tag (`v0.3.0`; GitHub can create the tag as you make the release). A tag that doesn't match the version fails the run. A draft doesn't start a build; publishing it does.
+- **What a run gives:** the DMG as the run's artifact. A release's run also attaches it to that release when it's built, about an hour after publishing. The build number (`CFBundleVersion`) is the run's number.
 - **What it needs:** five repository secrets. The run fails without them; they're listed, with how to make each, at the top of the workflow:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization.
 
 ## License
 
-Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), written by `tools/third-party-notices.sh` (D-1102); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
+Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `tools/third-party-notices.sh` writes as the app is packaged (D-1102, D-1106); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).

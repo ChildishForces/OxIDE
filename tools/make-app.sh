@@ -11,7 +11,8 @@
 #     build         cargo build for Apple Silicon, macOS 14+
 #     icon          compile the icon (target/app/icon)
 #     assemble      put dist/OxIDE.app together (with LICENSE, NOTICE,
-#                   THIRD-PARTY-NOTICES.txt and the About panel's credits)
+#                   the About panel's credits, and THIRD-PARTY-NOTICES.txt,
+#                   written then by tools/third-party-notices.sh)
 #     sign          sign it with the Developer ID certificate
 #     notarize-app  notarize it and staple the ticket
 #     dmg           make dist/OxIDE-<version>.dmg and sign it
@@ -116,7 +117,8 @@ do_assemble() {
     cp "$ICON_OUT/Assets.car" "$ICON_OUT/OxideLogo.icns" "$APP/Contents/Resources/"
     # The license, its notice and third-party notices, and the About
     # panel's credits that point at them (D-1102).
-    cp LICENSE NOTICE THIRD-PARTY-NOTICES.txt packaging/macos/Credits.rtf "$APP/Contents/Resources/"
+    cp LICENSE NOTICE packaging/macos/Credits.rtf "$APP/Contents/Resources/"
+    tools/third-party-notices.sh "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
     sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" packaging/macos/Info.plist \
         > "$APP/Contents/Info.plist"
     plutil -lint "$APP/Contents/Info.plist" >/dev/null
