@@ -13657,3 +13657,17 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The example plugins and spikes ship nothing.
   - Source files get no per-file headers (Apache-2.0 doesn't need them).
   - Outside contributions (a CLA or DCO, a `CONTRIBUTING.md`) wait on Chris.
+
+### D-1103 · The third-party notices are written by a shell script, not Python (user)
+
+- **What (Chris):** asked whether the generator needs to be Python, then "Would prefer sh if possible." `tools/third-party-notices.py` (D-1102) is replaced by `tools/third-party-notices.sh`. It needs only POSIX sh, awk, `shasum`, `find`, `sort` and cargo; no Python and no `jq`.
+- **How:**
+  - The crate list comes from `cargo tree -e normal --target all` instead of `cargo metadata`'s JSON. The crates' folders are found in cargo's registry and git checkouts by name and version: `tree-sitter-wit` is a git dependency.
+  - Matching license file names is a shell `case` pattern. Normalizing every text is one awk pass, and hashing is one `shasum` call. The listing, the numbering and the texts are one more awk pass.
+  - First version: one process per file, 2 min 35 s. Now: 6.4 s.
+  - The inputs' hash and `oxide-app`'s test are unchanged: they matched at once.
+- **Different from the Python version:**
+  - 912 crates for the binary instead of about 1,090. `cargo metadata` resolves features across the whole workspace, so it listed crates only the spikes and dev-dependencies pull in (`burn-cuda`, `candle-core`, `comrak`). `cargo tree -p oxide-app` resolves them as `cargo build -p oxide-app` (`make-app.sh`) does: the list is what the app links.
+  - The script engine's 206 crates are listed separately, as before.
+  - 483 distinct texts (was 534), 1.5 MiB.
+- **Revisit:** if `cargo tree`'s `--format` output changes (the ` (*)` and ` (proc-macro)` markers it strips).

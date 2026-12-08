@@ -1,6 +1,6 @@
 //! THIRD-PARTY-NOTICES.txt is current (D-1102): it records the SHA-256 of
 //! what it was written from (both lock files and the license files bundled
-//! under `crates/`), computed as `tools/third-party-notices.py` does.
+//! under `crates/`), computed as `tools/third-party-notices.sh` does.
 
 use sha2::Digest as _;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,6 @@ fn third_party_notices_are_current() {
     assert_eq!(
         recorded,
         inputs_sha256(&root),
-        "a dependency or a bundled license changed: run python3 tools/third-party-notices.py"
+        "a dependency or a bundled license changed: run tools/third-party-notices.sh"
     );
 }
