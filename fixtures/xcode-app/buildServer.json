@@ -10,8 +10,10 @@
     "cpp"
   ],
   "argv": [
-    "/Users/chris/Development/OxIDE/target/release/oxide",
+    "/Applications/OxIDE.app/Contents/MacOS/oxide",
     "--bsp",
     "Notes.xcworkspace"
   ]
+}
+ ]
 }

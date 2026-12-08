@@ -2,13 +2,23 @@
 [[configuration]]
 name = "UI Kitchen Sink"
 type = "cargo"
+adapter = ""
+all_features = "false"
 args = "run --release -p oxide-ui --example kitchen-sink"
+backtrace = "short"
+channel = ""
 command = "cargo"
-cwd = "$PROJECT_DIR$"
+cwd = ""
+emulate_terminal = "false"
+redirect_input = ""
+required_features = "true"
+structured_tests = "true"
+with_sudo = "false"
 
 [[configuration]]
 name = "OxIDE.app (signed)"
 type = "pipeline"
+cwd = ""
 steps = [
   { name = "Build for Apple Silicon", command = '"$PROJECT_DIR$/tools/make-app.sh" build' },
   { name = "Compile the icon", command = '"$PROJECT_DIR$/tools/make-app.sh" icon' },
@@ -21,6 +31,7 @@ steps = [
 [[configuration]]
 name = "OxIDE.app (release)"
 type = "pipeline"
+cwd = ""
 steps = [
   { name = "Build for Apple Silicon", command = '"$PROJECT_DIR$/tools/make-app.sh" build' },
   { name = "Compile the icon", command = '"$PROJECT_DIR$/tools/make-app.sh" icon' },
