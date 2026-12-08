@@ -1,0 +1,154 @@
+# The macOS DMG (D-1104): OxIDE.app for Apple Silicon, signed with the
+# Developer ID certificate, notarized and stapled, in a signed, notarized DMG,
+# built by tools/make-app.sh as it is locally (D-375).
+#
+# Runs when a version tag (v0.2.0) is pushed, or by hand from the Actions tab.
+# A tag's build checks the tag against the workspace's version and attaches
+# the DMG to a draft GitHub Release to review and publish; every run keeps
+# the DMG as the run's artifact.
+#
+# Repository secrets it needs (Settings > Secrets and variables > Actions):
+#   MACOS_CERTIFICATE_P12       the "Developer ID Application" certificate with
+#                               its private key, exported from Keychain Access
+#                               as .p12, base64: `base64 -i cert.p12 | pbcopy`
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   NOTARY_KEY_P8               an App Store Connect API key (Users and Access >
+#                               Integrations, "Developer" role), the .p8 file,
+#                               base64: `base64 -i AuthKey_XXXX.p8 | pbcopy`
+#   NOTARY_KEY_ID               that key's ID
+#   NOTARY_ISSUER_ID            the issuer ID shown above the keys
+name: macOS DMG
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the draft release
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    # Apple Silicon, with Xcode 26 (actool compiles the Icon Composer icon).
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: always
+      KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
+      OXIDE_NOTARY_KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the secrets
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          KEY: ${{ secrets.NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          missing=""
+          [ -n "$P12" ] || missing="$missing MACOS_CERTIFICATE_P12"
+          [ -n "$P12_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
+          [ -n "$KEY" ] || missing="$missing NOTARY_KEY_P8"
+          [ -n "$KEY_ID" ] || missing="$missing NOTARY_KEY_ID"
+          [ -n "$ISSUER" ] || missing="$missing NOTARY_ISSUER_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing (see the top of .github/workflows/macos-dmg.yml)"
+            exit 1
+          fi
+
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME doesn't match the workspace's version $version (Cargo.toml)"
+            exit 1
+          fi
+          xcodebuild -version
+          echo "OxIDE $version, build ${{ github.run_number }}"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # make-app.sh builds into target/app.
+          workspaces: ". -> target/app"
+          cache-on-failure: true
+
+      - name: Check the third-party notices
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/oxide-lang-http/scripts/Cargo.toml
+          tools/third-party-notices.sh
+          git diff --exit-code THIRD-PARTY-NOTICES.txt || {
+            echo "::error::THIRD-PARTY-NOTICES.txt is out of date: run tools/third-party-notices.sh and commit it"
+            exit 1
+          }
+
+      - name: Import the signing certificate and notary key
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          KEY: ${{ secrets.NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" >/dev/null
+          # First in the search list, and the default (notarytool's profile).
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$KEYCHAIN"
+          id=$(security find-identity -v -p codesigning "$KEYCHAIN" \
+            | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+          if [ -z "$id" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no Developer ID Application identity"
+            exit 1
+          fi
+          echo "OXIDE_SIGN_ID=$id" >> "$GITHUB_ENV"
+          printf '%s' "$KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials oxide-notary --key "$RUNNER_TEMP/notary.p8" \
+            --key-id "$KEY_ID" --issuer "$ISSUER" --keychain "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/notary.p8"
+
+      - name: Build, sign and notarize
+        run: tools/make-app.sh --build ${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OxIDE-${{ steps.version.outputs.version }}-${{ github.run_number }}
+          path: dist/OxIDE-${{ steps.version.outputs.version }}.dmg
+          if-no-files-found: error
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dmg="dist/OxIDE-$VERSION.dmg"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$dmg" --draft --verify-tag \
+              --title "OxIDE $VERSION" --generate-notes
+          fi
+
+      - name: Remove the keychain
+        if: always()
+        run: |
+          security default-keychain -s login.keychain || true
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true

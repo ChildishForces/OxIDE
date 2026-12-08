@@ -13671,3 +13671,33 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The script engine's 206 crates are listed separately, as before.
   - 483 distinct texts (was 534), 1.5 MiB.
 - **Revisit:** if `cargo tree`'s `--format` output changes (the ` (*)` and ` (proc-macro)` markers it strips).
+
+### D-1104 · The macOS DMG built on CI: GitHub Actions, always signed and notarized, on version tags and by hand, a draft release on tags (user)
+
+- **What (Chris):** "Set up CI for building the macOS DMG." Asked, he chose:
+  - to always sign and notarize: the run fails without the secrets;
+  - to build on `v*` tags and by hand (`workflow_dispatch`), not on every push, because macOS minutes cost about ten times Linux's on a private repository;
+  - for a tag's build to make a draft GitHub Release with the DMG; every run also keeps it as an artifact.
+- **How:**
+  - `.github/workflows/macos-dmg.yml` runs `tools/make-app.sh` as a local release does (D-375), all its steps, `--build` set to the run's number.
+  - The runner is `macos-26`: Apple Silicon, with Xcode 26, whose `actool` compiles the Icon Composer icon.
+  - The toolchain is stable Rust (the MSRV is 1.97), and `Swatinem/rust-cache` caches `target/app`.
+- **Before building, the run checks:**
+  - the five secrets;
+  - that a tag matches the workspace's version;
+  - that `THIRD-PARTY-NOTICES.txt` is current: `cargo fetch` for both lock files, the script, then `git diff --exit-code`.
+- **Signing on a runner:**
+  - The `.p12` goes into a temporary keychain made first in the search list and the default. `OXIDE_SIGN_ID` is set from it.
+  - Notarization uses an App Store Connect API key, stored as the `oxide-notary` profile in that keychain.
+  - The keychain is deleted at the end, even after a failure.
+- **`make-app.sh` changes:**
+  - `OXIDE_NOTARY_KEYCHAIN` names the keychain that holds the notary profile. The first version passed `--keychain` and its path as one argument; a test of the expansion caught it, and it's now a bash 3.2-safe array.
+  - `hdiutil create` is tried three times, as it fails now and then with "Resource busy" on hosted runners.
+- **Checked:**
+  - the YAML parses into the expected steps;
+  - `make-app.sh sign dmg` ran here with the changes, signing the app and making the DMG, which has `OxIDE.app`, `License.txt`, `Read Me.txt` and the Applications link;
+  - the notices check passes on the current tree.
+- **Not checked:** a run on GitHub itself. Nothing is pushed (CLAUDE.md), and the secrets aren't set. Notarization, too, has only been checked locally before (D-375).
+- **Revisit:**
+  - when GitHub's runners move to macOS 27: `hdiutil create`/`attach` print deprecation warnings there (use `diskutil image`);
+  - for the roadmap's wider CI item (the checks and the performance budgets), which this doesn't do.

@@ -23,7 +23,8 @@
 #   every step.
 # - Notarization uses the keychain profile `oxide-notary` (made once with
 #   `xcrun notarytool store-credentials oxide-notary`); OXIDE_NOTARY_PROFILE
-#   names another.
+#   names another, and OXIDE_NOTARY_KEYCHAIN the keychain that holds it (CI's,
+#   .github/workflows/macos-dmg.yml; default: the default keychain).
 # - OXIDE_SIGN_ID chooses the signing identity (default: the keychain's
 #   first "Developer ID Application").
 # - Output: dist/OxIDE.app and dist/OxIDE-<version>.dmg.
@@ -83,7 +84,9 @@ need() {
 
 notarize() {
     step "Notarizing $(basename "$1")"
-    xcrun notarytool submit "$1" --keychain-profile "$PROFILE" --wait
+    local keychain=()
+    if [ -n "${OXIDE_NOTARY_KEYCHAIN:-}" ]; then keychain=(--keychain "$OXIDE_NOTARY_KEYCHAIN"); fi
+    xcrun notarytool submit "$1" --keychain-profile "$PROFILE" ${keychain[@]+"${keychain[@]}"} --wait
 }
 
 do_build() {
@@ -149,7 +152,17 @@ do_dmg() {
     cp packaging/macos/README-alpha.txt "$stage/Read Me.txt"
     cp LICENSE "$stage/License.txt"
     rm -f "$DMG"
-    hdiutil create -volname "OxIDE $VERSION" -srcfolder "$stage" -ov -format UDZO "$DMG" >/dev/null
+    # hdiutil now and then fails with "Resource busy" (on CI's runners most):
+    # try again.
+    local try
+    for try in 1 2 3; do
+        if hdiutil create -volname "OxIDE $VERSION" -srcfolder "$stage" -ov -format UDZO "$DMG" >/dev/null; then
+            break
+        fi
+        if [ "$try" = 3 ]; then rm -rf "$stage"; exit 1; fi
+        echo "hdiutil failed; trying again" >&2
+        sleep 10
+    done
     rm -rf "$stage"
     codesign --force --timestamp --sign "$id" "$DMG"
 }
