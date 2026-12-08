@@ -13735,3 +13735,20 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The import step downloads Apple's `DeveloperIDG2CA.cer` and `DeveloperIDCA.cer` from apple.com/certificateauthority into the temporary keychain. Both URLs were checked, and G2's subject matches the certificate's issuer.
   - If no valid identity is found even then, the step prints the identities (valid or not), the certificates' names and the number of private keys, and says what each case means. That output is names only, nothing secret.
 - **Not checked:** a run with the secret. That needs a push, and the `.p12` stays with Chris.
+
+### D-1108 · CI reads the notary key however it's pasted, and says which value Apple refused
+
+- **What:** after the right `.p12` went in, the run got past signing and failed at `notarytool store-credentials` with "Credential validation failed". The certificate was the cause of D-1107's failure after all: the secret held the Apple Distribution identity.
+- **Why:** Apple's message doesn't say which of the three values is wrong. The usual causes are these:
+  - the `.p8` pasted as text rather than base64;
+  - a trailing newline or space in an ID;
+  - a key ID that isn't the key's;
+  - the issuer ID given for an Individual key, which has none, or left out for a Team key.
+- **Done:**
+  - `NOTARY_KEY_P8` may be the file's base64 or its text.
+  - The IDs lose their whitespace.
+  - The decoded key must be a PEM private key, or the step stops and says so.
+  - The key ID's format (10 capitals and digits) and the issuer's (a UUID) are checked, with warnings.
+  - `NOTARY_ISSUER_ID` may be empty, for an Individual key.
+  - If Apple refuses, the step says what each value must be and how to check them locally (`notarytool history`).
+- **Not checked:** a run, which needs Chris's key; whether this notarytool accepts an Individual key (Apple's documentation says it does).
