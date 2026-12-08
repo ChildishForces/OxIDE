@@ -205,6 +205,7 @@ mod terminal;
 pub mod test_history;
 pub mod test_runner;
 pub mod themes;
+mod toasts;
 mod todo;
 mod tool_downloads;
 pub mod tool_modes;
@@ -3268,6 +3269,8 @@ pub struct Workbench {
     agents: agents::Agents,
     /// The Notifications tool window (D-326).
     notifications: notifications::Notifications,
+    /// Notifications as they arrive (D-1085).
+    toasts: toasts::Toasts,
     /// Profiles' environment for the agents (D-267).
     agent_env: Vec<(String, String)>,
     /// Active profiles' gutter checkboxes and status bar choices (D-602).
@@ -4543,6 +4546,7 @@ impl Workbench {
         // Notifications, first on the right stripe (D-326, OpenIDEA's
         // order 0); only the right's order changes.
         let notifications = notifications::Notifications::default();
+        let toasts = toasts::Toasts::new(notifications.store.clone());
         tool_windows.insert(0, notifications.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
@@ -5345,6 +5349,7 @@ impl Workbench {
             launch_edit_open: false,
             agents,
             notifications,
+            toasts,
             agent_env: Vec::new(),
             gutter_toggles: Vec::new(),
             status_choices: Vec::new(),
@@ -29167,6 +29172,14 @@ impl Workbench {
             }
         }
         let unread = self.notifications.sync(tree, shown);
+        // As they arrive, above the status bar and inside the right
+        // stripe (D-1085).
+        let mut area = tree.frame(self.main);
+        let right = tree.frame(self.stripes[1]);
+        if right.w > 0.0 && right.x > area.x {
+            area.w = right.x - area.x;
+        }
+        self.toasts.run(tree, area, shown);
         if let Some(b) = button
             && tree
                 .get_mut_quiet::<StripeButton>(b)

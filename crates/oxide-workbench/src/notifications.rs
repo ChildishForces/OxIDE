@@ -41,7 +41,7 @@ pub enum Level {
 }
 
 impl Level {
-    fn icon(self) -> &'static Icon {
+    pub(crate) fn icon(self) -> &'static Icon {
         match self {
             Level::Info => oxide_ui::icons::status_info(),
             Level::Warning => oxide_ui::icons::status_warning(),

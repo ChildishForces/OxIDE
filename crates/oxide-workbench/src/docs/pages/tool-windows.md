@@ -39,7 +39,7 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | Build | Bottom | {{action:toolwindow.build}} |
 | [Services](#services) | Bottom | {{action:toolwindow.services}} |
 | [Endpoints](#endpoints) | Bottom | {{action:toolwindow.endpoints}} |
-| Notifications | Right | {{action:toolwindow.notifications}} |
+| [Notifications](#notifications) | Right | {{action:toolwindow.notifications}} |
 | [Preview](doc:live-preview) | Right | {{action:toolwindow.preview}} |
 | [Documentation](doc:completion#the-documentation-tool-window) | Right | Its stripe button |
 | [Agent Sessions](doc:coding-agents) | Right | Its stripe button |
@@ -47,6 +47,16 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
 
 Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it, Endpoints while a language finds web endpoints in the project, Hierarchy once you've asked for a call hierarchy.
+
+## Notifications
+
+Each notification shows at the bottom right as it arrives, above the status bar. The newest is in front, and up to two earlier ones peek out behind it. More wait their turn.
+
+- **Hover** over them to spread them out and read them all. They stay while the mouse is there.
+- **Each goes by itself** after 4 seconds, or 8 for an error. The time doesn't run while you hover or while OxIDE is in the background.
+- **Dismiss one** with its **×** (shown while you hover), by clicking one of its links, or by swiping it right or down.
+
+The Notifications tool window ({{action:toolwindow.notifications}}) keeps them all while OxIDE is open, newest first: **×** removes one and **Clear All** removes the lot. Its stripe button counts the ones you haven't seen. While it's open, notifications go straight into it rather than popping up.
 
 ## Services
 
