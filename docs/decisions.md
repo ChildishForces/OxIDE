@@ -13546,6 +13546,14 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not done:** RustRover's ⌄ (the hidden-tabs list) and ⋮ (more actions) in the same row. They weren't asked for, and the row now has room for them beside the switcher.
 - **Revisit:** if the fade's width should match RustRover's exactly once measured side by side.
 
+### D-1096 · Soft wrap leaves Markdown tables whole (user)
+
+- **What (Chris):** "we should deliberately not soft-wrap tables in markdown editor." D-1092 wrapped a wide table's rows like any line (with its inserts' widths), which breaks a table into an unreadable stack of fragments.
+- **How:** soft wrap keeps every row of a table the language found on one row (`WrapMap::keep_whole`), whether or not its cells are drawn lined up or have markers: with soft wrap on, the finder runs even with both table options off. A table gone (its delimiter deleted) is wrapped again as text (`WrapMap::rewrap`). D-1092's wrapping with extra columns (`rewrap_with`, `wrap_line_with`) is removed, unused.
+- **Scrolling:** soft wrap had no horizontal scrolling. Now it has as much as the widest table row needs, as drawn (`Laid::widest`: chars plus spacers and the row marker), and none when no table is wider than the view. The whole text scrolls together, so wrapped prose beside a wide table moves left with it while scrolled; Home or a caret in the prose brings it back (the caret is revealed from its row's start on wrapped lines). A table that scrolls on its own, inside fixed text, would be a much bigger change to drawing and hit-testing.
+- **Verified:** `soft_wrap_leaves_tables_whole` (prose wraps, a 200-column row doesn't, sideways scrolling to it and back, the row wrapping again once it's not a table, with the options off and on); `WrapMap` test `lines_kept_whole_and_wrapped_again`; editor-spike's six new soft-wrap table steps (wrap on, a cell typed past the edge, a char narrower, Home, undone, wrap off) at 0 differing pixels, and the frames looked at. Also fixed D-1095's stale `tables_line_up_with_markers` (the row marker became one column).
+- **Revisit:** if Chris wants the table alone to scroll sideways.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

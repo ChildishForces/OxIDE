@@ -1659,9 +1659,9 @@ impl EditorView {
         self.wrap_generation += 1;
     }
 
-    /// Tables' rows wrapped again with what's drawn in them that isn't
-    /// text (D-1092): those laid out anew since last wrapped, those gone,
-    /// and those touching `edited`.
+    /// Tables' rows kept whole, never soft-wrapped (D-1096): those laid
+    /// out anew since last wrapped and those touching `edited`; the lines
+    /// of tables gone wrapped again as text.
     fn wrap_tables(&mut self, edited: Option<Range<usize>>) {
         let laid = self.tables();
         let now = laid
@@ -1669,7 +1669,12 @@ impl EditorView {
             .map(|l| l.signature.clone())
             .unwrap_or_default();
         let old = std::mem::replace(&mut self.wrapped_tables, now.clone());
-        let mut lines: Vec<Range<usize>> = now
+        let gone: Vec<Range<usize>> = old
+            .iter()
+            .filter(|t| !now.contains(t))
+            .map(|t| t.0..t.0 + t.1)
+            .collect();
+        let whole: Vec<Range<usize>> = now
             .iter()
             .filter(|t| {
                 !old.contains(t)
@@ -1677,11 +1682,9 @@ impl EditorView {
                         .as_ref()
                         .is_some_and(|e| e.start < t.0 + t.1 && t.0 < e.end)
             })
-            .chain(old.iter().filter(|t| !now.contains(t)))
             .map(|t| t.0..t.0 + t.1)
             .collect();
-        lines.retain(|r| !r.is_empty());
-        if lines.is_empty() {
+        if gone.is_empty() && whole.is_empty() {
             return;
         }
         let tab = self.buffer.format().indent.width.max(1);
@@ -1690,24 +1693,12 @@ impl EditorView {
             return;
         };
         let w = std::rc::Rc::make_mut(w);
-        for r in lines {
-            w.rewrap_with(
-                r,
-                |i| buffer.line(i),
-                |i| {
-                    let Some(ins) = laid.as_ref().and_then(|l| l.inserts.get(&i)) else {
-                        return Vec::new();
-                    };
-                    let text = buffer.line(i);
-                    ins.iter()
-                        .map(|x| {
-                            let col = text[..x.byte.min(text.len())].chars().count();
-                            (col, x.text.chars().count())
-                        })
-                        .collect()
-                },
-                tab,
-            );
+        // Gone first: a table that changed shape is in both.
+        for r in gone {
+            w.rewrap(r, |i| buffer.line(i), tab);
+        }
+        for r in whole {
+            w.keep_whole(r);
         }
     }
 
@@ -4119,7 +4110,9 @@ impl EditorView {
     fn tables(&self) -> Option<std::rc::Rc<table::Laid>> {
         let finder = self.table_finder.as_ref()?;
         let o = self.table_options;
-        if !o.align && !o.markers {
+        // Soft wrap leaves tables whole even when they aren't drawn
+        // lined up.
+        if !o.align && !o.markers && !self.soft_wrap {
             return None;
         }
         let version = self.buffer.version();
@@ -5176,9 +5169,14 @@ impl EditorView {
     /// Horizontal scrolling only exists when the longest line overflows the
     /// viewport, and stops a little past its end (D-039).
     fn max_scroll_x(&self) -> f32 {
-        // Soft wrap: nothing goes past the right edge (D-217).
+        // Soft wrap: nothing goes past the right edge (D-217) but tables,
+        // which it leaves whole (D-1096).
         if self.soft_wrap {
-            return 0.0;
+            let widest = self.tables().map_or(0, |l| l.widest);
+            if widest == 0 {
+                return 0.0;
+            }
+            return ((widest + 2) as f32 * self.char_w - self.text_viewport_width()).max(0.0);
         }
         let extra = self.inlay_extra.max(self.tables().map_or(0, |l| l.extra));
         let widest = (self.buffer.longest_line_chars() + extra) as f32 * self.char_w;
@@ -6883,8 +6881,13 @@ impl EditorView {
             self.scroll_y = top + self.line_h - self.bounds.h + margin;
         }
         // Monospace approximation is fine for horizontal reveal; inlay
-        // hints before the caret push it right.
-        let x = self.display_col(line, col) as f32 * self.char_w;
+        // hints before the caret push it right. Soft-wrapped: from its
+        // row's start (only tables are wider than the view, D-1096).
+        let x = if self.wrap.is_some() {
+            self.char_rect(self.buffer.caret()).x - self.text_x()
+        } else {
+            self.display_col(line, col) as f32 * self.char_w
+        };
         let visible = self.text_viewport_width();
         if x < self.scroll_x {
             self.scroll_x = x - 40.0;
@@ -11185,9 +11188,9 @@ mod tests {
             let e = tree.get_mut::<EditorView>(id).unwrap();
             assert!(e.set_tables(Some(finder.clone()), on));
             assert!(!e.set_tables(Some(finder.clone()), on), "the same again");
-            assert_eq!(e.display(1).text, "  | a   | bb |");
-            assert_eq!(e.display(2).text, "  |-----|----|", "dashes, no marker");
-            assert_eq!(e.display(3).text, "  | ccc | d  |");
+            assert_eq!(e.display(1).text, " | a   | bb |");
+            assert_eq!(e.display(2).text, " |-----|----|", "dashes, no marker");
+            assert_eq!(e.display(3).text, " | ccc | d  |");
             assert_eq!(e.row_count(), 7, "six lines and the markers' row");
             assert_eq!(e.row_of(1), 2);
         }
@@ -11223,11 +11226,113 @@ mod tests {
         let at = e.buffer.rope().line_to_char(1) + 3;
         e.buffer.set_caret(at, false);
         e.buffer.insert("aaaa");
-        assert_eq!(e.display(3).text, "  | ccc   | d  |");
+        assert_eq!(e.display(3).text, " | ccc   | d  |");
         // Off: the text as it is, no markers' row.
         assert!(e.set_tables(None, on));
         assert_eq!(e.display(1).text, "");
         assert_eq!(e.row_count(), 6);
+    }
+
+    /// Soft wrap leaves a table's rows whole (D-1096), lined up or not,
+    /// and the view scrolls sideways as far as the widest; a table gone
+    /// wraps again.
+    #[test]
+    fn soft_wrap_leaves_tables_whole() {
+        let prose = "word ".repeat(60);
+        let row = format!("| {} | b |", "a".repeat(200));
+        let (mut tree, id) = in_tree(&format!("{prose}\n{row}\n|---|---|\n| c | d |\n"));
+        // Every run of lines starting with a pipe, the second its
+        // delimiter.
+        let finder: table::TableFinder = std::sync::Arc::new(|rope: &ropey::Rope| {
+            let lines: Vec<String> = rope.lines().map(|l| l.to_string()).collect();
+            let mut out: Vec<TextTable> = Vec::new();
+            for (i, l) in lines.iter().enumerate() {
+                if !l.starts_with('|') {
+                    continue;
+                }
+                let pipes: Vec<usize> = l
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c == '|')
+                    .map(|(i, _)| i)
+                    .collect();
+                let cells = pipes
+                    .windows(2)
+                    .map(|w| TableCell {
+                        room: w[0] + 1..w[1],
+                        align: CellAlign::Left,
+                    })
+                    .collect();
+                match out.last_mut() {
+                    Some(t) if t.first_line + t.rows.len() == i => {
+                        let rule = t.rows.len() == 1;
+                        t.rows.push(TableRow { cells, rule });
+                    }
+                    _ => out.push(TextTable {
+                        first_line: i,
+                        rows: vec![TableRow { cells, rule: false }],
+                    }),
+                }
+            }
+            out
+        });
+        let mut text = oxide_render::TextSystem::new();
+        let paint = |tree: &mut oxide_ui::kit::WidgetTree, text: &mut oxide_render::TextSystem| {
+            tree.layout((800.0, 600.0), 1.0, text);
+            tree.invalidate_all();
+            tree.paint(&mut oxide_render::Scene::new(1.0), text);
+        };
+        for options in [
+            TableOptions::default(),
+            TableOptions {
+                align: true,
+                markers: true,
+            },
+        ] {
+            {
+                let e = tree.get_mut::<EditorView>(id).unwrap();
+                e.set_tables(Some(finder.clone()), options);
+                if !e.soft_wrap() {
+                    e.set_soft_wrap(true);
+                }
+            }
+            paint(&mut tree, &mut text);
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let w = e.wrap.clone().unwrap();
+            assert!(!w.breaks(0).is_empty(), "prose wraps");
+            assert!(w.breaks(1).is_empty(), "the table's row doesn't");
+            assert!(e.max_scroll_x() > 0.0, "scrolls to the table's end");
+            assert_eq!(e.scroll_x, 0.0);
+        }
+        // The caret at the wide row's end: the view scrolls to it; back
+        // in the prose, to the left again.
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let end = e.buffer.rope().line_to_char(2) - 1;
+        e.buffer.set_caret(end, false);
+        e.reveal_caret();
+        assert!(e.scroll_x > 0.0);
+        e.buffer.set_caret(3, false);
+        e.reveal_caret();
+        assert_eq!(e.scroll_x, 0.0);
+        // No table: the row wraps as text.
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let at = e.buffer.rope().line_to_char(1);
+        e.buffer.set_caret(at, false);
+        e.buffer.insert("x");
+        let end = e.buffer.rope().line_to_char(2);
+        e.buffer.set_caret(end, false);
+        e.buffer.insert("x");
+        let end = e.buffer.rope().line_to_char(3);
+        e.buffer.set_caret(end, false);
+        e.buffer.insert("x");
+        paint(&mut tree, &mut text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.tables().unwrap().tables.is_empty());
+        assert!(
+            !e.wrap.as_ref().unwrap().breaks(1).is_empty(),
+            "wraps again"
+        );
+        assert_eq!(e.max_scroll_x(), 0.0);
     }
 
     /// Hints over lines (D-481): a row before each hinted line's text,

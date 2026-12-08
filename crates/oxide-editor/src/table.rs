@@ -97,6 +97,9 @@ pub struct Laid {
     pub inserts: HashMap<usize, Vec<Insert>>,
     /// The most chars added to a line.
     pub extra: usize,
+    /// The widest row as drawn (chars and what's added): soft wrap leaves
+    /// tables whole, and scrolls this far.
+    pub widest: usize,
     /// Each table's column markers (by first line): from its first row's
     /// pipe before each column to the one after it (chars).
     pub bars: HashMap<usize, Vec<Range<usize>>>,
@@ -132,10 +135,6 @@ pub fn lay_out(rope: &Rope, mut tables: Vec<TextTable>, options: TableOptions) -
         options,
         ..Laid::default()
     };
-    if !options.align && !options.markers {
-        laid.tables = tables;
-        return laid;
-    }
     for t in &tables {
         let n = t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let widths: Vec<usize> = (0..n)
@@ -219,10 +218,10 @@ pub fn lay_out(rope: &Rope, mut tables: Vec<TextTable>, options: TableOptions) -
                     }
                 }
             }
+            let added: usize = ins.iter().map(|i| i.text.chars().count()).sum();
+            laid.widest = laid.widest.max(len + added);
             if !ins.is_empty() {
-                laid.extra = laid
-                    .extra
-                    .max(ins.iter().map(|i| i.text.chars().count()).sum());
+                laid.extra = laid.extra.max(added);
                 laid.inserts.insert(line, ins);
             }
         }

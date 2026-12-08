@@ -418,25 +418,28 @@ impl WrapMap {
         self.lines.splice(old, fresh);
     }
 
-    /// Lines `lines` wrapped again, with `extra(i)`: columns drawn before
-    /// char columns of line `i` that aren't in its text (a table's
-    /// spacers, D-1092).
-    pub fn rewrap_with(
+    /// Lines `lines` wrapped again (a table's that's gone, D-1096).
+    pub fn rewrap(
         &mut self,
         lines: std::ops::Range<usize>,
         line: impl Fn(usize) -> String,
-        extra: impl Fn(usize) -> Vec<(usize, usize)>,
         tab: usize,
     ) {
         for i in lines.start..lines.end.min(self.lines.len()) {
             let text = line(i);
-            let ins = extra(i);
-            let wide = text.chars().count() + ins.iter().map(|e| e.1).sum::<usize>();
-            self.lines[i] = if wide > self.cols {
-                wrap_line_with(&text, self.cols, tab, &ins)
+            self.lines[i] = if text.chars().count() > self.cols {
+                wrap_line(&text, self.cols, tab)
             } else {
                 (0, Vec::new())
             };
+        }
+    }
+
+    /// Lines `lines` left whole, on one row each, however wide (a
+    /// table's, D-1096).
+    pub fn keep_whole(&mut self, lines: std::ops::Range<usize>) {
+        for i in lines.start..lines.end.min(self.lines.len()) {
+            self.lines[i] = (0, Vec::new());
         }
     }
 
@@ -487,19 +490,6 @@ impl WrapMap {
 /// at the last space that fits (the space stays at the end of the row),
 /// else mid-word. Tabs go to the next stop of `tab`.
 pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
-    wrap_line_with(text, cols, tab, &[])
-}
-
-/// [`wrap_line`] with `extra` columns drawn before char columns (column,
-/// width; D-1092). What's drawn before a row's first char stays at the
-/// end of the row before.
-pub fn wrap_line_with(
-    text: &str,
-    cols: usize,
-    tab: usize,
-    extra: &[(usize, usize)],
-) -> (u32, Vec<u32>) {
-    let ins = |k: usize| -> usize { extra.iter().filter(|e| e.0 == k).map(|e| e.1).sum() };
     let chars: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().collect();
     let cols = cols.max(8);
     let width = |c: char, at: usize| {
@@ -528,9 +518,8 @@ pub fn wrap_line_with(
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        let e = if i == start && i > 0 { 0 } else { ins(i) };
-        let w = width(c, x + e);
-        if x + e + w > room && i > start {
+        let w = width(c, x);
+        if x + w > room && i > start {
             let at = match last_space {
                 Some(s) if s > start => s,
                 _ => i,
@@ -541,14 +530,11 @@ pub fn wrap_line_with(
             last_space = None;
             // Columns of what moved to the new row.
             x = (start..i)
-                .map(|k| {
-                    let w = if chars[k] == '\t' { tab.max(1) } else { 1 };
-                    w + if k > start { ins(k) } else { 0 }
-                })
+                .map(|k| if chars[k] == '\t' { tab.max(1) } else { 1 })
                 .sum();
             continue;
         }
-        x += e + w;
+        x += w;
         if c == ' ' && i + 1 < chars.len() && chars[i + 1] != ' ' && i + 1 > start {
             last_space = Some(i + 1);
         }
@@ -561,13 +547,18 @@ pub fn wrap_line_with(
 mod wrap_tests {
     use super::*;
 
-    /// Columns drawn before chars (D-1092) take room on the row.
+    /// A table's lines stay whole (D-1096), and wrap again once it's
+    /// gone.
     #[test]
-    fn extra_columns_take_room() {
-        assert_eq!(wrap_line_with("| a | b |", 10, 4, &[]).1, Vec::<u32>::new());
-        // Two before the first pipe, three after `a`: 14 columns.
-        let (_, b) = wrap_line_with("| a | b |", 10, 4, &[(0, 2), (3, 3)]);
-        assert_eq!(b, [4], "`  | a    ` / `| b |`");
+    fn lines_kept_whole_and_wrapped_again() {
+        let text = "| alpha | beta | gamma | delta |";
+        let mut m = WrapMap::new(16, 2, |_| true, |_| text.into(), 4);
+        assert!(!m.breaks(0).is_empty());
+        m.keep_whole(0..1);
+        assert!(m.breaks(0).is_empty() && !m.breaks(1).is_empty());
+        assert_eq!(m.wrapped().count(), 1);
+        m.rewrap(0..1, |_| text.into(), 4);
+        assert_eq!(m.breaks(0), m.breaks(1));
     }
 
     #[test]

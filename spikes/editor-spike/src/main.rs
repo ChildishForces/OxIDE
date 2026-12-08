@@ -3002,6 +3002,45 @@ mod verify {
                 t.perform_action(&oxide_ui::kit::actions::DELETE_BACKWARD);
             }),
         ));
+        // Soft wrap leaves it whole (D-1096): a cell typed past the
+        // view's edge scrolls sideways, and back.
+        steps.push((
+            "table: wrap on (it stays whole)",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::TOGGLE_SOFT_WRAP);
+            }),
+        ));
+        steps.push((
+            "table: a cell typed past the edge",
+            Box::new(|t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("w".repeat(160))));
+            }),
+        ));
+        steps.push((
+            "table: a char narrower, scrolled",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::DELETE_BACKWARD);
+            }),
+        ));
+        for (name, action) in [
+            (
+                "table: to the row's start",
+                oxide_ui::kit::actions::MOVE_TO_BEGINNING_OF_LINE,
+            ),
+            (
+                "table: the narrower char undone",
+                oxide_ui::kit::actions::UNDO,
+            ),
+            ("table: the wide cell undone", oxide_ui::kit::actions::UNDO),
+            ("table: wrap off", oxide_ui::kit::actions::TOGGLE_SOFT_WRAP),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&action);
+                }),
+            ));
+        }
         let ta = table_at.clone();
         steps.push((
             "table: a column's marker hovered",
