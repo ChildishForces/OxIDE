@@ -85,6 +85,8 @@ pub struct WidgetTree {
     hover: Option<WidgetId>,
     /// Widget receiving drags until the button is released.
     capture: Option<WidgetId>,
+    /// The widget under the last mouse press, until taken (D-1113).
+    last_press: Option<WidgetId>,
     pub(crate) needs_layout: bool,
     /// Dirty rects since the last paint (logical px), merged when they
     /// overlap, like AppKit's `getRectsBeingDrawn`.
@@ -252,6 +254,7 @@ impl WidgetTree {
             pending_focus: None,
             hover: None,
             capture: None,
+            last_press: None,
             needs_layout: true,
             damage: Vec::new(),
             full_redraw: true,
@@ -1929,7 +1932,9 @@ impl WidgetTree {
         for id in dismiss {
             self.close_overlay(id);
         }
-        let Some(hit) = self.hit_test(pos) else {
+        let hit = self.hit_test(pos);
+        self.last_press = hit;
+        let Some(hit) = hit else {
             // Outside every widget: nothing has focus (D-282).
             if self.focus.is_some() {
                 self.pending_focus = Some(None);
@@ -1975,6 +1980,13 @@ impl WidgetTree {
         }
         self.apply_focus();
         self.capture.is_some()
+    }
+
+    /// The widget under the last mouse press since the last call (D-1113):
+    /// where the user last interacted, whether or not it took the focus
+    /// (a preview, a viewer, a header).
+    pub fn take_last_press(&mut self) -> Option<WidgetId> {
+        self.last_press.take()
     }
 
     pub fn mouse_up(&mut self, pos: (f32, f32), button: MouseButton) -> bool {

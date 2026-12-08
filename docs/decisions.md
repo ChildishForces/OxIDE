@@ -13744,3 +13744,16 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - if the header should hold more of a preview's own tools (the shader's Square/Fill/Sphere and Pause, a table's filter), which stay in the preview's pane for now;
   - Markdown's formatting actions, which could go at its left as IntelliJ's old Markdown toolbar had them.
+
+### D-1113 · Files open in the editor group last interacted with, not only the one last focused (user)
+
+- **What (Chris):** "when opening a file it should open in the last interacted with editor pane, not the newest."
+- **Cause:** files open in the current group, which followed the keyboard focus only (`follow_focus`). Clicking inside a group on something that doesn't take the focus left the previous group current: a Markdown or diagram preview, a previewed tab's header (D-1112), an image or font viewer, a table. That was usually the newest group, since a split makes its new group current. Reproduced: open `doc.md`, Split Right, click the left pane's preview, Go to File `beta`: it opened on the right.
+- **How:**
+  - `WidgetTree` records the widget under each mouse press (`take_last_press`).
+  - `follow_focus` makes the group holding the last press current.
+  - Otherwise, the focus is followed only when it moves (`Workbench::followed_focus`). Without that, the focus still in the other group's editor would take the group back on the next frame.
+  - Keys and Next Splitter still move the current group through the focus.
+- **Verified:**
+  - `the_group_last_clicked_is_where_files_open` covers a click past the left group's tabs (nothing focused there) with the focus in the right group's editor: the left group becomes current, stays so a frame later, and `b.txt` opens there; the focus moving into the right group then makes that current.
+  - The app reproduction above now opens `beta.txt` on the left.
