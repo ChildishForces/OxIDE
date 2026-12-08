@@ -82,17 +82,6 @@ jobs:
           workspaces: ". -> target/app"
           cache-on-failure: true
 
-      - name: Check the third-party notices
-        run: |
-          cargo fetch --locked
-          cargo fetch --locked --manifest-path crates/oxide-lang-http/scripts/Cargo.toml
-          tools/third-party-notices.sh
-          git diff --exit-code THIRD-PARTY-NOTICES.txt || {
-            git diff THIRD-PARTY-NOTICES.txt | head -100
-            echo "::error::THIRD-PARTY-NOTICES.txt is out of date: run tools/third-party-notices.sh and commit it"
-            exit 1
-          }
-
       - name: Import the signing certificate and notary key
         env:
           P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}

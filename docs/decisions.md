@@ -13714,3 +13714,14 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - `ROOT` is the real path (`pwd -P`): under a symlinked folder (`/tmp` is `/private/tmp`), the workspace's own crates weren't recognized;
   - the CI step prints the diff when the check fails.
 - **Checked:** with a clean checkout of the tag and an empty `CARGO_HOME` (only `cargo fetch`, as on CI), the script writes the same file as here, byte for byte.
+
+### D-1106 · The third-party notices are written when the app is packaged, not kept in the repository (user)
+
+- **What (Chris):** after the v0.2.1 tag's CI run failed the notices check again, even with D-1105's fix: "Do we really need to check it as long as it's run in CI?" We don't.
+- **Why:** the notices matter only in the app, and only `tools/make-app.sh` builds the app, locally and on CI. Writing them there means they always match what was built. The checked-in copy needed its inputs hash, a test, a CI check, and a regeneration after each dependency change. And it never matched across machines: after D-1105 it still differed on the runner, though not here or in a clean local reproduction. Generating it removes that whole class of failure.
+- **Done:**
+  - `make-app.sh`'s assemble step runs `tools/third-party-notices.sh "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"`;
+  - the script takes the output path (default `target/THIRD-PARTY-NOTICES.txt`), fetches every platform's crates itself (`cargo fetch` for both lock files), and has no inputs hash;
+  - removed: the root's `THIRD-PARTY-NOTICES.txt`, `oxide-app`'s `tests/third_party_notices.rs` (and its `sha2` dev-dependency), and the workflow's check step;
+  - `NOTICE`, the README and `CLAUDE.md` follow.
+- **Not found:** why the runner's output still differed. With no file to compare, it no longer matters. If the notices on a CI build look wrong, compare a run's DMG with a local one.

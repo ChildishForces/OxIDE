@@ -183,7 +183,7 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 | `plugins/` | Example plugins |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against, each its own Cargo workspace |
-| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (`THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
+| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (the app's `THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
 | `packaging/` | The macOS bundle's `Info.plist`, entitlements, icon, About panel credits (`Credits.rtf`) and the DMG's read-me |
 | `docs/` | Decisions, ADRs, and the how-it-works docs |
 
@@ -248,11 +248,10 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
 
 - **To release:** bump `version` in `Cargo.toml`, commit, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). A tag that doesn't match the version fails the run.
 - **What a run gives:** the DMG as the run's artifact. A tag's run also attaches it to a **draft** GitHub Release with generated notes, for you to review and publish. The build number (`CFBundleVersion`) is the run's number.
-- **What a run checks:** that `THIRD-PARTY-NOTICES.txt` is current.
 - **What it needs:** five repository secrets. The run fails without them; they're listed, with how to make each, at the top of the workflow:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization.
 
 ## License
 
-Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), written by `tools/third-party-notices.sh` (D-1102); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
+Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `tools/third-party-notices.sh` writes as the app is packaged (D-1102, D-1106); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
