@@ -843,6 +843,9 @@ impl TabBar {
         self.hover_close_all = false;
         let max = (self.total_width() - self.view_width()).max(0.0);
         self.scroll = self.scroll.min(max);
+        // The selected tab kept in view, not under the button (as the
+        // owner's trailing room, D-1111).
+        self.scroll_to_selected();
         self.bounds
     }
 
@@ -1067,8 +1070,12 @@ impl TabBar {
         let view = self.view_width();
         let before = self.scroll;
         let max = (self.total_width() - view).max(0.0);
+        // A wider bar shows more: no scrolling past the last tab.
+        self.scroll = self.scroll.min(max);
         let fade = if self.inline { 0.0 } else { FADE };
-        if x - self.scroll < fade {
+        // A tab wider than the view shows its start (its title), not its
+        // end (D-1111).
+        if x - self.scroll < fade || w > view - 2.0 * fade {
             self.scroll = (x - fade).clamp(0.0, max);
         } else if x + w - self.scroll > view - fade {
             self.scroll = (x + w + fade - view).clamp(0.0, max);
@@ -1500,6 +1507,11 @@ impl Widget for TabBar {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
+        // Narrower or wider (a split, a resize; D-1111): the selected tab
+        // kept in view, when the tabs are placed below.
+        if b.w != self.bounds.w && self.selected.is_some() {
+            self.reveal_selected = true;
+        }
         self.bounds = b;
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
@@ -2007,6 +2019,67 @@ mod tests {
         // The first: at the very start, no fade there.
         let _ = b.set_selected(Some(0));
         assert_eq!(b.scroll, 0.0);
+    }
+
+    /// A split (D-1111): the bar narrower and the close-all button shown;
+    /// the selected tab stays in view, clear of the button, and a wider bar
+    /// doesn't stay scrolled past its last tab.
+    #[test]
+    fn the_selected_tab_stays_in_view_when_the_bar_narrows_or_shows_close_all() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = (0..5)
+            .map(|i| TabItem {
+                title: format!("module_with_a_long_name_{i}.md"),
+                ..Default::default()
+            })
+            .collect();
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(4));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree, w: f32| {
+            tree.layout((w, 400.0), 1.0, &mut text);
+            tree.invalidate(Rect::new(0.0, 0.0, w, 400.0));
+            tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        };
+        let in_view = |b: &TabBar| {
+            let r = b.tab_rect(4);
+            r.x >= b.bounds.x - 0.5 && r.x + r.w <= b.bounds.x + b.view_width() + 0.5
+        };
+        // Wide enough for all but the last: the last, selected, scrolled to.
+        paint(&mut tree, 1000.0);
+        assert!(in_view(tree.get_mut_quiet::<TabBar>(id).unwrap()));
+        // The window split: the bar half as wide.
+        paint(&mut tree, 500.0);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert!(in_view(b), "still in view, narrower");
+        // The close-all button shown: the tab moves clear of it.
+        let _ = b.set_close_all(true);
+        assert!(b.view_width() < b.bounds.w);
+        assert!(in_view(b), "clear of the close-all button");
+        // Narrower than the tab: its start shows, not its end.
+        let _ = b.set_close_all(true);
+        paint(&mut tree, 150.0);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        let r = b.tab_rect(4);
+        assert!(r.w > b.view_width());
+        assert!(
+            r.x >= b.bounds.x - 0.5 && r.x <= b.bounds.x + FADE + 0.5,
+            "its start at the left"
+        );
+        // Wide again: not scrolled past the last tab.
+        let _ = b.set_close_all(false);
+        paint(&mut tree, 4000.0);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.scroll, 0.0, "all the tabs fit");
     }
 
     /// S23's arrangements: wrapped onto rows (the bar taller), in a

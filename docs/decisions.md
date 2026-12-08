@@ -13701,3 +13701,19 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - when GitHub's runners move to macOS 27: `hdiutil create`/`attach` print deprecation warnings there (use `diskutil image`);
   - for the roadmap's wider CI item (the checks and the performance budgets), which this doesn't do.
+
+### D-1111 · The selected tab stays in view when its bar narrows or shows the close-all button (user)
+
+- **What (Chris):** "When the tab bar reaches the end of a split pane the close button cuts it off. Let's do the same thing we did with the editor/preview buttons", with a screenshot of a tab cut off at a split's right edge.
+- **Cause:** D-1095's switcher room (`set_trailing`) scrolls the selected tab clear of it, but two other changes to a bar's room didn't:
+  - D-344's close-all button showing (`set_close_all`) only clamped the scroll;
+  - a narrower bar (a split halving it, a resize) scrolled nothing.
+  So after a split, a pane's selected tab could end up under the close-all button or off the edge entirely. A snapshot showed epsilon's contents under a tab row showing delta.
+- **Done:**
+  - `set_close_all` scrolls to the selected tab, as `set_trailing` does.
+  - A bar drawn at another width scrolls to it again once its tabs are placed. A wider bar no longer stays scrolled past its last tab.
+  - A tab wider than the room left shows its start (its icon and title) rather than its end, which a narrow pane showed before.
+  - Tabs still fade out before the buttons, as in D-1095.
+- **Verified:**
+  - Test `the_selected_tab_stays_in_view_when_the_bar_narrows_or_shows_close_all` covers a bar narrowed from 1000 to 500 px, the close-all button shown, a 150 px bar narrower than the tab, and a wide bar not scrolled.
+  - App snapshots split five long-named Markdown files at 900 and 1500 px wide, and five text files (close-all only) at 1200. They show the selected tab in both panes, faded before the switcher and the close-all button.
