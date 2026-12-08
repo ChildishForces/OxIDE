@@ -49,6 +49,7 @@ pub(crate) struct ExternalFormat {
 impl ExternalFormat {
     /// Run `command` on `text` (`editor`'s, at `version`), waking `waker`
     /// when it's done.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         command: FormatCommand,

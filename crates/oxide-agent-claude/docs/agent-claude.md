@@ -9,7 +9,7 @@ Claude Code works with OxIDE in two ways. It can run inside OxIDE, in the agent 
 
 ## Claude Code inside OxIDE
 
-OxIDE runs Claude Code through its ACP adapter (`claude-agent-acp`), using your own Claude sign-in. If the adapter isn't installed, OxIDE fetches and runs it with `npx`, so Node needs to be installed. Turn Claude Code on or off in **Settings ▸ Tools ▸ AI Agents**, then start a session with {{action:agents.newSession}}. See [Coding agents](doc:coding-agents) for the chat itself.
+OxIDE runs Claude Code through its ACP adapter (`claude-agent-acp`), using your own Claude sign-in. If the adapter isn't installed, OxIDE fetches and runs it with the project's package manager as each session starts: the one chosen in **Settings ▸ Languages & Frameworks ▸ JavaScript Runtime ▸ Package manager**, or the one the project's lockfile names (`bunx` in a Bun project; see [Choosing the package manager](doc:profile-typescript#choosing-the-package-manager)), else `npx`. So Node, or another JavaScript package manager, needs to be installed. Turn Claude Code on or off in **Settings ▸ Tools ▸ AI Agents**, then start a session with {{action:agents.newSession}}. See [Coding agents](doc:coding-agents) for the chat itself.
 
 A session inside OxIDE gets the IDE's own tools: the Preview tools and the documentation tools (`mcp__oxide__docs_search`, `mcp__oxide__docs_read`, `mcp__oxide__docs_list`). Ask "how do I … in OxIDE?" and Claude looks it up. There's nothing to set up.
 

@@ -16,7 +16,8 @@ pub fn agent() -> AgentContribution {
         id: "codex",
         name: "Codex".into(),
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
-        command: command(&agents::program_dirs()),
+        command: command(&agents::program_dirs(), None),
+        resolve: Some(|root| command(&agents::program_dirs(), Some(root))),
         default_enabled: false,
         limits: None,
         subagents: None,
@@ -110,13 +111,14 @@ pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::
     all
 }
 
-/// How to start it from what's in `dirs`.
-pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
+/// How to start it from what's in `dirs`: in `root`'s project, fetched
+/// with its package manager (D-1089).
+pub fn command(dirs: &[PathBuf], root: Option<&std::path::Path>) -> Result<AgentCommand, String> {
     agents::installed_or_fetched(
         dirs,
         "codex-acp",
         &[],
-        None,
+        root,
         &agents::Fetch {
             package: ADAPTER,
             bin: None,
@@ -134,10 +136,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxide-codex-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(command(std::slice::from_ref(&dir)).is_err());
+        assert!(command(std::slice::from_ref(&dir), None).is_err());
         std::fs::write(dir.join("npx"), "").unwrap();
         assert_eq!(
-            command(std::slice::from_ref(&dir)).unwrap().args,
+            command(std::slice::from_ref(&dir), None).unwrap().args,
             ["-y", ADAPTER]
         );
         let _ = std::fs::remove_dir_all(&dir);

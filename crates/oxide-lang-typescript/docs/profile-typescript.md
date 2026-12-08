@@ -78,6 +78,8 @@ The same page, **Settings ▸ Languages & Frameworks ▸ JavaScript Runtime**, h
 
 If the package manager you chose isn't installed, OxIDE uses the first one that is, trying npm, pnpm, Bun and Yarn in that order, so a server can still start. If none is installed, it reports that it needs a JavaScript package manager (npm, pnpm, Bun or Yarn) to fetch the program.
 
+A coding agent's package manager is chosen as each of its sessions starts, from the setting and lockfile of the project it works in, so changing the setting takes effect on the next session. Use the project's own package manager: another one reads the project's `package.json` as it fetches, and may not understand it (npm stops on a Bun workspace's `workspaces` settings that it can't read).
+
 This setting belongs to the language rather than the profile, so it's there in every project, including ones that aren't JavaScript projects (another language's server may be fetched the same way). It's per project.
 
 ## The TypeScript language server

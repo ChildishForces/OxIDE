@@ -1940,9 +1940,12 @@ pub struct ImportsContribution {
 #[derive(Clone, Copy, Debug)]
 pub struct UnusedImports {
     pub codes: &'static [&'static str],
-    pub remove:
-        fn(&str, &[(std::ops::Range<usize>, String)]) -> Vec<(std::ops::Range<usize>, String)>,
+    pub remove: fn(&str, &[ByteEdit]) -> Vec<ByteEdit>,
 }
+
+/// A byte range of a file's text and what it becomes (or a diagnostic's
+/// range and message).
+pub type ByteEdit = (std::ops::Range<usize>, String);
 
 /// `path`'s language's own removal of unused imports, if it has one.
 pub fn unused_imports(imports: &[ImportsContribution], path: &Path) -> Option<UnusedImports> {

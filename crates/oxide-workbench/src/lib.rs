@@ -17650,6 +17650,7 @@ impl Workbench {
             name: "Custom agent".into(),
             icon: Some(oxide_ui::icons::tool_window_agents().clone()),
             command: agents::custom_command(""),
+            resolve: None,
             default_enabled: false,
             limits: None,
             subagents: None,

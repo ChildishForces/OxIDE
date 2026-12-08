@@ -32,7 +32,8 @@ pub fn agent() -> AgentContribution {
         id: "claude",
         name: "Claude Code".into(),
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
-        command: command(&agents::program_dirs()),
+        command: command(&agents::program_dirs(), None),
+        resolve: Some(|root| command(&agents::program_dirs(), Some(root))),
         default_enabled: true,
         limits: Some(limits),
         subagents: Some(subagents),
@@ -137,13 +138,14 @@ pub fn limits(meta: &Value) -> Option<Vec<Limit>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// How to start the adapter from what's in `dirs`.
-pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
+/// How to start the adapter from what's in `dirs`: in `root`'s project,
+/// fetched with its package manager (D-1089).
+pub fn command(dirs: &[PathBuf], root: Option<&std::path::Path>) -> Result<AgentCommand, String> {
     agents::installed_or_fetched(
         dirs,
         "claude-agent-acp",
         &[],
-        None,
+        root,
         &agents::Fetch {
             package: ADAPTER,
             bin: None,
@@ -186,14 +188,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxide-claude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(command(std::slice::from_ref(&dir)).is_err());
+        assert!(command(std::slice::from_ref(&dir), None).is_err());
         std::fs::write(dir.join("npx"), "").unwrap();
-        let c = command(std::slice::from_ref(&dir)).unwrap();
+        let c = command(std::slice::from_ref(&dir), None).unwrap();
         assert!(c.program.ends_with("npx"));
         assert_eq!(c.args, ["-y", ADAPTER]);
         assert!(c.env[0].1.starts_with(&dir.display().to_string()));
         std::fs::write(dir.join("claude-agent-acp"), "").unwrap();
-        let c = command(std::slice::from_ref(&dir)).unwrap();
+        let c = command(std::slice::from_ref(&dir), None).unwrap();
         assert!(c.program.ends_with("claude-agent-acp") && c.args.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

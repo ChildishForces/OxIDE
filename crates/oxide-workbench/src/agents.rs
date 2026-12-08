@@ -61,6 +61,11 @@ pub struct AgentContribution {
     pub icon: Option<Icon>,
     /// How to start it, or why it can't be (not installed).
     pub command: Result<AgentCommand, String>,
+    /// How to start it in a project's folder, worked out as a session
+    /// starts (D-1089), when that can differ from `command`: an agent that
+    /// isn't installed is fetched with the package manager the project's
+    /// settings choose, or its lockfile names (D-408). `None`: `command`.
+    pub resolve: Option<Resolver>,
     /// On until turned off in Settings ▸ Tools ▸ AI Agents (D-261).
     pub default_enabled: bool,
     /// The account's limits from a `usage_update`'s `_meta`, if this agent
@@ -84,6 +89,9 @@ pub struct AgentContribution {
     /// in a Terminal tab, instead of the chat.
     pub terminal: Option<TerminalCommand>,
 }
+
+/// Works out how to start an agent in a project's folder (D-1089).
+pub type Resolver = fn(&Path) -> Result<AgentCommand, String>;
 
 /// An agent's own terminal program (S26): what starts it, and the
 /// arguments that continue its last session in the folder (empty: it
@@ -322,6 +330,8 @@ pub fn program_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         let home = Path::new(&home);
         dirs.push(home.join(".local/bin"));
+        // Bun's installer's (D-1089: bunx fetches agents in Bun projects).
+        dirs.push(home.join(".bun/bin"));
         let nvm = home.join(".nvm/versions/node");
         let mut versions: Vec<PathBuf> = std::fs::read_dir(&nvm)
             .into_iter()
@@ -3016,14 +3026,19 @@ impl Agents {
                     && let Ok(cmd) = &self.agents[i].command
                 {
                     let w = wake.clone();
-                    let mut cmd = cmd.clone();
                     // Profiles' environment is this project's (a build
                     // folder): not for another project's sessions.
                     let home = self.home_of(slot).map(Path::to_path_buf);
+                    let dir = home.clone().unwrap_or_else(|| self.root.clone());
+                    // Worked out for the session's project now (D-1089):
+                    // its package manager, not the one at the app's start.
+                    let mut cmd = self.agents[i]
+                        .resolve
+                        .and_then(|r| r(&dir).ok())
+                        .unwrap_or_else(|| cmd.clone());
                     if home.is_none() {
                         cmd.env.extend(self.env.iter().cloned());
                     }
-                    let dir = home.clone().unwrap_or_else(|| self.root.clone());
                     // Its API key, when it signs in with one (S21).
                     if let (Some(var), Some(key)) = (
                         self.agents[i].api_key_env,
@@ -7547,6 +7562,7 @@ mod tests {
             name: "Fake".into(),
             icon: None,
             command: Err("not run".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -7791,6 +7807,7 @@ mod tests {
             name: "Fake".into(),
             icon: None,
             command: Err("not run".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: Some(read),
@@ -7931,6 +7948,7 @@ mod tests {
             name: "Fake".into(),
             icon: None,
             command: Err("not run".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: Some(read),
@@ -8087,6 +8105,7 @@ mod tests {
             name: "Fake".into(),
             icon: None,
             command: Err("not run".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8259,6 +8278,65 @@ mod tests {
         );
     }
 
+    /// An agent's command is worked out for the session's project as it
+    /// starts (D-1089), so the project's package manager fetches it: the
+    /// one the app started with isn't run.
+    #[test]
+    fn agents_resolve_their_command_for_the_project() {
+        if find_program("sh").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("oxide-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        fn resolve(root: &Path) -> Result<AgentCommand, String> {
+            Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"printf '%s' "$1" > "$1/resolved"; cat > /dev/null"#.into(),
+                    "sh".into(),
+                    root.display().to_string(),
+                ],
+                env: Vec::new(),
+            })
+        }
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), "touch started-at-launch".into()],
+                env: Vec::new(),
+            }),
+            resolve: Some(resolve),
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(root.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !root.join("resolved").is_file() && std::time::Instant::now() < end {
+            agents.poll(&mut tree, Some(wake.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let said = std::fs::read_to_string(root.join("resolved")).unwrap_or_default();
+        assert_eq!(said, root.display().to_string());
+        assert!(!root.join("started-at-launch").exists());
+        for rt in agents.runtimes.iter_mut().filter_map(Option::take) {
+            rt.client.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Another project's session opened here (D-1084): its agent runs in
     /// that project, without this project's environment or the IDE's
     /// tools; it may write there but not here; its record goes to that
@@ -8304,6 +8382,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8444,6 +8523,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8553,6 +8633,7 @@ done"#,
             name: "Fake".into(),
             icon: None,
             command: Err("not run".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8662,6 +8743,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8797,6 +8879,7 @@ done"##,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8898,6 +8981,7 @@ done"#;
                 args: vec!["-c".into(), script.into()],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -8979,6 +9063,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9061,6 +9146,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9322,6 +9408,7 @@ done"#,
                 args: vec!["-c".into(), script],
                 env: Vec::new(),
             }),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9437,6 +9524,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9471,6 +9559,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9532,6 +9621,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9589,6 +9679,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9633,6 +9724,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9670,6 +9762,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9720,6 +9813,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9781,6 +9875,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9849,6 +9944,7 @@ done"#,
             name: "X".into(),
             icon: None,
             command: Err("none".into()),
+            resolve: None,
             default_enabled: true,
             limits: None,
             subagents: None,
@@ -9911,6 +10007,7 @@ done"#,
             name: id.into(),
             icon: None,
             command: custom_command(""),
+            resolve: None,
             default_enabled: on,
             limits: None,
             subagents: None,

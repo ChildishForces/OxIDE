@@ -693,6 +693,7 @@ pub fn contribution(i: &Installed) -> crate::agents::AgentContribution {
         name: i.name.clone(),
         icon: Some(oxide_ui::icons::tool_window_agents().clone()),
         command: i.command(),
+        resolve: None,
         default_enabled: true,
         limits: None,
         subagents: None,

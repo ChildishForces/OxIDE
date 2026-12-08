@@ -16,7 +16,8 @@ pub fn agent() -> AgentContribution {
         id: "gemini",
         name: "Gemini CLI".into(),
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
-        command: command(&agents::program_dirs()),
+        command: command(&agents::program_dirs(), None),
+        resolve: Some(|root| command(&agents::program_dirs(), Some(root))),
         default_enabled: false,
         limits: None,
         subagents: None,
@@ -62,13 +63,14 @@ pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::
     all
 }
 
-/// How to start it from what's in `dirs`.
-pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
+/// How to start it from what's in `dirs`: in `root`'s project, fetched
+/// with its package manager (D-1089).
+pub fn command(dirs: &[PathBuf], root: Option<&std::path::Path>) -> Result<AgentCommand, String> {
     agents::installed_or_fetched(
         dirs,
         "gemini",
         &["--acp"],
-        None,
+        root,
         &agents::Fetch {
             package: PACKAGE,
             bin: None,
@@ -87,10 +89,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("npx"), "").unwrap();
-        let c = command(std::slice::from_ref(&dir)).unwrap();
+        let c = command(std::slice::from_ref(&dir), None).unwrap();
         assert_eq!(c.args, ["-y", PACKAGE, "--acp"]);
         std::fs::write(dir.join("gemini"), "").unwrap();
-        let c = command(std::slice::from_ref(&dir)).unwrap();
+        let c = command(std::slice::from_ref(&dir), None).unwrap();
         assert!(c.program.ends_with("gemini") && c.args == ["--acp"]);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -19,6 +19,7 @@ pub fn agent() -> AgentContribution {
         name: "OpenCode".into(),
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
         command: command(&dirs),
+        resolve: None,
         default_enabled: false,
         limits: None,
         subagents: None,
