@@ -178,6 +178,15 @@ jobs:
             gh release create "$GITHUB_REF_NAME" "$dmg" --draft --verify-tag \
               --title "OxIDE $VERSION" --generate-notes
           fi
+          # Which release has it, with a link, in the log and the run's summary
+          # (D-1109): a draft is listed apart from a release on another tag.
+          gh release view "$GITHUB_REF_NAME" --json url,isDraft,tagName,assets \
+            --jq '"\(.tagName) (\(if .isDraft then "draft" else "published" end)): \(.url)\nassets: \([.assets[].name] | join(", "))"' |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qxF "${dmg##*/}" || {
+            echo "::error::The release for $GITHUB_REF_NAME has no ${dmg##*/}"
+            exit 1
+          }
 
       - name: Remove the keychain
         if: always()

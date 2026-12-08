@@ -13752,3 +13752,12 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - `NOTARY_ISSUER_ID` may be empty, for an Individual key.
   - If Apple refuses, the step says what each value must be and how to check them locally (`notarytool history`).
 - **Not checked:** a run, which needs Chris's key; whether this notarytool accepts an Individual key (Apple's documentation says it does).
+
+### D-1109 · The DMG workflow's release step names the release it attached the DMG to
+
+- **What:** Chris's tag run went through the Draft release step, but the DMG wasn't on the release he looked at. The run can't be seen from here: the repository is private, and `gh` isn't installed locally.
+- **Why (likely):** the step attaches the DMG to the release of the tag that started the run (`v0.2.1`), creating a draft if there's none. A draft is listed apart from the published releases. A release made by hand on the older `0.2.1` tag (no `v`) is a different release.
+- **Done:**
+  - After uploading, the step prints the release's tag, whether it's a draft, its link and its assets, and adds them to the run's summary.
+  - It fails if the DMG isn't among the assets.
+- **Revisit:** if the DMG is missing from the release the step names.
