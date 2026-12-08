@@ -3,7 +3,7 @@ id: markdown
 title: Markdown
 group: Languages
 order: 60
-summary: Markdown documents: headings in Structure and breadcrumbs, sections that fold, links to files and headings that complete, navigate, find and rename, the preview with images, quotes, tasks and HTML, kept level with the editor, lists and tables that keep their shape as you type, the formatting toolbar, Insert, table actions, commands run from code blocks, and Reformat Code with hard wrap and Fill Paragraph.
+summary: Markdown documents: headings in Structure and breadcrumbs, sections that fold, links to files and headings that complete, navigate, find and rename, the preview with images, quotes, tasks and HTML, kept level with the editor, lists and tables that keep their shape as you type, tables lined up in the editor with markers over their columns and rows, the formatting toolbar, Insert, table actions, commands run from code blocks, and Reformat Code with hard wrap and Fill Paragraph.
 ---
 A Markdown file (`.md`, `.markdown`) opens with its preview beside it (see [File previews](doc:file-previews)). OxIDE reads Markdown itself: there's nothing to install.
 
@@ -107,9 +107,19 @@ With **Pandoc** installed (it's found on your `PATH` or where Homebrew puts it),
 
 {{action:editor.commentWithLineComment}} comments out each selected line as `[//]: # (…)`, a link reference that no Markdown renderer shows, so the comment stays out of the page and needs no closing line. Press it again to uncomment them. {{action:editor.commentWithBlockComment}} wraps the selection in `<!-- … -->` instead.
 
+## Tables in the editor
+
+A table is shown lined up in the editor, as in IntelliJ, even when its text isn't:
+
+![A table in the editor: its columns lined up, a marker over each column and before each row, and the menu of a column's marker](screenshot:markdown-table)
+
+- **Align table cells visually** (Settings ▸ Languages & Frameworks ▸ Markdown, on): each column is drawn as wide as its widest cell, a short cell padded as its delimiter row aligns it (`:--`, `:-:`, `--:`), and the delimiter row with dashes. The text doesn't change: what's in the file is what you typed. To line the text itself up, use **Reformat table** (below) or **Reformat table when typing** (above).
+- **Table inlays** (Settings ▸ Editor ▸ Inlay Hints, under Markdown, on): a marker over each column and one before each row. Click a column's for **Move Column Left** and **Right**, **Insert Column Left** and **Right**, **Select Column Cells**, **Align Left**, **Center** and **Right**, and **Remove Column**; a row's for **Move Row Up** and **Down**, **Insert Row Above** and **Below**, **Select Row**, and **Remove Row**. The caret goes into the column's or row's first cell, and what can't be done there (the header row moved, the only column removed) is grayed out.
+- **Incorrect table formatting** (an inspection, a weak warning, in Settings ▸ Editor ▸ Inspections under Markdown): a table whose text isn't lined up is underlined; {{action:editor.showIntentionActions}} on it offers **Reformat table**, and Code Cleanup reformats every one.
+
 ## Table actions
 
-With the caret in a table, {{action:editor.showIntentionActions}} offers what to do with its rows and columns, and so does Find Action:
+With the caret in a table, {{action:editor.showIntentionActions}} offers what to do with its rows and columns, and so does Find Action (and the markers' menus, above):
 
 - **Insert row above** and **below**, **Insert column left** and **right**;
 - **Move row up** and **down**, **Move column left** and **right**;

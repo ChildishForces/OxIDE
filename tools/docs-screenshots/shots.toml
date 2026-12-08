@@ -396,6 +396,18 @@ settle = 4
 input = "action:toolwindow.project;wait:1500"
 
 [[shot]]
+name = "markdown-table"
+crop = [306, 228, 640, 370]
+crate = "crates/oxide-lang-markdown"
+images = "docs/images"
+page = "markdown"
+section = "tables-in-the-editor"
+project = "previews"
+open = ["notes.md:15:5"]
+settle = 4
+input = "action:toolwindow.project;wait:1500;click:1066,100;wait:600;click:990,131;wait:800;move:561,335;click:561,335;wait:800"
+
+[[shot]]
 name = "table-view"
 crop = [306, 44, 854, 250]
 page = "file-previews"

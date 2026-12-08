@@ -280,6 +280,10 @@ tokens! {
     EDITOR_SEPARATOR = "editor.method_separator";
     INLAY_TEXT = "editor.inlay_text";
     INLAY_BACKGROUND = "editor.inlay_background";
+    /// A table's markers over its columns and before its rows (D-1092):
+    /// at rest, and hovered.
+    TABLE_MARKER = "editor.table_marker";
+    TABLE_MARKER_HOVER = "editor.table_marker_hover";
     /// Snippet stops: the current one and the others.
     SNIPPET_CURRENT = "editor.snippet_current";
     SNIPPET_STOP = "editor.snippet_stop";

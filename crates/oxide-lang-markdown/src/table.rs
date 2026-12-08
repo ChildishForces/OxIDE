@@ -73,6 +73,50 @@ fn segments(line: &str) -> Vec<(String, usize, usize, usize, usize)> {
         .collect()
 }
 
+/// A row's cells' rooms (chars between its pipes or edges), as
+/// [`segments`] has them, without their text: for finding every table on
+/// each edit (D-1092).
+fn rooms(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut pipes = Vec::new();
+    let (mut code, mut escaped) = (false, false);
+    let (mut lead, mut in_lead, mut end) = (0, true, 0);
+    for (i, c) in line.chars().enumerate() {
+        if in_lead && c.is_whitespace() {
+            lead = i + 1;
+        } else {
+            in_lead = false;
+        }
+        if !c.is_whitespace() {
+            end = i + 1;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '`' => code = !code,
+            '|' if !code => pipes.push(i),
+            _ => {}
+        }
+    }
+    let mut a = lead;
+    let mut ps = pipes.as_slice();
+    if ps.first() == Some(&lead) {
+        a = lead + 1;
+        ps = &ps[1..];
+    }
+    let mut out = Vec::with_capacity(ps.len() + 1);
+    for &p in ps {
+        out.push(a..p);
+        a = p + 1;
+    }
+    if a < end {
+        out.push(a..end);
+    }
+    out
+}
+
 /// A row's cells and where each one's text starts and ends.
 fn cells(line: &str) -> Vec<(String, usize, usize)> {
     segments(line)
@@ -333,6 +377,234 @@ impl Table {
     }
 }
 
+/// Align table cells visually (D-1092): IntelliJ's setting on Languages
+/// & Frameworks ▸ Markdown.
+pub const ALIGN_VISUALLY: &str = "markdown.tables.alignVisually";
+/// Table inlays (D-1092): IntelliJ's Editor ▸ Inlay Hints ▸ Markdown.
+pub const INLAYS: &str = "markdown.tables.inlays";
+
+pub fn settings(page: &'static str) -> Vec<oxide_workbench::settings::SettingDef> {
+    use oxide_workbench::settings::SettingDef;
+    vec![
+        SettingDef::bool(ALIGN_VISUALLY, "Align table cells visually", page, true).help(
+            "A table's cells and pipes are lined up in the editor as its columns' widest cells need, without changing the text.",
+        ),
+        SettingDef::bool(INLAYS, "Table inlays", "Editor/Inlay Hints", true)
+            .help("Markers over a Markdown table's columns and before its rows. Click one for what to do with its column or row: move, insert, select, align or remove.")
+            .section("Markdown"),
+    ]
+}
+
+/// Tables in Markdown files (D-1092): lined up in the view, with markers
+/// whose menus offer the table actions (D-677), as IntelliJ's.
+pub fn contribution(
+    extensions: Vec<&'static str>,
+) -> oxide_workbench::language::TablesContribution {
+    let column = |a: &'static str, t: &'static str| (a, t);
+    oxide_workbench::language::TablesContribution {
+        extensions,
+        make: make_finder,
+        column_actions: vec![
+            vec![
+                column("markdown.table.moveColumnLeft", "Move Column Left"),
+                column("markdown.table.moveColumnRight", "Move Column Right"),
+                column("markdown.table.insertColumnLeft", "Insert Column Left"),
+                column("markdown.table.insertColumnRight", "Insert Column Right"),
+                column("markdown.table.selectColumn", "Select Column Cells"),
+            ],
+            vec![
+                column("markdown.table.alignLeft", "Align Left"),
+                column("markdown.table.alignCenter", "Align Center"),
+                column("markdown.table.alignRight", "Align Right"),
+            ],
+            vec![column("markdown.table.removeColumn", "Remove Column")],
+        ],
+        row_actions: vec![
+            vec![
+                ("markdown.table.moveRowUp", "Move Row Up"),
+                ("markdown.table.moveRowDown", "Move Row Down"),
+                ("markdown.table.insertRowAbove", "Insert Row Above"),
+                ("markdown.table.insertRowBelow", "Insert Row Below"),
+                ("markdown.table.selectRow", "Select Row"),
+            ],
+            vec![("markdown.table.removeRow", "Remove Row")],
+        ],
+    }
+}
+
+fn make_finder(
+    s: &oxide_workbench::settings::Settings,
+) -> Option<(oxide_editor::TableFinder, oxide_editor::TableOptions)> {
+    let options = oxide_editor::TableOptions {
+        align: s.bool(ALIGN_VISUALLY),
+        markers: s.bool(INLAYS),
+    };
+    (options.align || options.markers).then(|| {
+        (
+            std::sync::Arc::new(find) as oxide_editor::TableFinder,
+            options,
+        )
+    })
+}
+
+/// Every table in `rope` (D-1092): a header row, its delimiter row (as
+/// many cells), and the rows after it with a pipe, outside fenced code.
+pub fn find(rope: &Rope) -> Vec<oxide_editor::TextTable> {
+    use oxide_editor::{CellAlign, TableCell, TableRow, TextTable};
+    let text = rope.to_string();
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let mut out = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let t = line.trim_start();
+        // Fenced code: from ``` or ~~~ to as many again.
+        let mark = t.chars().next().filter(|c| *c == '`' || *c == '~');
+        if let Some(c) = mark {
+            let n = t.chars().take_while(|x| *x == c).count();
+            if n >= 3 {
+                match fence {
+                    None => fence = Some((c, n)),
+                    Some((f, m)) if f == c && n >= m && t[n..].trim().is_empty() => fence = None,
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+        }
+        if fence.is_some()
+            || !line.contains('|')
+            || i + 1 >= lines.len()
+            || !lines[i + 1].contains('-')
+            || !is_delimiter(lines[i + 1])
+        {
+            i += 1;
+            continue;
+        }
+        let rule = segments(lines[i + 1]);
+        if rooms(line).len() != rule.len() {
+            i += 1;
+            continue;
+        }
+        let aligns: Vec<CellAlign> = rule
+            .iter()
+            .map(|(t, ..)| match align_of(t) {
+                Align::Right => CellAlign::Right,
+                Align::Center => CellAlign::Center,
+                _ => CellAlign::Left,
+            })
+            .collect();
+        let row = |l: &str, rule: bool| TableRow {
+            cells: rooms(l)
+                .into_iter()
+                .enumerate()
+                .map(|(k, room)| TableCell {
+                    room,
+                    align: aligns.get(k).copied().unwrap_or_default(),
+                })
+                .collect(),
+            rule,
+        };
+        let mut rows = vec![row(line, false), row(lines[i + 1], true)];
+        let mut j = i + 2;
+        while j < lines.len() && lines[j].contains('|') && !lines[j].trim().is_empty() {
+            let t = lines[j].trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                break;
+            }
+            rows.push(row(lines[j], false));
+            j += 1;
+        }
+        out.push(TextTable {
+            first_line: i,
+            rows,
+        });
+        i = j;
+    }
+    out
+}
+
+/// IntelliJ's "Incorrect table formatting" (D-1092).
+pub const INCORRECT_FORMATTING: &str = "MarkdownIncorrectTableFormatting";
+
+/// Tables whose text isn't lined up (D-1092), as IntelliJ's inspection:
+/// a weak warning over each, its fix the table lined up.
+pub fn inspections(
+    extensions: Vec<&'static str>,
+) -> oxide_workbench::inspections::InspectionContribution {
+    use oxide_workbench::inspections::{
+        InspectionContribution, InspectionDef, Level, LocalRequest,
+    };
+    InspectionContribution {
+        extensions,
+        catalogue: Some(|| {
+            vec![InspectionDef {
+                description: "A table whose columns aren't lined up in its text: each cell padded to its column's widest, as its delimiter row aligns it. The fix lines it up.".into(),
+                level: Level::WeakWarning,
+                cleanup: true,
+                batch: true,
+                ..InspectionDef::new(INCORRECT_FORMATTING, "Incorrect table formatting", &["Markdown"])
+            }]
+        }),
+        local: Some((
+            "Markdown",
+            std::sync::Arc::new(|req: &LocalRequest| {
+                if !(req.enabled)(INCORRECT_FORMATTING) {
+                    return Vec::new();
+                }
+                unformatted(req.text)
+            }),
+        )),
+        ..Default::default()
+    }
+}
+
+/// Each table in `text` that isn't lined up, with its fix.
+fn unformatted(text: &str) -> Vec<oxide_workbench::inspections::Found> {
+    use oxide_workbench::inspections::{Fix, FixAction, Found};
+    let rope = Rope::from_str(text);
+    let mut out = Vec::new();
+    for t in find(&rope) {
+        let last = t.first_line + t.rows.len() - 1;
+        let start = rope.line_to_byte(t.first_line);
+        let line = rope.line(last).to_string();
+        let end = rope.line_to_byte(last) + line.trim_end_matches(['\n', '\r']).len();
+        let own = &text[start..end];
+        // Lines as Table reads them (a CRLF file's returns aside).
+        let lines: String = own
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let Some(table) = Table::parse(&lines, t.first_line) else {
+            continue;
+        };
+        let fmt = table.formatted().text;
+        if fmt == lines {
+            continue;
+        }
+        let fixed = if own.contains("\r\n") {
+            fmt.replace('\n', "\r\n")
+        } else {
+            fmt
+        };
+        out.push(Found {
+            range: start..end,
+            id: INCORRECT_FORMATTING.into(),
+            message: "Table is not correctly formatted".into(),
+            fixes: vec![Fix {
+                title: "Reformat table".into(),
+                action: FixAction::Edits(vec![(start..end, fixed)]),
+            }],
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +638,48 @@ mod tests {
         assert_eq!(t.rows.len(), 3);
         assert!(Table::at(&rope, 0).is_none());
         assert!(Table::at(&rope, 6).is_none());
+    }
+
+    #[test]
+    fn finds_tables_for_the_editor() {
+        let rope = Rope::from_str(
+            "# T\n\n| a | b |\n|:-|--:|\n| 1 | 22 |\n\n```\n| x | y |\n|---|---|\n```\n\na | b\n--|--\n",
+        );
+        let t = find(&rope);
+        assert_eq!(t.len(), 2, "not the one in code: {t:?}");
+        assert_eq!(t[0].first_line, 2);
+        assert_eq!(t[0].rows.len(), 3);
+        assert!(t[0].rows[1].rule && !t[0].rows[2].rule);
+        assert_eq!(t[0].rows[2].cells[1].room, 5..9);
+        assert_eq!(t[0].rows[0].cells[1].align, oxide_editor::CellAlign::Right);
+        assert_eq!(t[1].first_line, 11);
+        assert_eq!(t[1].rows[0].cells[0].room, 0..2);
+    }
+
+    #[test]
+    fn rooms_are_the_segments_rooms() {
+        for l in [
+            "| a | b |",
+            "a | b",
+            "  | `x|y` | z\\| |",
+            "|---|:-:|",
+            "| |",
+        ] {
+            let seg: Vec<_> = segments(l).into_iter().map(|(.., a, b)| a..b).collect();
+            assert_eq!(rooms(l), seg, "{l}");
+        }
+    }
+
+    #[test]
+    fn unformatted_tables_are_found_with_their_fix() {
+        let text = "x\n\n| a | b |\n|---|---|\n| long | 1 |\n\n| ok  | b   |\n|-----|-----|\n| yes | 1   |\n";
+        let found = unformatted(text);
+        assert_eq!(found.len(), 1, "the lined-up one isn't");
+        let f = &found[0];
+        assert_eq!(&text[f.range.clone()], "| a | b |\n|---|---|\n| long | 1 |");
+        let oxide_workbench::inspections::FixAction::Edits(e) = &f.fixes[0].action else {
+            panic!("edits");
+        };
+        assert_eq!(e[0].1, "| a    | b   |\n|------|-----|\n| long | 1   |");
     }
 }

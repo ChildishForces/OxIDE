@@ -2660,6 +2660,9 @@ impl Agents {
                 let m = clicks.clone();
                 list = list.on_menu(move |_, _, at| m.borrow_mut().push(PanelClick::Menu(at)));
                 list.set_inset_top(3.0);
+                // A hairline under New Session once the rows are scrolled
+                // (D-1092), as the Project view's under its header.
+                list.set_top_hairline(true);
                 let list = tree.add_child(column, list);
                 let bottom = tree.add_child(
                     column,

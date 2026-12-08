@@ -223,6 +223,9 @@ pub struct LanguageContributions {
     pub pairs: Vec<PairsContribution>,
     /// Its own keys: Enter, Tab and the like in its files (D-674).
     pub keys: Vec<KeysContribution>,
+    /// Tables in its files (D-1092): lined up in the view, with markers
+    /// over their columns and before their rows.
+    pub text_tables: Vec<TablesContribution>,
     /// Its own editor commands (D-675): actions in its files, with keys,
     /// in the floating toolbar over a selection and the Insert popup.
     pub commands: Vec<CommandsContribution>,
@@ -1430,6 +1433,44 @@ impl PairsContribution {
 pub struct KeysContribution {
     pub extensions: Vec<&'static str>,
     pub make: fn(&crate::settings::Settings) -> Option<oxide_text::KeyHook>,
+}
+
+/// Tables in a language's files (D-1092), as IntelliJ's Markdown tables:
+/// `make` gives the finder and what's shown (cells lined up in the view,
+/// markers) for the settings, on open and again when they change (`None`:
+/// nothing). A marker clicked puts the caret in the cell it stands for and
+/// opens a menu of the language's actions: `column_actions` for a
+/// column's, `row_actions` for a row's (groups, separated; each an action
+/// and its title).
+#[derive(Clone)]
+pub struct TablesContribution {
+    pub extensions: Vec<&'static str>,
+    pub make: fn(
+        &crate::settings::Settings,
+    ) -> Option<(oxide_editor::TableFinder, oxide_editor::TableOptions)>,
+    pub column_actions: Vec<Vec<(&'static str, &'static str)>>,
+    pub row_actions: Vec<Vec<(&'static str, &'static str)>>,
+}
+
+/// The language's tables for `path` (D-1092), as its settings have them.
+pub fn tables_for(
+    tables: &[TablesContribution],
+    path: &Path,
+    settings: &crate::settings::Settings,
+) -> (
+    Option<oxide_editor::TableFinder>,
+    oxide_editor::TableOptions,
+) {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    match tables
+        .iter()
+        .find(|t| t.extensions.contains(&ext))
+        .and_then(|t| (t.make)(settings))
+    {
+        Some((f, o)) => (Some(f), o),
+        None => (None, oxide_editor::TableOptions::default()),
+    }
 }
 
 /// What an editor command is given (D-675): the file, its text, the
@@ -2886,6 +2927,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.shell_commands.extend(c.shell_commands);
         all.pairs.extend(c.pairs);
         all.keys.extend(c.keys);
+        all.text_tables.extend(c.text_tables);
         all.commands.extend(c.commands);
         all.statements.extend(c.statements);
         all.scheme_demos.extend(c.scheme_demos);

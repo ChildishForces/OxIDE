@@ -2948,6 +2948,83 @@ mod verify {
             }),
         ));
 
+        // Tables (D-1092): a Markdown table inserted, then shown lined up
+        // with markers; a cell typed wider and narrower (the other rows
+        // pad again), a marker hovered, its delimiter deleted (it goes,
+        // the markers' row with it).
+        let table_at: Rc<std::cell::Cell<usize>> = Default::default();
+        let ta = table_at.clone();
+        steps.push((
+            "table: inserted",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                let at = e.buffer.line_col_to_char(line, 0);
+                ta.set(at);
+                let table = "| a | bb |\n|---|---|\n| ccc | d |\n".to_string();
+                let mut rects = e.apply_edits_keeping_caret(vec![(at..at, table)]);
+                // The caret into cell `a`, the editor focused, for typing.
+                rects.extend(e.set_selections(&[oxide_text::Selection::caret(at + 3)]));
+                for r in rects {
+                    t.invalidate(r);
+                }
+                t.set_focus(Some(editor));
+            }),
+        ));
+        steps.push((
+            "table: shown lined up, with markers",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let finder: oxide_editor::TableFinder =
+                    std::sync::Arc::new(oxide_lang_markdown::find_tables);
+                let on = oxide_editor::TableOptions {
+                    align: true,
+                    markers: true,
+                };
+                if e.set_tables(Some(finder), on) {
+                    let f = t.frame(editor);
+                    t.invalidate(f);
+                }
+            }),
+        ));
+        let ta = table_at.clone();
+        steps.push((
+            "table: a cell typed wider",
+            Box::new(move |t: &mut WidgetTree| {
+                let _ = ta.get();
+                t.key_event(&Event::Ime(Ime::Commit("x".into())));
+                t.key_event(&Event::Ime(Ime::Commit("y".into())));
+            }),
+        ));
+        steps.push((
+            "table: narrower again",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::DELETE_BACKWARD);
+            }),
+        ));
+        let ta = table_at.clone();
+        steps.push((
+            "table: a column's marker hovered",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let r = e.char_rect(ta.get() + 2);
+                t.mouse_moved((r.x + r.w, r.y - r.h / 2.0));
+            }),
+        ));
+        let ta = table_at.clone();
+        steps.push((
+            "table: its delimiter deleted (it goes)",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let line = e.buffer.char_to_line_col(ta.get()).0 + 1;
+                let a = e.buffer.line_col_to_char(line, 0);
+                let b = e.buffer.line_col_to_char(line + 1, 0);
+                for r in e.apply_edits_keeping_caret(vec![(a..b, String::new())]) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {

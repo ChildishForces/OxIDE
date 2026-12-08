@@ -32,7 +32,7 @@ pub const HINT_TEXT: oxide_ui::theme::Token = oxide_ui::theme::INLAY_TEXT;
 pub const HINT_BG: oxide_ui::theme::Token = oxide_ui::theme::INLAY_BACKGROUND;
 
 /// One hint in a display line.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Insert {
     /// Buffer byte it sits at.
     pub byte: usize,
@@ -45,6 +45,12 @@ pub struct Insert {
     /// `text` (the character's own, written over with the rest of its
     /// name) the chip goes on over.
     pub chip: usize,
+    /// Unlabelled text drawn as the text before it is (a table's
+    /// delimiter row padded with its dashes, D-1092).
+    pub fill: bool,
+    /// A table row's marker (D-1092): its room, the editor drawing the
+    /// marker in it.
+    pub handle: bool,
 }
 
 /// Characters that show nothing, or look like a space, and their names
@@ -123,6 +129,7 @@ impl Display {
                     label: 0..0,
                     before_next: false,
                     chip: 0,
+                    ..Insert::default()
                 });
                 col += n;
             } else {
@@ -158,6 +165,7 @@ impl Display {
                     label: 0..split,
                     before_next: false,
                     chip: n,
+                    ..Insert::default()
                 });
                 over.push((b, name[split..].to_string()));
             }
@@ -266,9 +274,34 @@ impl Display {
                 },
             ));
         }
+        // Fillers as the text before them (D-1092).
+        for (at, i) in self.insert_starts() {
+            if !i.fill || i.byte == 0 {
+                continue;
+            }
+            if let Some((_, style)) = spans
+                .iter()
+                .find(|(r, _)| r.start < i.byte && i.byte <= r.end)
+            {
+                out.push((at..at + i.text.len(), *style));
+            }
+        }
         out.retain(|(r, _)| r.start < r.end);
         out.sort_by_key(|(r, _)| r.start);
         out
+    }
+
+    /// Where each insert starts in the display line, and the insert.
+    pub fn insert_starts(&self) -> Vec<(usize, &Insert)> {
+        let mut shift = 0;
+        self.inserts
+            .iter()
+            .map(|i| {
+                let at = i.byte + shift;
+                shift += i.text.len();
+                (at, i)
+            })
+            .collect()
     }
 
     /// Each hint's label in the display line (for its background), and
@@ -302,6 +335,7 @@ pub fn insert(byte: usize, inlay: &Inlay) -> Insert {
         label: left.len()..left.len() + inlay.label.len(),
         before_next: inlay.before_next,
         chip: 0,
+        ..Insert::default()
     }
 }
 

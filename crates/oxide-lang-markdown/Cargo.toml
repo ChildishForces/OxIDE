@@ -10,6 +10,7 @@ license.workspace = true
 # other languages' injections (Rust doc comments).
 [dependencies]
 oxide-workbench.workspace = true
+oxide-editor.workspace = true
 oxide-syntax.workspace = true
 oxide-render.workspace = true
 # The Markdown grammars, block and inline; C, MIT (D-080).

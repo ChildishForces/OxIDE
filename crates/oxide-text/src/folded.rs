@@ -418,6 +418,28 @@ impl WrapMap {
         self.lines.splice(old, fresh);
     }
 
+    /// Lines `lines` wrapped again, with `extra(i)`: columns drawn before
+    /// char columns of line `i` that aren't in its text (a table's
+    /// spacers, D-1092).
+    pub fn rewrap_with(
+        &mut self,
+        lines: std::ops::Range<usize>,
+        line: impl Fn(usize) -> String,
+        extra: impl Fn(usize) -> Vec<(usize, usize)>,
+        tab: usize,
+    ) {
+        for i in lines.start..lines.end.min(self.lines.len()) {
+            let text = line(i);
+            let ins = extra(i);
+            let wide = text.chars().count() + ins.iter().map(|e| e.1).sum::<usize>();
+            self.lines[i] = if wide > self.cols {
+                wrap_line_with(&text, self.cols, tab, &ins)
+            } else {
+                (0, Vec::new())
+            };
+        }
+    }
+
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
@@ -465,6 +487,19 @@ impl WrapMap {
 /// at the last space that fits (the space stays at the end of the row),
 /// else mid-word. Tabs go to the next stop of `tab`.
 pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
+    wrap_line_with(text, cols, tab, &[])
+}
+
+/// [`wrap_line`] with `extra` columns drawn before char columns (column,
+/// width; D-1092). What's drawn before a row's first char stays at the
+/// end of the row before.
+pub fn wrap_line_with(
+    text: &str,
+    cols: usize,
+    tab: usize,
+    extra: &[(usize, usize)],
+) -> (u32, Vec<u32>) {
+    let ins = |k: usize| -> usize { extra.iter().filter(|e| e.0 == k).map(|e| e.1).sum() };
     let chars: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().collect();
     let cols = cols.max(8);
     let width = |c: char, at: usize| {
@@ -493,8 +528,9 @@ pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        let w = width(c, x);
-        if x + w > room && i > start {
+        let e = if i == start && i > 0 { 0 } else { ins(i) };
+        let w = width(c, x + e);
+        if x + e + w > room && i > start {
             let at = match last_space {
                 Some(s) if s > start => s,
                 _ => i,
@@ -505,11 +541,14 @@ pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
             last_space = None;
             // Columns of what moved to the new row.
             x = (start..i)
-                .map(|k| if chars[k] == '\t' { tab.max(1) } else { 1 })
+                .map(|k| {
+                    let w = if chars[k] == '\t' { tab.max(1) } else { 1 };
+                    w + if k > start { ins(k) } else { 0 }
+                })
                 .sum();
             continue;
         }
-        x += w;
+        x += e + w;
         if c == ' ' && i + 1 < chars.len() && chars[i + 1] != ' ' && i + 1 > start {
             last_space = Some(i + 1);
         }
@@ -521,6 +560,15 @@ pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
 #[cfg(test)]
 mod wrap_tests {
     use super::*;
+
+    /// Columns drawn before chars (D-1092) take room on the row.
+    #[test]
+    fn extra_columns_take_room() {
+        assert_eq!(wrap_line_with("| a | b |", 10, 4, &[]).1, Vec::<u32>::new());
+        // Two before the first pipe, three after `a`: 14 columns.
+        let (_, b) = wrap_line_with("| a | b |", 10, 4, &[(0, 2), (3, 3)]);
+        assert_eq!(b, [4], "`  | a    ` / `| b |`");
+    }
 
     #[test]
     fn lines_wrap_at_spaces_with_their_indent() {

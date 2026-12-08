@@ -20,9 +20,13 @@ use std::time::{Duration, Instant};
 
 pub mod inlay;
 pub mod snippet;
+pub mod table;
 
 pub use inlay::Inlay;
 pub use oxide_render::SpanStyle;
+pub use table::{
+    CellAlign, TableCell, TableClick, TableFinder, TableMarker, TableOptions, TableRow, TextTable,
+};
 
 /// A piece of the hints over a line (D-481), as IntelliJ's code vision
 /// over a declaration: "3 usages", an author with a person icon. Shown on
@@ -769,6 +773,9 @@ struct ViewState {
     /// Rows the text takes (soft wrap can change them without a line
     /// count change, D-217).
     rows: usize,
+    /// Each table's first line, rows and how it's laid out (D-1092): a
+    /// cell typed wider moves its column's other rows.
+    tables: std::rc::Rc<Vec<(usize, usize, u64)>>,
 }
 
 /// A background over a range (lines or chars) of a document.
@@ -914,6 +921,16 @@ pub struct EditorView {
     hint_spans: std::cell::RefCell<HashMap<usize, Vec<(f32, f32)>>>,
     hint_hover: Option<(usize, usize)>,
     hint_clicks: Vec<(usize, usize)>,
+    /// Tables (D-1092): the language's finder and what's shown of them,
+    /// the tables laid out for a version, the marker under the mouse
+    /// (its table's first line), and markers clicked since asked.
+    table_finder: Option<table::TableFinder>,
+    table_options: table::TableOptions,
+    table_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<table::Laid>)>>,
+    table_hover: Option<(usize, table::TableMarker)>,
+    table_clicks: Vec<table::TableClick>,
+    /// The tables soft wrap last took in (their signatures).
+    wrapped_tables: std::rc::Rc<Vec<(usize, usize, u64)>>,
     /// Collapsed folds shown as one labelled row instead of their first
     /// line ("⋯ 23 unchanged lines" in a diff, D-297), by fold marker.
     fold_labels: HashMap<usize, String>,
@@ -1218,13 +1235,29 @@ impl EditorView {
                 });
             }
             // Hints over lines: a row before each one's text (D-481).
+            let mut hinted = HashSet::new();
             for (m, _) in &self.line_hints {
                 if let Some(r) = self.buffer.marker(*m) {
+                    let line = self.buffer.char_to_line_col(r.start).0;
+                    hinted.insert(line);
                     regions.push(oxide_text::Region {
-                        line: self.buffer.char_to_line_col(r.start).0,
+                        line,
                         above: 1,
                         ..oxide_text::Region::default()
                     });
+                }
+            }
+            // A table's column markers: a row over it (D-1092), shared
+            // with any hints there.
+            if let Some(laid) = self.tables().filter(|l| l.options.markers) {
+                for &line in laid.bars.keys() {
+                    if hinted.insert(line) {
+                        regions.push(oxide_text::Region {
+                            line,
+                            above: 1,
+                            ..oxide_text::Region::default()
+                        });
+                    }
                 }
             }
             // Soft wrap: a line's later rows (D-217).
@@ -1605,6 +1638,7 @@ impl EditorView {
                     |i| buffer.line(i),
                     tab,
                 );
+                self.wrap_tables(Some(a..b + 1));
             }
             _ => {
                 let long: Vec<bool> = self
@@ -1618,9 +1652,63 @@ impl EditorView {
                     |i| buffer.line(i),
                     tab,
                 )));
+                self.wrapped_tables = Default::default();
+                self.wrap_tables(None);
             }
         }
         self.wrap_generation += 1;
+    }
+
+    /// Tables' rows wrapped again with what's drawn in them that isn't
+    /// text (D-1092): those laid out anew since last wrapped, those gone,
+    /// and those touching `edited`.
+    fn wrap_tables(&mut self, edited: Option<Range<usize>>) {
+        let laid = self.tables();
+        let now = laid
+            .as_ref()
+            .map(|l| l.signature.clone())
+            .unwrap_or_default();
+        let old = std::mem::replace(&mut self.wrapped_tables, now.clone());
+        let mut lines: Vec<Range<usize>> = now
+            .iter()
+            .filter(|t| {
+                !old.contains(t)
+                    || edited
+                        .as_ref()
+                        .is_some_and(|e| e.start < t.0 + t.1 && t.0 < e.end)
+            })
+            .chain(old.iter().filter(|t| !now.contains(t)))
+            .map(|t| t.0..t.0 + t.1)
+            .collect();
+        lines.retain(|r| !r.is_empty());
+        if lines.is_empty() {
+            return;
+        }
+        let tab = self.buffer.format().indent.width.max(1);
+        let buffer = &self.buffer;
+        let Some(w) = self.wrap.as_mut() else {
+            return;
+        };
+        let w = std::rc::Rc::make_mut(w);
+        for r in lines {
+            w.rewrap_with(
+                r,
+                |i| buffer.line(i),
+                |i| {
+                    let Some(ins) = laid.as_ref().and_then(|l| l.inserts.get(&i)) else {
+                        return Vec::new();
+                    };
+                    let text = buffer.line(i);
+                    ins.iter()
+                        .map(|x| {
+                            let col = text[..x.byte.min(text.len())].chars().count();
+                            (col, x.text.chars().count())
+                        })
+                        .collect()
+                },
+                tab,
+            );
+        }
     }
 
     /// Row `sub` of a wrapped line: its first and end char columns, its
@@ -2874,6 +2962,7 @@ impl EditorView {
             || self.change_at(pos).is_some()
             || self.number_line(pos).is_some()
             || self.hint_part_at(pos).is_some()
+            || self.table_marker_at(pos).is_some()
         {
             CursorIcon::Pointer
         } else if contains(&self.text_rect(), pos) {
@@ -3001,6 +3090,12 @@ impl EditorView {
             hint_spans: Default::default(),
             hint_hover: None,
             hint_clicks: Vec::new(),
+            table_finder: None,
+            table_options: table::TableOptions::default(),
+            table_cache: Default::default(),
+            table_hover: None,
+            table_clicks: Vec::new(),
+            wrapped_tables: Default::default(),
             fold_generation: 0,
             fold_labels: HashMap::new(),
             stripe_marks: Vec::new(),
@@ -3332,7 +3427,17 @@ impl EditorView {
         let specials = self.visuals.special_chars
             && !text.is_ascii()
             && text.chars().any(|c| inlay::special_name(c).is_some());
-        if self.inlays.is_empty() && self.extra_inlays.is_empty() && !tabs && !specials {
+        // A table row's spacers and marker (D-1092).
+        let table: Vec<inlay::Insert> = self
+            .tables()
+            .and_then(|l| l.inserts.get(&line).cloned())
+            .unwrap_or_default();
+        if self.inlays.is_empty()
+            && self.extra_inlays.is_empty()
+            && table.is_empty()
+            && !tabs
+            && !specials
+        {
             return inlay::Display::default();
         }
         let version = self.buffer.version();
@@ -3340,11 +3445,12 @@ impl EditorView {
         if index.as_ref().is_none_or(|(v, _)| *v != version) {
             *index = Some((version, self.inlays_by_line()));
         }
-        let inserts: Vec<inlay::Insert> = index
+        let mut inserts: Vec<inlay::Insert> = index
             .as_ref()
             .and_then(|(_, by_line)| by_line.get(&line).cloned())
             .unwrap_or_default();
         drop(index);
+        inserts.extend(table);
         if tabs || specials {
             // Tabs to the file's tab stops (D-150).
             let width = self.buffer.format().indent.width;
@@ -3375,10 +3481,16 @@ impl EditorView {
         let (line, col_char) = self.buffer.char_to_line_col(at);
         let col = self.display_col(line, col_char);
         // Wrapped (D-217): on its row, from that row's start.
-        let (sub, x) = match self.wrap_segment(line, self.wrap_sub(line, col_char)) {
+        let sub = self.wrap_sub(line, col_char);
+        let (sub, x) = match self.wrap_segment(line, sub) {
+            // The first row from the display line's start (D-1092).
             Some((start, _, indent, _)) => (
-                self.wrap_sub(line, col_char),
-                (indent + col).saturating_sub(self.display_col(line, start)),
+                sub,
+                (indent + col).saturating_sub(if sub == 0 {
+                    0
+                } else {
+                    self.display_col(line, start)
+                }),
             ),
             None => (0, col),
         };
@@ -3976,6 +4088,181 @@ impl EditorView {
         true
     }
 
+    /// Tables in the text (D-1092): the language's finder (none: no
+    /// tables) and what's shown of them. Returns whether what's shown may
+    /// have changed: repaint the editor then (rows move).
+    pub fn set_tables(
+        &mut self,
+        finder: Option<table::TableFinder>,
+        options: table::TableOptions,
+    ) -> bool {
+        let changed = finder.is_some() != self.table_finder.is_some()
+            || (finder.is_some() && options != self.table_options);
+        self.table_finder = finder;
+        self.table_options = options;
+        if changed {
+            self.table_cache.replace(None);
+            self.inlay_index.replace(None);
+            self.hint_generation += 1;
+            self.table_hover = None;
+            // Wrapped again with the tables as shown now.
+            if self.wrap.take().is_some() {
+                self.sync_wrap();
+            }
+        }
+        changed
+    }
+
+    /// The tables laid out for the text as it is, if any are shown.
+    fn tables(&self) -> Option<std::rc::Rc<table::Laid>> {
+        let finder = self.table_finder.as_ref()?;
+        let o = self.table_options;
+        if !o.align && !o.markers {
+            return None;
+        }
+        let version = self.buffer.version();
+        if let Some((v, laid)) = &*self.table_cache.borrow()
+            && *v == version
+        {
+            return Some(laid.clone());
+        }
+        let rope = self.buffer.rope().clone();
+        let laid = std::rc::Rc::new(table::lay_out(&rope, finder(&rope), o));
+        self.table_cache.replace(Some((version, laid.clone())));
+        Some(laid)
+    }
+
+    /// The tables' markers clicked since last asked (D-1092).
+    pub fn take_table_clicks(&mut self) -> Vec<table::TableClick> {
+        std::mem::take(&mut self.table_clicks)
+    }
+
+    /// Where char column `col` of `line` is drawn (window px), with the
+    /// line's inserts before it.
+    fn drawn_x(&self, line: usize, col: usize) -> f32 {
+        let text = self.buffer.line(line);
+        let b: usize = text.chars().take(col).map(char::len_utf8).sum();
+        let d = self.display(line);
+        let n = if d.is_empty() {
+            text[..b.min(text.len())].chars().count()
+        } else {
+            let db = d.text_pos(b).min(d.text.len());
+            d.text[..db].chars().count()
+        };
+        self.text_x() + n as f32 * self.char_w
+    }
+
+    /// A table's column markers on the row over `line` (D-1092): each
+    /// column's and its rect (the row's height, pipe to pipe).
+    fn column_marker_rects(&self, laid: &table::Laid, line: usize) -> Vec<(usize, Rect)> {
+        let Some(bars) = laid.bars.get(&line).filter(|_| laid.options.markers) else {
+            return Vec::new();
+        };
+        let row = self.row_of(line).saturating_sub(1);
+        let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+        let half = self.char_w / 2.0;
+        bars.iter()
+            .enumerate()
+            .map(|(k, r)| {
+                let x0 = self.drawn_x(line, r.start) + half + 2.0;
+                let x1 = self.drawn_x(line, r.end) + half - 2.0;
+                (k, Rect::new(x0, y, (x1 - x0).max(2.0), self.line_h))
+            })
+            .collect()
+    }
+
+    /// A table row's marker's rect (D-1092): the room kept before it.
+    fn row_marker_rect(&self, laid: &table::Laid, line: usize) -> Option<Rect> {
+        let ins = laid.inserts.get(&line)?.iter().find(|i| i.handle)?;
+        let text = self.buffer.line(line);
+        let col = text[..ins.byte.min(text.len())].chars().count();
+        let x = self.drawn_x(line, col) - (table::HANDLE_COLS as f32) * self.char_w;
+        let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
+        Some(Rect::new(x, y, self.char_w * 1.5, self.line_h))
+    }
+
+    /// The table marker under `pos` (D-1092): its table's first line,
+    /// which marker, and its rect.
+    fn table_marker_at(&self, pos: (f32, f32)) -> Option<(usize, table::TableMarker, Rect)> {
+        let laid = self.tables().filter(|l| l.options.markers)?;
+        if !contains(&self.text_rect(), pos) {
+            return None;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let (hint, (line, sub)) = {
+            let f = self.folded();
+            (f.hint_at(row).map(|h| h.0), f.locate(row))
+        };
+        if let Some(line) = hint {
+            return self
+                .column_marker_rects(&laid, line)
+                .into_iter()
+                .find(|(_, r)| contains(r, pos))
+                .map(|(k, r)| (line, table::TableMarker::Column(k), r));
+        }
+        if sub != 0 {
+            return None;
+        }
+        let (t, r) = laid.row_at(line)?;
+        let rect = self.row_marker_rect(&laid, line)?;
+        contains(&rect, pos).then_some((t.first_line, table::TableMarker::Row(r), rect))
+    }
+
+    /// A marker pressed (D-1092): its click for the owner, with where its
+    /// actions put the caret.
+    fn table_marker_click(&mut self, pos: (f32, f32)) -> bool {
+        let Some((first, marker, anchor)) = self.table_marker_at(pos) else {
+            return false;
+        };
+        let Some(laid) = self.tables() else {
+            return false;
+        };
+        let Some((t, _)) = laid.row_at(first) else {
+            return false;
+        };
+        let (r, k) = match marker {
+            table::TableMarker::Column(k) => (0, k),
+            table::TableMarker::Row(r) => (r, 0),
+        };
+        let caret = table::cell_text_start(&self.buffer.rope(), first + r, &t.rows[r], k);
+        self.table_clicks.push(table::TableClick {
+            first_line: first,
+            marker,
+            anchor,
+            caret,
+        });
+        true
+    }
+
+    /// The mouse over a table marker (or off them): it lights up.
+    fn set_table_hover(&mut self, cx: &mut EventCx, pos: Option<(f32, f32)>) {
+        let over = pos.and_then(|p| self.table_marker_at(p));
+        let key = over.map(|(l, m, _)| (l, m));
+        if key == self.table_hover {
+            return;
+        }
+        if let Some((_, _, r)) = over {
+            cx.set_needs_display_in(r);
+        }
+        if let Some((first, m)) = self.table_hover
+            && let Some(laid) = self.tables()
+        {
+            let old = match m {
+                table::TableMarker::Column(k) => self
+                    .column_marker_rects(&laid, first)
+                    .into_iter()
+                    .find(|(c, _)| *c == k)
+                    .map(|(_, r)| r),
+                table::TableMarker::Row(r) => self.row_marker_rect(&laid, first + r),
+            };
+            match old {
+                Some(r) => cx.set_needs_display_in(r),
+                None => cx.set_needs_display(),
+            }
+        }
+        self.table_hover = key;
+    }
+
     /// The line a hint marker is on now.
     fn hint_line(&self, marker: usize) -> Option<usize> {
         let r = self.buffer.marker(marker)?;
@@ -4029,6 +4316,7 @@ impl EditorView {
             .iter()
             .filter_map(|(m, p)| Some((self.hint_line(*m)?, p.clone())))
             .collect();
+        let tables = self.tables().filter(|l| l.options.markers);
         cx.scene.push_clip(clip);
         for &(row, line) in rows {
             let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
@@ -4048,6 +4336,21 @@ impl EditorView {
                     Rect::new(clip.x, y, clip.w, (1.0 / s).max(1.0)),
                     theme::EDITOR_SEPARATOR.get(),
                 ));
+            }
+            // A table's column markers (D-1092).
+            if let Some(laid) = &tables {
+                for (k, r) in self.column_marker_rects(laid, line) {
+                    let hovered = self.table_hover == Some((line, table::TableMarker::Column(k)));
+                    let color = if hovered {
+                        theme::TABLE_MARKER_HOVER.get()
+                    } else {
+                        theme::TABLE_MARKER.get()
+                    };
+                    let h = 4.0;
+                    let by = ((r.y + r.h - h - 3.0) * s).round() / s;
+                    cx.scene
+                        .quad(Quad::fill(Rect::new(r.x, by, r.w, h), color).rounded(h / 2.0));
+                }
             }
             let Some(parts) = parts_of.get(&line) else {
                 continue;
@@ -4082,7 +4385,8 @@ impl EditorView {
 
     /// Whether `pos` is on a hint row (D-481), in the text's area.
     fn on_hint_row(&self, pos: (f32, f32)) -> bool {
-        if self.line_hints.is_empty() || !contains(&self.text_rect(), pos) {
+        let tables = self.table_finder.is_some() && self.table_options.markers;
+        if (self.line_hints.is_empty() && !tables) || !contains(&self.text_rect(), pos) {
             return false;
         }
         let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
@@ -4819,7 +5123,8 @@ impl EditorView {
         if self.soft_wrap {
             return 0.0;
         }
-        let widest = (self.buffer.longest_line_chars() + self.inlay_extra) as f32 * self.char_w;
+        let extra = self.inlay_extra.max(self.tables().map_or(0, |l| l.extra));
+        let widest = (self.buffer.longest_line_chars() + extra) as f32 * self.char_w;
         (widest + 2.0 * self.char_w - self.text_viewport_width()).max(0.0)
     }
 
@@ -5509,6 +5814,10 @@ impl EditorView {
             h_bar: self.h_bar_row(),
             virtual_col: self.buffer.virtual_col(),
             rows: self.row_count(),
+            tables: self
+                .tables()
+                .map(|l| l.signature.clone())
+                .unwrap_or_default(),
             extra: if self.buffer.has_extra_carets() {
                 self.buffer
                     .selections()
@@ -6186,11 +6495,34 @@ impl EditorView {
             return;
         }
         let delta = after.line_count as isize - before.line_count as isize;
-        // A line now takes more or fewer rows (soft wrap): the rows below
-        // move (D-217).
+        // A table laid out again (D-1092): its rows and the markers' row
+        // over it.
+        let mut table_from = usize::MAX;
+        if after.tables != before.tables {
+            let (old, new) = (&before.tables, &after.tables);
+            for &(first, n, _) in old
+                .iter()
+                .filter(|t| !new.contains(t))
+                .chain(new.iter().filter(|t| !old.contains(t)))
+            {
+                table_from = table_from.min(first);
+                let top = self.row_rect(first.min(after.line_count.saturating_sub(1)));
+                let last = (first + n).min(after.line_count).saturating_sub(1);
+                let bottom = self.row_rect(last);
+                let y = top.y - self.line_h;
+                cx.set_needs_display_in(Rect::new(
+                    top.x,
+                    y,
+                    top.w,
+                    (bottom.y + bottom.h - y).max(0.0),
+                ));
+            }
+        }
+        // A line now takes more or fewer rows (soft wrap, a table's
+        // markers): the rows below move (D-217).
         let row_delta = after.rows as isize - before.rows as isize;
         if row_delta != delta {
-            let from = edited_line.min(after.caret_line);
+            let from = edited_line.min(after.caret_line).min(table_from);
             cx.set_needs_display_in(self.rows_from(from));
             cx.set_needs_display_in(self.track_rect());
         }
@@ -6532,7 +6864,12 @@ impl EditorView {
         let mut clamp: Option<(usize, usize)> = None;
         let x = match self.wrap_segment(line, sub) {
             Some((start, end, indent, last)) => {
-                let seg = self.display_col(line, start) as f32 * self.char_w;
+                // The first row from the display line's start (D-1092).
+                let seg = if sub == 0 {
+                    0.0
+                } else {
+                    self.display_col(line, start) as f32 * self.char_w
+                };
                 clamp = Some((
                     start,
                     if last {
@@ -7161,7 +7498,11 @@ impl EditorView {
         // As `draw` places a wrapped line's row (D-217).
         let (text_x, cols) = match self.wrap_segment(line, sub) {
             Some((start, end, indent, last)) => {
-                let seg_x = shaped.x_for_byte(disp.text_pos(byte(start))) / s;
+                let seg_x = if sub == 0 {
+                    0.0
+                } else {
+                    shaped.x_for_byte(disp.text_pos(byte(start))) / s
+                };
                 let left = text_x + indent as f32 * self.char_w;
                 let right = if last {
                     text_clip.x + text_clip.w
@@ -7516,6 +7857,7 @@ impl Widget for EditorView {
         }
 
         self.draw_hints(cx, &hint_rows, text_clip);
+        let tables = self.tables().filter(|l| l.options.markers);
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
             // A labelled fold (D-297): one quiet row across the text, its
@@ -7989,7 +8331,14 @@ impl Widget for EditorView {
             let text_x = match segment {
                 Some((start, end, indent, last)) => {
                     let byte = |c: usize| tp(self.buffer.line_col_to_byte(line, c));
-                    let seg_x = shaped_plain.x_for_byte(byte(start)) / s;
+                    // The first row from the display line's start: what's
+                    // inserted before its first char (a table row's
+                    // marker, D-1092) shows too.
+                    let seg_x = if sub == 0 {
+                        0.0
+                    } else {
+                        shaped_plain.x_for_byte(byte(start)) / s
+                    };
                     let left = text_x + indent as f32 * self.char_w;
                     let right = if last {
                         text_clip.x + text_clip.w
@@ -8218,6 +8567,26 @@ impl Widget for EditorView {
                 }
                 None => shaped_plain,
             };
+            // A table row's marker (D-1092), on its first row.
+            if sub == 0
+                && let Some(laid) = tables.as_ref()
+                && let Some(r) = self.row_marker_rect(laid, line)
+            {
+                let first = laid.row_at(line).map(|(t, _)| t.first_line);
+                let hovered = first.is_some_and(|f| {
+                    self.table_hover == Some((f, table::TableMarker::Row(line - f)))
+                });
+                let color = if hovered {
+                    theme::TABLE_MARKER_HOVER.get()
+                } else {
+                    theme::TABLE_MARKER.get()
+                };
+                let w = 4.0;
+                let bx = ((r.x + (self.char_w - w) / 2.0) * s).round() / s;
+                cx.scene.quad(
+                    Quad::fill(Rect::new(bx, r.y + 3.0, w, r.h - 6.0), color).rounded(w / 2.0),
+                );
+            }
             // Hint backgrounds, under their text.
             for (r, i) in disp.label_ranges() {
                 let x0 = text_x + shaped.x_for_byte(r.start) / s;
@@ -8792,6 +9161,8 @@ impl Widget for EditorView {
             Event::MouseDown { pos, .. } if self.doc_click(*pos) => true,
             // A hint's piece over a line (D-481): the owner's; elsewhere on
             // a hint row, nothing (no caret goes there).
+            // A table's marker (D-1092): the owner's menu.
+            Event::MouseDown { pos, .. } if self.table_marker_click(*pos) => true,
             Event::MouseDown { pos, .. } if self.hint_part_at(*pos).is_some() => {
                 if let Some(h) = self.hint_part_at(*pos) {
                     self.hint_clicks.push(h);
@@ -9346,6 +9717,7 @@ impl Widget for EditorView {
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
                 self.set_hint_hover(cx, Some(*pos));
+                self.set_table_hover(cx, Some(*pos));
                 // Over the floating button: its tip (S22).
                 let on = self.floating_rect().is_some_and(|r| contains(&r, *pos));
                 if on != self.floating_hover {
@@ -9459,6 +9831,7 @@ impl Widget for EditorView {
                 self.mouse = None;
                 self.set_lens(cx, None);
                 self.set_hint_hover(cx, None);
+                self.set_table_hover(cx, None);
                 self.set_gutter_hover(cx, false);
                 self.set_annotation_hover(cx, None);
                 self.set_number_hover(cx, None);
@@ -10673,6 +11046,100 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Tables (D-1092): their cells lined up as drawn, a row of column
+    /// markers over each, a row marker before each row; a marker's click is
+    /// the owner's, with the caret for its cell, and moves no caret; text
+    /// typed wider lines the other rows up again.
+    #[test]
+    fn tables_line_up_with_markers() {
+        let (mut tree, id) = in_tree("x\n| a | bb |\n|---|---|\n| ccc | d |\ny\n");
+        let mut text = oxide_render::TextSystem::new();
+        // As Markdown's finder would: rooms between pipes, the second
+        // line the delimiter's.
+        let finder: table::TableFinder = std::sync::Arc::new(|rope: &ropey::Rope| {
+            let mut out = Vec::new();
+            let lines: Vec<String> = rope.lines().map(|l| l.to_string()).collect();
+            let rooms = |l: &str| -> Vec<TableCell> {
+                let pipes: Vec<usize> = l
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c == '|')
+                    .map(|(i, _)| i)
+                    .collect();
+                pipes
+                    .windows(2)
+                    .map(|w| TableCell {
+                        room: w[0] + 1..w[1],
+                        align: CellAlign::Left,
+                    })
+                    .collect()
+            };
+            if lines.len() > 3 {
+                out.push(TextTable {
+                    first_line: 1,
+                    rows: (1..4)
+                        .map(|i| TableRow {
+                            cells: rooms(&lines[i]),
+                            rule: i == 2,
+                        })
+                        .collect(),
+                });
+            }
+            out
+        });
+        let on = TableOptions {
+            align: true,
+            markers: true,
+        };
+        {
+            let e = tree.get_mut::<EditorView>(id).unwrap();
+            assert!(e.set_tables(Some(finder.clone()), on));
+            assert!(!e.set_tables(Some(finder.clone()), on), "the same again");
+            assert_eq!(e.display(1).text, "  | a   | bb |");
+            assert_eq!(e.display(2).text, "  |-----|----|", "dashes, no marker");
+            assert_eq!(e.display(3).text, "  | ccc | d  |");
+            assert_eq!(e.row_count(), 7, "six lines and the markers' row");
+            assert_eq!(e.row_of(1), 2);
+        }
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.invalidate_all();
+        tree.paint(&mut scene, &mut text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let caret = e.buffer.caret();
+        // The second column's marker, over `bb`.
+        let laid = e.tables().unwrap();
+        let (_, r) = e.column_marker_rects(&laid, 1)[1];
+        let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let clicks = e.take_table_clicks();
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].marker, TableMarker::Column(1));
+        assert_eq!(clicks[0].first_line, 1);
+        assert_eq!(e.buffer.rope().char(clicks[0].caret), 'b');
+        assert_eq!(e.buffer.caret(), caret, "no caret moved");
+        // The last row's marker.
+        let r = e.row_marker_rect(&laid, 3).unwrap();
+        let at = (r.x + 2.0, r.y + r.h / 2.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let clicks = e.take_table_clicks();
+        assert_eq!(clicks[0].marker, TableMarker::Row(2));
+        assert_eq!(e.buffer.rope().char(clicks[0].caret), 'c');
+        // `a` typed longer: the other rows pad out to it.
+        let at = e.buffer.rope().line_to_char(1) + 3;
+        e.buffer.set_caret(at, false);
+        e.buffer.insert("aaaa");
+        assert_eq!(e.display(3).text, "  | ccc   | d  |");
+        // Off: the text as it is, no markers' row.
+        assert!(e.set_tables(None, on));
+        assert_eq!(e.display(1).text, "");
+        assert_eq!(e.row_count(), 6);
     }
 
     /// Hints over lines (D-481): a row before each hinted line's text,

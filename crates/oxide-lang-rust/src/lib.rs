@@ -158,6 +158,7 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 make: typing::keys,
             }],
+            text_tables: Vec::new(),
             // Its live templates (D-627).
             docs: vec![oxide_workbench::docs::page(
                 "rust-live-templates",

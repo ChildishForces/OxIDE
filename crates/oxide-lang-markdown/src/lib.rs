@@ -22,6 +22,8 @@ mod pdf;
 mod run;
 pub mod server;
 mod table;
+/// Every table in a text (D-1092), as the editor lines them up.
+pub use table::find as find_tables;
 mod tooling;
 
 /// Whether `path` is a Markdown document.
@@ -53,6 +55,7 @@ fn settings() -> Vec<oxide_workbench::settings::SettingDef> {
     v.extend(run::settings(PAGE));
     v.extend(format::settings());
     v.extend(keys::settings());
+    v.extend(table::settings(PAGE));
     v.push(
         SettingDef::bool(
             commands::HIDE_TOOLBAR,
@@ -237,6 +240,10 @@ impl Language for Markdown {
                 extensions: EXTENSIONS.to_vec(),
                 make: keys::make,
             }],
+            // Tables lined up in the view, with markers (D-1092).
+            text_tables: vec![table::contribution(EXTENSIONS.to_vec())],
+            // A table not lined up in its text (D-1092).
+            inspections: vec![table::inspections(EXTENSIONS.to_vec())],
             ..Default::default()
         }
     }

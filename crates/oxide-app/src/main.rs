@@ -1189,6 +1189,7 @@ fn project_window(
         std::mem::take(&mut languages.endpoint_actions),
     );
     wb.set_keys(std::mem::take(&mut languages.keys));
+    wb.set_text_tables(std::mem::take(&mut languages.text_tables));
     wb.set_commands(std::mem::take(&mut languages.commands));
     wb.set_statements(std::mem::take(&mut languages.statements));
     wb.set_scheme_demos(std::mem::take(&mut languages.scheme_demos));

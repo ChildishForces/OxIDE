@@ -19,7 +19,7 @@ use ropey::Rope;
 mod folded;
 mod format;
 pub mod smart;
-pub use folded::{Folded, Region, WrapMap, wrap_line};
+pub use folded::{Folded, Region, WrapMap, wrap_line, wrap_line_with};
 pub use format::{
     DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
     encode, read_text,

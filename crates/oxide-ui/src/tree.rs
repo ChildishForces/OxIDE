@@ -76,6 +76,20 @@ const DETAIL_FADE: f32 = 24.0;
 /// How far the mouse moves with the button down before a row drags.
 const DRAG_START: f32 = 4.0;
 
+/// Where node `id`'s details start, the columns (`widths`) starting at
+/// `dl`: at its first column with text (D-1092), `None` without any.
+fn row_details_left(
+    details: &[Option<Vec<String>>],
+    widths: &[f32],
+    id: u32,
+    dl: f32,
+) -> Option<f32> {
+    let cols = details.get(id as usize)?.as_ref()?;
+    let first = cols.iter().position(|t| !t.is_empty())?;
+    let skipped = &widths[..first.min(widths.len())];
+    Some(dl + skipped.iter().map(|w| w + DETAIL_GAP).sum::<f32>())
+}
+
 /// A row's icon: given its name and whether it's a folder.
 pub type IconFor = Box<dyn Fn(&str, bool) -> Option<oxide_render::Icon>>;
 const SEARCH_HEIGHT: f32 = 26.0;
@@ -3045,13 +3059,13 @@ impl Widget for TreeView {
                 }
             }
             // Labels stop short of the details (D-253), on rows that have
-            // some (D-337: a long name without one runs on).
-            let has_details = self
-                .node_details
-                .get(id as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|c| c.iter().any(|t| !t.is_empty()));
-            match details_left.filter(|_| has_details) {
+            // some (D-337: a long name without one runs on), at the row's
+            // own first column with text: a row whose first columns are
+            // empty (a session's time beside files' counts) keeps their
+            // room (D-1092).
+            let row_left = details_left
+                .and_then(|dl| row_details_left(&self.node_details, &self.detail_widths, id, dl));
+            match row_left {
                 Some(dl) => {
                     let end = dl - 8.0;
                     cx.scene.push_clip(Rect::new(
@@ -3110,7 +3124,7 @@ impl Widget for TreeView {
             let mut right = indent + label_x + line.width / s + badge_w + inline_w + 8.0;
             // A label clipped short of the details: wide enough to scroll
             // it out from under them, the details still showing (D-368).
-            if let Some(dl) = details_left.filter(|_| has_details) {
+            if let Some(dl) = row_left {
                 right += (bounds.x + bounds.w - (dl - 8.0)).max(0.0);
             }
             self.content_w = self.content_w.max(right);
@@ -4200,6 +4214,47 @@ mod tests {
             end <= details_left - 8.0,
             "scrolled all the way, the name ends ({end}) clear of the details ({details_left})"
         );
+    }
+
+    /// A row with text only in the last detail column (a session's
+    /// time beside files' counts) keeps the empty columns' room for its
+    /// name (D-1092); a row with none stops nowhere.
+    #[test]
+    fn names_stop_at_their_own_first_detail() {
+        let mut view = sample();
+        let mut details = vec![None; view.tree.nodes.len()];
+        details[2] = Some(vec![String::new(), "5m".to_string()]);
+        details[3] = Some(vec!["+120".to_string(), "\u{2212}4".to_string()]);
+        view.set_node_details(details);
+        let (d, w) = (&view.node_details, [30.0, 20.0]);
+        assert_eq!(row_details_left(d, &w, 3, 100.0), Some(100.0));
+        assert_eq!(
+            row_details_left(d, &w, 2, 100.0),
+            Some(100.0 + 30.0 + DETAIL_GAP)
+        );
+        assert_eq!(row_details_left(d, &w, 1, 100.0), None);
+    }
+
+    /// With a top hairline (D-227, D-1092), it shows once the rows are
+    /// scrolled down, and not at the top.
+    #[test]
+    fn the_top_hairline_shows_once_scrolled() {
+        use crate::kit::WidgetTree;
+        let mut view = sample();
+        view.set_inset_top(3.0);
+        view.set_top_hairline(true);
+        view.expand_all();
+        let mut tree = WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((220.0, 40.0), 1.0, &mut text);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.hairline_rect(), None, "at the top");
+        v.scroll_by(10.0);
+        let line = v.hairline_rect().expect("scrolled");
+        assert_eq!(line.h, 1.0);
+        assert_eq!(line.y, v.rows_rect().y + 3.0);
     }
 
     /// Rows wider than the view scroll sideways (D-227): the content's

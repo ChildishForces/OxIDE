@@ -960,7 +960,7 @@ fn table_commands() -> Vec<EditorCommand> {
         menu: oxide_workbench::language::CommandMenu::None,
         ..cmd(id, title, CommandRun::Edit(f))
     };
-    vec![
+    let mut v = vec![
         t(
             "markdown.table.insertRowAbove",
             "Insert Row Above",
@@ -1042,7 +1042,24 @@ fn table_commands() -> Vec<EditorCommand> {
             reformat_table,
             None,
         ),
-    ]
+    ];
+    // Moves and removals only where they'd do something (D-1092): not
+    // the header row up, the last column right, the only column away.
+    for c in &mut v {
+        let when: Option<fn(&CommandCx) -> bool> = match c.action.0.as_ref() {
+            "markdown.table.moveRowUp" => Some(|cx| row_up(cx).is_some()),
+            "markdown.table.moveRowDown" => Some(|cx| row_down(cx).is_some()),
+            "markdown.table.moveColumnLeft" => Some(|cx| move_column_left(cx).is_some()),
+            "markdown.table.moveColumnRight" => Some(|cx| move_column_right(cx).is_some()),
+            "markdown.table.removeRow" => Some(|cx| remove_row(cx).is_some()),
+            "markdown.table.removeColumn" => Some(|cx| remove_column(cx).is_some()),
+            _ => None,
+        };
+        if when.is_some() {
+            c.applies = when;
+        }
+    }
+    v
 }
 
 /// A command's edit, from what it's given.

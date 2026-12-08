@@ -2999,6 +2999,8 @@ pub struct Workbench {
     pairs: Vec<language::PairsContribution>,
     /// Languages' own keys (D-674).
     keys: Vec<language::KeysContribution>,
+    /// Languages' tables (D-1092).
+    text_tables: Vec<language::TablesContribution>,
     /// Languages' editor commands, their toolbar and pickers (D-675).
     commands: editor_commands::EditorCommands,
     /// How statements end, by language (D-587).
@@ -5217,6 +5219,7 @@ impl Workbench {
             comments: Vec::new(),
             pairs: Vec::new(),
             keys: Vec::new(),
+            text_tables: Vec::new(),
             commands: Default::default(),
             statements: Vec::new(),
             scheme_demos: Vec::new(),
@@ -6615,12 +6618,17 @@ impl Workbench {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
             let keys = language::key_hook_for(&self.keys, &path, &self.settings);
+            let (finder, shown) = language::tables_for(&self.text_tables, &path, &self.settings);
             let strip = self.strip_for(&path);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
                 e.buffer.set_key_hook(keys);
                 e.set_strip_on_save(strip);
+                if e.set_tables(finder, shown) {
+                    let f = tree.frame(editor);
+                    tree.invalidate(f);
+                }
             }
         }
         let s = &self.settings;
@@ -7835,6 +7843,13 @@ impl Workbench {
             self.show_table_menu(tree, view, at, spot);
         }
         for (editor, path) in self.all_docs() {
+            // A table's marker (D-1092): its menu.
+            let click = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.take_table_clicks().pop());
+            if let Some(click) = click {
+                self.show_table_marker_menu(tree, editor, &path, click);
+            }
             let at = tree
                 .get_mut_quiet::<EditorView>(editor)
                 .and_then(|e| e.take_context_menu());
@@ -8753,6 +8768,53 @@ impl Workbench {
             entries.extend(tools);
         }
         self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// A table marker's menu in a text editor (D-1092), as IntelliJ's
+    /// Markdown table inlays': the caret into the cell it stands for, then
+    /// the language's column or row actions.
+    fn show_table_marker_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        path: &Path,
+        click: oxide_editor::TableClick,
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let ext = language::file_ext(path).unwrap_or_default();
+        let Some(c) = self
+            .text_tables
+            .iter()
+            .find(|t| t.extensions.contains(&ext.as_str()))
+        else {
+            return;
+        };
+        let groups = match click.marker {
+            oxide_editor::TableMarker::Column(_) => c.column_actions.clone(),
+            oxide_editor::TableMarker::Row(_) => c.row_actions.clone(),
+        };
+        tree.set_focus(Some(editor));
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            for r in e.set_selections(&[oxide_text::Selection::caret(click.caret)]) {
+                tree.invalidate(r);
+            }
+        }
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        for group in groups {
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            for (id, title) in group {
+                let act = Action(id.into());
+                let on = tree.validate_action(&act).is_some()
+                    || oxide_ui::kit::WindowDelegate::validate_action(&*self, &act);
+                acts.push(CtxAct::Action(act));
+                entries.push(MenuRow::new(title, acts.len() - 1).enabled(on).into());
+            }
+        }
+        let a = click.anchor;
+        self.show_ctx_menu(tree, entries, acts, (a.x, a.y + a.h));
     }
 
     /// A table's context menu (D-387): rows, columns and the header.
@@ -18887,6 +18949,12 @@ impl Workbench {
         self.keys = keys;
     }
 
+    /// Languages' tables (D-1092), for files opened from now (and every
+    /// open one when the settings change).
+    pub fn set_text_tables(&mut self, tables: Vec<language::TablesContribution>) {
+        self.text_tables = tables;
+    }
+
     /// Languages' editor commands (D-675): their keys and titles go in
     /// with the window's (`install`).
     pub fn set_commands(&mut self, commands: Vec<language::CommandsContribution>) {
@@ -25431,6 +25499,7 @@ impl Workbench {
             let pairs = self.pairs_for(path);
             let hook = language::typed_hook_for(&self.pairs, path, &self.settings);
             let keys = language::key_hook_for(&self.keys, path, &self.settings);
+            let (finder, shown) = language::tables_for(&self.text_tables, path, &self.settings);
             let ext = language::file_ext(path).unwrap_or_default();
             let paste: Option<oxide_editor::PasteTransform> = self
                 .pastes
@@ -25446,6 +25515,7 @@ impl Workbench {
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
                 e.buffer.set_key_hook(keys);
+                e.set_tables(finder, shown);
                 e.buffer
                     .set_statements(language::statements_for(&self.statements, path));
             }
