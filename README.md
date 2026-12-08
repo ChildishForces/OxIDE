@@ -4,7 +4,7 @@ A JetBrains-class IDE written entirely in Rust: no webview, no JavaScript, no JV
 
 OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, settings, run configurations, inspections, debugger and Git. Its own GPU renderer and widget toolkit draw everything, and it runs at 120 Hz while staying near 0% CPU when idle. Rust is the flagship language, and RustRover is the reference for how things should work. Some forty more languages come built in, each in its own crate, and plugins can add more.
 
-> **Status:** pre-release (version 0.2.0), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done, as are the stages (S1 to S16, S19 to S26) that closed most of the gaps to RustRover. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), the Windows and Linux ports, more languages, then AI completion, database tools and a plugin marketplace.
+> **Status:** pre-release (version 0.2.1), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done, as are the stages (S1 to S16, S19 to S26) that closed most of the gaps to RustRover. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), the Windows and Linux ports, more languages, then AI completion, database tools and a plugin marketplace.
 
 ---
 

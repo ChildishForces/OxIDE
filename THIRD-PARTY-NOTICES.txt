@@ -1,5 +1,5 @@
 OxIDE: third-party notices
-inputs_sha256: 6daef7c25a425bcf7f7244ec25732c317a5120678c899f5944485804caf67a7d
+inputs_sha256: 23a2c561f245847d01637065f00d8388b4e85f29e1a7772c13ca2d29b512d1ed
 
 OxIDE is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE).
 It includes the third-party software listed below, under the licenses
