@@ -2,10 +2,10 @@
 # Developer ID certificate, notarized and stapled, in a signed, notarized DMG,
 # built by tools/make-app.sh as it is locally (D-375).
 #
-# Runs when a GitHub Release is published (D-1110): its tag (v0.2.0) must
-# match the workspace's version, and the DMG is attached to that release when
-# it's built. A draft doesn't start it (GitHub doesn't run workflows for
-# drafts); publishing the draft does. It also runs by hand from the Actions
+# Runs when a GitHub Release is published (D-1110): its tag (v0.2.0) sets
+# the version the app is built as (D-1115), and the DMG is attached to that
+# release when it's built. A draft doesn't start it (GitHub doesn't run
+# workflows for drafts); publishing the draft does. It also runs by hand from the Actions
 # tab, for a DMG without a release. Every run keeps the DMG as the run's
 # artifact.
 #
@@ -66,15 +66,30 @@ jobs:
             exit 1
           fi
 
+      # A release's tag is the version (D-1115): v0.3.0 builds 0.3.0, written
+      # into the workspace's version, which every crate inherits and the app
+      # reads (its About box, Info.plist, the DMG's name). Cargo.lock follows
+      # at the build. A run by hand keeps Cargo.toml's version.
       - name: Version
         id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME doesn't match the workspace's version $version (Cargo.toml)"
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            version=${TAG#v}
+            if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+              echo "::error::The release's tag $TAG isn't a version: name it v1.2.3 (or v1.2.3-beta.1)"
+              exit 1
+            fi
+            perl -0pi -e 's/(\[workspace\.package\]\nversion = )"[^"]*"/$1"'"$version"'"/' Cargo.toml
+            if [ "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" != "$version" ]; then
+              echo "::error::Couldn't set the workspace's version in Cargo.toml"
+              exit 1
+            fi
+          else
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           echo "OxIDE $version, build ${{ github.run_number }}"
 
