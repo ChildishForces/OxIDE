@@ -899,19 +899,19 @@ impl Widget for Stack {
                     if expanded {
                         let close =
                             Rect::new(card.x + card.w - 8.0 - 20.0, card.y + 8.0, 20.0, 20.0);
-                        let on = hover == Some((c.id(), None));
-                        if on {
-                            cx.scene.quad(
-                                Quad::fill(close, theme::HOVER_STRONG.get().with_alpha(inside))
-                                    .rounded(4.0),
-                            );
-                        }
+                        // As a tab's (IntelliJ's `closeSmall`; hovered,
+                        // its circled variant), at the button's size.
+                        let icon = if hover == Some((c.id(), None)) {
+                            crate::icons::close_small_hovered()
+                        } else {
+                            crate::icons::close_small()
+                        };
                         cx.text.paint_icon(
                             cx.scene,
-                            crate::icons::close_small(),
-                            (close.x + 2.0, close.y + 2.0),
-                            16.0,
-                            inside * if on { 1.0 } else { 0.7 },
+                            icon,
+                            (snap(close.x), snap(close.y)),
+                            close.w,
+                            inside,
                         );
                         self.hits.push((close, c.id(), None));
                     }
