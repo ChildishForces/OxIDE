@@ -1,4 +1,4 @@
-//! Patches and diffs (D-398, PLAN.md §2.16 group 2): tree-sitter-diff
+//! Patches and diffs (D-398): tree-sitter-diff
 //! with a curated query (what's added in the theme's `diff.plus`, what's
 //! taken out in `diff.minus`, hunk headers as labels), each file's
 //! changes folding and as symbols, IntelliJ's icon. Code blocks in

@@ -1,6 +1,5 @@
-//! A shader's live preview beside its editor (D-555,
-//! `docs/shader-preview-plan.md`): the Editor and Preview pane's third
-//! kind, after Markup and Table.
+//! A shader's live preview beside its editor (D-552, D-555): the Editor
+//! and Preview pane's third kind, after Markup and Table.
 //!
 //! - **The toolbar:** Square (the plane at 1:1, as large as fits,
 //!   centred; the default), Fill (the plane filling the picture) or Sphere

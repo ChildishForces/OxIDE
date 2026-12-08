@@ -1,4 +1,4 @@
-//! Dockerfiles and Containerfiles (D-398, PLAN.md §2.16 group 2):
+//! Dockerfiles and Containerfiles (D-398):
 //! tree-sitter-containerfile with a curated query, `RUN` bodies and
 //! heredocs as Bash (and JSON, YAML, TOML or XML in `COPY` heredocs),
 //! `FROM` stages as symbols, `#` comments, IntelliJ's icon, and the

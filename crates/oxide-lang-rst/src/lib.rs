@@ -1,4 +1,4 @@
-//! reStructuredText (D-530, PLAN.md §2.16 group 4): tree-sitter-rst with
+//! reStructuredText (D-530): tree-sitter-rst with
 //! our own query (it ships none) in Markdown's markup colours, section
 //! titles as symbols, directives and literal blocks folding, `.. ` comments,
 //! code in `code-block` directives highlighted in its language, our own

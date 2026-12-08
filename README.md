@@ -4,7 +4,7 @@ A JetBrains-class IDE written entirely in Rust: no webview, no JavaScript, no JV
 
 OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, settings, run configurations, inspections, debugger and Git. Its own GPU renderer and widget toolkit draw everything, and it runs at 120 Hz while staying near 0% CPU when idle. Rust is the flagship language, and RustRover is the reference for how things should work. Some forty more languages come built in, each in its own crate, and plugins can add more.
 
-> **Status:** pre-release (version 0.2.0), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done. Stages S1 to S26 of closing the gaps to RustRover ([`GAPS.md`](GAPS.md)) are also done. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), then AI completion, database tools and a plugin marketplace.
+> **Status:** pre-release (version 0.2.0), macOS first. Phase 0 (architecture spikes) and Phase 1 (an IDE usable daily for Rust) are done, as are the stages (S1 to S16, S19 to S26) that closed most of the gaps to RustRover. What's left is in [`ROADMAP.md`](ROADMAP.md): remote development, Dev Containers, settings sync and updates (each waiting on an ADR), the Windows and Linux ports, more languages, then AI completion, database tools and a plugin marketplace.
 
 ---
 
@@ -227,12 +227,11 @@ All of these are described under "Verification" in `CLAUDE.md`.
 | Where | What |
 |---|---|
 | [`crates/oxide-workbench/src/docs/pages/`](crates/oxide-workbench/src/docs/pages/) | The user documentation, shown in **Help ▸ OxIDE Documentation**. Each language's pages are in its crate's `docs/` |
-| [`PLAN.md`](PLAN.md) | The overall plan and phases |
-| [`ROADMAP.md`](ROADMAP.md) | What's left to build |
-| [`GAPS.md`](GAPS.md) | What RustRover's documentation describes that OxIDE lacks |
+| [`ROADMAP.md`](ROADMAP.md) | The direction, and everything still to build |
 | [`docs/decisions.md`](docs/decisions.md) | Every decision, `D-001` onward, with why and when to revisit |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
-| [`docs/phase0-report.md`](docs/phase0-report.md) | The architecture spikes' results |
+| [`docs/phase0-report.md`](docs/phase0-report.md), [`docs/remote-spike-report.md`](docs/remote-spike-report.md) | Spike reports: the architecture spikes, and running remotely |
+| [`docs/plugin-research.md`](docs/plugin-research.md) | The findings behind the plugin decisions |
 | `docs/*.md` | How it works: rendering, UI kit, UI host, core, workbench, plugins |
 
 ## Packaging a release

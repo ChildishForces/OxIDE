@@ -1,4 +1,4 @@
-//! HTML (D-401, PLAN.md §2.16 group 3): tree-sitter-html with a curated
+//! HTML (D-401): tree-sitter-html with a curated
 //! query in IntelliJ's colours, `<script>` as JavaScript and `<style>` as
 //! CSS (injections), elements folding, `<!-- -->` comments, IntelliJ's
 //! icon, and the HTML language server (`vscode-html-language-server`

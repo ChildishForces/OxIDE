@@ -1,4 +1,4 @@
-//! PowerShell (D-530, PLAN.md §2.16 group 4): tree-sitter-powershell with
+//! PowerShell (D-530): tree-sitter-powershell with
 //! its query, functions folding and as symbols, `#` and `<# #>` comments,
 //! our own icon, and scripts by their `#!` line (`pwsh`). No language
 //! server yet: PowerShell Editor Services needs `pwsh` and a copy of its

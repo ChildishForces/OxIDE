@@ -1,4 +1,4 @@
-//! Starlark and Bazel (D-530, PLAN.md §2.16 group 4): tree-sitter-starlark
+//! Starlark and Bazel (D-530): tree-sitter-starlark
 //! with a query from OxIDE's Python one (Bazel's built-ins and `load`),
 //! functions folding and as symbols, `#` comments, our own icon, Bazel's
 //! files by name (`BUILD`, `WORKSPACE`, `MODULE.bazel`…), `.bzl`, `.star`

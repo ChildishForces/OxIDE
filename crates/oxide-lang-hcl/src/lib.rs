@@ -1,4 +1,4 @@
-//! HCL, Terraform and OpenTofu (D-424, PLAN.md §2.16 group 4):
+//! HCL, Terraform and OpenTofu (D-424):
 //! tree-sitter-hcl with our own query (`queries/`) in the colours of
 //! IntelliJ's HCL support; blocks fold, show as sticky headers and are
 //! symbols by their header (`resource "aws_instance" "web"`); `#`, `//`

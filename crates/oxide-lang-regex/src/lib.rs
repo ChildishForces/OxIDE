@@ -1,5 +1,4 @@
-//! Regular expressions (D-531, PLAN.md §2.16 group 4: "regex inside
-//! strings"): tree-sitter-regex as a grammar named `regex`, for languages to
+//! Regular expressions (D-531): tree-sitter-regex as a grammar named `regex`, for languages to
 //! inject into their regex literals and patterns (JavaScript's `/…/`,
 //! Python's `re`, Rust's `Regex::new`, Ruby's literals, Go's `regexp`). It
 //! has no files of its own.

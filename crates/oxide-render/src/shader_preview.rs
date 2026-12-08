@@ -1,4 +1,4 @@
-//! Shader previews (D-552, `docs/shader-preview-plan.md`): a shader drawn
+//! Shader previews (D-552): a shader drawn
 //! on a plane or a sphere, off screen, on a wgpu device and thread of its
 //! own, each frame read back into a [`Surface`] for the UI to show.
 //!

@@ -1,4 +1,4 @@
-//! Perl (D-531, PLAN.md §2.16 group 4): tree-sitter-perl's own grammar
+//! Perl (D-531): tree-sitter-perl's own grammar
 //! (published as ts-parser-perl) with a curated query, packages and
 //! subroutines as symbols and sticky headers, `#` comments, POD as doc
 //! comments, our own icon, `cpanfile` and scripts by their `#!` line, and

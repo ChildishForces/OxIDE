@@ -1,4 +1,4 @@
-//! Ruby (D-529, PLAN.md §2.16 group 4): tree-sitter-ruby with a curated
+//! Ruby (D-529): tree-sitter-ruby with a curated
 //! query in RubyMine's colours, classes, modules and methods as symbols and
 //! sticky headers, blocks folding, `#` and `=begin`/`=end` comments, our own
 //! icon, Ruby's named files (`Gemfile`, `Rakefile`, `*.gemspec`…) and

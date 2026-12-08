@@ -1,4 +1,4 @@
-//! Lua (D-424, PLAN.md §2.16 group 4): tree-sitter-lua with a curated
+//! Lua (D-424): tree-sitter-lua with a curated
 //! query in IntelliJ's colours (LuaLS's `---` annotations as doc
 //! comments; `ffi.cdef` strings as C), functions folding and as symbols
 //! (`M.name`, `obj:name`), `--` and `--[[ ]]` comments, our own icon,

@@ -1,4 +1,4 @@
-//! The shader preview's language side (D-554, `docs/shader-preview-plan.md`):
+//! The shader preview's language side (D-554):
 //! a shader file's text turned into the WGSL [`Program`] the preview's
 //! renderer draws, its uniforms found, or its errors where they are.
 //!

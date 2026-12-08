@@ -1,4 +1,4 @@
-//! Python (D-401, PLAN.md §2.16 group 3): tree-sitter-python with a
+//! Python (D-401): tree-sitter-python with a
 //! curated query in PyCharm's colours, classes and functions folding and
 //! as symbols, `#` comments, IntelliJ's icons, scripts by their `#!` line
 //! (`python`, `python3`), `requirements*.txt` by name (its icon and

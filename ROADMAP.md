@@ -1,13 +1,33 @@
 # Roadmap
 
-What's left of the work to close the gaps between OxIDE and RustRover. [`GAPS.md`](GAPS.md) (2026-11-29) lists the gaps; `docs/ROADMAP-GAPS.md` staged them (D-581, D-582). Stages S1 to S16 and S19 to S26 are done; how each gap was closed is in [`docs/decisions.md`](docs/decisions.md) (D-583 to D-1036) and the git history. This file keeps only what's still open (D-1037).
+What's still to come for OxIDE. Finished work isn't kept here: each item is removed in the commit that finishes it, and how it was done is in [`docs/decisions.md`](docs/decisions.md) and the git history. This file replaces `PLAN.md` (the original plan, whose proposal is now built), `GAPS.md` (the 2026-11-29 review against RustRover's help) and the finished work plans in `docs/` (D-1100). Git keeps all of them.
+
+## Direction
+
+- **The goal:** a JetBrains-class IDE written entirely in Rust: no webview, no JavaScript, no JVM in OxIDE itself. RustRover and IntelliJ are the reference for how each feature works (D-630).
+- **The strategy:**
+  - a native platform shaped like IntelliJ's (actions, tool windows, settings, run configurations, inspections, the debugger, VCS);
+  - languages through language servers and debug adapters, each language in a crate of its own with its tooling (ADR 0006, ADR 0021);
+  - Rust as the flagship (ADR 0004);
+  - breadth through more languages and plugins (ADR 0018).
+- **Platforms:** macOS first, cross-platform by construction (D-003). Windows and Linux come with their ports, below.
+- **The risks still open:**
+  - **The UI toolkit on other platforms.** Accessibility, input methods and text rendering are verified on macOS only.
+  - **Scope creep toward a total clone.** Each area waits on daily-use value, and the big ones start with an ADR.
+  - **What language servers can't express.** IntelliJ-grade refactorings and inspections beyond a server's code actions need OxIDE's own work per language. Java already runs IntelliJ's own analysis out of process (ADR 0019).
+- **Prior art to read before reinventing:**
+  - Zed (GPUI, extensions), Lapce (Floem), Helix (tree-sitter);
+  - rust-analyzer (salsa, VFS);
+  - IntelliJ Community's `platform/*-api` modules, as the specification of what to cover.
 
 ## How to work an item
 
-1. **Re-check it against the code first.** GAPS.md's states are reviewers' judgement. If it's done already, remove it here and say so in the decision.
+1. **Re-check it against the code first.** If it's done already, remove it here and say so in the decision.
 2. **Keep the platform and the languages apart** (D-070, ADR 0021): the mechanism in the platform, a language's or tool's specifics in its crate; `tests/profile_boundary.rs` stays green.
 3. **Commit at each item or small group.** Log anything non-trivial as a D-entry, update the user docs that change (D-431), and remove the item here in the same commit.
 4. **Run the usual checks before each commit** (CLAUDE.md): `cargo fmt --all`, `cargo clippy --workspace --release --all-targets` (zero warnings), `cargo test --workspace`; drawing and layout changes also need the `--verify-partial` runs and `OXIDE_VERIFY_LAYOUT=panic`.
+
+Importance, where given (High, Medium, Low), is the RustRover review's, for a daily Rust IDE.
 
 ## Waiting on Chris's decisions
 
@@ -19,36 +39,33 @@ Each of these starts with an ADR whose options and recommendation Chris chooses 
 
 **Notes:** **Starts with an ADR, and Chris chooses** how OxIDE splits: a thin client with a backend on the remote machine (RustRover's way), or a local UI with remote files, processes and language servers. Its options and a recommendation come first, and the stage's work follows the decision. The split decides what S18's containers build on.
 
-**Needs:** nothing more: S1 to S16 are done.
-
-- [ ] SSH configurations (§6 SSH; Medium)
-- [ ] **Remote development over SSH (thin client and remote backend)** (§7 Remote development; High)
-- [ ] SSH configurations (§7 Remote development; Medium)
-- [ ] WSL2 projects (§7 Remote development; Medium)
-- [ ] Port forwarding and reverse port forwarding (§7 Remote development; Medium)
+- [ ] **Remote development over SSH (thin client and remote backend)** (High)
+- [ ] SSH configurations (Medium)
+- [ ] WSL2 projects (Medium)
+- [ ] Port forwarding and reverse port forwarding (Medium)
 
 Low gaps placed here by S19 (D-918):
 
-- [ ] Remote development / WSL (§1, L89, Low)
-- [ ] SSH configurations and SSH terminal (§1, L247, Low)
-- [ ] Rsync and deployment (§1, L251, Low)
-- [ ] WSL toolchain (§2, L278, Low)
-- [ ] Git from WSL (§4, L645, Low)
-- [ ] Predefined sessions in WSL / Dev Container environments (§6, L923, Low)
-- [ ] Server access configurations (§6, L962, Low)
-- [ ] Remote Host tool window (§6, L963, Low)
-- [ ] Upload/download (§6, L964, Low)
-- [ ] Upload customization and exclusions (§6, L965, Low)
-- [ ] Edit individual remote files (§6, L967, Low)
-- [ ] SSH terminal sessions (§6, L972, Low)
-- [ ] Run an agent in the cloud (§7, L998, Low)
-- [ ] Backend management (§7, L1017, Low)
-- [ ] Server-to-client flow (connection links) (§7, L1018, Low)
-- [ ] Dev environment providers (§7, L1020, Low)
-- [ ] Backend control centre (§7, L1022, Low)
-- [ ] Files between local and remote (§7, L1023, Low)
-- [ ] Plugins on the remote host and credential storage on the backend (§7, L1024, Low)
-- [ ] Fully offline (air-gapped) remote setup (§7, L1025, Low)
+- [ ] Remote development / WSL (Low)
+- [ ] SSH configurations and SSH terminal (Low)
+- [ ] Rsync and deployment (Low)
+- [ ] WSL toolchain (Low)
+- [ ] Git from WSL (Low)
+- [ ] Predefined sessions in WSL / Dev Container environments (Low)
+- [ ] Server access configurations (Low)
+- [ ] Remote Host tool window (Low)
+- [ ] Upload/download (Low)
+- [ ] Upload customization and exclusions (Low)
+- [ ] Edit individual remote files (Low)
+- [ ] SSH terminal sessions (Low)
+- [ ] Run an agent in the cloud (Low)
+- [ ] Backend management (Low)
+- [ ] Server-to-client flow (connection links) (Low)
+- [ ] Dev environment providers (Low)
+- [ ] Backend control centre (Low)
+- [ ] Files between local and remote (Low)
+- [ ] Plugins on the remote host and credential storage on the backend (Low)
+- [ ] Fully offline (air-gapped) remote setup (Low)
 
 ### S18. Dev Containers and Docker
 
@@ -58,22 +75,22 @@ Low gaps placed here by S19 (D-918):
 
 **Needs:** S17's ADR, and whatever of S17 it decides containers rest on.
 
-- [ ] Start a Dev Container from `devcontainer.json`, mounting or cloning the sources (§7 Dev Containers; Medium)
-- [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (§7 Dev Containers; Medium)
+- [ ] Start a Dev Container from `devcontainer.json`, mounting or cloning the sources (Medium)
+- [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (Medium)
 
 Low gaps placed here by S19 (D-918):
 
-- [ ] New ▸ Dev Container Config from templates (§7, L1034, Low)
-- [ ] `devcontainer.json` editing support (§7, L1035, Low)
-- [ ] Docker Compose based containers (several services) (§7, L1036, Low)
-- [ ] Git settings and SSH agent forwarded into the container (§7, L1037, Low)
-- [ ] Recent Dev Containers and their lifecycle (§7, L1038, Low)
-- [ ] Podman support (§7, L1039, Low)
-- [ ] Dev Container CLI (`ijdevc`) (§7, L1041, Low)
+- [ ] New ▸ Dev Container Config from templates (Low)
+- [ ] `devcontainer.json` editing support (Low)
+- [ ] Docker Compose based containers (several services) (Low)
+- [ ] Git settings and SSH agent forwarded into the container (Low)
+- [ ] Recent Dev Containers and their lifecycle (Low)
+- [ ] Podman support (Low)
+- [ ] Dev Container CLI (`ijdevc`) (Low)
 
 ### Settings sync across machines
 
-- [ ] Settings sync across machines (Backup and Sync) (§1, L152, large): nothing exists; it needs a hosted service, so it starts with a decision for Chris on where settings would be kept
+- [ ] Settings sync across machines (Backup and Sync) (large): nothing exists; it needs a hosted service, so it starts with a decision for Chris on where settings would be kept
 
 ### S20. Updates and distribution
 
@@ -83,11 +100,43 @@ Low gaps placed here by S19 (D-918):
 
 **Needs:** everything else on this roadmap.
 
-- [ ] IDE update checks and What's New (§1 Install, first run and updates; Medium)
+- [ ] IDE update checks and What's New (Medium)
 
-## Left partly open by S25 and S26
+## Platforms and infrastructure
 
-The gaps these stages closed had parts that were left out, each for the reason its decision gives. They're small and separate:
+- [ ] **Windows and Linux builds that run** (D-057). Windows passes `cargo check`; Linux needs fontconfig (approved, D-071) for the text stack. Each port brings its own verification of input methods, accessibility and native menus.
+- [ ] LCD subpixel antialiasing and text weight matched to each platform on Windows and Linux (D-016, D-069), with their ports.
+- [ ] Packaging for Windows (an installer) and Linux (AppImage or Flatpak), beside macOS's signed DMG (D-375).
+- [ ] Continuous integration that runs the checks and holds the performance budgets on reference projects (startup, keystroke latency, indexing), with a corpus of real projects for regression tests.
+- [ ] Energy measured with `powermetrics` (needs sudo), then the full back-buffer copy removed (D-047).
+- [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs Chris). The accessibility tree as macOS exposes it already checks out (D-915, D-916).
+
+## Languages and editors
+
+- [ ] **PHP,** with a language server of OxIDE's own in Rust (D-528).
+- [ ] **Vue and Astro through TypeScript 7.1's content mappers,** once it ships. Today their servers (Volar) need TypeScript's JavaScript library, so they run on the project's TypeScript 6 or earlier, and Vue's is pinned to 2 in its standalone mode (D-408). Serve those files through the project's TypeScript 7 (`tsc --lsp`, D-371) with the framework's mapper, retire the TypeScript 6 path and the pin, and log a decision that supersedes D-408's Vue and Astro parts.
+- [ ] Hierarchy markers in Vue's, Svelte's and Astro's script blocks: run the injected TypeScript/JavaScript finder over the injection layers and map positions back (D-502).
+- [ ] Hierarchy markers for Groovy, once it has a language server (D-502).
+- [ ] **An Xcode project editor** (D-397), with an ADR when it's designed. Besides the project file as text, a settings screen as Xcode's:
+  - the project and its targets in a sidebar;
+  - for a target, its General (deployment targets, identity, frameworks), Signing & Capabilities, Build Settings (searchable, with levels resolved as Xcode shows them: target, project, defaults, `.xcconfig`), Build Phases and Info;
+  - the schemes.
+
+  Read first, from `xcodebuild -showBuildSettings -json` and the project file; edit the project file later, carefully (OxIDE doesn't write `project.pbxproj` today, D-335).
+- [ ] Shader previews: uniform values remembered per file in the project's state folder, and models beyond the plane and the sphere (a cube, a teapot, an OBJ from the project) with a turntable (D-552's S6).
+- [ ] Postfix templates of your own, with IntelliJ's editor for them (D-1022).
+- [ ] Rust: Structural Search and Replace, through rust-analyzer's `ssr`.
+- [ ] Rust: embedded debugging with probe-rs.
+- [ ] Variable fonts: variation coordinates applied when rasterizing, then the variable Inter considered (D-136).
+
+## Plugins
+
+- [ ] A design system and a public component API for plugins' UI, starting with an ADR (Chris, D-061).
+- [ ] **On hold:** OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567). The native interface (C ABI or Rust ABI) is undecided; a Rust-dylib spike comes first.
+
+## Small follow-ups
+
+Parts the finished stages left out, each for the reason its decision gives:
 
 - [ ] Edit a selected fragment of another file as a table (IntelliJ's Edit as Table): the table pane shows whole files only (D-1036).
 - [ ] WebSocket messages handed to the HTTP Client's response scripts (`onEachMessage`'s `output`): the scripts' sandbox has no way back into a live connection (D-1031).
@@ -108,80 +157,80 @@ Not scheduled: one area to loop back to, and two that are Phase 5.
 
 **Left for now (Chris, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions and AI provider setup (AI commit messages came with the agents, D-1077). When it comes back, it starts with an ADR for Chris: which models and providers (local, an API, agents over ACP), and what leaves the machine.
 
-- [ ] Full Line code completion (§3 Code completion; Medium)
-- [ ] **Inline code completion (single line and whole block)** (§7 AI: in-editor assistance; High)
-- [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
-- [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
+- [ ] Full Line code completion (Medium)
+- [ ] **Inline code completion (single line and whole block)** (High)
+- [ ] Next edit suggestions (Medium)
+- [ ] AI provider setup (subscription, own API keys, local models) (Medium)
 
 Low gaps placed here by S19 (D-918):
 
-- [ ] ML-ranked completion (§3, L553, Low)
-- [ ] Full Line completion (§5, L827, Low)
-- [ ] AI Chat with models (no agent needed) (§7, L987, Low)
-- [ ] Code insights (§7, L989, Low)
+- [ ] ML-ranked completion (Low)
+- [ ] Full Line completion (Low)
+- [ ] AI Chat with models (no agent needed) (Low)
+- [ ] Code insights (Low)
 
 ### P5a. Database tools
 
 **Phase 5** (D-527, confirmed in D-582): connections, introspection, the Database tool window, consoles, results and SQL code assistance. It starts with its ADR. S4's syntax-level SQL injection doesn't wait for this.
 
-- [ ] Data sources (connection configurations) (§8 Connecting: data sources, drivers, sessions; Medium)
-- [ ] Vendor support (§8 Connecting: data sources, drivers, sessions; Medium)
-- [ ] SSH tunnels and SSL (§8 Connecting: data sources, drivers, sessions; Medium)
-- [ ] Transactions (§8 Connecting: data sources, drivers, sessions; Medium)
-- [ ] Schema introspection (§8 Introspection and metadata; Medium)
-- [ ] DDL data sources and mappings (§8 Introspection and metadata; Medium)
-- [ ] Database tool window (§8 Database Explorer; Medium)
-- [ ] Query consoles (§8 Query console and running SQL; Medium)
-- [ ] Query files and attaching SQL files to a data source (§8 Query console and running SQL; Medium)
-- [ ] Executing statements (§8 Query console and running SQL; Medium)
-- [ ] User parameters (§8 Query console and running SQL; Medium)
-- [ ] Result display (§8 Query results; Medium)
-- [ ] Schema-aware completion, resolution and inspections (§8 SQL editing; Medium)
-- [ ] SQL dialects (§8 SQL editing; Medium)
-- [ ] SQL code style and formatter (§8 SQL editing; Medium)
-- [ ] Data editor for tables and results (§8 Data editor and viewer; Medium)
+- [ ] Data sources (connection configurations) (Medium)
+- [ ] Vendor support (Medium)
+- [ ] SSH tunnels and SSL (Medium)
+- [ ] Transactions (Medium)
+- [ ] Schema introspection (Medium)
+- [ ] DDL data sources and mappings (Medium)
+- [ ] Database tool window (Medium)
+- [ ] Query consoles (Medium)
+- [ ] Query files and attaching SQL files to a data source (Medium)
+- [ ] Executing statements (Medium)
+- [ ] User parameters (Medium)
+- [ ] Result display (Medium)
+- [ ] Schema-aware completion, resolution and inspections (Medium)
+- [ ] SQL dialects (Medium)
+- [ ] SQL code style and formatter (Medium)
+- [ ] Data editor for tables and results (Medium)
 
 Low gaps placed here by S19 (D-918):
 
-- [ ] Database tools (§1, L246, Low)
-- [ ] Drivers (§8, L1068, Low)
-- [ ] Cloud provider connections (§8, L1070, Low)
-- [ ] Connection options (§8, L1071, Low)
-- [ ] Sessions (§8, L1073, Low)
-- [ ] Connectivity troubleshooting and logs (§8, L1074, Low)
-- [ ] Object management (create and modify UI) (§8, L1084, Low)
-- [ ] Virtual objects (§8, L1085, Low)
-- [ ] Editing object source code (§8, L1086, Low)
-- [ ] Default schema and search path (§8, L1087, Low)
-- [ ] Query history (§8, L1095, Low)
-- [ ] Explain plans and flame graphs (§8, L1096, Low)
-- [ ] Cross-database queries (§8, L1097, Low)
-- [ ] SQL for MongoDB and DynamoDB queries (§8, L1098, Low)
-- [ ] PL/SQL debugger (§8, L1099, Low)
-- [ ] Database Output and Services tool windows (§8, L1100, Low)
-- [ ] Editing results (§8, L1105, Low)
-- [ ] Edit INSERT statements as a table (§8, L1113, Low)
-- [ ] Grid features beyond OxIDE's TableView (§8, L1118, Low)
-- [ ] Charts and geographic data (§8, L1119, Low)
-- [ ] Submitting changes (§8, L1120, Low)
-- [ ] Related-row navigation (§8, L1121, Low)
-- [ ] MongoDB document editing (§8, L1122, Low)
-- [ ] Comparing data (§8, L1123, Low)
-- [ ] Export of data and structure (§8, L1133, Low)
-- [ ] Data extractors (§8, L1134, Low)
-- [ ] Import (§8, L1135, Low)
-- [ ] Full dumps and restores (§8, L1136, Low)
-- [ ] Database diagrams (§8, L1140, Low)
-- [ ] Schema diff and migration (§8, L1144, Low)
-- [ ] Agents working with databases (§8, L1148, Low)
+- [ ] Database tools (Low)
+- [ ] Drivers (Low)
+- [ ] Cloud provider connections (Low)
+- [ ] Connection options (Low)
+- [ ] Sessions (Low)
+- [ ] Connectivity troubleshooting and logs (Low)
+- [ ] Object management (create and modify UI) (Low)
+- [ ] Virtual objects (Low)
+- [ ] Editing object source code (Low)
+- [ ] Default schema and search path (Low)
+- [ ] Query history (Low)
+- [ ] Explain plans and flame graphs (Low)
+- [ ] Cross-database queries (Low)
+- [ ] SQL for MongoDB and DynamoDB queries (Low)
+- [ ] PL/SQL debugger (Low)
+- [ ] Database Output and Services tool windows (Low)
+- [ ] Editing results (Low)
+- [ ] Edit INSERT statements as a table (Low)
+- [ ] Grid features beyond OxIDE's TableView (Low)
+- [ ] Charts and geographic data (Low)
+- [ ] Submitting changes (Low)
+- [ ] Related-row navigation (Low)
+- [ ] MongoDB document editing (Low)
+- [ ] Comparing data (Low)
+- [ ] Export of data and structure (Low)
+- [ ] Data extractors (Low)
+- [ ] Import (Low)
+- [ ] Full dumps and restores (Low)
+- [ ] Database diagrams (Low)
+- [ ] Schema diff and migration (Low)
+- [ ] Agents working with databases (Low)
 
 ### P5b. Plugin marketplace
 
 **Phase 5** (D-527, confirmed in D-582): finding, installing and trusting plugins.
 
-- [ ] Plugin marketplace (browse, search, install, suggested plugins) (§1 Plugins; Medium)
+- [ ] Plugin marketplace (browse, search, install, suggested plugins) (Medium)
 
 Low gaps placed here by S19 (D-918):
 
-- [ ] Plugin updates (check, notify, auto-update) and update sources (§1, L201, Low)
-- [ ] Custom plugin repositories (§1, L204, Low)
+- [ ] Plugin updates (check, notify, auto-update) and update sources (Low)
+- [ ] Custom plugin repositories (Low)
