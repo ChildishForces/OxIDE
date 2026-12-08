@@ -13567,6 +13567,12 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **Not verified:** the terminal's bar in the app (snapshotting the terminal runs the real shell); its code paths are the editor's parts and compile and lint clean.
 - **Revisit:** New Line's key once IntelliJ's macOS binding is confirmed; the field's width if it should grow with the window as IntelliJ's does (it's fixed at 340 px).
 
+### D-1098 · The find bars' Close is round, as a tab's (user)
+
+- **What (Chris):** "Circular button for the close please", about D-1097's Close, which was an `IconBar` button with a square hover fill.
+- **How:** `IconBar::hover_icon(i, icon)` draws button `i` with another icon while it's hovered (and enabled), and no fill. Close is `close_small` with `close_small_hovered` (IntelliJ's `closeSmall` and its circled variant), as the tabs', the search field's Clear and the toasts' close. This goes in `IconBar` rather than a new widget, so it keeps the bar's tooltip, hit area and accessibility. The editor's and the terminal's find bars both use it.
+- **Verified:** `a_hover_icon_swaps_in_while_hovered`; an app snapshot hovering Close (the circled ×, no square, its tooltip); the kitchen sink's Icon bar page has it as a gallery entry.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

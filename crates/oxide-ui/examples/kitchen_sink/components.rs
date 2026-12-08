@@ -230,9 +230,9 @@ pub fn stories() -> Vec<Story> {
             group: "Actions",
             name: "Icon bar",
             icon: icons::run_run,
-            lead: "A row or column of icon buttons: a toolbar, in groups, each able to be toggled on or disabled. Every button has a tooltip.",
+            lead: "A row or column of icon buttons: a toolbar, in groups, each able to be toggled on or disabled. Every button has a tooltip. A button can swap its icon on hover instead of filling a square: a round close button, as a tab's.",
             api: "kit::widgets::IconBar",
-            refs: &[],
+            refs: &["D-1098"],
             knobs: &[
                 Knob::Choice("Orientation", &["Horizontal", "Vertical"], 0),
                 Knob::Choice("Hover", &["Button", "Small"], 0),
@@ -1361,6 +1361,18 @@ fn icon_bars(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         .on_click(move |_, i| log(&r3, format!("Small-hover icon bar: button {i}")));
     bar.set_on(1, true);
     tree.add_child(b, bar);
+    let b = section(
+        tree,
+        doc,
+        "A round close button: hover_icon swaps in the circled icon (a find bar's Close)",
+    );
+    let r4 = cx.requests.clone();
+    tree.add_child(
+        b,
+        IconBar::new(vec![(icons::close_small().clone(), "Close".into())])
+            .hover_icon(0, icons::close_small_hovered().clone())
+            .on_click(move |_, _| log(&r4, "Close".to_string())),
+    );
 }
 
 // ── Toggle ─────────────────────────────────────────────────────────────

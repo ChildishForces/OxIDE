@@ -654,7 +654,8 @@ impl Find {
                 oxide_ui::icons::close_small().clone(),
                 "Close".into(),
             )])
-            .small_hover()
+            // Round, as a tab's close button (D-1098).
+            .hover_icon(0, oxide_ui::icons::close_small_hovered().clone())
             .on_click(move |_, _| close()),
         );
 

@@ -7,7 +7,9 @@
 //! (`menu_mark`) shows IntelliJ's small triangle in its bottom-right
 //! corner (D-426). `small_hover()` draws the hover and pressed fills
 //! 20 px rather than the button's 26, the buttons spaced as before
-//! (RustRover's Git log toolbar, D-434).
+//! (RustRover's Git log toolbar, D-434). `hover_icon(i, icon)` swaps a
+//! button's icon on hover instead of filling a square behind it: a round
+//! close button, as a tab's (`closeSmall`, then its circled variant; D-1098).
 
 use oxide_render::{Icon, Quad, Rect};
 use taffy::{Dimension, Style};
@@ -45,6 +47,8 @@ pub struct IconBar {
     /// Buttons left out (S22: a customised toolbar), by index; the others
     /// close up, a group's separator going with its last shown button.
     hidden: Vec<bool>,
+    /// Buttons drawn with another icon while hovered, and no fill.
+    hover_icons: Vec<(usize, Icon)>,
 }
 
 impl IconBar {
@@ -63,7 +67,25 @@ impl IconBar {
             menus: Vec::new(),
             small_hover: false,
             hidden: Vec::new(),
+            hover_icons: Vec::new(),
         }
+    }
+
+    /// Button `i` shows `icon` while hovered, with no fill behind it: a
+    /// round close button is `close_small` with `close_small_hovered`, as
+    /// a tab's (D-1098).
+    pub fn hover_icon(mut self, i: usize, icon: Icon) -> Self {
+        self.hover_icons.push((i, icon));
+        self
+    }
+
+    /// What button `i` draws: its hover icon while hovered and enabled.
+    fn icon_of(&self, i: usize) -> &Icon {
+        let hovered = self.hover == Some(i) && self.buttons[i].2;
+        self.hover_icons
+            .iter()
+            .find(|(j, _)| hovered && *j == i)
+            .map_or(&self.buttons[i].0, |(_, icon)| icon)
     }
 
     /// Show or leave out button `i` (S22); returns whether that changed
@@ -283,16 +305,18 @@ impl Widget for IconBar {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         self.bounds = b;
-        for (i, (icon, _, enabled)) in self.buttons.iter().enumerate() {
+        for (i, (_, _, enabled)) in self.buttons.iter().enumerate() {
             if !self.shown(i) {
                 continue;
             }
+            let icon = self.icon_of(i);
+            let swaps = self.hover_icons.iter().any(|(j, _)| *j == i);
             let r = self.rect(b, i);
             let fill = self.fill_rect(r);
             if self.on.get(i).copied().unwrap_or(false) {
                 cx.scene
                     .quad(Quad::fill(fill, theme::ICON_PRESSED.get()).rounded(4.0));
-            } else if *enabled && self.hover == Some(i) {
+            } else if *enabled && self.hover == Some(i) && !swaps {
                 cx.scene
                     .quad(Quad::fill(fill, theme::ICON_HOVER.get()).rounded(4.0));
             }
@@ -385,6 +409,23 @@ mod tests {
         assert_eq!(bar.fill_rect(r), r);
         let small = IconBar::new(Vec::new()).small_hover();
         assert_eq!(small.fill_rect(r), Rect::new(13.0, 23.0, 20.0, 20.0));
+    }
+
+    /// A hover icon replaces the button's while hovered (and enabled).
+    #[test]
+    fn a_hover_icon_swaps_in_while_hovered() {
+        let close = crate::icons::close_small().clone();
+        let round = crate::icons::close_small_hovered().clone();
+        let mut bar =
+            IconBar::new(vec![(close.clone(), "Close".into())]).hover_icon(0, round.clone());
+        assert!(std::ptr::eq(bar.icon_of(0), &bar.buttons[0].0));
+        bar.hover = Some(0);
+        assert!(std::ptr::eq(bar.icon_of(0), &bar.hover_icons[0].1));
+        bar.set_enabled(0, false);
+        assert!(
+            std::ptr::eq(bar.icon_of(0), &bar.buttons[0].0),
+            "not when disabled"
+        );
     }
 
     /// Buttons left out (S22): the others close up, and a group whose
