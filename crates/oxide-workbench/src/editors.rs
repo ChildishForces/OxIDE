@@ -55,9 +55,11 @@ impl PreviewMode {
 }
 
 /// A file's preview beside its editor (D-316): the split, what it shows,
-/// and the mode asked for (the switcher, D-1095) and shown.
+/// and the mode asked for (its header's switcher, D-1112) and shown.
 pub struct Preview {
     split: WidgetId,
+    /// The header over the editor and the preview (D-1112).
+    header: PreviewHeader,
     /// The preview's side (its background).
     pane: WidgetId,
     /// The switcher's names for the modes (a table's text is "Text",
@@ -72,7 +74,22 @@ pub struct Preview {
     pub content: PreviewContent,
 }
 
-/// What a preview shows.
+/// A previewed tab's header (D-1112), as a viewer's (D-544): an info line
+/// about the file at the left, the Editor / Editor and Preview / Preview
+/// switcher at the right (D-1095's buttons), a hairline under them. It
+/// stays in every mode, so nothing floats over the editor.
+struct PreviewHeader {
+    info: WidgetId,
+    switcher: WidgetId,
+    clicked: Rc<std::cell::Cell<Option<usize>>>,
+    /// The language's part of the info line, before the lines and size.
+    describe: Option<fn(&Path, &str) -> String>,
+    /// The mode and side the switcher shows, and the text's version (and
+    /// a table's rows and columns, read after it) the info line was
+    /// written for, as last applied.
+    shown: Option<(PreviewMode, bool)>,
+    version: Option<(u64, Option<(usize, usize)>)>,
+}
 pub enum PreviewContent {
     /// The text rendered as Markdown (D-316), and the text's version last
     /// rendered; the scroll view and document holding it, the images it
@@ -759,82 +776,6 @@ pub struct EditorArea {
     pub crumb_clicks: Rc<RefCell<Vec<usize>>>,
     /// `Some(true)`: at the top; `Some(false)`: at the bottom; `None`: none.
     crumbs_place: Option<bool>,
-    /// The current tab's preview switcher (D-1095).
-    switcher: Switcher,
-}
-
-/// A group's preview switcher (D-1095), as RustRover's: the current
-/// tab's Editor, Editor and Preview, and Preview as three icon toggles at
-/// the right end of the tab row (the tabs fading out before it), or
-/// floating over the editor's top right while there's no tab row at the
-/// top. Hidden while the current tab has no preview.
-struct Switcher {
-    holder: WidgetId,
-    bar: WidgetId,
-    clicked: Rc<std::cell::Cell<Option<usize>>>,
-    /// What it shows and where, as last applied.
-    shown: Option<SwitcherState>,
-    /// Floating: the room it takes from the editor's right.
-    floating_room: Option<f32>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct SwitcherState {
-    mode: PreviewMode,
-    titles: [&'static str; 3],
-    below: bool,
-    docked: bool,
-    top: f32,
-    right: f32,
-}
-
-/// The switcher's buttons: three 26 px buttons, 2 px apart (`IconBar`),
-/// and its height; the room it keeps either side in the tab row.
-const SWITCHER_W: f32 = 3.0 * 26.0 + 2.0 * 2.0;
-const SWITCHER_H: f32 = 28.0;
-const SWITCHER_PAD: f32 = 4.0;
-
-impl Switcher {
-    fn new(tree: &mut WidgetTree, container: WidgetId) -> Self {
-        use oxide_ui::kit::taffy::{Position, Rect};
-        use oxide_ui::kit::widgets::IconBar;
-        let holder = tree.add_child(
-            container,
-            Panel::new(Style {
-                position: Position::Absolute,
-                inset: Rect {
-                    left: LengthPercentageAuto::auto(),
-                    right: LengthPercentageAuto::length(0.0),
-                    top: LengthPercentageAuto::length(0.0),
-                    bottom: LengthPercentageAuto::auto(),
-                },
-                ..Default::default()
-            }),
-        );
-        let clicked: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
-        let c = clicked.clone();
-        let bar = tree.add_child(
-            holder,
-            IconBar::new(vec![
-                (oxide_ui::icons::editor_only().clone(), "Editor".into()),
-                (
-                    oxide_ui::icons::editor_preview().clone(),
-                    "Editor and Preview".into(),
-                ),
-                (oxide_ui::icons::preview_only().clone(), "Preview".into()),
-            ])
-            .small_hover()
-            .on_click(move |_, i| c.set(Some(i))),
-        );
-        tree.set_hidden(holder, true);
-        Self {
-            holder,
-            bar,
-            clicked,
-            shown: None,
-            floating_room: None,
-        }
-    }
 }
 
 /// IntelliJ's Editor Tabs settings (S23).
@@ -890,10 +831,10 @@ fn fill_column() -> Style {
     }
 }
 
-/// The editor `view` in a host with its preview (D-316): a split, the
-/// editor at the left and the rendered text scrolling at the right (the
-/// group's switcher shows which, D-1095). Returns the editor, the host
-/// and the preview.
+/// The editor `view` in a host with its preview (D-316): a header (the
+/// info line and the switcher, D-1112), then a split, the editor at the
+/// left and the rendered text scrolling at the right. Returns the editor,
+/// the host and the preview.
 fn previewed(
     tree: &mut WidgetTree,
     deck: WidgetId,
@@ -901,8 +842,37 @@ fn previewed(
     kind: PaneKind,
 ) -> (WidgetId, WidgetId, Preview) {
     use oxide_ui::kit::taffy::{LengthPercentage, Rect};
-    use oxide_ui::kit::widgets::{Axis, DocPopup, Side, SplitOptions};
+    use oxide_ui::kit::widgets::{Axis, DocPopup, IconBar, Side, SplitOptions};
     let host = tree.add_child(deck, Panel::new(fill_column()));
+    let (bar, info) = crate::viewers::header(tree, host, "");
+    let clicked: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+    let c = clicked.clone();
+    let switcher = tree.add_child(
+        bar,
+        IconBar::new(vec![
+            (oxide_ui::icons::editor_only().clone(), "Editor".into()),
+            (
+                oxide_ui::icons::editor_preview().clone(),
+                "Editor and Preview".into(),
+            ),
+            (oxide_ui::icons::preview_only().clone(), "Preview".into()),
+        ])
+        .small_hover()
+        .on_click(move |_, i| c.set(Some(i))),
+    );
+    let describe = match &kind {
+        PaneKind::Markup(c, ..) => c.info,
+        PaneKind::Shader(c) => c.info,
+        PaneKind::Table(..) => None,
+    };
+    let header = PreviewHeader {
+        info,
+        switcher,
+        clicked,
+        describe,
+        shown: None,
+        version: None,
+    };
     let editor = tree.add(view);
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
     // The modes' names: a table's text is "Text" (D-387).
@@ -1012,6 +982,7 @@ fn previewed(
     );
     let preview = Preview {
         split,
+        header,
         pane,
         titles,
         below: false,
@@ -1070,6 +1041,84 @@ fn apply_mode(tree: &mut WidgetTree, split: WidgetId, from: PreviewMode, to: Pre
         }
     }
     tree.set_needs_layout();
+}
+
+/// A previewed tab's header, while it shows (D-1112): the switcher's
+/// pressed mode and its Editor and Preview icon (beside or below), and
+/// the info line, written again when the text changed.
+fn sync_header(tree: &mut WidgetTree, editor: WidgetId, path: &Path, p: &mut Preview) {
+    use oxide_ui::kit::widgets::{IconBar, Label, TableModel};
+    let h = &mut p.header;
+    if h.shown != Some((p.mode, p.below)) {
+        h.shown = Some((p.mode, p.below));
+        if let Some(bar) = tree.get_mut_quiet::<IconBar>(h.switcher) {
+            let both = if p.below {
+                oxide_ui::icons::editor_preview_vertical()
+            } else {
+                oxide_ui::icons::editor_preview()
+            };
+            let icons = [
+                oxide_ui::icons::editor_only(),
+                both,
+                oxide_ui::icons::preview_only(),
+            ];
+            let mut dirty = Vec::new();
+            for (i, (icon, title)) in icons.into_iter().zip(p.titles).enumerate() {
+                dirty.extend(bar.set_icon(
+                    i,
+                    icon.clone(),
+                    &oxide_ui::i18n::tr_owned(title.to_string()),
+                ));
+                dirty.extend(bar.set_on(i, PreviewMode::ALL[i] == p.mode));
+            }
+            for r in dirty {
+                tree.invalidate(r);
+            }
+        }
+    }
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        return;
+    };
+    // A table's shape, as its view reads it (after the text, so its own
+    // part of the key).
+    let shape = match &p.content {
+        PreviewContent::Table { model, .. } => {
+            let m = model.borrow();
+            Some((m.rows(), m.columns()))
+        }
+        _ => None,
+    };
+    let key = (e.buffer.version(), shape);
+    if h.version == Some(key) {
+        return;
+    }
+    h.version = Some(key);
+    let lines = e.buffer.line_count();
+    let text = e.buffer.text();
+    let mut parts = Vec::new();
+    if let Some(describe) = h.describe {
+        let own = describe(path, &text);
+        if !own.is_empty() {
+            parts.push(own);
+        }
+    }
+    if let Some((rows, columns)) = shape.filter(|s| s.1 > 0) {
+        parts.push(format!(
+            "{} \u{d7} {}",
+            crate::language::counted(rows, "row", "rows"),
+            crate::language::counted(columns, "column", "columns")
+        ));
+    }
+    parts.push(crate::language::counted(lines, "line", "lines"));
+    parts.push(crate::viewers::bytes_text(text.len() as u64));
+    let info = parts.join(" \u{b7} ");
+    if let Some(l) = tree.get_mut::<Label>(h.info)
+        && l.text() != info
+    {
+        l.set_text(info);
+        let f = tree.frame(h.info);
+        tree.invalidate(f);
+    }
 }
 
 impl EditorArea {
@@ -1156,8 +1205,6 @@ impl EditorArea {
                     ..Default::default()
                 }),
         );
-        // Over the tab row (or the editor), so added after both.
-        let switcher = Switcher::new(tree, container);
         Self {
             container,
             tab_bar,
@@ -1186,7 +1233,6 @@ impl EditorArea {
             crumbs,
             crumb_clicks,
             crumbs_place: None,
-            switcher,
         }
     }
 
@@ -1553,20 +1599,14 @@ impl EditorArea {
         table_options: &dyn Fn(&Path) -> String,
     ) -> Vec<(WidgetId, Vec<oxide_render::shader_preview::CompileError>)> {
         let mut errors = Vec::new();
-        // The switcher clicked: the current tab's preview shows so.
-        if let Some(i) = self.switcher.clicked.take()
-            && let Some(p) = self
-                .selected
-                .and_then(|s| self.docs.get(s))
-                .and_then(|d| d.preview.as_ref())
-        {
-            p.asked.set(PreviewMode::ALL.get(i).copied());
-        }
-        let switcher_w = self.switcher.floating_room;
         for d in &mut self.docs {
             let (Some(p), Some(host)) = (d.preview.as_mut(), d.host) else {
                 continue;
             };
+            // Its header's switcher clicked: shown so (D-1112).
+            if let Some(i) = p.header.clicked.take() {
+                p.asked.set(PreviewMode::ALL.get(i).copied());
+            }
             let width = tree.frame(host).w;
             if !p.sized && width > 0.0 {
                 p.sized = true;
@@ -1581,16 +1621,20 @@ impl EditorArea {
                     tree.set_focus(Some(d.editor));
                 }
             }
-            let shown = p.mode != PreviewMode::Editor && !tree.is_hidden(host);
+            let visible = !tree.is_hidden(host);
+            if visible {
+                sync_header(tree, d.editor, &d.path, p);
+            }
+            let shown = p.mode != PreviewMode::Editor && visible;
             if let PreviewContent::Table { .. } = &p.content {
                 let opts = table_options(&d.path);
                 sync_table(tree, d.editor, &mut p.content, &opts, wake);
                 continue;
             }
             if let PreviewContent::Shader(s) = &mut p.content {
-                // Its toolbar clear of the switcher when that floats over
-                // it, with a gap (D-1080).
-                s.reserve_right(tree, switcher_w.map_or(10.0, |w| w + 8.0));
+                // Its toolbar's right margin (D-1080; nothing floats over
+                // it since D-1112).
+                s.reserve_right(tree, 10.0);
                 if let Some(e) = s.sync(tree, d.editor, &d.path, shown, wake, scale) {
                     errors.push((d.editor, e));
                 }
@@ -1704,112 +1748,7 @@ impl EditorArea {
             }
             tree.set_needs_layout();
         }
-        self.sync_switcher(tree);
         errors
-    }
-
-    /// The switcher shows the current tab's preview mode (D-1095): in the
-    /// tab row's right end while the row is at the top, else floating
-    /// over the editor's top right, clear of its minimap and scrollbar
-    /// when the editor is alone; hidden without a preview.
-    fn sync_switcher(&mut self, tree: &mut WidgetTree) {
-        use oxide_ui::kit::taffy::Rect;
-        use oxide_ui::kit::widgets::{IconBar, TabPlacement};
-        let current = self
-            .selected
-            .and_then(|i| self.docs.get(i))
-            .and_then(|d| Some((d.editor, d.preview.as_ref()?)));
-        let docked =
-            self.tab_options.placement == Some(TabPlacement::Top) && !tree.is_hidden(self.tab_bar);
-        let state = current.map(|(editor, p)| {
-            let (top, right) = if docked {
-                let bar = tree.get_mut_quiet::<TabBar>(self.tab_bar);
-                let (top, inset) = bar.map_or((0.0, 0.0), |b| {
-                    (b.trailing_top(SWITCHER_H), b.trailing_inset())
-                });
-                (top, inset + SWITCHER_PAD)
-            } else {
-                let (c, deck) = (tree.frame(self.container), tree.frame(self.deck));
-                let columns = if p.mode == PreviewMode::Editor {
-                    tree.get_mut_quiet::<EditorView>(editor)
-                        .map_or(0.0, |e| e.right_columns_w())
-                } else {
-                    0.0
-                };
-                (
-                    deck.y - c.y + 6.0,
-                    (c.x + c.w - deck.x - deck.w).max(0.0) + 18.0 + columns,
-                )
-            };
-            SwitcherState {
-                mode: p.mode,
-                titles: p.titles,
-                below: p.below,
-                docked,
-                top,
-                right,
-            }
-        });
-        if state == self.switcher.shown {
-            return;
-        }
-        // Applied again next frame until laid out: what it repaints is
-        // where things are then.
-        if tree.frame(self.container).w > 0.0 {
-            self.switcher.shown = state;
-        }
-        self.switcher.floating_room = state.filter(|s| !s.docked).map(|s| SWITCHER_W + s.right);
-        // The tab row keeps the switcher's room while it's there.
-        let trailing = if state.is_some_and(|s| s.docked) {
-            SWITCHER_W + 2.0 * SWITCHER_PAD
-        } else {
-            0.0
-        };
-        if let Some(b) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
-            let r = b.set_trailing(trailing);
-            tree.invalidate(r);
-        }
-        let Some(s) = state else {
-            if !tree.is_hidden(self.switcher.holder) {
-                let f = tree.frame(self.switcher.holder);
-                tree.invalidate(f);
-                tree.set_hidden(self.switcher.holder, true);
-                tree.set_needs_layout();
-            }
-            return;
-        };
-        if let Some(bar) = tree.get_mut_quiet::<IconBar>(self.switcher.bar) {
-            let both = if s.below {
-                oxide_ui::icons::editor_preview_vertical()
-            } else {
-                oxide_ui::icons::editor_preview()
-            };
-            let icons = [
-                oxide_ui::icons::editor_only(),
-                both,
-                oxide_ui::icons::preview_only(),
-            ];
-            for (i, (icon, title)) in icons.into_iter().zip(s.titles).enumerate() {
-                bar.set_icon(
-                    i,
-                    icon.clone(),
-                    &oxide_ui::i18n::tr_owned(title.to_string()),
-                );
-                bar.set_on(i, PreviewMode::ALL[i] == s.mode);
-            }
-        }
-        if let Some(h) = tree.get_mut::<Panel>(self.switcher.holder) {
-            h.style.inset = Rect {
-                left: LengthPercentageAuto::auto(),
-                right: LengthPercentageAuto::length(s.right),
-                top: LengthPercentageAuto::length(s.top),
-                bottom: LengthPercentageAuto::auto(),
-            };
-        }
-        tree.set_hidden(self.switcher.holder, false);
-        tree.set_needs_layout();
-        let f = tree.frame(self.container);
-        tree.invalidate(f);
     }
 
     /// Show `path`'s preview alone, if it has one (S21: a diagram's page).
@@ -2540,13 +2479,14 @@ mod tests {
         assert_eq!(model.borrow().rows(), 300_000);
     }
 
-    /// The switcher (D-1095): three icon toggles at the right end of the
-    /// tab row, the tab's mode pressed, the tabs keeping it room; a click
-    /// shows that mode; hidden on a tab without a preview, its room
-    /// given back; floating over the editor without a tab row.
+    /// A previewed tab's header (D-1112): the info line at the left, the
+    /// switcher at the right with the tab's mode pressed, the editor and
+    /// preview below it; a click shows that mode, and in every mode the
+    /// header stays, above the editor (nothing floats over it); the info
+    /// line follows edits; a tab without a preview has no header.
     #[test]
-    fn the_switcher_sits_in_the_tab_row_and_switches_the_view() {
-        use oxide_ui::kit::widgets::{IconBar, TabPlacement};
+    fn a_previewed_tab_has_a_header_with_its_info_and_switcher() {
+        use oxide_ui::kit::widgets::{IconBar, Label};
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style {
             flex_direction: FlexDirection::Column,
@@ -2557,28 +2497,14 @@ mod tests {
             ..Default::default()
         }));
         tree.set_root(root);
-        // Beside something, as in the window: placed against its own
-        // group, not the window.
-        let row = tree.add_child(
-            root,
-            Panel::new(Style {
-                flex_grow: 1.0,
-                padding: oxide_ui::kit::taffy::Rect {
-                    left: oxide_ui::kit::taffy::LengthPercentage::length(200.0),
-                    right: oxide_ui::kit::taffy::LengthPercentage::length(60.0),
-                    top: oxide_ui::kit::taffy::LengthPercentage::length(30.0),
-                    bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                },
-                ..Default::default()
-            }),
-        );
         let mut area = EditorArea::new(&mut tree);
-        tree.append(row, area.container);
+        tree.append(root, area.container);
         area.previews = Rc::new(vec![crate::language::PreviewContribution {
             extensions: vec!["md"],
             to_markup: str::to_string,
             sync_scroll: None,
             anchor_line: None,
+            info: Some(|_, text| format!("Doc \u{b7} {} chars", text.len())),
         }]);
         let view = |text: &str, path: &str| {
             EditorView::new(text, Some(PathBuf::from(path)), Box::new(|_| Vec::new()))
@@ -2602,66 +2528,53 @@ mod tests {
                 tree.paint(&mut scene, text);
             };
         area.select(&mut tree, md);
-        // Laid out wider first: the window resized after (the switcher
-        // follows the row's end).
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
-            String::new()
-        });
-        tree.layout((1400.0, 500.0), 1.0, &mut text);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
-            String::new()
-        });
-        tree.layout((1400.0, 500.0), 1.0, &mut text);
         frame(&mut tree, &mut area, &mut text);
         frame(&mut tree, &mut area, &mut text);
-        let (holder, bar) = (area.switcher.holder, area.switcher.bar);
-        let (c, h, tabs) = (
-            tree.frame(area.container),
-            tree.frame(holder),
-            tree.frame(area.tab_bar),
+        let p = area.docs[md].preview.as_ref().unwrap();
+        let (info, bar, editor) = (p.header.info, p.header.switcher, area.docs[md].editor);
+        let (host, i, sw, e) = (
+            tree.frame(area.docs[md].host.unwrap()),
+            tree.frame(info),
+            tree.frame(bar),
+            tree.frame(editor),
         );
-        assert!(!tree.is_hidden(holder));
         assert_eq!(
-            h.x + h.w,
-            c.x + c.w - SWITCHER_PAD,
-            "at the row's right end"
+            tree.get_mut_quiet::<Label>(info).unwrap().text(),
+            "Doc \u{b7} 4 chars \u{b7} 2 lines \u{b7} 4 B"
         );
-        assert!(
-            h.y >= tabs.y && h.y + h.h <= tabs.y + tabs.h,
-            "in the tab row"
-        );
+        assert!(i.x < sw.x, "the info at the left, the switcher after it");
+        assert!(sw.x + sw.w <= host.x + host.w && sw.x + sw.w >= host.x + host.w - 12.0);
+        assert!(e.y >= sw.y + sw.h, "the editor below the header");
         let b = tree.get_mut_quiet::<IconBar>(bar).unwrap();
         assert_eq!(b.tooltip_of(1), "Editor and Preview");
         assert!(b.is_on(1) && !b.is_on(0) && !b.is_on(2));
-        // Preview alone, clicked.
-        let r = tree.get_mut_quiet::<IconBar>(bar).unwrap().button_rect(2);
+        // Editor alone, clicked: the header stays, the editor below it.
+        let r = tree.get_mut_quiet::<IconBar>(bar).unwrap().button_rect(0);
         tree.mouse_down((r.x + 5.0, r.y + 5.0), winit::event::MouseButton::Left, 1);
         tree.mouse_up((r.x + 5.0, r.y + 5.0), winit::event::MouseButton::Left);
         frame(&mut tree, &mut area, &mut text);
         assert_eq!(
             area.docs[md].preview.as_ref().unwrap().mode,
-            PreviewMode::Preview
+            PreviewMode::Editor
         );
-        assert!(tree.get_mut_quiet::<IconBar>(bar).unwrap().is_on(2));
-        // A tab without a preview: no switcher.
+        assert!(tree.get_mut_quiet::<IconBar>(bar).unwrap().is_on(0));
+        assert!(!tree.is_hidden(bar));
+        assert!(tree.frame(editor).y >= sw.y + sw.h, "still below it");
+        // An edit: the info line follows.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .insert("Hello\n");
+        frame(&mut tree, &mut area, &mut text);
+        assert_eq!(
+            tree.get_mut_quiet::<Label>(info).unwrap().text(),
+            "Doc \u{b7} 10 chars \u{b7} 3 lines \u{b7} 10 B"
+        );
+        // A tab without a preview: no header.
         area.select(&mut tree, rs);
         frame(&mut tree, &mut area, &mut text);
-        assert!(tree.is_hidden(holder));
-        // No tab row: floating over the editor's top right.
-        area.select(&mut tree, md);
-        area.set_tab_options(
-            &mut tree,
-            TabOptions {
-                placement: None,
-                ..area.tab_options
-            },
-        );
-        frame(&mut tree, &mut area, &mut text);
-        frame(&mut tree, &mut area, &mut text);
-        let (c, h) = (tree.frame(area.container), tree.frame(holder));
-        assert!(!tree.is_hidden(holder) && tree.is_hidden(area.tab_bar));
-        assert_eq!(h.x + h.w, c.x + c.w - 18.0);
-        let _ = TabPlacement::Top;
+        assert!(area.docs[rs].preview.is_none());
+        assert!(tree.frame(area.docs[rs].editor).y <= tree.frame(area.deck).y + 0.5);
     }
 
     /// A file whose language previews it opens with the preview beside it
@@ -2677,6 +2590,7 @@ mod tests {
             to_markup: str::to_string,
             sync_scroll: None,
             anchor_line: None,
+            info: None,
         }]);
         let view = |text: &str, path: &str| {
             EditorView::new(text, Some(PathBuf::from(path)), Box::new(|_| Vec::new()))

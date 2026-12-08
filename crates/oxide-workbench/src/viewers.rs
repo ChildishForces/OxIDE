@@ -1043,6 +1043,14 @@ fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
         },
         ..Default::default()
     }));
+    let (bar, _) = header(tree, host, info);
+    (host, bar)
+}
+
+/// A viewer's header in the column `host` (D-544; previews' too, D-1112):
+/// a row with the info line at the left, its owner's controls added after
+/// it (at the right), then a hairline. Returns the row and the info line.
+pub(crate) fn header(tree: &mut WidgetTree, host: WidgetId, info: &str) -> (WidgetId, WidgetId) {
     let pad = LengthPercentage::length;
     let bar = tree.add_child(
         host,
@@ -1068,12 +1076,20 @@ fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
             ..Default::default()
         }),
     );
-    tree.add_child(
+    let label = tree.add_child(
         bar,
-        Label::new(info).color(theme::TEXT_MUTED).with_style(Style {
-            flex_grow: 1.0,
-            ..Default::default()
-        }),
+        Label::new(info)
+            .color(theme::TEXT_MUTED)
+            .elide()
+            .with_style(Style {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    height: oxide_ui::kit::taffy::LengthPercentageAuto::auto(),
+                },
+                ..Default::default()
+            }),
     );
     // A hairline under the bar (D-544), in the shell's colour as the tool
     // windows' header hairline (D-550).
@@ -1089,7 +1105,7 @@ fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
         })
         .background(theme::SHELL),
     );
-    (host, bar)
+    (bar, label)
 }
 
 /// The tab's container: an info line (with the picture's zoom buttons),

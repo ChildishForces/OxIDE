@@ -13717,3 +13717,30 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Verified:**
   - Test `the_selected_tab_stays_in_view_when_the_bar_narrows_or_shows_close_all` covers a bar narrowed from 1000 to 500 px, the close-all button shown, a 150 px bar narrower than the tab, and a wide bar not scrolled.
   - App snapshots split five long-named Markdown files at 900 and 1500 px wide, and five text files (close-all only) at 1200. They show the selected tab in both panes, faded before the switcher and the close-all button.
+
+### D-1112 · Previewed tabs get the viewers' header: an info line and the view switcher, superseding D-1095's switcher in the tab row (user)
+
+- **What (Chris):** "when we switch to editor only on an editor pane with problems, they overlap. We should probably use the same kind of header that we have for variable fonts for all viewers, including MD", with a recording. In editor-only mode, the switcher's tooltip ("Editor") dropped onto the problems widget at the editor's top right. With no tab row at the top, D-1095's floating switcher sat there itself.
+- **Chris's choices** (asked):
+  - the switcher moves into the header (rather than staying in the tab row as well);
+  - the header spans the editor and the preview;
+  - its left side is an info line, as the viewers' is.
+- **How:**
+  - Each previewed tab (documents, diagrams, SVG, tables, shaders) has `viewers::header` (D-544's row, now shared with the image, font, archive and hex viewers) above its split, in every mode. Its right side holds D-1095's three buttons (`IconBar`: Editor / Editor and Preview / Preview, or Text / Text and Table / Table; the side-by-side icon follows S25's layout), with the tab's mode pressed. The editor and the preview sit below it, so nothing floats over the editor.
+  - The group's `Switcher` is removed, along with the tab row's room for it (`set_trailing` is still `TabBar` API, now unused by the editor). The shader toolbar's `reserve_right` is a fixed 10 px margin.
+- **The info line:** the language's part (`PreviewContribution::info`, `ShaderPreviewContribution::info`), a table's rows × columns, then the text's lines and size. `editors::sync_header` writes it again when the text's version or a table's shape changes, only while the tab shows. The languages' parts:
+  - Markdown: its words, outside fenced code and front matter;
+  - Mermaid: the diagram's kind, from its first statement;
+  - PlantUML: the number of diagrams, when there are several;
+  - SVG: its size, from `width`/`height` or `viewBox`;
+  - shaders: the language, and GLSL's stage from the extension.
+  `language::counted` groups digits ("1,939 words").
+- **Verified:**
+  - Tests:
+    - `a_previewed_tab_has_a_header_with_its_info_and_switcher`: the info at the left and the switcher at the right; the editor below; a click to Editor keeps the header with the editor below it; an edit updates the info; a tab without a preview has none;
+    - the four languages' info tests.
+  - App snapshots of `ROADMAP.md` in all three modes, including editor-only with the pointer on the Editor button: its tooltip sits beside the problems widget, not over it. Also Mermaid, SVG, CSV and WGSL tabs.
+  - Retaken documentation screenshots, both themes: `markdown-preview`, `markdown-table`, `table-view`, `plantuml-preview`, `shader-preview`. The `file-previews`, PlantUML and shader pages are updated, as are `workbench.md` and `ui-kit.md`.
+- **Revisit:**
+  - if the header should hold more of a preview's own tools (the shader's Square/Fill/Sphere and Pause, a table's filter), which stay in the preview's pane for now;
+  - Markdown's formatting actions, which could go at its left as IntelliJ's old Markdown toolbar had them.

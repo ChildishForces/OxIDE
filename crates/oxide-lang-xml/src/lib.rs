@@ -155,6 +155,8 @@ impl Language for Xml {
                 to_markup: |text| format!("```svg\n{}\n```\n", text.trim_end()),
                 sync_scroll: None,
                 anchor_line: None,
+                // The header's info line (D-1112).
+                info: Some(svg_info),
             }],
             ..Default::default()
         }
@@ -240,5 +242,98 @@ mod tests {
         assert_eq!(captured("project"), Some("tag"));
         assert_eq!(captured("name"), Some("property"));
         assert_eq!(captured("\"x\""), Some("string"));
+    }
+}
+
+/// The SVG preview header's part of the info line (D-1112): "SVG" and the
+/// picture's size, from the root's `width` and `height`, else its
+/// `viewBox`.
+fn svg_info(_: &std::path::Path, text: &str) -> String {
+    let Some(start) = text.find("<svg") else {
+        return "SVG".into();
+    };
+    let tag = &text[start..];
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+    let attr = |name: &str| -> Option<&str> {
+        let mut rest = tag;
+        while let Some(i) = rest.find(name) {
+            let before = rest[..i].chars().next_back();
+            let after = rest[i + name.len()..].trim_start();
+            rest = &rest[i + name.len()..];
+            if !before.is_some_and(char::is_whitespace) {
+                continue;
+            }
+            let Some(v) = after.strip_prefix('=') else {
+                continue;
+            };
+            let v = v.trim_start();
+            let q = v.chars().next()?;
+            if q != '"' && q != '\'' {
+                continue;
+            }
+            let v = &v[1..];
+            return v.find(q).map(|e| &v[..e]);
+        }
+        None
+    };
+    let number = |v: &str| -> Option<String> {
+        let digits: String = v
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let unit = v.trim()[digits.len()..].trim();
+        let n: f64 = digits.parse().ok()?;
+        let n = if n.fract() == 0.0 {
+            format!("{n:.0}")
+        } else {
+            format!("{n}")
+        };
+        Some(if unit.is_empty() || unit == "px" {
+            n
+        } else {
+            format!("{n} {unit}")
+        })
+    };
+    let size = match (
+        attr("width").and_then(number),
+        attr("height").and_then(number),
+    ) {
+        (Some(w), Some(h)) if !w.ends_with('%') && !h.ends_with('%') => Some((w, h)),
+        _ => attr("viewBox").and_then(|v| {
+            let n: Vec<&str> = v
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .collect();
+            Some((number(n.get(2)?)?, number(n.get(3)?)?))
+        }),
+    };
+    match size {
+        Some((w, h)) => format!("SVG \u{b7} {w} \u{d7} {h}"),
+        None => "SVG".into(),
+    }
+}
+
+#[cfg(test)]
+mod svg_info_tests {
+    #[test]
+    fn the_size_from_width_and_height_or_the_view_box() {
+        let p = std::path::Path::new("a.svg");
+        assert_eq!(
+            super::svg_info(
+                p,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16px">"#
+            ),
+            "SVG \u{b7} 24 \u{d7} 16"
+        );
+        assert_eq!(
+            super::svg_info(p, r#"<svg stroke-width="2" viewBox="0 0 100.5 50">"#),
+            "SVG \u{b7} 100.5 \u{d7} 50"
+        );
+        assert_eq!(
+            super::svg_info(p, "<svg width='3cm' height='2cm'/>"),
+            "SVG \u{b7} 3 cm \u{d7} 2 cm"
+        );
+        assert_eq!(super::svg_info(p, "<svg/>"), "SVG");
     }
 }
