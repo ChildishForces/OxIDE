@@ -12,7 +12,7 @@ use oxide_ui::kit::widgets::{
     FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable,
     MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose,
     RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar,
-    TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
+    TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -786,6 +786,32 @@ pub fn stories() -> Vec<Story> {
             gallery: None,
             dos: &["Use it for things that arrive while someone watches."],
             donts: &["Animate what was already there when the view opened."],
+        },
+        Story {
+            group: "Feedback",
+            name: "Toasts",
+            icon: icons::tool_window_notifications,
+            lead: "News that arrives while you work: stacked at the bottom right, opening out when hovered, gone after a few seconds or a swipe.",
+            api: "kit::widgets::Toaster, Toast",
+            refs: &["D-1085", "D-1086"],
+            knobs: &[
+                Knob::Choice("Level", &["Info", "Warning", "Error"], 0),
+                Knob::Text("Title", "Pushed 3 commits to origin/main"),
+                Knob::Text("Text", "main is up to date with origin."),
+                Knob::Toggle("Links", false),
+            ],
+            play: Some(play_toasts),
+            code: code_toasts,
+            gallery: Some(toasts),
+            dos: &[
+                "Keep the title to what happened, in a few words; the details go in the text.",
+                "Keep every toast somewhere it can be read again (OxIDE's Notifications window).",
+                "Give a link for the one thing someone is likely to do next.",
+            ],
+            donts: &[
+                "Ask a question in a toast: it goes on its own.",
+                "Show one for what someone just did and can already see.",
+            ],
         },
         // ── Overlays
         Story {
@@ -2908,6 +2934,82 @@ fn code_fade(k: &Knobs) -> String {
 pub fn fade_into(tree: &mut WidgetTree, holder: WidgetId) {
     let text = FADE_TEXT.with(|t| t.borrow().clone());
     fade_text(tree, holder, &text);
+}
+
+// ── Toasts ─────────────────────────────────────────────────────────────
+
+const TOAST_LEVELS: [ToastLevel; 3] = [ToastLevel::Info, ToastLevel::Warning, ToastLevel::Error];
+
+/// The playground's toast (its id is the window's).
+fn toast_of(k: &Knobs) -> Toast {
+    let mut t = Toast::new(0, TOAST_LEVELS[k.pick("Level")], k.text("Title")).body(k.text("Text"));
+    if k.on("Links") {
+        t = t.action("Show Log").action("Undo");
+    }
+    t
+}
+
+fn play_toasts(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let t = toast_of(k);
+    tree.add_child(
+        at,
+        Button::new("Show Toast")
+            .default_button()
+            .on_click(move |_| r.borrow_mut().push(Request::Toasts(vec![t.clone()]))),
+    );
+}
+
+fn code_toasts(k: &Knobs) -> String {
+    let level = ["Info", "Warning", "Error"][k.pick("Level")];
+    let mut make = format!(
+        "Toast::new(id, ToastLevel::{level}, {})\n    .body({})",
+        lit(k.text("Title")),
+        lit(k.text("Text"))
+    );
+    if k.on("Links") {
+        make.push_str("\n    .action(\"Show Log\")\n    .action(\"Undo\")");
+    }
+    format!(
+        "// Once, with the window's state:\nlet mut toaster = Toaster::new();\n\n// When something happens (ids are yours, one per toast):\ntoaster.push({make});\n\n// Each frame, over the area it shows at the bottom right of:\ntoaster.run(tree, area);\nfor (id, link) in toaster.take_clicked() {{\n    // Toast `id`'s link `link` was clicked.\n}}"
+    )
+}
+
+fn toasts(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(
+        tree,
+        doc,
+        "Several at once: hover the stack to open it out, swipe one right or down to send it",
+    );
+    let r = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Show Three").on_click(move |_| {
+            r.borrow_mut().push(Request::Toasts(vec![
+                Toast::new(0, ToastLevel::Info, "Indexing finished").body("1,204 files in 3.2 s."),
+                Toast::new(0, ToastLevel::Warning, "rustfmt isn't installed")
+                    .body("Reformat Code used the language server's formatting.")
+                    .action("Install"),
+                Toast::new(0, ToastLevel::Error, "Build failed")
+                    .body("error[E0308]: mismatched types\n  --> src/main.rs:4:18")
+                    .action("Show Log"),
+            ]))
+        }),
+    );
+    let b = section(tree, doc, "Long text: cut at six lines");
+    let r = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Show a Long One").on_click(move |_| {
+            let body = (1..=12)
+                .map(|i| format!("warning: unused variable `x{i}`"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            r.borrow_mut().push(Request::Toasts(vec![
+                Toast::new(0, ToastLevel::Warning, "cargo check: 12 warnings").body(body),
+            ]))
+        }),
+    );
 }
 
 fn fade_text(tree: &mut WidgetTree, holder: WidgetId, text: &str) {

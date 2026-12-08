@@ -35,6 +35,7 @@ mod surface;
 mod table;
 mod tabs;
 mod text_field;
+pub mod toasts;
 mod toggle;
 
 mod tooltip;
@@ -91,5 +92,6 @@ pub use tabs::{
     TabDragCallback, TabItem, TabMenuCallback, TabOverflow, TabPlacement, TabReorderCallback,
 };
 pub use text_field::{Completion, Completions, TextField};
+pub use toasts::{Toast, ToastLevel, Toaster};
 pub use toggle::{CHECK_BOX, Toggle, draw_check_box};
 pub use tooltip::{RailTooltip, Tooltip};

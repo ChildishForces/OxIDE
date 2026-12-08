@@ -36,7 +36,7 @@ use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size,
 use oxide_ui::kit::widgets::{
     CodeStyler, ContextMenu, DiagramRenderer, Dialog, DocPopup, Label, MenuEntry, MenuRow, Panel,
     PopUpButton, RadioGroup, ScrollView, SearchField, SegmentedControl, TabBar, TableSpot,
-    TableView, TextField, Toggle, scroll_view,
+    TableView, TextField, Toast, Toaster, Toggle, scroll_view,
 };
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, theme};
@@ -222,6 +222,8 @@ pub enum Request {
     Loading(Vec<WidgetId>),
     /// Switch the theme (0: Dark, 1: Light).
     Theme(usize),
+    /// Show these toasts (the window's toaster gives their ids).
+    Toasts(Vec<Toast>),
     /// A table's rows filtered; its right-click menu (D-386).
     TableFilter(WidgetId, String),
     TableMenu(WidgetId, (f32, f32), TableSpot),
@@ -280,6 +282,9 @@ struct Sink {
     nav_scroll: WidgetId,
     nav_line: WidgetId,
     nav_scrolled: bool,
+    /// Toasts, at the window's bottom right; the last one's id.
+    toaster: Toaster,
+    toast_id: u64,
 }
 
 impl Sink {
@@ -711,6 +716,13 @@ impl WindowDelegate for Sink {
                     }
                     self.note(tree, format!("Loading: {on}"));
                 }
+                Request::Toasts(toasts) => {
+                    for mut t in toasts {
+                        self.toast_id += 1;
+                        t.id = self.toast_id;
+                        self.toaster.push(t);
+                    }
+                }
                 Request::Theme(i) => {
                     let name = if i == 0 { "Dark" } else { "Light" };
                     if let Some(t) = theme::builtin(name) {
@@ -727,6 +739,13 @@ impl WindowDelegate for Sink {
                     }
                 }
             }
+        }
+        if let Some(root) = tree.root() {
+            let area = tree.frame(root);
+            self.toaster.run(tree, area);
+        }
+        for (id, link) in self.toaster.take_clicked() {
+            self.note(tree, format!("Toast {id}: link {link}"));
         }
         if replay {
             self.replay(tree);
@@ -944,6 +963,8 @@ fn main() {
         nav_scroll,
         nav_line,
         nav_scrolled: false,
+        toaster: Toaster::new(),
+        toast_id: 0,
     };
     sink.show(&mut tree, start, false);
     oxide_ui::run(

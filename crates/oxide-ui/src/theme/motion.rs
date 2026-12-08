@@ -70,6 +70,10 @@ pub const TERMINAL_BLINK: Duration = ms(530);
 pub const SCROLLBAR_LINGER: Duration = Duration::from_secs(2);
 /// How long the status bar's background task stays after it finishes.
 pub const STATUS_LINGER: Duration = ms(500);
+/// How long a toast shows (D-1085), and an error's (longer: kinder to
+/// one you'd looked away from).
+pub const TOAST_LINGER: Duration = Duration::from_secs(4);
+pub const TOAST_LINGER_ERROR: Duration = Duration::from_secs(8);
 
 // ── Loops: things that move while something is under way ──────────────
 
@@ -191,6 +195,11 @@ impl SpringConfig {
 
 /// A tool window and a split's panes sliding open and shut (D-140).
 pub const SPRING_SLIDE: SpringConfig = SpringConfig { stiffness: 900.0 };
+/// Toasts arriving, moving back, opening out and leaving (D-1085):
+/// settling in about Sonner's 400 ms.
+pub const SPRING_TOAST: SpringConfig = SpringConfig { stiffness: 300.0 };
+/// A toast swiped away: quicker.
+pub const SPRING_SWIPE: SpringConfig = SpringConfig { stiffness: 700.0 };
 
 /// Exponential momentum (`anim::Momentum`): how fast it decays (per
 /// second; total travel is velocity ÷ rate) and how far one input moves
@@ -369,6 +378,20 @@ pub const CATALOGUE: &[Token] = &[
         value: STATUS_LINGER,
         group: "Delays and lingers",
         use_: "A finished background task",
+        easing: None,
+    },
+    Token {
+        name: "TOAST_LINGER",
+        value: TOAST_LINGER,
+        group: "Delays and lingers",
+        use_: "A toast before it goes",
+        easing: None,
+    },
+    Token {
+        name: "TOAST_LINGER_ERROR",
+        value: TOAST_LINGER_ERROR,
+        group: "Delays and lingers",
+        use_: "An error's toast before it goes",
         easing: None,
     },
     Token {

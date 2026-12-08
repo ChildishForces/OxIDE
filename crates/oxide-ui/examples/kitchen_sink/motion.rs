@@ -361,6 +361,8 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     );
     let cards = tree.add_child(s, Panel::new(grid(16.0)));
     let spring = motion::SPRING_SLIDE;
+    let toast = motion::SPRING_TOAST;
+    let swipe = motion::SPRING_SWIPE;
     let wheel = motion::MOMENTUM_WHEEL;
     let flick = motion::MOMENTUM_FLICK;
     for (demo, name, lines, use_) in [
@@ -373,6 +375,24 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
                 format!("settles in ≈ {}", shown(spring.settle())),
             ],
             "Tool windows and split panes sliding open and shut",
+        ),
+        (
+            Demo::Spring(toast),
+            "SPRING_TOAST",
+            vec![
+                format!("stiffness {}", toast.stiffness),
+                format!("settles in ≈ {}", shown(toast.settle())),
+            ],
+            "Toasts arriving, stacking, opening out and going",
+        ),
+        (
+            Demo::Spring(swipe),
+            "SPRING_SWIPE",
+            vec![
+                format!("stiffness {}", swipe.stiffness),
+                format!("settles in ≈ {}", shown(swipe.settle())),
+            ],
+            "A toast swiped away",
         ),
         (
             Demo::Momentum(wheel),
