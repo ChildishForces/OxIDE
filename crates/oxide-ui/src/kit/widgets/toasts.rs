@@ -49,8 +49,11 @@ pub const MARGIN: f32 = 16.0;
 /// Between toasts, opened out; and how much of each one behind shows.
 const GAP: f32 = 14.0;
 const PEEK: f32 = 14.0;
-/// How many show at once.
+/// How many show at once, stacked (opened out, as many as fit).
 const VISIBLE: usize = 3;
+/// "+2 more" above the stack while some wait: its height, and its gap.
+const PILL_H: f32 = 20.0;
+const PILL_GAP: f32 = 6.0;
 /// Each one behind is this much smaller (of 1) than the one in front.
 const SHRINK: f32 = 0.05;
 /// A swipe this far, or this fast (px a millisecond), sends it.
@@ -145,6 +148,10 @@ struct Shared {
     clicked: Vec<(u64, usize)>,
     /// The size the overlay should be: where the toasts rest.
     size: (f32, f32),
+    /// The area they show over (window px), drawn within; and how tall
+    /// the stack may grow in it (`None`: no limit).
+    area: Option<Rect>,
+    room: Option<f32>,
     /// Nothing showing or going: the overlay can close.
     empty: bool,
 }
@@ -200,7 +207,12 @@ impl Toaster {
     /// `area`'s bottom right ([`MARGIN`] in), and closed once they've all
     /// gone.
     pub fn run(&mut self, tree: &mut WidgetTree, area: Rect) {
-        let changed = std::mem::take(&mut self.shared.borrow_mut().dirty);
+        let changed = {
+            let mut s = self.shared.borrow_mut();
+            s.area = Some(area);
+            s.room = Some((area.h - 2.0 * MARGIN).max(0.0));
+            std::mem::take(&mut s.dirty)
+        };
         if self.overlay.is_none() {
             let mut s = self.shared.borrow_mut();
             if s.incoming.is_empty() {
@@ -329,17 +341,15 @@ impl Card {
         ]
     }
 
-    /// Send it: dropping back as it fades, unless it was swiped (then on
-    /// the way it went).
-    fn dismiss(&mut self) {
+    /// Send it: fading as it moves down `drop` (with the spring the
+    /// others close up with, so at their pace).
+    fn dismiss(&mut self, drop: f32) {
         if self.gone {
             return;
         }
         self.gone = true;
         self.alpha.target = 0.0;
-        if !self.swiped {
-            self.lift.target = self.lift.value - self.height.value.max(self.h) * 0.6;
-        }
+        self.lift.target -= drop;
     }
 }
 
@@ -382,6 +392,14 @@ struct Stack {
     hover: Option<(u64, Option<usize>)>,
     swipe: Option<Swipe>,
     last_frame: Option<Instant>,
+    /// The last frame asked for the next to move things: this one moves
+    /// them the time between; else it's the first after a rest (a hover,
+    /// a toast arriving) and moves them one frame's worth, not the rest's.
+    animating: bool,
+    /// "+N more": how many wait, where it rests and its opacity (×100).
+    more: usize,
+    pill_lift: Spring,
+    pill_alpha: Spring,
     /// What it painted last frame, beyond its frame (for `overdraw`), and
     /// where (window px, to repaint as it moves away).
     reach: f32,
@@ -399,6 +417,10 @@ impl Stack {
             hover: None,
             swipe: None,
             last_frame: None,
+            animating: false,
+            more: 0,
+            pill_lift: motion::SPRING_TOAST.spring(0.0),
+            pill_alpha: motion::SPRING_TOAST.spring(0.0),
             reach: SHADOW * 2.0,
             painted: None,
         }
@@ -466,57 +488,110 @@ impl Stack {
     /// The newly arrived taken in, and every toast's place, size and
     /// opacity as they should be now.
     fn retarget(&mut self) {
-        let mut shared = self.shared.borrow_mut();
-        for t in shared.incoming.drain(..) {
+        let (incoming, all, room) = {
+            let mut shared = self.shared.borrow_mut();
+            (
+                std::mem::take(&mut shared.incoming),
+                std::mem::take(&mut shared.dismiss_all),
+                shared.room,
+            )
+        };
+        for t in incoming {
             if !self.cards.iter().any(|c| c.id() == t.id) {
                 self.cards.insert(0, Card::new(t));
             }
         }
-        if std::mem::take(&mut shared.dismiss_all) {
+        if all {
+            // Down out of the area together.
             for c in &mut self.cards {
-                c.dismiss();
+                let drop = c.lift.target + c.h + MARGIN;
+                c.dismiss(drop);
             }
         }
-        let front_h = self.cards.iter().find(|c| !c.gone).map_or(0.0, |c| c.h);
+        let heights: Vec<f32> = self.cards.iter().filter(|c| !c.gone).map(|c| c.h).collect();
+        let front_h = heights.first().copied().unwrap_or(0.0);
+        let shown = if self.expanded {
+            fits(&heights, room)
+        } else {
+            heights.len().min(VISIBLE)
+        };
+        let hidden = heights.len() - shown;
+        // Opened out: where the next one's bottom goes, the last shown
+        // one's (those that don't fit wait behind it); the top of those
+        // shown.
         let mut below = 0.0;
-        let mut shown = 0;
-        let mut rest = 0.0;
+        let mut last = 0.0;
+        let mut top = 0.0;
         for (i, c) in self.cards.iter_mut().filter(|c| !c.gone).enumerate() {
-            let visible = i < VISIBLE;
+            let visible = i < shown;
             if self.expanded {
-                c.lift.target = below;
+                if visible {
+                    last = below;
+                }
+                c.lift.target = last;
                 c.scale.target = 100.0;
                 c.height.target = c.h;
                 c.content.target = 100.0;
+                if visible {
+                    top = below + c.h;
+                    below += c.h + GAP;
+                }
             } else {
-                c.lift.target = i as f32 * PEEK;
-                c.scale.target = 100.0 * (1.0 - SHRINK * i.min(VISIBLE) as f32);
+                // Those waiting, behind the last shown.
+                let k = i.min(VISIBLE - 1);
+                c.lift.target = k as f32 * PEEK;
+                c.scale.target = 100.0 * (1.0 - SHRINK * k as f32);
                 c.height.target = if i == 0 { c.h } else { front_h };
                 c.content.target = if i == 0 { 100.0 } else { 0.0 };
+                if visible {
+                    top = front_h + k as f32 * PEEK;
+                }
             }
             c.alpha.target = if visible { 100.0 } else { 0.0 };
-            if visible {
-                shown += 1;
-                rest = if self.expanded {
-                    below + c.h
-                } else {
-                    front_h + i as f32 * PEEK
-                };
-            }
-            below += c.h + GAP;
+            // One going to wait fades before it's seen over the others.
+            c.alpha.stiffness = if visible {
+                motion::SPRING_TOAST.stiffness
+            } else {
+                motion::SPRING_SWIPE.stiffness
+            };
         }
-        shared.size = if shown == 0 {
-            (0.0, 0.0)
-        } else {
-            (WIDTH, rest)
+        self.pill_lift.target = top + PILL_GAP;
+        self.pill_alpha.target = if hidden > 0 { 100.0 } else { 0.0 };
+        if hidden > 0 {
+            self.more = hidden;
+        }
+        let mut shared = self.shared.borrow_mut();
+        shared.size = match (shown, hidden) {
+            (0, _) => (0.0, 0.0),
+            (_, 0) => (WIDTH, top),
+            _ => (WIDTH, top + PILL_GAP + PILL_H),
         };
         shared.empty = self.cards.is_empty();
+    }
+
+    /// Send toast `id`, down as the others close up: the front one out
+    /// of the area, one behind it as far as those it leaves move.
+    fn dismiss(&mut self, id: u64) {
+        let front = self.cards.iter().find(|c| !c.gone).map(Card::id);
+        let expanded = self.expanded;
+        let Some(c) = self.card_mut(id) else { return };
+        let drop = if c.swiped {
+            0.0
+        } else if front == Some(id) {
+            c.lift.target + c.h + MARGIN
+        } else if expanded {
+            c.h + GAP
+        } else {
+            PEEK
+        };
+        c.dismiss(drop);
     }
 
     /// Time passing: the springs moved, the timers counted down (not
     /// while `paused`), the gone dropped once faded. Whether anything
     /// still moves, and when the next toast is due to go.
-    fn step(&mut self, dt: f32, paused: bool) -> (bool, Option<Duration>) {
+    /// `dt` is the time that passed, `moved` how far the springs go.
+    fn step(&mut self, dt: f32, moved: f32, paused: bool) -> (bool, Option<Duration>) {
         // A snapshot draws only the frame it takes: shown settled (but
         // moving when its frames are recorded).
         let instant = motion::instant()
@@ -525,18 +600,13 @@ impl Stack {
         let mut moving = false;
         let mut due: Option<Duration> = None;
         let spent = Duration::from_secs_f32(dt);
-        for (i, c) in self
-            .cards
-            .iter_mut()
-            .filter(|c| !c.gone)
-            .enumerate()
-            .collect::<Vec<_>>()
-        {
+        let mut expired = Vec::new();
+        for (i, c) in self.cards.iter_mut().filter(|c| !c.gone).enumerate() {
             // Only those showing count down.
             if i < VISIBLE && !paused {
                 c.left = c.left.saturating_sub(spent);
                 if c.left.is_zero() {
-                    c.dismiss();
+                    expired.push(c.id());
                     continue;
                 }
             }
@@ -544,23 +614,25 @@ impl Stack {
                 due = Some(due.map_or(c.left, |d| d.min(c.left)));
             }
         }
-        for c in &mut self.cards {
-            for s in c.springs() {
-                if instant {
-                    s.value = s.target;
-                    s.velocity = 0.0;
-                } else {
-                    // The spring takes at most 0.1 s a step: a late frame
-                    // still moves it all the time that passed.
-                    let mut left = dt.min(1.0);
-                    loop {
-                        if s.step(left.min(0.1)) {
-                            moving = true;
-                        }
-                        left -= 0.1;
-                        if left <= 0.0 {
-                            break;
-                        }
+        for id in expired {
+            self.dismiss(id);
+        }
+        let pill = [&mut self.pill_lift, &mut self.pill_alpha];
+        for s in self.cards.iter_mut().flat_map(|c| c.springs()).chain(pill) {
+            if instant {
+                s.value = s.target;
+                s.velocity = 0.0;
+            } else {
+                // The spring takes at most 0.1 s a step: a late frame
+                // still moves it all the time that passed.
+                let mut left = moved.min(1.0);
+                loop {
+                    if s.step(left.min(0.1)) {
+                        moving = true;
+                    }
+                    left -= 0.1;
+                    if left <= 0.0 {
+                        break;
                     }
                 }
             }
@@ -603,6 +675,27 @@ impl Stack {
         self.expanded = on;
         true
     }
+}
+
+/// How many toasts of `heights` (front first) fit opened out in `room`:
+/// all, or as many as leave room for "+N more" (at least one).
+fn fits(heights: &[f32], room: Option<f32>) -> usize {
+    let n = heights.len();
+    let Some(room) = room else { return n };
+    let all: f32 = heights.iter().sum::<f32>() + GAP * n.saturating_sub(1) as f32;
+    if all <= room {
+        return n;
+    }
+    let mut used = PILL_H + PILL_GAP - GAP;
+    let mut k = 0;
+    for h in heights {
+        if k > 0 && used + GAP + h > room {
+            break;
+        }
+        used += GAP + h;
+        k += 1;
+    }
+    k.min(n)
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -653,7 +746,13 @@ impl Widget for Stack {
         self.lay_all(cx.text, s);
         self.retarget();
         let paused = self.expanded || self.swipe.is_some() || !cx.is_window_focused();
-        let (moving, due) = self.step(dt, paused);
+        let moved = if self.animating {
+            dt
+        } else {
+            dt.min(FRAME.as_secs_f32())
+        };
+        let (moving, due) = self.step(dt, moved, paused);
+        self.animating = moving;
         self.retarget();
 
         let b = cx.bounds();
@@ -663,7 +762,45 @@ impl Widget for Stack {
         self.hits.clear();
         let hover = self.hover;
         let expanded = self.expanded;
-        // Back to front.
+        // Within the area: one going leaves it at the bottom.
+        let area = self.shared.borrow().area;
+        if let Some(a) = area {
+            cx.scene.push_clip(a);
+        }
+        // "+N more", above the stack.
+        let pa = (self.pill_alpha.value / 100.0).clamp(0.0, 1.0);
+        if pa > 0.004 && self.more > 0 {
+            let text = crate::i18n::tr_plural("+{n} more", "+{n} more", self.more as u64);
+            let line = cx
+                .text
+                .shape_line(&text, &[], theme::UI_TEXT_DIM.get(), &ui_style(11.0), s);
+            let w = line.width / s + 16.0;
+            let pill = Rect::new(
+                snap(b.x + (WIDTH - w) / 2.0),
+                snap(b.y + b.h - self.pill_lift.value - PILL_H),
+                snap(w),
+                PILL_H,
+            );
+            cx.scene.push_group(pill, pa, (0.0, 0.0));
+            cx.scene.quad(
+                Quad::fill(pill, theme::POPUP.get())
+                    .rounded(PILL_H / 2.0)
+                    .border(1.0, theme::POPUP_BORDER.get()),
+            );
+            cx.text.paint_line_with_opacity(
+                cx.scene,
+                &line,
+                (
+                    pill.x + 8.0,
+                    snap(pill.y + (PILL_H - line.height / s) / 2.0),
+                ),
+                1.0,
+            );
+            cx.scene.pop_group();
+            painted = Some(pill);
+        }
+        // Back to front, each over those behind (its own layer: text and
+        // all); one fading as one image.
         for c in self.cards.iter().rev() {
             let alpha = (c.alpha.value / 100.0).clamp(0.0, 1.0);
             if alpha <= 0.004 {
@@ -689,89 +826,99 @@ impl Widget for Stack {
             if !c.gone {
                 self.rects.push((c.id(), card));
             }
-            cx.scene.quad(
-                Quad::fill(
-                    Rect::new(card.x, card.y + 4.0, card.w, card.h),
-                    theme::SHADOW
-                        .get()
-                        .with_alpha(theme::SHADOW.get().a * alpha * 0.8),
-                )
-                .rounded(RADIUS)
-                .blur(12.0),
-            );
-            let bg = theme::POPUP.get();
-            let border = theme::POPUP_BORDER.get();
-            cx.scene.quad(
-                Quad::fill(card, bg.with_alpha(bg.a * alpha))
-                    .rounded(RADIUS)
-                    .border(1.0, border.with_alpha(border.a * alpha)),
-            );
-            let inside = (c.content.value / 100.0).clamp(0.0, 1.0) * alpha;
-            let Some((_, laid)) = c.laid.as_ref() else {
-                continue;
-            };
-            if inside <= 0.004 {
-                continue;
+            let grouped = alpha < 0.999;
+            if grouped {
+                cx.scene.push_group(reach, alpha, (0.0, 0.0));
+            } else {
+                cx.scene.push_layer();
             }
-            cx.scene.push_clip(card);
-            let x = card.x + PAD.3;
-            let top = card.y + PAD.0;
-            cx.text.paint_icon(
-                cx.scene,
-                c.toast.level.icon(),
-                (x, snap(top + 1.0)),
-                ICON,
-                inside,
-            );
-            let tx = x + ICON + ICON_GAP;
-            cx.text
-                .paint_line_with_opacity(cx.scene, &laid.title, (tx, snap(top)), inside);
-            let first = (laid.title.height / s).max(16.0);
-            if let Some(body) = &laid.body {
-                cx.text.paint_line_with_opacity(
+            'card: {
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(card.x, card.y + 4.0, card.w, card.h),
+                        theme::SHADOW.get().with_alpha(theme::SHADOW.get().a * 0.8),
+                    )
+                    .rounded(RADIUS)
+                    .blur(12.0),
+                );
+                let bg = theme::POPUP.get();
+                let border = theme::POPUP_BORDER.get();
+                cx.scene
+                    .quad(Quad::fill(card, bg).rounded(RADIUS).border(1.0, border));
+                let inside = (c.content.value / 100.0).clamp(0.0, 1.0);
+                let Some((_, laid)) = c.laid.as_ref() else {
+                    break 'card;
+                };
+                if inside <= 0.004 {
+                    break 'card;
+                }
+                cx.scene.push_clip(card);
+                let x = card.x + PAD.3;
+                let top = card.y + PAD.0;
+                cx.text.paint_icon(
                     cx.scene,
-                    body,
-                    (tx, snap(top + first + 4.0)),
+                    c.toast.level.icon(),
+                    (x, snap(top + 1.0)),
+                    ICON,
                     inside,
                 );
-            }
-            if !c.gone {
-                let ly = card.y + laid.h - PAD.2 - 16.0;
-                let mut lx = tx;
-                for (k, l) in laid.links.iter().enumerate() {
-                    let lw = l.width / s;
-                    let r = Rect::new(lx, ly - 2.0, lw, 20.0);
-                    cx.text
-                        .paint_line_with_opacity(cx.scene, l, (lx, snap(ly)), inside);
-                    if hover == Some((c.id(), Some(k))) {
-                        cx.scene.quad(Quad::fill(
-                            Rect::new(lx, snap(ly + 16.0), lw, 1.0),
-                            theme::LINK.get().with_alpha(inside),
-                        ));
-                    }
-                    self.hits.push((r, c.id(), Some(k)));
-                    lx += lw + LINK_GAP;
-                }
-                // × while the stack is hovered.
-                if expanded {
-                    let close = Rect::new(card.x + card.w - 8.0 - 20.0, card.y + 8.0, 20.0, 20.0);
-                    let on = hover == Some((c.id(), None));
-                    if on {
-                        cx.scene.quad(
-                            Quad::fill(close, theme::HOVER_STRONG.get().with_alpha(inside))
-                                .rounded(4.0),
-                        );
-                    }
-                    cx.text.paint_icon(
+                let tx = x + ICON + ICON_GAP;
+                cx.text
+                    .paint_line_with_opacity(cx.scene, &laid.title, (tx, snap(top)), inside);
+                let first = (laid.title.height / s).max(16.0);
+                if let Some(body) = &laid.body {
+                    cx.text.paint_line_with_opacity(
                         cx.scene,
-                        crate::icons::close_small(),
-                        (close.x + 2.0, close.y + 2.0),
-                        16.0,
-                        inside * if on { 1.0 } else { 0.7 },
+                        body,
+                        (tx, snap(top + first + 4.0)),
+                        inside,
                     );
-                    self.hits.push((close, c.id(), None));
                 }
+                if !c.gone {
+                    let ly = card.y + laid.h - PAD.2 - 16.0;
+                    let mut lx = tx;
+                    for (k, l) in laid.links.iter().enumerate() {
+                        let lw = l.width / s;
+                        let r = Rect::new(lx, ly - 2.0, lw, 20.0);
+                        cx.text
+                            .paint_line_with_opacity(cx.scene, l, (lx, snap(ly)), inside);
+                        if hover == Some((c.id(), Some(k))) {
+                            cx.scene.quad(Quad::fill(
+                                Rect::new(lx, snap(ly + 16.0), lw, 1.0),
+                                theme::LINK.get().with_alpha(inside),
+                            ));
+                        }
+                        self.hits.push((r, c.id(), Some(k)));
+                        lx += lw + LINK_GAP;
+                    }
+                    // × while the stack is hovered.
+                    if expanded {
+                        let close =
+                            Rect::new(card.x + card.w - 8.0 - 20.0, card.y + 8.0, 20.0, 20.0);
+                        let on = hover == Some((c.id(), None));
+                        if on {
+                            cx.scene.quad(
+                                Quad::fill(close, theme::HOVER_STRONG.get().with_alpha(inside))
+                                    .rounded(4.0),
+                            );
+                        }
+                        cx.text.paint_icon(
+                            cx.scene,
+                            crate::icons::close_small(),
+                            (close.x + 2.0, close.y + 2.0),
+                            16.0,
+                            inside * if on { 1.0 } else { 0.7 },
+                        );
+                        self.hits.push((close, c.id(), None));
+                    }
+                }
+                cx.scene.pop_clip();
             }
+            if grouped {
+                cx.scene.pop_group();
+            }
+        }
+        if area.is_some() {
             cx.scene.pop_clip();
         }
 
@@ -851,16 +998,12 @@ impl Widget for Stack {
             Event::MouseDown { pos, .. } => {
                 match self.hit_at(*pos) {
                     Some((id, None)) => {
-                        if let Some(c) = self.card_mut(id) {
-                            c.dismiss();
-                        }
+                        self.dismiss(id);
                         self.hover = None;
                     }
                     Some((id, Some(k))) => {
-                        if let Some(c) = self.card_mut(id) {
-                            c.dismiss();
-                            self.shared.borrow_mut().clicked.push((id, k));
-                        }
+                        self.dismiss(id);
+                        self.shared.borrow_mut().clicked.push((id, k));
                         self.hover = None;
                     }
                     None => {
@@ -928,11 +1071,13 @@ impl Widget for Stack {
                             s.stiffness = stiffness;
                             s.target = size + MARGIN + SHADOW;
                             c.alpha.stiffness = stiffness;
-                            c.dismiss();
                         } else {
                             c.dx.target = 0.0;
                             c.dy.target = 0.0;
                         }
+                    }
+                    if self.card_mut(sw.id).is_some_and(|c| c.swiped) {
+                        self.dismiss(sw.id);
                     }
                     if !contains(&cx.bounds(), *pos) {
                         self.hover = None;
@@ -983,7 +1128,7 @@ mod tests {
 
     fn settle(s: &mut Stack) {
         for _ in 0..200 {
-            s.step(0.016, true);
+            s.step(0.016, 0.016, true);
             s.retarget();
         }
     }
@@ -1000,20 +1145,74 @@ mod tests {
         let ids: Vec<u64> = s.cards.iter().map(Card::id).collect();
         assert_eq!(ids, [4, 3, 2, 1], "newest first");
         let lifts: Vec<f32> = s.cards.iter().map(|c| c.lift.value.round()).collect();
-        assert_eq!(lifts, [0.0, 14.0, 28.0, 42.0]);
+        assert_eq!(
+            lifts,
+            [0.0, 14.0, 28.0, 28.0],
+            "a fourth waits behind the third"
+        );
         let scales: Vec<f32> = s.cards.iter().map(|c| c.scale.value.round()).collect();
         assert_eq!(scales[..3], [100.0, 95.0, 90.0]);
         assert!(s.cards[3].alpha.value < 1.0, "a fourth waits, unseen");
         assert!(s.cards[1].content.value < 1.0, "those behind show no text");
-        assert_eq!(s.shared.borrow().size, (WIDTH, 60.0 + 2.0 * PEEK));
+        // "+1 more" above them.
+        assert_eq!(s.more, 1);
+        assert!(s.pill_alpha.value > 99.0);
+        assert_eq!(s.pill_lift.value.round(), 60.0 + 2.0 * PEEK + PILL_GAP);
+        assert_eq!(
+            s.shared.borrow().size,
+            (WIDTH, 60.0 + 2.0 * PEEK + PILL_GAP + PILL_H)
+        );
 
+        // Opened out: all of them, room enough.
         s.set_expanded(true);
         s.retarget();
         settle(&mut s);
         let lifts: Vec<f32> = s.cards.iter().map(|c| c.lift.value.round()).collect();
-        assert_eq!(lifts[..3], [0.0, 74.0, 148.0]);
-        assert_eq!(s.shared.borrow().size, (WIDTH, 3.0 * 60.0 + 2.0 * GAP));
+        assert_eq!(lifts, [0.0, 74.0, 148.0, 222.0]);
+        assert_eq!(s.shared.borrow().size, (WIDTH, 4.0 * 60.0 + 3.0 * GAP));
         assert!(s.cards[1].content.value > 99.0);
+        assert!(s.pill_alpha.value < 1.0, "none wait");
+
+        // Room for two: two, and "+2 more".
+        s.shared.borrow_mut().room = Some(200.0);
+        s.retarget();
+        settle(&mut s);
+        let shown = s.cards.iter().filter(|c| c.alpha.value > 99.0).count();
+        assert_eq!(shown, 2);
+        assert_eq!(s.more, 2);
+        assert_eq!(
+            s.shared.borrow().size,
+            (WIDTH, 2.0 * 60.0 + GAP + PILL_GAP + PILL_H)
+        );
+    }
+
+    /// One going moves down with the spring the others close up with:
+    /// the front one out of the area, one behind as far as they move.
+    #[test]
+    fn one_going_moves_down_as_the_others_close_up() {
+        let mut s = stack(
+            (1..=3)
+                .map(|i| Toast::new(i, ToastLevel::Info, format!("n{i}")))
+                .collect(),
+            60.0,
+        );
+        s.set_expanded(true);
+        s.retarget();
+        settle(&mut s);
+        // The middle one (lift 74): down 74, as the one above it.
+        s.dismiss(2);
+        s.retarget();
+        let target = |s: &Stack, id| s.cards.iter().find(|c| c.id() == id).unwrap().lift.target;
+        assert_eq!(target(&s, 2), 0.0);
+        assert_eq!(target(&s, 1), 74.0);
+        // The front one: out of the area, below it.
+        s.dismiss(3);
+        s.retarget();
+        assert_eq!(target(&s, 3), -(60.0 + MARGIN));
+        assert_eq!(target(&s, 1), 0.0);
+        settle(&mut s);
+        let ids: Vec<u64> = s.cards.iter().map(Card::id).collect();
+        assert_eq!(ids, [1], "faded, then dropped");
     }
 
     #[test]
@@ -1027,18 +1226,18 @@ mod tests {
         );
         // Paused (hovered): nothing goes.
         for _ in 0..600 {
-            s.step(0.016, true);
+            s.step(0.016, 0.016, true);
         }
         assert_eq!(s.cards.len(), 2);
         // 5 s: the info one has gone, the error not.
         for _ in 0..50 {
-            s.step(0.1, false);
+            s.step(0.1, 0.1, false);
             s.retarget();
         }
         let ids: Vec<u64> = s.cards.iter().map(Card::id).collect();
         assert_eq!(ids, [1]);
         for _ in 0..40 {
-            s.step(0.1, false);
+            s.step(0.1, 0.1, false);
             s.retarget();
         }
         assert!(s.cards.is_empty());

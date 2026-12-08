@@ -13450,6 +13450,16 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
   - **Kitchen sink:** Feedback ▸ Toasts: a playground (level, title, text, links) whose Show Toast pushes to the window's toaster, at the window's bottom right; variants (three of each level, a long one cut); do's and don'ts. Links clicked are logged in the console.
 - **Verified:** `oxide-ui` tests (the three moved from D-1085 and `the_overlay_opens_and_closes_with_its_toasts`), the workbench's `the_workbench_shows_each_notification_once`; kitchen sink snapshots of the page, three toasts stacked, and hovered open with × and links.
 
+### D-1087 · Toasts: all of them when opened out, "+N more" while some wait, cards that don't show through, no jumps, going down out of the area (user)
+
+- **What (Chris), from screen recordings of D-1086's kitchen sink page:** only three ever showed, even hovered, with nothing to say more were waiting; the motion jumped, sometimes, on hovering in and out and on a toast arriving; cards showed through each other as the stack opened and closed; and one going should fade as it moves out of the screen, at the pace the others come down.
+- **Decided:**
+  - **More than three:** stacked, three show; opened out, as many as fit in the area (all, or as many as leave room for the pill). While some wait, a pill above the stack says "+N more" (`tr_plural`), fading and moving with it; hovering it opens the stack. Those waiting rest behind the last shown (not higher, as before) and fade with the swipe spring, so one going to wait isn't seen over the others.
+  - **No jumps:** the springs moved the time since the last frame; after a rest (nothing moving, no frames) that was seconds, so the first frame of a hover or an arrival settled everything at once. Now the first frame after a rest moves them one frame's worth; frames while moving still move the time that passed. The timers still count real time.
+  - **Opaque cards:** a scene draws a layer's text above its quads, so a card's text showed over the card in front. Each card is now its own layer (`push_layer`), and one fading is one image (`push_group` at its opacity) rather than its parts faded separately.
+  - **Going:** one sent moves down by as much as those it leaves move, on the same spring, as it fades: the front one down out of the area (the stack is clipped to it), one behind it as far as the cards above close up (opened out its height and the gap, stacked the 14 px peek). Dismiss All sends them all down out of the area. A swiped one carries on the way it went, as before.
+- **Verified:** `oxide-ui` tests (`they_stack_newest_in_front_and_open_out_when_hovered` now with a fourth waiting, "+1 more", all four opened out and two with "+2 more" in a short area; `one_going_moves_down_as_the_others_close_up`); recorded frames of the kitchen sink: five arriving, opening out, closing (no card's text over another), × sending the front one down out of the area as the others come down. **Not verified:** a live window at 120 Hz, swiping.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
