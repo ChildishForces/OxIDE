@@ -3,7 +3,7 @@ name = "oxide-http-scripts"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "Apache-2.0"
 
 # The HTTP Client's script engine (D-830): Boa, a JavaScript engine in pure
 # Rust, with IntelliJ's script API around it, compiled to a WebAssembly

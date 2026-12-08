@@ -183,8 +183,8 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 | `plugins/` | Example plugins |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against, each its own Cargo workspace |
-| `tools/` | `make-app.sh` (the macOS app and DMG), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
-| `packaging/` | The macOS bundle's `Info.plist`, entitlements and icon |
+| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (`THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
+| `packaging/` | The macOS bundle's `Info.plist`, entitlements, icon, About panel credits (`Credits.rtf`) and the DMG's read-me |
 | `docs/` | Decisions, ADRs, and the how-it-works docs |
 
 ## Developing OxIDE
@@ -244,4 +244,4 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
 
 ## License
 
-Proprietary (D-002). All rights reserved; there is no LICENSE file, and the crates are `publish = false`. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
+Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), written by `tools/third-party-notices.sh` (D-1102); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).

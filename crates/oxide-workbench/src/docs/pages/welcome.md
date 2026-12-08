@@ -34,3 +34,7 @@ Coding agents can read this documentation too, so you can ask one "how do I comp
 ## Opening this window
 
 Open the documentation from **Help ▸ OxIDE Documentation**. You can also find it with {{action:ide.findAction}}: type "documentation".
+
+## License
+
+OxIDE is open source, under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0). **OxIDE ▸ About OxIDE** says so. The app carries the license, its notice and the licenses of the third-party software it includes: on macOS, `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt` in `OxIDE.app/Contents/Resources`.

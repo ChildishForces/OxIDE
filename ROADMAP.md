@@ -106,7 +106,7 @@ Low gaps placed here by S19 (D-918):
 
 - [ ] **Windows and Linux builds that run** (D-057). Windows passes `cargo check`; Linux needs fontconfig (approved, D-071) for the text stack. Each port brings its own verification of input methods, accessibility and native menus.
 - [ ] LCD subpixel antialiasing and text weight matched to each platform on Windows and Linux (D-016, D-069), with their ports.
-- [ ] Packaging for Windows (an installer) and Linux (AppImage or Flatpak), beside macOS's signed DMG (D-375).
+- [ ] Packaging for Windows (an installer) and Linux (AppImage or Flatpak), beside macOS's signed DMG (D-375). Each ships `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`, as the Mac's app does (D-1102), and fills in muda's About metadata (license and credits) for its About dialog.
 - [ ] Continuous integration that runs the checks and holds the performance budgets on reference projects (startup, keystroke latency, indexing), with a corpus of real projects for regression tests.
 - [ ] Energy measured with `powermetrics` (needs sudo), then the full back-buffer copy removed (D-047).
 - [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs Chris). The accessibility tree as macOS exposes it already checks out (D-915, D-916).

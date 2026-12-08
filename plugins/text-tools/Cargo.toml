@@ -3,7 +3,7 @@ name = "text-tools"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "Apache-2.0"
 
 # An example code plugin (ADR 0018, D-380): an inspection and two actions,
 # compiled to a WebAssembly component. Build it with `./build.sh`.

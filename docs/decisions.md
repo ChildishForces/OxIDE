@@ -13612,3 +13612,62 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - The README's status and documentation table follow.
   - Older entries in this log, and ADR 0019's and 0023's context, keep their text: their mentions of the removed files describe what was (as D-1037 did).
 - **Names:** UPPERCASE at the root (`README.md`, `ROADMAP.md`, `CLAUDE.md`, `AGENTS.md`), lowercase with hyphens in `docs/` (all were; the merged file follows).
+
+### D-1101 · License: Apache-2.0, superseding D-002 (user)
+
+- **What (Chris):** "Please update the license to show Apache 2." OxIDE is licensed under the Apache License, Version 2.0.
+- **Done:**
+  - `LICENSE` at the root holds the license's terms (the standard text, byte-identical to the copy kept with IntelliJ's icons).
+  - `NOTICE` gives the copyright line (as `Info.plist`'s: Chris Schofield, 2026) and points at the third-party code and assets, whose own license and notice files stay beside them.
+  - The workspace's `license` (which every crate inherits) and the standalone manifests (`plugins/text-tools`, `plugins/todo-inspection`, `spikes/grammar-wasm-spike`, `oxide-lang-http`'s `scripts`) say `Apache-2.0`.
+  - `CLAUDE.md` and the README say so. Older text recording D-002 (`phase0-report.md`, ADR 0019's context) is left as history.
+- **Checked:** every dependency's declared license is compatible. They are mostly MIT and/or Apache-2.0, with BSD, ISC, Zlib, Unicode, CC0 and BSL. Five crates are MPL-2.0 (`cssparser`, `cssparser-macros`, `dtoa-short`, `colored`, `option-ext`): file-level copyleft, which is fine unmodified. `r-efi` is offered under MIT. Every license file bundled in the crates (grammars, queries, schemas, IntelliJ's icons and keymaps) is MIT, Apache-2.0, BSD or ISC.
+- **Unchanged:**
+  - crates stay `publish = false`: whether to put them on crates.io is a separate choice;
+  - no per-file license headers (Apache-2.0 doesn't require them);
+  - the porting rule stands: IntelliJ's (Apache-2.0) and intellij-rust's (MIT) code keep their notices and are marked as modified.
+- **Rule from now on:** new dependencies must be Apache-2.0-compatible (permissive, or MPL-2.0); never GPL or AGPL.
+- **Revisit:** before outside contributions (a CLA or DCO), and when packaging should ship `LICENSE` and `NOTICE` inside the app and DMG.
+
+### D-1102 · What the Apache-2.0 license needs: third-party notices, and the license shipped and shown in the app (user)
+
+- **What (Chris):** "Do all the work needed for the Apache 2 license change," after D-1101.
+- **Why:** Apache-2.0 4(a) and 4(d) ask that whoever receives OxIDE gets the license and the `NOTICE`. Most of the crates OxIDE links are MIT or BSD, which ask that their copyright and license text go with binaries too. So do the bundled grammars, queries and icons, and Inter's OFL. Until now the app shipped none of it.
+- **`THIRD-PARTY-NOTICES.txt`** at the root is written by `tools/third-party-notices.py`. It covers:
+  - every crate the `oxide` binary links on any platform: `oxide-app`'s normal dependencies, followed through the workspace (1,295);
+  - the crates in the HTTP Client's script engine, from its own lock file;
+  - every license, notice or copying file under `crates/` (79 folders: grammars, queries, icons, keymaps, schemas, the Inter font), with the folder each covers.
+  - Each crate's own files are used. Two crates have none, `clipboard-win` (BSL-1.0) and `hexf-parse` (CC0-1.0); they get their license's standard text from another crate's. Each distinct text is written once with what it applies to: 534 texts, 1.7 MiB.
+  - The file names the SHA-256 of its inputs (both lock files and the bundled license files). `oxide-app`'s `tests/third_party_notices.rs` recomputes it and fails until the script is run again: a new dependency can't ship without its notice. This is the pattern of the script engine's and the Java server's source hashes.
+- **The app:**
+  - `tools/make-app.sh`'s assemble step copies `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` and `packaging/macos/Credits.rtf` into `Contents/Resources`, and the DMG gets `License.txt` beside its read-me.
+  - The About panel (muda's standard one) shows `Credits.rtf`: the license, linked, and where the notices are. It's RTF with no colour of its own, so it follows Dark mode.
+  - `Info.plist`'s copyright line names the license.
+- **`NOTICE`** names the copyright and the main third-party works (IntelliJ Community, intellij-rust, tree-sitter's grammars, Inter), and points at the notices.
+- **Docs:**
+  - the documentation's welcome page has a License section;
+  - the DMG's read-me, the README and `CLAUDE.md` (a rule: rewrite the notices after changing dependencies) follow;
+  - the roadmap's Windows and Linux packaging item now includes shipping the same files and filling muda's About metadata there.
+- **Checked:**
+  - `make-app.sh build icon assemble` produced a bundle with all four files in its Resources and the new copyright;
+  - `Credits.rtf` converts cleanly (`textutil`).
+  - Not checked: the About panel itself on screen. Opening it needs a menu click, and osascript has no accessibility access here.
+- **Left alone:**
+  - The IntelliJ server jar is OxIDE's own code, and the IntelliJ platform it runs on is downloaded, not shipped, so the jar needs nothing.
+  - The example plugins and spikes ship nothing.
+  - Source files get no per-file headers (Apache-2.0 doesn't need them).
+  - Outside contributions (a CLA or DCO, a `CONTRIBUTING.md`) wait on Chris.
+
+### D-1103 · The third-party notices are written by a shell script, not Python (user)
+
+- **What (Chris):** asked whether the generator needs to be Python, then "Would prefer sh if possible." `tools/third-party-notices.py` (D-1102) is replaced by `tools/third-party-notices.sh`. It needs only POSIX sh, awk, `shasum`, `find`, `sort` and cargo; no Python and no `jq`.
+- **How:**
+  - The crate list comes from `cargo tree -e normal --target all` instead of `cargo metadata`'s JSON. The crates' folders are found in cargo's registry and git checkouts by name and version: `tree-sitter-wit` is a git dependency.
+  - Matching license file names is a shell `case` pattern. Normalizing every text is one awk pass, and hashing is one `shasum` call. The listing, the numbering and the texts are one more awk pass.
+  - First version: one process per file, 2 min 35 s. Now: 6.4 s.
+  - The inputs' hash and `oxide-app`'s test are unchanged: they matched at once.
+- **Different from the Python version:**
+  - 912 crates for the binary instead of about 1,090. `cargo metadata` resolves features across the whole workspace, so it listed crates only the spikes and dev-dependencies pull in (`burn-cuda`, `candle-core`, `comrak`). `cargo tree -p oxide-app` resolves them as `cargo build -p oxide-app` (`make-app.sh`) does: the list is what the app links.
+  - The script engine's 206 crates are listed separately, as before.
+  - 483 distinct texts (was 534), 1.5 MiB.
+- **Revisit:** if `cargo tree`'s `--format` output changes (the ` (*)` and ` (proc-macro)` markers it strips).

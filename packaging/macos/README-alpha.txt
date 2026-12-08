@@ -17,3 +17,7 @@ have them installed as you normally would:
 
 Requires macOS 14 or later on Apple Silicon. There are no automatic
 updates yet: new builds come as a new download.
+
+OxIDE is open source under the Apache License, Version 2.0 (License.txt).
+The licenses of the third-party software it includes are in
+OxIDE.app/Contents/Resources/THIRD-PARTY-NOTICES.txt.

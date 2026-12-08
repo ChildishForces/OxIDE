@@ -31,7 +31,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>© 2026 Chris Schofield. Alpha build.</string>
+	<string>© 2026 Chris Schofield. Apache License 2.0. Alpha build.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Voice Input turns what you say into text, on this computer.</string>
 	<key>NSPrincipalClass</key>
