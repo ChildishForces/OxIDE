@@ -1,4 +1,4 @@
-//! justfiles (D-400, PLAN.md §2.16 group 2): the `just` command runner's
+//! justfiles (D-400): the `just` command runner's
 //! recipes. tree-sitter-just, vendored (`grammar/`, built by `build.rs`),
 //! with a curated query: recipes and their dependencies as functions,
 //! variables as constants, settings and attributes; recipe bodies and

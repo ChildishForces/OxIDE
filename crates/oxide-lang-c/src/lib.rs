@@ -1,4 +1,4 @@
-//! C and C++ (D-401, PLAN.md §2.16 group 3): tree-sitter-c and
+//! C and C++ (D-401): tree-sitter-c and
 //! tree-sitter-cpp with curated queries in CLion's colours (C++'s query is
 //! its own patterns, then C's, as upstream's), functions, types and
 //! namespaces folding and as symbols, `//` and `/* */` comments,

@@ -1,4 +1,4 @@
-//! Nix (D-424, PLAN.md §2.16 group 4): tree-sitter-nix with a curated
+//! Nix (D-424): tree-sitter-nix with a curated
 //! query in IntelliJ's colours; a derivation's phases and hooks, and
 //! `writeShellScript`'s and `runCommand`'s strings, as Bash; attribute
 //! sets, `let`s and lists fold, and multi-line bindings are sticky

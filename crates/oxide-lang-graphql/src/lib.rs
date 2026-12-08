@@ -1,4 +1,4 @@
-//! GraphQL (D-401, PLAN.md §2.16 group 3): tree-sitter-graphql with
+//! GraphQL (D-401): tree-sitter-graphql with
 //! OxIDE's own query (the crate ships none), types and operations folding
 //! and as symbols, `#` comments, IntelliJ's icon, and GraphQL's language
 //! server (`graphql-lsp server -m stream`, D-408; installed, else fetched

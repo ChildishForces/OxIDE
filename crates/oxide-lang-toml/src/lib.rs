@@ -174,7 +174,7 @@ impl Language for Toml {
                 language: "toml",
                 apply: configure,
             }],
-            // TOML files whose names don't say so (D-396, PLAN.md §2.16).
+            // TOML files whose names don't say so (D-396).
             file_types: vec![FileTypeContribution {
                 extension: "toml",
                 names: vec![

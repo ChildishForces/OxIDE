@@ -1,4 +1,4 @@
-//! Protocol Buffers (D-401, PLAN.md §2.16 group 3): tree-sitter-proto
+//! Protocol Buffers (D-401): tree-sitter-proto
 //! with its query (already specific-first), messages, enums and services
 //! folding and as symbols, `//` and `/* */` comments, IntelliJ's icon, and
 //! buf's language server (`buf lsp serve`, D-408; installed, else fetched

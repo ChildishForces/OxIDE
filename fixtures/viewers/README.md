@@ -12,7 +12,7 @@ A project to try OxIDE's viewers on (D-532, D-538): open this folder and open ea
 
 ## Shaders (`shaders/`, D-552)
 
-Hand-written, not made by `generate.py`. Each tries a format or a convention of the shader preview (`docs/shader-preview-plan.md`):
+Hand-written, not made by `generate.py`. Each tries a format or a convention of the shader preview (D-552):
 
 | File | What it tries |
 |---|---|

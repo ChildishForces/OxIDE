@@ -1,10 +1,10 @@
-//! SQL (D-401, PLAN.md §2.16 group 3): tree-sitter-sequel (a broad SQL
+//! SQL (D-401): tree-sitter-sequel (a broad SQL
 //! grammar: PostgreSQL, MySQL, SQLite and others' common forms) with its
 //! query adapted to OxIDE's, statements folding, `--` and `/* */`
 //! comments, IntelliJ's icon, and sql-language-server (`sql-language-server
 //! up --method stdio`, D-408; installed, else fetched from npm): keyword
 //! completion and linting. A connection (`.sqllsrc.json`) gives it a
-//! schema; the database module (PLAN.md §2.14) would bring OxIDE's own.
+//! schema; the database tools (ROADMAP.md, P5a) would bring OxIDE's own.
 
 use std::sync::Arc;
 

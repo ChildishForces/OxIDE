@@ -1,5 +1,4 @@
-//! Files that want a viewer, not a text editor (D-532, PLAN.md §2.16
-//! group 5), each opened in an editor tab of its own:
+//! Files that want a viewer, not a text editor (D-532), each opened in an editor tab of its own:
 //!
 //! - **Images** (PNG, JPEG, GIF, WebP, BMP, ICO; the `image` crate's pure
 //!   Rust decoders): on a checkerboard where they're transparent, fitted to

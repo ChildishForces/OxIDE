@@ -1,4 +1,4 @@
-//! Web components (D-402, PLAN.md §2.16 group 3): Svelte, Vue and Astro.
+//! Web components (D-402): Svelte, Vue and Astro.
 //! Each is HTML with its own blocks and expressions, so each grammar's
 //! query is its own patterns, then the markup's (`markup.scm`, HTML's
 //! colours). Scripts and expressions are TypeScript (a superset of

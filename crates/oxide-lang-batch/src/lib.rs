@@ -1,4 +1,4 @@
-//! Windows batch files (D-530, PLAN.md §2.16 group 4): tree-sitter-batch
+//! Windows batch files (D-530): tree-sitter-batch
 //! with its query, labels as symbols, `REM` comments and our own icon.
 //! No language server.
 

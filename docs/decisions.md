@@ -2,7 +2,7 @@
 
 Every architectural or process decision, newest last. Each entry records what was decided, why, and what would make us revisit it. "User" means the decision was made by Chris; everything else was made during implementation and is open to challenge.
 
-The overall plan lives in [`PLAN.md`](../PLAN.md). How the renderer works is explained in [`rendering.md`](rendering.md).
+What's still to come is in [`ROADMAP.md`](../ROADMAP.md). How the renderer works is explained in [`rendering.md`](rendering.md).
 
 ---
 
@@ -13585,46 +13585,30 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **The merge:** `main` was an ancestor of `phase-4` (no commits of its own), so it was fast-forwarded to `phase-4`'s end. There's no merge commit, and `main` was moved without being checked out (`git fetch . phase-4:main`, which only fast-forwards), so the working tree's uncommitted changes (`GAPS.md`'s table, `.idea/`) were left as they were.
 - **The new branch:** `phase-5`, from the same commit, named for PLAN.md §4's Phase 5 (tools beyond the editor). `phase-0`, `phase-1` and `phase-4` are kept as they ended. Nothing was pushed.
 
-## Open Phase 0 items
+### D-1100 · One roadmap of what's still to come; PLAN.md, GAPS.md and the finished plans removed; the plugin research merged (user)
 
-Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).
-
-- [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
-- [ ] On hold: OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567): the native interface (C ABI or Rust ABI) undecided; a Rust-dylib spike proposed first
-- [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
-- [x] Durability for library inputs; revalidation cost measured and fixed (D-041, D-042)
-- [x] Wire the three-tier model (D-033) into a UI spike: `editor-spike` (D-035 to D-037)
-- [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
-- [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
-- [x] Windowed `ui-spike --bench` at 120 Hz
-- [ ] Live verification: Japanese/Pinyin input method, and VoiceOver speaking (needs Chris). The accessibility tree as macOS exposes it was read through the AX API (D-915, D-916): named elements and the focused one check out
-- [x] Framework-model ADR: AppKit-style retained widgets (ADR 0001, D-044)
-- [x] `kit` core + basic widgets + dirty-rect redraw, pixel-verified (D-045, D-047)
-- [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)
-- [x] Port the editor onto `kit` (D-049)
-- [x] Blit scrolling (D-050)
-- [x] Port the project tree onto `kit` (D-051)
-- [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
-- [x] Keymap + actions + responder chain (ADR 0002, D-054)
-- [x] A scroll-view container (D-056)
-- [x] The SwiftUI-style declarative layer (ADR 0003, D-058)
-- [x] Caret blink with timed wakeups (D-040)
-- [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
-- [x] Longer soak bench to explain sporadic dropped frames: compositor drawable waits, not CPU (D-060)
-- [x] Tool-window slide during 120 Hz scrolling over 100k lines (PLAN §2.7): CPU p99 ~1.5 ms, 1–2 compositor drops / 30 s (D-060)
-- [x] Flagship-language decision: Rust, as the first ecosystem mode (ADR 0004, D-062, user)
-- [x] rust-analyzer (`ra_ap_ide`) in-process spike: fast (diagnostics ~1 ms warm, 5–10 ms after an edit), salsa shared, 3.5 GB on this repo (D-063)
-- [x] rust-analyzer over LSP measured: as fast as in-process for editing (D-065, user)
-- [x] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-068)
-- [x] rust-analyzer memory on a typical project: ~1 GB (D-064, D-065)
-- [x] Editor "lag" on horizontal caret/selection moves: a damage bug, fixed (D-067)
-- [x] Ecosystem-mode system: languages and profiles (ADR 0006, D-144, user)
-- [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
-- [x] Native menu bar from actions with muda (D-057, user)
-- [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
-- [ ] Skia and Vello versions of the same scene for comparison (D-016): proposed to drop (phase0-report.md §7)
-- [x] Text weight vs Core Text measured and matched on macOS (D-069)
-- [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
-- [ ] Variable fonts: apply variation coordinates when rasterizing, then consider the variable Inter (D-136)
-- [ ] The gaps to RustRover: what's left of them in [`ROADMAP.md`](../ROADMAP.md) (D-581, D-582, D-1037)
-- [ ] Later (Chris, D-582): loop back to AI in the editor (inline completion, next edit, providers)
+- **What (Chris):** "Remove any completed work from my roadmap docs and just have what is still to come, make consistent doc file names and merge sensible files." Asked, he chose to merge `PLAN.md` into `ROADMAP.md` and to delete `GAPS.md` (his uncommitted table reformatting of it went with it).
+- **`ROADMAP.md`** is now the one place for what's to come (121 open items). It starts with the direction kept from `PLAN.md`: the goal, the strategy, the platforms, the risks still open and the prior art. Then it lists:
+  - the items it already had, with GAPS.md's section and line references dropped (each keeps its importance) and S17's duplicate "SSH configurations" merged;
+  - **Platforms and infrastructure**, gathered from PLAN.md and the Phase 0 checklist: the Windows and Linux ports, their text rendering and packaging, CI with the performance budgets, the energy measurement, live input-method and VoiceOver checks;
+  - **Languages and editors:**
+    - PHP (D-528) and TypeScript 7.1's content mappers for Vue and Astro, from PLAN.md;
+    - the hierarchy markers left from D-502;
+    - the Xcode project editor (D-397);
+    - shader preview S6 (per-file uniforms and models; checked: not built);
+    - postfix templates of your own (D-1022);
+    - Rust's Structural Search and Replace and probe-rs debugging, from PLAN.md's Phase 3 and §2.9 (neither in the log as done);
+    - variable fonts;
+  - **Plugins:** the design-system ADR (D-061) and ADR 0020's components (on hold).
+- **Removed** (git keeps them):
+  - `PLAN.md`: its architecture proposal is built and described by the README, the how-it-works docs and the ADRs; its phases and file-type list are done apart from what moved to the roadmap;
+  - `GAPS.md`: every gap still open was already on the roadmap (D-1037);
+  - `docs/hierarchy-markers-plan.md`, `docs/intentions-plan.md` and `docs/shader-preview-plan.md`: finished work plans, their leftovers moved;
+  - the "Open Phase 0 items" checklist at the end of this log: its nine open items moved, and the Skia/Vello comparison dropped, as `phase0-report.md` §7 proposed.
+- **Merged:** `docs/plugins-and-languages.md` and `docs/plugin-architecture-options.md` into `docs/plugin-research.md` (Part 1 and Part 2), linked from ADR 0018, whose link to the first had a wrong path.
+- **References:**
+  - Code comments citing "PLAN.md §2.16" or the shader plan now cite their D-numbers. The shader crate's comments, which still called its preview a later milestone, now point at `preview.rs`.
+  - `CLAUDE.md` points to `README.md` and `ROADMAP.md` (it still said "We are in Phase 1"), drops the checklist rule, says open work goes only in `ROADMAP.md`, and gives `README.md`, `ROADMAP.md` and `CLAUDE.md` as the root's names.
+  - The README's status and documentation table follow.
+  - Older entries in this log, and ADR 0019's and 0023's context, keep their text: their mentions of the removed files describe what was (as D-1037 did).
+- **Names:** UPPERCASE at the root (`README.md`, `ROADMAP.md`, `CLAUDE.md`, `AGENTS.md`), lowercase with hyphens in `docs/` (all were; the merged file follows).

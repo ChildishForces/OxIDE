@@ -1,8 +1,7 @@
-//! Shaders (D-405, PLAN.md §2.16 group 3): WGSL, GLSL and Metal, with
+//! Shaders (D-405): WGSL, GLSL and Metal, with
 //! curated queries, functions and structs folding and as symbols, `//` and
 //! `/* */` comments, and OxIDE's shader icon (IntelliJ has none). Their
-//! live preview (a fragment shader on a plane or a model) is a later
-//! milestone in PLAN.md §2.16.
+//! live preview (D-552 to D-559) is `preview.rs`'s.
 //!
 //! - **WGSL** (tree-sitter-wgsl-bevy: WGSL plus Bevy's `#import`, so a
 //!   Bevy project's shaders read too): OxIDE's own query (the grammar

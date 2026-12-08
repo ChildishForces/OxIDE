@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 # Shaders: WGSL, GLSL and Metal (ADR 0006, D-405): grammars, highlighting,
-# symbols, comments. No profile. Their live preview is PLAN.md §2.16.
+# symbols, comments. No profile. Their live preview: D-552.
 [dependencies]
 oxide-render.workspace = true
 oxide-syntax.workspace = true

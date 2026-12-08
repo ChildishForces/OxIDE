@@ -141,7 +141,7 @@ impl Language for Json {
                 apply: configure,
             }],
             // JSON files whose names don't say so, and JSON with comments
-            // by its usual names (D-396, PLAN.md §2.16).
+            // by its usual names (D-396).
             file_types: vec![
                 FileTypeContribution {
                     extension: "json",

@@ -1,4 +1,4 @@
-//! Makefiles (D-398, PLAN.md §2.16 group 2): tree-sitter-make with a
+//! Makefiles (D-398): tree-sitter-make with a
 //! curated query (targets as functions, as IntelliJ shows them), recipes
 //! as Bash, rules and conditionals folding, rules as symbols, `#`
 //! comments, IntelliJ's icon. No server.

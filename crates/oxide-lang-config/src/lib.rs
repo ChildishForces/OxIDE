@@ -1,4 +1,4 @@
-//! Configuration files (D-398, PLAN.md §2.16 group 2): the formats nearly
+//! Configuration files (D-398): the formats nearly
 //! every repository has, each with a curated highlight query, comments,
 //! sections folding and as symbols where they have them, and IntelliJ's
 //! icons. No tooling, so no profile and no server.

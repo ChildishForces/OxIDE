@@ -574,7 +574,7 @@ pub type TemplateDetails =
 /// IntelliJ's). `to_markup` gives the text to show as the doc renderer's
 /// markup (CommonMark, as language servers' hovers): a markup language's
 /// own text as it is, another's converted.
-/// A shading language's live preview (D-555, `docs/shader-preview-plan.md`):
+/// A shading language's live preview (D-555):
 /// its files drawn on a plane or a sphere beside their editors, their
 /// uniforms editable under the picture. `prepare` turns a file's text (it
 /// may read the file's pair beside it) into the renderer's program, or

@@ -1,4 +1,4 @@
-//! HTTP request files (D-531, PLAN.md §2.16 group 4): `.http` and `.rest`
+//! HTTP request files (D-531): `.http` and `.rest`
 //! files as IntelliJ's HTTP Client and VS Code's REST Client write them,
 //! with rest-nvim's tree-sitter-http (vendored, D-400): requests and their
 //! headers, variables and `{{ }}` templates, responses, `###` separators;

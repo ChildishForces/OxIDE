@@ -330,7 +330,7 @@ about_to_wait ──► still animating? request_redraw() : sleep (ControlFlow::
 
 ## 7.1 Shader previews (`shader_preview.rs`, D-553)
 
-A shader file's live preview (`docs/shader-preview-plan.md`) is drawn off screen and shown as a surface (§2.1), so it costs a texture, not a process.
+A shader file's live preview (D-552) is drawn off screen and shown as a surface (§2.1), so it costs a texture, not a process.
 
 - **Its own device and thread.** `ShaderPreview::new(wake)` starts a thread that makes a headless wgpu device of its own, so a shader that's slow or wrong can't stall the UI's.
 - **Requests.** `set_program(Program)` compiles; `render(View)` draws one frame. Renders queued behind each other collapse into the latest. Each result (`PreviewEvent::Compiled`, `Frame`) is reported with a call to `wake`.
