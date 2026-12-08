@@ -917,7 +917,7 @@ mod tests {
         act(&mut i, &MOVE_RIGHT);
         assert_eq!((i.caret, i.selection()), (9, None));
         act(&mut i, &MOVE_WORD_LEFT);
-        assert_eq!(i.caret, 7);
+        assert_eq!(i.caret, 8);
         act(&mut i, &MOVE_WORD_LEFT);
         assert_eq!(i.caret, 4);
         act(&mut i, &MOVE_WORD_RIGHT);

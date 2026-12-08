@@ -13573,6 +13573,18 @@ Files copied into the project (the Project view's Paste, Copy As) are asked abou
 - **How:** `IconBar::hover_icon(i, icon)` draws button `i` with another icon while it's hovered (and enabled), and no fill. Close is `close_small` with `close_small_hovered` (IntelliJ's `closeSmall` and its circled variant), as the tabs', the search field's Clear and the toasts' close. This goes in `IconBar` rather than a new widget, so it keeps the bar's tooltip, hit area and accessibility. The editor's and the terminal's find bars both use it.
 - **Verified:** `a_hover_icon_swaps_in_while_hovered`; an app snapshot hovering Close (the circled ×, no square, its tooltip); the kitchen sink's Icon bar page has it as a gallery entry.
 
+### D-1099 · `phase-4` merged into `main`, with a README; work continues on `phase-5` (user)
+
+Chris: "I think it might be time to merge phase-4 into main. First please create a comprehensive README." Then, asked, he chose to fix the failing test first, fast-forward, and start `phase-5`.
+
+- **The README:** `README.md` at the root, the repository's first. It covers what OxIDE is and its status, requirements (the languages' tools it uses but doesn't bundle), building and running, the `oxide` command and its subcommands, the features by area, the language crates and their profiles, coding agents and the MCP server, plugins, the architecture and budgets, the dependency rules, the layout, the development workflow, where the documentation is, packaging and the license.
+- **The failing test:** `the_repositorys_kitchen_sink_configuration_reads` expected the kitchen sink's `cwd` to be `$PROJECT_DIR$`. Saving from the Run Configurations dialog (the `wip` commit) wrote it as `""`, since working directories are kept relative to the project and none is its root (`run_configs::folder`). The file was right, so the test now checks what the `cwd` resolves to.
+- **Two more failures found on the way:**
+  - `shift_moves_extend_and_plain_moves_collapse` was my own break in D-1097. A `sed` meant to fix one assertion in the new multi-line test changed every `assert_eq!(i.caret, 8);` in `text_input.rs` (CLAUDE.md's "scripted edits must check their anchor"). It's restored.
+  - `syntax_theme`'s `longer_names_fall_back_to_their_prefix` and `styles_layer_over_inherited_colours` read the process's global theme. That's Dark until a test sets another, and since D-1079 Dark colours `punctuation` and `markup.italic`. So they passed only when another test had switched the process to Light first. They now name their theme: Light for "no colour of its own", Dark for brackets falling back to `punctuation`'s colour. Both workspace runs after that were green.
+- **The merge:** `main` was an ancestor of `phase-4` (no commits of its own), so it was fast-forwarded to `phase-4`'s end. There's no merge commit, and `main` was moved without being checked out (`git fetch . phase-4:main`, which only fast-forwards), so the working tree's uncommitted changes (`GAPS.md`'s table, `.idea/`) were left as they were.
+- **The new branch:** `phase-5`, from the same commit, named for PLAN.md §4's Phase 5 (tools beyond the editor). `phase-0`, `phase-1` and `phase-4` are kept as they ended. Nothing was pushed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`phase0-report.md`](phase0-report.md).

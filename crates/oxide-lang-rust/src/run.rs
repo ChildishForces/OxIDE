@@ -3662,7 +3662,12 @@ pub fn five() {}
             sink.values["args"],
             "run --release -p oxide-ui --example kitchen-sink"
         );
-        assert_eq!(sink.values[CWD], "../..");
+        // Working directories are kept relative to the project: none is
+        // its root.
+        assert_eq!(
+            oxide_workbench::run_configs::folder(root, sink.values.get(CWD)),
+            root
+        );
     }
 
     /// Remote Debug (S22): the server's address, the path mappings, and

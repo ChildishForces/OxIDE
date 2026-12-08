@@ -162,17 +162,28 @@ mod tests {
         assert!(!all.contains(&key(oxide_ui::theme::CODE.get())));
     }
 
+    /// Named themes, not the current one: the theme is the test process's
+    /// global, and another test may have switched it (D-1099).
     #[test]
     fn longer_names_fall_back_to_their_prefix() {
-        assert_eq!(
-            capture_color("function.method.call"),
-            Some(theme::syntax_fg("function"))
+        let light = theme::builtin("Light").unwrap();
+        let color = |t, n| capture_style_in(t, n).and_then(|h| h.color);
+        let own = |t: &theme::Theme, n| t.syntax(n).flatten().and_then(|s| s.color);
+        assert_eq!(color(light, "function.method.call"), own(light, "function"));
+        assert!(color(light, "keyword").is_some());
+        assert_eq!(color(light, "punctuation.bracket"), None, "default colour");
+        assert_eq!(color(light, "something.unknown"), None);
+        assert!(
+            capture_style_in(light, "variable.mutable")
+                .unwrap()
+                .underline
         );
-        assert_eq!(capture_color("keyword"), Some(theme::syntax_fg("keyword")));
-        assert_eq!(capture_color("punctuation.bracket"), None, "default colour");
-        assert_eq!(capture_color("something.unknown"), None);
-        assert!(capture_style("variable.mutable").unwrap().underline);
-        assert_eq!(capture_style("variable.parameter"), None);
+        assert_eq!(capture_style_in(light, "variable.parameter"), None);
+        // Dark colours punctuation (Material Ocean's, D-1079): brackets
+        // take it from their prefix.
+        let dark = theme::builtin("Dark").unwrap();
+        assert!(own(dark, "punctuation").is_some());
+        assert_eq!(color(dark, "punctuation.bracket"), own(dark, "punctuation"));
     }
 
     #[test]
@@ -187,8 +198,10 @@ mod tests {
 
     #[test]
     fn styles_layer_over_inherited_colours() {
-        let doc = capture_style("comment.documentation");
-        let emphasis = capture_style("markup.italic").unwrap().over(doc);
+        // Light's emphasis has no colour of its own (Dark's has).
+        let light = theme::builtin("Light").unwrap();
+        let doc = capture_style_in(light, "comment.documentation");
+        let emphasis = capture_style_in(light, "markup.italic").unwrap().over(doc);
         assert_eq!(
             emphasis.color,
             doc.unwrap().color,
@@ -196,8 +209,9 @@ mod tests {
         );
         assert!(emphasis.italic);
         assert_eq!(
-            emphasis.span_style().color,
-            theme::syntax_fg("comment.documentation")
+            Some(emphasis.span_style().color),
+            doc.unwrap().color,
+            "drawn in it"
         );
         assert_eq!(Highlight::default().span_style().color, theme::CODE.get());
     }
