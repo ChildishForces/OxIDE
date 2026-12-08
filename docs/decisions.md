@@ -13761,3 +13761,14 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - After uploading, the step prints the release's tag, whether it's a draft, its link and its assets, and adds them to the run's summary.
   - It fails if the DMG isn't among the assets.
 - **Revisit:** if the DMG is missing from the release the step names.
+
+### D-1110 · The DMG is built when a GitHub Release is published, and attached to it (user)
+
+- **What:** the DMG workflow runs on `release: published` (and by hand), not on pushed `v*` tags. When it's built, it's attached to the release that started it (`gh release upload --clobber`). The workflow no longer makes draft releases. This supersedes D-1104's triggers and draft release, and D-1109's release step.
+- **Why:** Chris didn't like tags making draft releases beside the ones he makes; he makes the release, and the build fills it in.
+- **How it behaves:**
+  - GitHub doesn't run workflows for drafts, so a draft starts nothing; publishing it does.
+  - The release's tag must still match the workspace's version (`v<version>`).
+  - The release has no DMG for the hour or so the build takes. A failed build leaves it without one; re-run the job to try again.
+  - If the repository turns on immutable releases, assets can't be added after publishing, and this will need a draft-based flow instead.
+- **Not checked:** a run; it needs a published release.

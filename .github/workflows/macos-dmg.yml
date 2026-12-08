@@ -2,10 +2,12 @@
 # Developer ID certificate, notarized and stapled, in a signed, notarized DMG,
 # built by tools/make-app.sh as it is locally (D-375).
 #
-# Runs when a version tag (v0.2.0) is pushed, or by hand from the Actions tab.
-# A tag's build checks the tag against the workspace's version and attaches
-# the DMG to a draft GitHub Release to review and publish; every run keeps
-# the DMG as the run's artifact.
+# Runs when a GitHub Release is published (D-1110): its tag (v0.2.0) must
+# match the workspace's version, and the DMG is attached to that release when
+# it's built. A draft doesn't start it (GitHub doesn't run workflows for
+# drafts); publishing the draft does. It also runs by hand from the Actions
+# tab, for a DMG without a release. Every run keeps the DMG as the run's
+# artifact.
 #
 # Repository secrets it needs (Settings > Secrets and variables > Actions):
 #   MACOS_CERTIFICATE_P12       the "Developer ID Application" certificate with
@@ -22,12 +24,12 @@
 name: macOS DMG
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: write # the draft release
+  contents: write # attaching the DMG to the release
 
 concurrency:
   group: macos-dmg-${{ github.ref }}
@@ -165,28 +167,13 @@ jobs:
           path: dist/OxIDE-${{ steps.version.outputs.version }}.dmg
           if-no-files-found: error
 
-      - name: Draft release
-        if: github.ref_type == 'tag'
+      - name: Attach the DMG to the release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          dmg="dist/OxIDE-$VERSION.dmg"
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" "$dmg" --draft --verify-tag \
-              --title "OxIDE $VERSION" --generate-notes
-          fi
-          # Which release has it, with a link, in the log and the run's summary
-          # (D-1109): a draft is listed apart from a release on another tag.
-          gh release view "$GITHUB_REF_NAME" --json url,isDraft,tagName,assets \
-            --jq '"\(.tagName) (\(if .isDraft then "draft" else "published" end)): \(.url)\nassets: \([.assets[].name] | join(", "))"' |
-            tee -a "$GITHUB_STEP_SUMMARY"
-          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qxF "${dmg##*/}" || {
-            echo "::error::The release for $GITHUB_REF_NAME has no ${dmg##*/}"
-            exit 1
-          }
+        run: gh release upload "$TAG" "dist/OxIDE-$VERSION.dmg" --clobber
 
       - name: Remove the keychain
         if: always()
