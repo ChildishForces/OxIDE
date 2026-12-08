@@ -127,6 +127,13 @@ icon!(general_pin_selected, "generalPinSelected.svg");
 icon!(split_right, "splitRight.svg");
 icon!(split_down, "splitDown.svg");
 icon!(preview, "preview.svg");
+// A previewed file's view switcher in its tab row (D-1095): IntelliJ's
+// expui `general/editorOnly`, `editorPreview`, `editorPreviewVertical`
+// and `previewOnly`.
+icon!(editor_only, "editorOnly.svg");
+icon!(editor_preview, "editorPreview.svg");
+icon!(editor_preview_vertical, "editorPreviewVertical.svg");
+icon!(preview_only, "previewOnly.svg");
 icon!(help, "help.svg");
 icon!(more_vertical, "moreVertical.svg");
 icon!(hide, "hide.svg");

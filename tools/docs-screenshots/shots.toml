@@ -405,7 +405,7 @@ section = "tables-in-the-editor"
 project = "previews"
 open = ["notes.md:15:5"]
 settle = 4
-input = "action:toolwindow.project;wait:1500;click:1066,100;wait:600;click:990,131;wait:800;move:561,335;click:561,335;wait:800"
+input = "action:toolwindow.project;wait:1500;click:1087,63;wait:800;move:561,335;click:561,335;wait:800"
 
 [[shot]]
 name = "table-view"

@@ -3001,6 +3001,8 @@ pub struct Workbench {
     keys: Vec<language::KeysContribution>,
     /// Languages' tables (D-1092).
     text_tables: Vec<language::TablesContribution>,
+    /// A table marker's toolbar, while it shows (D-1095).
+    table_toolbar: Option<TableToolbar>,
     /// Languages' editor commands, their toolbar and pickers (D-675).
     commands: editor_commands::EditorCommands,
     /// How statements end, by language (D-587).
@@ -5220,6 +5222,7 @@ impl Workbench {
             pairs: Vec::new(),
             keys: Vec::new(),
             text_tables: Vec::new(),
+            table_toolbar: None,
             commands: Default::default(),
             statements: Vec::new(),
             scheme_demos: Vec::new(),
@@ -7842,13 +7845,15 @@ impl Workbench {
         if let Some((view, at, spot)) = tables.into_iter().last() {
             self.show_table_menu(tree, view, at, spot);
         }
+        self.sync_table_toolbar(tree);
         for (editor, path) in self.all_docs() {
-            // A table's marker (D-1092): its menu.
+            // A table's marker (D-1092, D-1095): its toolbar, or its
+            // cells selected.
             let click = tree
                 .get_mut_quiet::<EditorView>(editor)
                 .and_then(|e| e.take_table_clicks().pop());
             if let Some(click) = click {
-                self.show_table_marker_menu(tree, editor, &path, click);
+                self.table_marker_clicked(tree, editor, &path, click);
             }
             let at = tree
                 .get_mut_quiet::<EditorView>(editor)
@@ -8770,28 +8775,28 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
-    /// A table marker's menu in a text editor (D-1092), as IntelliJ's
-    /// Markdown table inlays': the caret into the cell it stands for, then
-    /// the language's column or row actions.
-    fn show_table_marker_menu(
+    /// A table marker clicked in a text editor (D-1092, D-1095), as
+    /// IntelliJ's Markdown table inlays: the caret into the cell it stands
+    /// for, then a toolbar over it of the language's column or row actions
+    /// that apply there; double-clicked, the column's or row's cells
+    /// selected instead.
+    fn table_marker_clicked(
         &mut self,
         tree: &mut WidgetTree,
         editor: WidgetId,
         path: &Path,
         click: oxide_editor::TableClick,
     ) {
-        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        use oxide_editor::TableMarker;
+        self.close_table_toolbar(tree);
         let ext = language::file_ext(path).unwrap_or_default();
         let Some(c) = self
             .text_tables
             .iter()
             .find(|t| t.extensions.contains(&ext.as_str()))
+            .cloned()
         else {
             return;
-        };
-        let groups = match click.marker {
-            oxide_editor::TableMarker::Column(_) => c.column_actions.clone(),
-            oxide_editor::TableMarker::Row(_) => c.row_actions.clone(),
         };
         tree.set_focus(Some(editor));
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
@@ -8799,22 +8804,121 @@ impl Workbench {
                 tree.invalidate(r);
             }
         }
-        let mut acts: Vec<CtxAct> = Vec::new();
-        let mut entries: Vec<MenuEntry> = Vec::new();
-        for group in groups {
-            if !entries.is_empty() {
-                entries.push(MenuEntry::Separator);
+        let column = matches!(click.marker, TableMarker::Column(_));
+        if click.double {
+            let select = Action(
+                (if column {
+                    c.column_select
+                } else {
+                    c.row_select
+                })
+                .into(),
+            );
+            if tree.perform_action(&select).is_none() {
+                self.perform_action_without_cx(tree, &select);
             }
-            for (id, title) in group {
-                let act = Action(id.into());
+            return;
+        }
+        let groups = if column {
+            c.column_actions
+        } else {
+            c.row_actions
+        };
+        let mut acts: Vec<Action> = Vec::new();
+        let mut buttons: Vec<editor_commands::Button> = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            for a in group {
+                let act = Action(a.action.into());
+                // IntelliJ's hides what doesn't apply (no Move Column Left
+                // over the first).
                 let on = tree.validate_action(&act).is_some()
                     || oxide_ui::kit::WindowDelegate::validate_action(&*self, &act);
-                acts.push(CtxAct::Action(act));
-                entries.push(MenuRow::new(title, acts.len() - 1).enabled(on).into());
+                if !on {
+                    continue;
+                }
+                acts.push(act);
+                buttons.push(editor_commands::Button {
+                    icon: Some((a.icon)()),
+                    title: a.title.to_string(),
+                    group: g as u8,
+                    menu: false,
+                });
             }
         }
-        let a = click.anchor;
-        self.show_ctx_menu(tree, entries, acts, (a.x, a.y + a.h));
+        if buttons.is_empty() {
+            return;
+        }
+        let clicked: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>> = Rc::default();
+        let closed: Rc<std::cell::Cell<bool>> = Rc::default();
+        // A column's closes on any key, a row's on Escape (IntelliJ's),
+        // and a column's floats a line clear of the table, as IntelliJ's.
+        let line_h = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map_or(0.0, |e| e.line_height());
+        let (label, gap) = if column {
+            ("Table column", line_h + 6.0)
+        } else {
+            ("Table row", 4.0)
+        };
+        let widget = editor_commands::FloatingToolbar::new(buttons, clicked.clone())
+            .closed_by_keys(label, closed.clone(), column);
+        let overlay = tree.show_overlay(
+            widget,
+            click.anchor,
+            oxide_ui::kit::OverlayOptions {
+                placement: oxide_ui::kit::Placement::Above,
+                gap,
+                takes_keys_first: true,
+                dismiss_on_outside_click: true,
+                window: Default::default(),
+            },
+        );
+        let state = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| table_toolbar_state(e))
+            .unwrap_or_default();
+        self.table_toolbar = Some(TableToolbar {
+            overlay,
+            editor,
+            state,
+            actions: acts,
+            clicked,
+            closed,
+        });
+    }
+
+    /// Each frame (D-1095): a table marker's toolbar's button performed,
+    /// and the toolbar closed once its editor's caret, text or scroll
+    /// changes or a key closes it (IntelliJ's), or it was clicked away.
+    fn sync_table_toolbar(&mut self, tree: &mut WidgetTree) {
+        let Some(t) = &self.table_toolbar else {
+            return;
+        };
+        if let Some((i, _)) = t.clicked.take() {
+            let (editor, act) = (t.editor, t.actions.get(i).cloned());
+            self.close_table_toolbar(tree);
+            if let Some(act) = act {
+                tree.set_focus(Some(editor));
+                if tree.perform_action(&act).is_none() {
+                    self.perform_action_without_cx(tree, &act);
+                }
+            }
+            return;
+        }
+        let moved = tree
+            .get_mut_quiet::<EditorView>(t.editor)
+            .is_none_or(|e| table_toolbar_state(e) != t.state);
+        if moved || t.closed.get() || !tree.is_overlay(t.overlay) {
+            self.close_table_toolbar(tree);
+        }
+    }
+
+    fn close_table_toolbar(&mut self, tree: &mut WidgetTree) {
+        if let Some(t) = self.table_toolbar.take()
+            && tree.is_overlay(t.overlay)
+        {
+            tree.close_overlay(t.overlay);
+        }
     }
 
     /// A table's context menu (D-387): rows, columns and the header.
@@ -38003,6 +38107,26 @@ fn without_excluded(
         }
     }
     edit
+}
+
+/// A table marker's toolbar (D-1095): its overlay, its editor and that
+/// editor's state when it opened, its buttons' actions, and what its
+/// buttons and keys report.
+struct TableToolbar {
+    overlay: WidgetId,
+    editor: WidgetId,
+    state: TableToolbarState,
+    actions: Vec<Action>,
+    clicked: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>>,
+    closed: Rc<std::cell::Cell<bool>>,
+}
+
+/// What closes a table marker's toolbar when it changes: its editor's
+/// text version, selections and scroll.
+type TableToolbarState = (u64, Vec<oxide_text::Selection>, f32);
+
+fn table_toolbar_state(e: &EditorView) -> TableToolbarState {
+    (e.buffer.version(), e.buffer.selections(), e.scroll_y)
 }
 
 #[cfg(test)]

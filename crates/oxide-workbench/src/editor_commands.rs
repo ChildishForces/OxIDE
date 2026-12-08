@@ -510,11 +510,11 @@ pub fn fill_text(
 
 /// A toolbar button: its icon, title (and keys), group, and whether it
 /// opens a menu.
-struct Button {
-    icon: Option<oxide_render::Icon>,
-    title: String,
-    group: u8,
-    menu: bool,
+pub(crate) struct Button {
+    pub icon: Option<oxide_render::Icon>,
+    pub title: String,
+    pub group: u8,
+    pub menu: bool,
 }
 
 const BTN: f32 = 26.0;
@@ -522,20 +522,40 @@ const BAR_PAD: f32 = 3.0;
 const SEP: f32 = 9.0;
 
 /// The floating toolbar (D-675): a row of icon buttons on a popup's
-/// background, groups apart, as IntelliJ's over a Markdown selection.
-struct FloatingToolbar {
+/// background, groups apart, as IntelliJ's over a Markdown selection
+/// (and a table marker's, D-1095).
+pub(crate) struct FloatingToolbar {
     buttons: Vec<Button>,
     hover: Option<usize>,
     clicked: Rc<Cell<Option<(usize, Rect)>>>,
+    label: &'static str,
+    /// Keys that close it, as a table marker's toolbar (shown taking keys
+    /// first, passing them on): set on Escape, or on any key with `any`.
+    closed_by_keys: Option<(Rc<Cell<bool>>, bool)>,
 }
 
 impl FloatingToolbar {
-    fn new(buttons: Vec<Button>, clicked: Rc<Cell<Option<(usize, Rect)>>>) -> Self {
+    pub(crate) fn new(buttons: Vec<Button>, clicked: Rc<Cell<Option<(usize, Rect)>>>) -> Self {
         Self {
             buttons,
             hover: None,
             clicked,
+            label: "Formatting",
+            closed_by_keys: None,
         }
+    }
+
+    /// Named `label` for accessibility, and closed (`closed` set) by
+    /// Escape, or by any key with `any`.
+    pub(crate) fn closed_by_keys(
+        mut self,
+        label: &'static str,
+        closed: Rc<Cell<bool>>,
+        any: bool,
+    ) -> Self {
+        self.label = label;
+        self.closed_by_keys = Some((closed, any));
+        self
     }
 
     /// Each button's rect inside `b`.
@@ -660,8 +680,24 @@ impl Widget for FloatingToolbar {
                 }
                 true
             }
+            // Passed on to the focus either way.
+            Event::KeyDown(_) => {
+                if let Some((closed, true)) = &self.closed_by_keys {
+                    closed.set(true);
+                }
+                false
+            }
             _ => false,
         }
+    }
+
+    fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+        if let Some((closed, _)) = &self.closed_by_keys
+            && *action == actions::CANCEL
+        {
+            closed.set(true);
+        }
+        false
     }
 
     fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
@@ -678,7 +714,7 @@ impl Widget for FloatingToolbar {
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Toolbar);
-        cx.node.set_label("Formatting");
+        cx.node.set_label(self.label);
         // Each button, pressable (D-689).
         for (i, (btn, r)) in self.buttons.iter().zip(self.rects(cx.bounds)).enumerate() {
             let mut n = accesskit::Node::new(accesskit::Role::Button);

@@ -249,6 +249,7 @@ echo "bye" >&2"#;
             session_id: "s".into(),
             update: SessionUpdate::AgentChunk("hello".into()),
             meta: Value::Null,
+            message_id: None,
         }
     );
     assert!(

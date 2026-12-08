@@ -396,39 +396,134 @@ pub fn settings(page: &'static str) -> Vec<oxide_workbench::settings::SettingDef
 }
 
 /// Tables in Markdown files (D-1092): lined up in the view, with markers
-/// whose menus offer the table actions (D-677), as IntelliJ's.
+/// whose toolbars offer the table actions (D-677), as IntelliJ's
+/// (`Markdown.TableColumnActions` and `Markdown.TableRowActions`, their
+/// icons too; D-1095).
 pub fn contribution(
     extensions: Vec<&'static str>,
 ) -> oxide_workbench::language::TablesContribution {
-    let column = |a: &'static str, t: &'static str| (a, t);
+    use oxide_workbench::language::TableAction;
+    macro_rules! own {
+        ($file:literal) => {{
+            fn f() -> oxide_render::Icon {
+                use std::sync::OnceLock;
+                static ICON: OnceLock<oxide_render::Icon> = OnceLock::new();
+                ICON.get_or_init(|| {
+                    oxide_render::Icon::from_svg(include_bytes!(concat!("../icons/", $file)))
+                        .expect("bundled icon is valid SVG")
+                })
+                .clone()
+            }
+            f as fn() -> oxide_render::Icon
+        }};
+    }
+    macro_rules! platform {
+        ($name:ident) => {{
+            fn f() -> oxide_render::Icon {
+                oxide_ui::icons::$name().clone()
+            }
+            f as fn() -> oxide_render::Icon
+        }};
+    }
+    let a = |action, title, icon| TableAction {
+        action,
+        title,
+        icon,
+    };
     oxide_workbench::language::TablesContribution {
         extensions,
         make: make_finder,
         column_actions: vec![
             vec![
-                column("markdown.table.moveColumnLeft", "Move Column Left"),
-                column("markdown.table.moveColumnRight", "Move Column Right"),
-                column("markdown.table.insertColumnLeft", "Insert Column Left"),
-                column("markdown.table.insertColumnRight", "Insert Column Right"),
-                column("markdown.table.selectColumn", "Select Column Cells"),
+                a(
+                    "markdown.table.moveColumnLeft",
+                    "Move Column Left",
+                    platform!(general_left),
+                ),
+                a(
+                    "markdown.table.moveColumnRight",
+                    "Move Column Right",
+                    platform!(general_right),
+                ),
             ],
             vec![
-                column("markdown.table.alignLeft", "Align Left"),
-                column("markdown.table.alignCenter", "Align Center"),
-                column("markdown.table.alignRight", "Align Right"),
+                a(
+                    "markdown.table.insertColumnLeft",
+                    "Insert Column Left",
+                    own!("addColumnLeft.svg"),
+                ),
+                a(
+                    "markdown.table.insertColumnRight",
+                    "Insert Column Right",
+                    own!("addColumnRight.svg"),
+                ),
             ],
-            vec![column("markdown.table.removeColumn", "Remove Column")],
+            vec![a(
+                "markdown.table.selectColumn",
+                "Select Column Cells",
+                own!("inSelection.svg"),
+            )],
+            vec![
+                a(
+                    "markdown.table.alignLeft",
+                    "Align Left",
+                    own!("leftAlign.svg"),
+                ),
+                a(
+                    "markdown.table.alignCenter",
+                    "Align Center",
+                    own!("centerAlign.svg"),
+                ),
+                a(
+                    "markdown.table.alignRight",
+                    "Align Right",
+                    own!("rightAlign.svg"),
+                ),
+            ],
+            vec![a(
+                "markdown.table.removeColumn",
+                "Remove Column",
+                platform!(general_delete),
+            )],
         ],
         row_actions: vec![
             vec![
-                ("markdown.table.moveRowUp", "Move Row Up"),
-                ("markdown.table.moveRowDown", "Move Row Down"),
-                ("markdown.table.insertRowAbove", "Insert Row Above"),
-                ("markdown.table.insertRowBelow", "Insert Row Below"),
-                ("markdown.table.selectRow", "Select Row"),
+                a(
+                    "markdown.table.moveRowUp",
+                    "Move Row Up",
+                    platform!(arrow_up),
+                ),
+                a(
+                    "markdown.table.moveRowDown",
+                    "Move Row Down",
+                    platform!(arrow_down),
+                ),
             ],
-            vec![("markdown.table.removeRow", "Remove Row")],
+            vec![
+                a(
+                    "markdown.table.insertRowAbove",
+                    "Insert Row Above",
+                    own!("addRowAbove.svg"),
+                ),
+                a(
+                    "markdown.table.insertRowBelow",
+                    "Insert Row Below",
+                    own!("addRowBelow.svg"),
+                ),
+            ],
+            vec![a(
+                "markdown.table.selectRow",
+                "Select Row",
+                own!("inSelection.svg"),
+            )],
+            vec![a(
+                "markdown.table.removeRow",
+                "Remove Row",
+                platform!(general_delete),
+            )],
         ],
+        column_select: "markdown.table.selectColumn",
+        row_select: "markdown.table.selectRow",
     }
 }
 

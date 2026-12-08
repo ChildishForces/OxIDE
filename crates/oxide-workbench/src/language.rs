@@ -1435,21 +1435,32 @@ pub struct KeysContribution {
     pub make: fn(&crate::settings::Settings) -> Option<oxide_text::KeyHook>,
 }
 
-/// Tables in a language's files (D-1092), as IntelliJ's Markdown tables:
-/// `make` gives the finder and what's shown (cells lined up in the view,
-/// markers) for the settings, on open and again when they change (`None`:
-/// nothing). A marker clicked puts the caret in the cell it stands for and
-/// opens a menu of the language's actions: `column_actions` for a
-/// column's, `row_actions` for a row's (groups, separated; each an action
-/// and its title).
+/// Tables in a language's files (D-1092, D-1095), as IntelliJ's Markdown
+/// tables: `make` gives the finder and what's shown (cells lined up in the
+/// view, markers) for the settings, on open and again when they change
+/// (`None`: nothing). A marker clicked puts the caret in the cell it
+/// stands for and shows a toolbar of the language's actions over it
+/// (those that apply now): `column_actions` for a column's, `row_actions`
+/// for a row's (groups, separated). Double-clicked, it performs
+/// `column_select` or `row_select` instead.
 #[derive(Clone)]
 pub struct TablesContribution {
     pub extensions: Vec<&'static str>,
     pub make: fn(
         &crate::settings::Settings,
     ) -> Option<(oxide_editor::TableFinder, oxide_editor::TableOptions)>,
-    pub column_actions: Vec<Vec<(&'static str, &'static str)>>,
-    pub row_actions: Vec<Vec<(&'static str, &'static str)>>,
+    pub column_actions: Vec<Vec<TableAction>>,
+    pub row_actions: Vec<Vec<TableAction>>,
+    pub column_select: &'static str,
+    pub row_select: &'static str,
+}
+
+/// A table marker's toolbar button (D-1095): its action, title and icon.
+#[derive(Clone, Copy)]
+pub struct TableAction {
+    pub action: &'static str,
+    pub title: &'static str,
+    pub icon: fn() -> oxide_render::Icon,
 }
 
 /// The language's tables for `path` (D-1092), as its settings have them.

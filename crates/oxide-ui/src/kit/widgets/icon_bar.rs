@@ -212,6 +212,16 @@ impl IconBar {
         Some(self.rect(self.bounds, i))
     }
 
+    /// Whether toggle `i` is on.
+    pub fn is_on(&self, i: usize) -> bool {
+        self.on.get(i).copied().unwrap_or(false)
+    }
+
+    /// Button `i`'s name (its tooltip).
+    pub fn tooltip_of(&self, i: usize) -> &str {
+        self.buttons.get(i).map_or("", |b| b.1.as_str())
+    }
+
     /// Button `i`'s rect where it was last drawn (window px): to open its
     /// menu under it.
     pub fn button_rect(&self, i: usize) -> Rect {

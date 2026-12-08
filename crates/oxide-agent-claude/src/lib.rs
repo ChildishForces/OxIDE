@@ -87,14 +87,31 @@ pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::
 /// with the id of the Agent (or, before, Task) tool call that launched it,
 /// in `_meta.claudeCode.parentToolUseId`, and names the tool of each call
 /// in `_meta.claudeCode.toolName`.
-pub fn subagents(meta: &Value) -> agents::Subagent {
+///
+/// A background subagent (D-1091): its launch says `run_in_background` in
+/// its input, or its result says `isAsync` (`_meta.claudeCode.toolResponse`,
+/// "Async agent launched successfully"). A subagent ends by calling
+/// `SubagentHandback` with its report in `message`.
+pub fn subagents(meta: &Value, input: Option<&Value>) -> agents::Subagent {
     let claude = &meta["claudeCode"];
+    let tool = claude["toolName"].as_str();
+    let launches = matches!(tool, Some("Agent" | "Task"));
+    let hands_back = tool == Some("SubagentHandback");
     agents::Subagent {
         parent: claude["parentToolUseId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string),
-        launches: matches!(claude["toolName"].as_str(), Some("Agent" | "Task")),
+        launches,
+        background: launches
+            && (input.is_some_and(|i| i["run_in_background"] == true)
+                || claude["toolResponse"]["isAsync"] == true
+                || claude["toolResponse"]["status"] == "async_launched"),
+        hands_back,
+        report: input
+            .filter(|_| hands_back)
+            .and_then(|i| i["message"].as_str())
+            .map(str::to_string),
     }
 }
 
@@ -157,6 +174,35 @@ pub fn command(dirs: &[PathBuf], root: Option<&std::path::Path>) -> Result<Agent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Subagents as the adapter reports them (0.115, traced; D-1091): a
+    /// background launch by its input or its result, a subagent's update
+    /// by its launch, and its handback with the report.
+    #[test]
+    fn reads_subagents() {
+        let launch = serde_json::json!({ "claudeCode": { "toolName": "Agent" } });
+        let s = subagents(&launch, Some(&serde_json::json!({ "description": "Look" })));
+        assert!(s.launches && !s.background && s.parent.is_none());
+        let s = subagents(
+            &launch,
+            Some(&serde_json::json!({ "run_in_background": true })),
+        );
+        assert!(s.launches && s.background);
+        let started = serde_json::json!({ "claudeCode": { "toolName": "Agent",
+            "toolResponse": { "isAsync": true, "status": "async_launched" } } });
+        assert!(subagents(&started, None).background);
+        let read = serde_json::json!({ "claudeCode": { "toolName": "Read",
+            "parentToolUseId": "toolu_1" } });
+        let s = subagents(&read, None);
+        assert_eq!(s.parent.as_deref(), Some("toolu_1"));
+        assert!(!s.launches && !s.hands_back);
+        let back = serde_json::json!({ "claudeCode": { "toolName": "SubagentHandback",
+            "parentToolUseId": "toolu_1" } });
+        let s = subagents(&back, Some(&serde_json::json!({ "message": "Done." })));
+        assert!(s.hands_back && !s.background);
+        assert_eq!(s.report.as_deref(), Some("Done."));
+        assert_eq!(s.parent.as_deref(), Some("toolu_1"));
+    }
 
     /// Limits from the adapter's `_meta` (both shapes), the 5-hour first.
     #[test]

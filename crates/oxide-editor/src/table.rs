@@ -69,18 +69,25 @@ pub enum TableMarker {
 }
 
 /// A marker clicked: its table (by first line), which, where it is
-/// (window px, for its menu), and where to put the caret for the
-/// owner's actions (the first cell's text it stands for, chars).
+/// (window px: the bar's piece, for its toolbar), where to put the caret
+/// for the owner's actions (the first cell's text it stands for, chars),
+/// and whether it was a double click (IntelliJ's: select the column's or
+/// row's cells, not the toolbar).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableClick {
     pub first_line: usize,
     pub marker: TableMarker,
     pub anchor: oxide_render::Rect,
     pub caret: usize,
+    pub double: bool,
 }
 
-/// Columns a row's marker takes: the marker, then a gap.
-pub const HANDLE_COLS: usize = 2;
+/// Columns a row's marker takes (IntelliJ's is a 10 px inlay: a 6 px bar
+/// and 2 px either side; a column of the text comes closest).
+pub const HANDLE_COLS: usize = 1;
+
+/// The bars' thickness (logical px), as IntelliJ's (`barSize`).
+pub const BAR: f32 = 6.0;
 
 /// The tables of one version, laid out.
 #[derive(Clone, Debug, Default)]
@@ -162,7 +169,9 @@ pub fn lay_out(rope: &Rope, mut tables: Vec<TextTable>, options: TableOptions) -
                     byte: byte(lead),
                     text: " ".repeat(HANDLE_COLS),
                     before_next: true,
-                    handle: !row.rule,
+                    // The delimiter row's too: the bar runs down the
+                    // whole table (only its markers are clicked).
+                    handle: true,
                     ..Insert::default()
                 });
             }
@@ -344,13 +353,9 @@ mod tests {
             markers: true,
         };
         let laid = lay_out(&rope, vec![t], options);
-        assert_eq!(shown(&rope, &laid, 0), "  | a | bbb |");
+        assert_eq!(shown(&rope, &laid, 0), " | a | bbb |");
         let handles = |l: usize| laid.inserts[&l].iter().filter(|i| i.handle).count();
-        assert_eq!(
-            (handles(0), handles(1), handles(2)),
-            (1, 0, 1),
-            "not the delimiter's"
-        );
+        assert_eq!((handles(0), handles(1), handles(2)), (1, 1, 1));
         assert_eq!(laid.bars[&0], [0..4, 4..10]);
         assert!(laid.has_bar(0) && !laid.has_bar(1));
         assert_eq!(laid.row_at(2).map(|(_, r)| r), Some(2));

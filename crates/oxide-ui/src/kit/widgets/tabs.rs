@@ -53,6 +53,9 @@ const HOVER: crate::theme::Token = theme::TAB_HOVER;
 /// margin from the right edge, and the room tabs leave it.
 const ACCESSORY: f32 = 24.0;
 const ACCESSORY_MARGIN: f32 = 6.0;
+/// Tabs cut off by the bar's edges fade out over this many px (as
+/// IntelliJ's editor tabs do), rather than stopping hard.
+const FADE: f32 = 24.0;
 /// Dragging a tab (D-344): how far the mouse moves before a press becomes
 /// a drag, how far above or below the bar it still counts as over it, and
 /// how quickly tabs and the drop target move (an exponential approach:
@@ -241,6 +244,12 @@ pub struct TabBar {
     on_close_all: Option<CloseAllCallback>,
     close_all: bool,
     hover_close_all: bool,
+    /// Room kept at the right for the owner's controls (an editor's
+    /// preview switcher), before the close-all button.
+    trailing: f32,
+    /// The selected tab is to be scrolled into view once the tabs are
+    /// placed and the bar has a width (set before either).
+    reveal_selected: bool,
     /// Dragging tabs (D-344): moved within the bar by the bar itself
     /// (`on_reorder`), or reported to an owner that may move them further
     /// (`on_drag`, which then places the drop target with `set_drop_slot`).
@@ -318,6 +327,8 @@ impl TabBar {
             on_close_all: None,
             close_all: false,
             hover_close_all: false,
+            trailing: 0.0,
+            reveal_selected: false,
             on_reorder: None,
             on_drag: None,
             press: None,
@@ -839,12 +850,47 @@ impl TabBar {
         self.close_all
     }
 
-    /// The width tabs show in (the bar's, less the close-all button's).
+    /// The width tabs show in (the bar's, less the owner's trailing room
+    /// and the close-all button's).
     fn view_width(&self) -> f32 {
-        if self.close_all && !self.column() {
-            (self.bounds.w - ACCESSORY - 2.0 * ACCESSORY_MARGIN).max(0.0)
+        if self.column() {
+            return self.bounds.w;
+        }
+        (self.bounds.w - self.trailing - self.trailing_inset()).max(0.0)
+    }
+
+    /// Keep `w` px at the bar's right for the owner's controls, placed
+    /// over it (`trailing_inset` from the right edge); tabs fade out
+    /// before it. Returns what to repaint.
+    pub fn set_trailing(&mut self, w: f32) -> Rect {
+        if w == self.trailing {
+            return Rect::default();
+        }
+        self.trailing = w;
+        let max = (self.total_width() - self.view_width()).max(0.0);
+        self.scroll = self.scroll.min(max);
+        // The selected tab kept in view, not under the room.
+        self.scroll_to_selected();
+        self.bounds
+    }
+
+    /// How far below the bar's top a control `h` tall sits in the
+    /// trailing room: centred in the first row.
+    pub fn trailing_top(&self, h: f32) -> f32 {
+        if self.rowed() {
+            4.0 + ((ROW_H - h) / 2.0).round()
         } else {
-            self.bounds.w
+            ((TAB_BAR_HEIGHT - 1.0 - h) / 2.0).round()
+        }
+    }
+
+    /// How far the trailing room's right edge is from the bar's: the
+    /// close-all button's room when it shows.
+    pub fn trailing_inset(&self) -> f32 {
+        if self.close_all && !self.column() {
+            ACCESSORY + 2.0 * ACCESSORY_MARGIN
+        } else {
+            0.0
         }
     }
 
@@ -944,6 +990,7 @@ impl TabBar {
         self.tick = None;
         self.reveal.clear();
         self.reveal_anim.clear();
+        self.reveal_selected = self.selected.is_some();
         self.bounds
     }
 
@@ -996,21 +1043,37 @@ impl TabBar {
             rects = vec![self.bounds];
         }
         // Keep the selected tab in view.
-        if let Some(i) = i
-            && let Some(&(x, w)) = self.layout.get(i)
-        {
-            let view = self.view_width();
-            let before = self.scroll;
-            if x - self.scroll < 0.0 {
-                self.scroll = x;
-            } else if x + w - self.scroll > view {
-                self.scroll = x + w - view;
-            }
-            if self.scroll != before {
-                rects = vec![self.bounds];
-            }
+        if self.scroll_to_selected() {
+            rects = vec![self.bounds];
         }
         rects
+    }
+
+    /// Scroll the selected tab into view, clear of the fades at the edges
+    /// (none at the ends); returns whether the scroll changed. Before the
+    /// tabs are placed or the bar has a width, it's done when they are.
+    fn scroll_to_selected(&mut self) -> bool {
+        let Some(i) = self.selected else {
+            return false;
+        };
+        let Some(&(x, w)) = self.layout.get(i).filter(|_| self.bounds.w > 0.0) else {
+            self.reveal_selected = true;
+            return false;
+        };
+        self.reveal_selected = false;
+        if self.rowed() {
+            return false;
+        }
+        let view = self.view_width();
+        let before = self.scroll;
+        let max = (self.total_width() - view).max(0.0);
+        let fade = if self.inline { 0.0 } else { FADE };
+        if x - self.scroll < fade {
+            self.scroll = (x - fade).clamp(0.0, max);
+        } else if x + w - self.scroll > view - fade {
+            self.scroll = (x + w + fade - view).clamp(0.0, max);
+        }
+        self.scroll != before
     }
 
     /// The tabs' width, with the same pad after the last as before the
@@ -1109,8 +1172,61 @@ impl TabBar {
         )
     }
 
+    /// Tabs cut off at the bar's edges fade out (IntelliJ's): a gradient
+    /// of the bar's background over the last `FADE` px before each edge
+    /// that has more tabs beyond it, a device pixel's column at a time,
+    /// and the trailing room covered (tabs run on under it).
+    fn draw_fades(&self, cx: &mut DrawCx) {
+        let b = self.bounds;
+        let bg = theme::BG.get();
+        let view = self.view_width();
+        let max = (self.total_width() - view).max(0.0);
+        let (left, right) = (self.scroll > 0.5, self.scroll < max - 0.5);
+        if view >= b.w && !left && !right {
+            return;
+        }
+        // Over the tabs' titles too (a layer's text paints over its
+        // quads); what's drawn after (the owner's controls) over them.
+        cx.scene.push_layer();
+        // Clear of the border (below the bar, or above it at the bottom).
+        let (y, h) = if self.placement == TabPlacement::Bottom {
+            (b.y + 1.0, b.h - 1.0)
+        } else {
+            (b.y, b.h - 1.0)
+        };
+        if view < b.w {
+            cx.scene
+                .quad(Quad::fill(Rect::new(b.x + view, y, b.w - view, h), bg));
+        }
+        let s = cx.scale;
+        let fade = |cx: &mut DrawCx, from: f32, towards_right: bool| {
+            let from = (from * s).round() / s;
+            let steps = (FADE * s).round() as usize;
+            for k in 0..steps {
+                // Column k's middle: none at the inner edge, nearly all
+                // at the outer.
+                let a = (k as f32 + 0.5) / steps as f32;
+                let x = if towards_right {
+                    from + k as f32 / s
+                } else {
+                    from + (steps - 1 - k) as f32 / s
+                };
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, y, 1.0 / s, h),
+                    bg.with_alpha(bg.a * a),
+                ));
+            }
+        };
+        if left {
+            fade(cx, b.x, false);
+        }
+        if right {
+            fade(cx, b.x + view - FADE, true);
+        }
+    }
+
     fn tab_at(&self, pos: (f32, f32)) -> Option<usize> {
-        if self.close_all && pos.0 >= self.bounds.x + self.view_width() {
+        if !self.column() && pos.0 >= self.bounds.x + self.view_width() {
             return None;
         }
         // Each tab has half the gap on either side (D-442): the mouse
@@ -1400,6 +1516,10 @@ impl Widget for TabBar {
             }
         }
         // Wrapped (S23): another row, or one fewer, is another height.
+        // A tab selected before the tabs were placed: scrolled to now.
+        if self.reveal_selected && !self.layout_stale() && self.scroll_to_selected() {
+            cx.set_needs_display_in_at(b, std::time::Instant::now());
+        }
         if self.overflow == TabOverflow::Wrap && !self.column() && self.row_count() != rows_before {
             cx.set_needs_measure();
         }
@@ -1549,17 +1669,10 @@ impl Widget for TabBar {
                 );
             }
         }
+        if !self.inline && !self.rowed() {
+            self.draw_fades(cx);
+        }
         if self.close_all && !self.column() {
-            // Over tabs that run under it.
-            let cover = Rect::new(
-                b.x + self.view_width(),
-                b.y,
-                b.w - self.view_width(),
-                if self.inline { b.h } else { b.h - 1.0 },
-            );
-            if !self.inline {
-                cx.scene.quad(Quad::fill(cover, theme::BG.get()));
-            }
             let r = self.close_all_rect();
             if self.hover_close_all {
                 cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(4.0));
@@ -1835,6 +1948,65 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, id, text)
+    }
+
+    /// The owner's trailing room (D-1095): tabs leave it (a click there
+    /// isn't a tab's), they scroll short of it, and a tab selected is
+    /// scrolled clear of the fade at the edge, or to the very end.
+    #[test]
+    fn tabs_leave_the_trailing_room_and_scroll_clear_of_the_fades() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            size: taffy::Size {
+                width: Dimension::length(400.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = (0..8)
+            .map(|i| TabItem {
+                title: format!("file_number_{i}.rs"),
+                ..Default::default()
+            })
+            .collect();
+        // Selected before it's ever laid out: scrolled to when drawn.
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(7));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        };
+        paint(&mut tree);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        b.set_trailing(90.0);
+        let view = b.view_width();
+        assert_eq!(view, b.bounds.w - 90.0);
+        let edge = b.bounds.x + view;
+        paint(&mut tree);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        let last = b.tab_rect(7);
+        assert!(b.scroll > 0.0, "the last tab scrolled to");
+        assert!(last.x + last.w <= edge, "short of the trailing room");
+        assert_eq!(
+            b.tab_at((edge + 10.0, last.y + 10.0)),
+            None,
+            "the room isn't a tab"
+        );
+        // A tab in the middle, selected: clear of the fade on its side.
+        let _ = b.set_selected(Some(1));
+        let r = b.tab_rect(1);
+        assert!(r.x - b.bounds.x >= FADE - 0.5, "clear of the left fade");
+        let _ = b.set_selected(Some(5));
+        let r = b.tab_rect(5);
+        assert!(r.x + r.w <= edge - FADE + 0.5, "clear of the right fade");
+        // The first: at the very start, no fade there.
+        let _ = b.set_selected(Some(0));
+        assert_eq!(b.scroll, 0.0);
     }
 
     /// S23's arrangements: wrapped onto rows (the bar taller), in a

@@ -2171,26 +2171,23 @@ impl DocPopup {
         }
     }
 
-    /// Where the Markdown's byte `at` shows (content y, logical px from
-    /// the top, padding included), once laid out (D-673): the top of the
-    /// block it's in, or part way down it by how far into the block it
-    /// is. `None` before it's laid out.
-    pub fn y_of_source(&self, at: usize) -> Option<f32> {
+    /// Its blocks' Markdown byte offsets, each with its top (content y,
+    /// logical px from the top, padding included), and after them the
+    /// bottom of the last one at `usize::MAX`, for scrolling it level
+    /// with its source (D-673, D-1093). Empty before it's laid out.
+    pub fn source_anchors(&self) -> Vec<(usize, f32)> {
         if self.block_y.len() != self.sources.len() || self.block_y.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let i = self.sources.partition_point(|s| *s <= at).saturating_sub(1);
-        let (start, (top, bottom)) = (self.sources[i], self.block_y[i]);
-        let (next_start, next_top) = match (self.sources.get(i + 1), self.block_y.get(i + 1)) {
-            (Some(s), Some((t, _))) => (*s, *t),
-            _ => (start.max(at) + 1, bottom),
-        };
-        let frac = if next_start > start {
-            ((at.saturating_sub(start)) as f32 / (next_start - start) as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        Some(self.pad() + top + frac * (next_top - top))
+        let pad = self.pad();
+        let mut v: Vec<(usize, f32)> = self
+            .sources
+            .iter()
+            .zip(&self.block_y)
+            .map(|(s, (top, _))| (*s, pad + top))
+            .collect();
+        v.push((usize::MAX, pad + self.block_y[self.block_y.len() - 1].1));
+        v
     }
 
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {

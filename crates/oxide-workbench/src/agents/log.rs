@@ -353,6 +353,7 @@ pub(super) fn rows(entries: &[Entry], busy: bool) -> Vec<Row> {
 /// What steps did, counted (OpenIDEA's summary).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Work {
+    pub subagents: usize,
     pub edited: usize,
     pub run: usize,
     pub read: usize,
@@ -365,15 +366,17 @@ pub(super) struct Work {
     pub removed: usize,
 }
 
-/// The work in `entries`: tools by kind; files edited (by path, from diffs
-/// or else locations) with their lines added and removed.
-pub(super) fn work(entries: &[Entry]) -> Work {
+/// The work in `entries`: subagents launched (the calls in `subagents`;
+/// D-1091), tools by kind; files edited (by path, from diffs or else
+/// locations) with their lines added and removed.
+pub(super) fn work(entries: &[Entry], subagents: &HashSet<String>) -> Work {
     let mut w = Work::default();
     let mut edited: HashSet<PathBuf> = HashSet::new();
     for e in entries {
         match e {
             Entry::Thought { .. } => w.thoughts += 1,
             Entry::Agent { text, .. } if !text.trim().is_empty() => w.messages += 1,
+            Entry::Tool { call, .. } if subagents.contains(&call.id) => w.subagents += 1,
             Entry::Tool { call, .. } => match call.kind.as_str() {
                 "read" => w.read += 1,
                 "search" => w.search += 1,
@@ -424,6 +427,7 @@ pub(super) fn summary(w: &Work, messages: bool) -> String {
         })
     };
     let parts: Vec<String> = [
+        plural(w.subagents, "1 subagent", "{} subagents"),
         plural(w.edited, "Edited 1 file", "Edited {} files"),
         plural(w.run, "Ran 1 command", "Ran {} commands"),
         plural(w.read, "Read 1 file", "Read {} files"),
@@ -1435,6 +1439,15 @@ pub(super) struct Log {
     /// id, shown folded under the launch rather than in the log's flow.
     pub subagents: HashSet<String>,
     pub children: std::collections::HashMap<String, Vec<Entry>>,
+    /// Launches whose subagent runs in the background (D-1091): when it
+    /// ended, `None` while it works on after its call ended.
+    pub background: std::collections::HashMap<String, Option<u64>>,
+    /// Reports subagents handed back, by their launch's id (D-1091).
+    pub reports: std::collections::HashMap<String, String>,
+    /// The message the agent's last update was part of, and whether it
+    /// changed since the last reply's text (D-1091).
+    message: Option<String>,
+    new_message: bool,
 }
 
 /// A subagent as Agent Sessions lists it: under its session, or under
@@ -1490,6 +1503,82 @@ impl Log {
         if self.subagents.insert(id.to_string()) {
             self.dirty = true;
         }
+    }
+
+    /// The launch `id`'s subagent runs in the background (D-1091): it
+    /// works on after the call ends.
+    pub fn mark_background(&mut self, id: &str) {
+        if !self.background.contains_key(id) {
+            self.background.insert(id.to_string(), None);
+            self.dirty = true;
+        }
+    }
+
+    /// The subagent launched by `launch` hands its report back: it has
+    /// ended (D-1091).
+    pub fn hand_back(&mut self, launch: &str, report: Option<String>) {
+        self.subagents.insert(launch.to_string());
+        if let Some(r) = report.filter(|r| !r.trim().is_empty()) {
+            self.reports.insert(launch.to_string(), r);
+        }
+        if let Some(end @ None) = self.background.get_mut(launch) {
+            *end = Some(now_ms());
+        }
+        self.dirty = true;
+    }
+
+    /// No background subagent works on: the turn ended, or the session
+    /// was replayed (D-1091).
+    pub fn settle_background(&mut self) {
+        let t = now_ms();
+        for end in self.background.values_mut().filter(|e| e.is_none()) {
+            *end = Some(t);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the subagent `call` launched still works: its call runs,
+    /// or it works on in the background (D-1091).
+    pub fn sub_running(&self, call: &ToolCall) -> bool {
+        (call.status != "completed" && call.status != "failed")
+            || matches!(self.background.get(&call.id), Some(None))
+    }
+
+    /// When the subagent `call` launched ended, its call having ended at
+    /// `done` (a background one's when it handed back; D-1091).
+    fn sub_done(&self, call: &ToolCall, done: Option<u64>) -> Option<u64> {
+        match self.background.get(&call.id) {
+            Some(end) => *end,
+            None => done,
+        }
+    }
+
+    /// The report of the subagent `call` launched, once it's done: what it
+    /// handed back, else the call's text (not a background launch's, which
+    /// only says it started; D-1091).
+    fn sub_report(&self, call: &ToolCall) -> Option<String> {
+        if let Some(r) = self.reports.get(&call.id) {
+            return Some(r.clone());
+        }
+        if self.background.contains_key(&call.id) {
+            return None;
+        }
+        let report: Vec<&str> = call
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                ToolContent::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        if report.is_empty() {
+            return call
+                .output
+                .as_deref()
+                .filter(|o| !o.trim().is_empty())
+                .map(str::to_string);
+        }
+        Some(report.join("\n\n"))
     }
 
     /// An update a subagent made, under its launch `parent`: what it says
@@ -1571,7 +1660,7 @@ impl Log {
                 launch: call.id.clone(),
                 depth,
                 title: format!("{kind}: {asked}"),
-                running: call.status != "completed" && call.status != "failed",
+                running: self.sub_running(call),
                 failed: call.status == "failed",
             });
             if let Some(work) = self.children.get(&call.id) {
@@ -1603,7 +1692,8 @@ impl Log {
         }
         let (call, at, done) = self.find_launch(launch)?;
         let (kind, asked) = subagent_of(call);
-        let running = call.status != "completed" && call.status != "failed";
+        let running = self.sub_running(call);
+        let done = self.sub_done(call, done);
         let prompt = call
             .raw_input
             .as_ref()
@@ -1617,25 +1707,8 @@ impl Log {
             done: if running { None } else { done.or(Some(at)) },
         }];
         entries.extend(self.children.get(launch).into_iter().flatten().cloned());
-        if !running {
-            let mut report: Vec<&str> = call
-                .content
-                .iter()
-                .filter_map(|c| match c {
-                    ToolContent::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
-                    _ => None,
-                })
-                .collect();
-            if report.is_empty()
-                && let Some(o) = call.output.as_deref().filter(|o| !o.trim().is_empty())
-            {
-                report.push(o);
-            }
-            if !report.is_empty() {
-                entries.push(Entry::Agent {
-                    text: report.join("\n\n"),
-                });
-            }
+        if !running && let Some(text) = self.sub_report(call) {
+            entries.push(Entry::Agent { text });
         }
         // Its own subagents, with their work.
         let mut nested = HashSet::new();
@@ -1657,6 +1730,8 @@ impl Log {
         into.entries = entries;
         into.subagents = nested;
         into.children = children;
+        into.background = self.background.clone();
+        into.reports = self.reports.clone();
         into.dirty = true;
         Some((kind, asked, running))
     }
@@ -1725,8 +1800,9 @@ impl Log {
     /// A reply's or thought's text streamed on: added to the last one if
     /// it's of that kind, else a new one.
     pub fn stream(&mut self, agent: bool, chunk: &str) {
+        let new_message = std::mem::take(&mut self.new_message);
         match self.entries.last_mut() {
-            Some(Entry::Agent { text, .. }) if agent => text.push_str(chunk),
+            Some(Entry::Agent { text, .. }) if agent && !new_message => text.push_str(chunk),
             Some(Entry::Thought {
                 text, done: None, ..
             }) if !agent => text.push_str(chunk),
@@ -1748,6 +1824,18 @@ impl Log {
         self.dirty = true;
     }
 
+    /// The agent's next update is part of message `id` (ACP's
+    /// `messageId`), if it says: text of another message than the last
+    /// one's starts a reply of its own, though nothing shown came between
+    /// (a subagent's work went under its launch; D-1091).
+    pub fn message(&mut self, id: Option<&str>) {
+        let Some(id) = id else { return };
+        if self.message.as_deref() != Some(id) {
+            self.new_message |= self.message.is_some();
+            self.message = Some(id.to_string());
+        }
+    }
+
     /// The turn running ends now.
     pub fn end_turn(&mut self) {
         let t = now_ms();
@@ -1766,6 +1854,8 @@ impl Log {
         {
             *done = Some(t);
         }
+        // Background subagents that didn't hand back have stopped (D-1091).
+        self.settle_background();
         self.dirty = true;
     }
 
@@ -2065,7 +2155,7 @@ impl Log {
             Row::Run(a, b) => {
                 let key = format!("run:{a}");
                 let open = self.open.contains(&key);
-                let w = work(&e[a..=b]);
+                let w = work(&e[a..=b], &self.subagents);
                 let working = busy && b + 1 == e.len();
                 let now = if working {
                     current(&e[a..=b], root)
@@ -2090,7 +2180,7 @@ impl Log {
             Row::Turn(u, a, b) => {
                 let key = format!("turn:{u}");
                 let open = self.open.contains(&key);
-                let w = work(&e[a..=b]);
+                let w = work(&e[a..=b], &self.subagents);
                 let took = match e[u] {
                     Entry::User {
                         at, done: Some(d), ..
@@ -2328,10 +2418,11 @@ impl Log {
         let k = key.clone();
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
         let children: &[Entry] = self.children.get(&call.id).map_or(&[], Vec::as_slice);
-        let running = call.status != "completed" && call.status != "failed";
+        let running = self.sub_running(call);
         let live = running && busy;
         let (kind, asked) = subagent_of(call);
-        let took = done
+        let took = self
+            .sub_done(call, done)
             .map(|d| d.saturating_sub(at))
             .filter(|&ms| ms >= 1000)
             .map(duration)
@@ -2341,7 +2432,7 @@ impl Log {
             .part(&kind, FG, true)
             .part(&asked, MUTED, true);
         if !children.is_empty() {
-            line = changes_line(line, &work(children), true);
+            line = changes_line(line, &work(children, &self.subagents), true);
         }
         let now = if live { current(children, root) } else { None };
         let column = tree.add_child(parent, Panel::new(column_style(2.0)));
@@ -2349,7 +2440,7 @@ impl Log {
             column,
             line.part(now.as_deref().unwrap_or(""), SUBTLE, true)
                 .right(&took)
-                .status(step_status(call))
+                .status(if running { None } else { step_status(call) })
                 .live(live),
         );
         if open {
@@ -2357,9 +2448,15 @@ impl Log {
             for (k, e) in children.iter().enumerate() {
                 self.child_row(tree, body, &call.id, k, e, clicks, busy, root);
             }
-            // Its report, once it's done.
+            // Its report, once it's done: what it handed back, else the
+            // call's own (D-1091).
             if !running {
-                tool_body(tree, body, call, clicks);
+                if let Some(r) = self.reports.get(&call.id) {
+                    let column = tree.add_child(body, Panel::new(column_style(4.0)));
+                    tree.add_child(column, DocPopup::embedded(r, None));
+                } else if !self.background.contains_key(&call.id) {
+                    tool_body(tree, body, call, clicks);
+                }
             }
         }
         column
@@ -2407,6 +2504,8 @@ impl Log {
             return;
         }
         true.hash(h);
+        self.background.get(&call.id).hash(h);
+        self.reports.get(&call.id).hash(h);
         let prefix = format!("sub:{}", call.id);
         for k in self.open.iter().filter(|k| k.starts_with(&prefix)) {
             k.hash(h);
@@ -3358,14 +3457,21 @@ pub(super) mod tests {
             tool("search", "completed"),
             agent("one"),
         ];
-        let w = work(&e);
+        let w = work(&e, &HashSet::new());
         assert_eq!((w.edited, w.added, w.removed), (1, 3, 1));
         assert_eq!(
             summary(&w, false),
             "Edited 1 file · Ran 2 commands · Read 1 file · Searched once"
         );
         assert!(summary(&w, true).ends_with("· 1 message"));
-        assert_eq!(summary(&work(&[thought()]), false), "Reasoning");
+        assert_eq!(
+            summary(&work(&[thought()], &HashSet::new()), false),
+            "Reasoning"
+        );
+        // A subagent's launch is one (D-1091), whatever its kind.
+        let launched = HashSet::from(["t".to_string()]);
+        let w = work(&[tool("think", "completed"), agent("done")], &launched);
+        assert_eq!(summary(&w, true), "1 subagent · 1 message");
         assert_eq!(duration(450), "450ms");
         assert_eq!(duration(12_000), "12s");
         assert_eq!(duration(185_000), "3m 05s");
@@ -3597,6 +3703,35 @@ pub(super) mod tests {
         let rebuilt = tree.children(doc)[2];
         assert_ne!(rebuilt, reply);
         assert!(tree.get_mut_quiet::<FadeIn>(rebuilt).is_none());
+    }
+
+    /// Text of another message than the last one's is a reply of its own,
+    /// though nothing came between (a subagent's work went under its
+    /// launch; D-1091); chunks of one message, or with no id, join.
+    #[test]
+    fn a_new_message_is_a_new_reply() {
+        let mut log = Log::default();
+        let replies = |log: &Log| -> Vec<String> {
+            log.entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Agent { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        log.message(Some("m1"));
+        log.stream(true, "I've started it.");
+        log.message(Some("m1"));
+        log.stream(true, " It'll report.");
+        log.message(Some("m2"));
+        log.stream(true, "It reported.");
+        log.message(None);
+        log.stream(true, " Done.");
+        assert_eq!(
+            replies(&log),
+            ["I've started it. It'll report.", "It reported. Done."]
+        );
     }
 
     /// Edited documents are artifacts; source files and boilerplate are

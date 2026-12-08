@@ -19,7 +19,7 @@ Store --> "todo-service": Todo
 
 ## PlantUML files
 
-A `.puml` file (also `.plantuml`, `.iuml` or `.pu`) opens with its picture beside its text, drawn again as you type. A menu at the top right of the tab shows the **Editor**, the **Preview** or both (**Editor and Preview**, the default); see [File previews](doc:file-previews) for the preview's other controls.
+A `.puml` file (also `.plantuml`, `.iuml` or `.pu`) opens with its picture beside its text, drawn again as you type. Buttons at the right end of the tab row show the **Editor**, the **Preview** or both (**Editor and Preview**, the default); see [File previews](doc:file-previews) for the preview's other controls.
 
 ![A PlantUML sequence diagram's text beside its picture, drawn by PlantUML](screenshot:plantuml-preview)
 

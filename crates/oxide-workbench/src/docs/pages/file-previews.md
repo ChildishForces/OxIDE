@@ -27,15 +27,15 @@ Settings ▸ Editor ▸ Previews sets how rendered previews (documents and diagr
 
 ## Choosing what the tab shows
 
-A menu at the top right of the tab chooses the view:
+Three buttons at the right end of the tab row choose the view; the one showing is highlighted, and each names its view when you hover it:
 
 | View | What it shows |
 |---|---|
 | **Editor** | the source alone |
-| **Editor and Preview** | both, side by side (the default) |
+| **Editor and Preview** | both, side by side (the default); its icon shows the preview below the editor when the preview is set to go there |
 | **Preview** | the rendered document alone, filling the tab |
 
-With the editor alone, the menu moves left so it stays clear of the minimap and scrollbar. The preview isn't drawn while it's hidden.
+Tabs that don't fit before the buttons fade out at the row's edge. With the tab row hidden or at the side or bottom of the editor, the buttons float at the top right of the editor instead, and with the editor alone they move left so they stay clear of the minimap and scrollbar. The preview isn't drawn while it's hidden.
 
 ## Diagrams in documents
 
@@ -80,7 +80,7 @@ Drag a file from the Project view, or from another app, onto an editor. If the f
 
 ## Tables for comma- and tab-separated files
 
-A file of values separated by commas or tabs opens with its text on the left and the same data as a table on the right. The view menu at the top right reads **Text**, **Text and Table** and **Table**.
+A file of values separated by commas or tabs opens with its text on the left and the same data as a table on the right. Its view buttons are named **Text**, **Text and Table** and **Table**.
 
 ![A CSV file beside its table view: a row per line, a column per field, with Filter rows above](screenshot:table-view)
 

@@ -6,7 +6,9 @@ dark variants, from
 (`bold`, `italic`, `strikeThrough`, `codeSpan`, `link`, `headerLevelUp`,
 `headerLevelDown`, `bulletList`, `numberedList`, `checkmarkList`, `table`,
 `addColumnLeft`, `addColumnRight`, `addRowAbove`, `addRowBelow`,
-`leftAlign`, `centerAlign`, `rightAlign`) and `icons/imageGutter`: the
+`leftAlign`, `centerAlign`, `rightAlign`), `icons/imageGutter`, and
+the platform's `expui/actions/inSelection` (the table markers' Select
+Column Cells and Select Row, D-1095): the
 formatting toolbar, the Insert popup, the table's row and column actions
 (D-674 to D-677). Copyright 2000-2024 JetBrains s.r.o. and contributors,
 licensed under the Apache License 2.0

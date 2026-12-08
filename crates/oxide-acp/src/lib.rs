@@ -262,6 +262,9 @@ pub enum AcpEvent {
         /// The update's `_meta`: agents' own fields, e.g. which subagent
         /// made it (read by the agent's contribution; D-368).
         meta: Value,
+        /// The message a chunk belongs to (ACP's `messageId`), if the
+        /// agent says: a new id is a new message (D-1091).
+        message_id: Option<String>,
     },
     /// A request to an MCP server the client serves over this connection
     /// (MCP-over-ACP, `mcp/message`; D-368). Answer with
@@ -770,6 +773,7 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                 session_id: p["sessionId"].as_str().unwrap_or("").to_string(),
                 update: session_update(&p["update"]),
                 meta: p["update"].get("_meta").cloned().unwrap_or(Value::Null),
+                message_id: p["update"]["messageId"].as_str().map(str::to_string),
             })
         }
         // A request of the agent's withdrawn (D-322).
@@ -1043,7 +1047,10 @@ impl AcpClient {
                     "elicitation": { "form": {} },
                     // Commands' output and exit codes in tool calls' `_meta`
                     // (the terminal extension Zed's agents use; D-265).
-                    "_meta": { "terminal_output": true },
+                    // Subagents' messages and thinking, stamped with their
+                    // launch (D-1091): agents that hold them back unless
+                    // asked send them.
+                    "_meta": { "terminal_output": true, "subagent-transcript": true },
                 },
                 "clientInfo": { "name": client_name, "version": client_version },
             },

@@ -2962,9 +2962,11 @@ impl EditorView {
             || self.change_at(pos).is_some()
             || self.number_line(pos).is_some()
             || self.hint_part_at(pos).is_some()
-            || self.table_marker_at(pos).is_some()
         {
             CursorIcon::Pointer
+        } else if self.table_marker_at(pos).is_some() {
+            // IntelliJ's table bars keep the arrow.
+            CursorIcon::Default
         } else if contains(&self.text_rect(), pos) {
             if cx.modifiers().super_key() && self.link_candidate.is_some() {
                 CursorIcon::Pointer
@@ -4152,8 +4154,9 @@ impl EditorView {
         self.text_x() + n as f32 * self.char_w
     }
 
-    /// A table's column markers on the row over `line` (D-1092): each
-    /// column's and its rect (the row's height, pipe to pipe).
+    /// A table's column markers on the row over `line` (D-1092, D-1095):
+    /// each column's and its rect, the row's height from the pipe before
+    /// it to the one after (their middles), the bar along its bottom.
     fn column_marker_rects(&self, laid: &table::Laid, line: usize) -> Vec<(usize, Rect)> {
         let Some(bars) = laid.bars.get(&line).filter(|_| laid.options.markers) else {
             return Vec::new();
@@ -4164,11 +4167,17 @@ impl EditorView {
         bars.iter()
             .enumerate()
             .map(|(k, r)| {
-                let x0 = self.drawn_x(line, r.start) + half + 2.0;
-                let x1 = self.drawn_x(line, r.end) + half - 2.0;
+                let x0 = self.drawn_x(line, r.start) + half;
+                let x1 = self.drawn_x(line, r.end) + half;
                 (k, Rect::new(x0, y, (x1 - x0).max(2.0), self.line_h))
             })
             .collect()
+    }
+
+    /// Where a column bar is drawn in its marker's rect: 2 px over the
+    /// row's bottom, as IntelliJ's block inlay over the table's padding.
+    fn column_bar_y(&self, r: Rect, s: f32) -> f32 {
+        ((r.y + r.h - table::BAR - 2.0) * s).round() / s
     }
 
     /// A table row's marker's rect (D-1092): the room kept before it.
@@ -4178,7 +4187,12 @@ impl EditorView {
         let col = text[..ins.byte.min(text.len())].chars().count();
         let x = self.drawn_x(line, col) - (table::HANDLE_COLS as f32) * self.char_w;
         let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
-        Some(Rect::new(x, y, self.char_w * 1.5, self.line_h))
+        Some(Rect::new(x, y, self.char_w, self.line_h))
+    }
+
+    /// Where a row bar is drawn in its marker's rect: its middle.
+    fn row_bar_x(&self, r: Rect, s: f32) -> f32 {
+        ((r.x + (r.w - table::BAR) / 2.0) * s).round() / s
     }
 
     /// The table marker under `pos` (D-1092): its table's first line,
@@ -4204,13 +4218,17 @@ impl EditorView {
             return None;
         }
         let (t, r) = laid.row_at(line)?;
+        // The delimiter row's piece of the bar isn't a marker.
+        if t.rows[r].rule {
+            return None;
+        }
         let rect = self.row_marker_rect(&laid, line)?;
         contains(&rect, pos).then_some((t.first_line, table::TableMarker::Row(r), rect))
     }
 
     /// A marker pressed (D-1092): its click for the owner, with where its
-    /// actions put the caret.
-    fn table_marker_click(&mut self, pos: (f32, f32)) -> bool {
+    /// actions put the caret, and the bar's piece to put a toolbar by.
+    fn table_marker_click(&mut self, pos: (f32, f32), double: bool) -> bool {
         let Some((first, marker, anchor)) = self.table_marker_at(pos) else {
             return false;
         };
@@ -4225,11 +4243,22 @@ impl EditorView {
             table::TableMarker::Row(r) => (r, 0),
         };
         let caret = table::cell_text_start(&self.buffer.rope(), first + r, &t.rows[r], k);
+        let anchor = match marker {
+            table::TableMarker::Column(_) => {
+                let y = self.column_bar_y(anchor, 1.0);
+                Rect::new(anchor.x, y, anchor.w, table::BAR)
+            }
+            table::TableMarker::Row(_) => {
+                let x = self.row_bar_x(anchor, 1.0);
+                Rect::new(x, anchor.y, table::BAR, anchor.h)
+            }
+        };
         self.table_clicks.push(table::TableClick {
             first_line: first,
             marker,
             anchor,
             caret,
+            double,
         });
         true
     }
@@ -4241,8 +4270,13 @@ impl EditorView {
         if key == self.table_hover {
             return;
         }
+        // A column's piece reaches half the bar into its neighbours.
+        let wide = |r: Rect| {
+            let h = table::BAR / 2.0;
+            Rect::new(r.x - h, r.y, r.w + table::BAR, r.h)
+        };
         if let Some((_, _, r)) = over {
-            cx.set_needs_display_in(r);
+            cx.set_needs_display_in(wide(r));
         }
         if let Some((first, m)) = self.table_hover
             && let Some(laid) = self.tables()
@@ -4256,7 +4290,7 @@ impl EditorView {
                 table::TableMarker::Row(r) => self.row_marker_rect(&laid, first + r),
             };
             match old {
-                Some(r) => cx.set_needs_display_in(r),
+                Some(r) => cx.set_needs_display_in(wide(r)),
                 None => cx.set_needs_display(),
             }
         }
@@ -4337,19 +4371,42 @@ impl EditorView {
                     theme::EDITOR_SEPARATOR.get(),
                 ));
             }
-            // A table's column markers (D-1092).
+            // A table's column markers (D-1092, D-1095), as IntelliJ's: a
+            // bar with a piece a column, each reaching half the bar's
+            // thickness into its neighbours (translucent, so they show
+            // lighter where they meet), the hovered one blue, and a dot at
+            // each pipe.
             if let Some(laid) = &tables {
-                for (k, r) in self.column_marker_rects(laid, line) {
+                let bars = self.column_marker_rects(laid, line);
+                let half = table::BAR / 2.0;
+                for &(k, r) in &bars {
                     let hovered = self.table_hover == Some((line, table::TableMarker::Column(k)));
                     let color = if hovered {
                         theme::TABLE_MARKER_HOVER.get()
                     } else {
                         theme::TABLE_MARKER.get()
                     };
-                    let h = 4.0;
-                    let by = ((r.y + r.h - h - 3.0) * s).round() / s;
-                    cx.scene
-                        .quad(Quad::fill(Rect::new(r.x, by, r.w, h), color).rounded(h / 2.0));
+                    let by = self.column_bar_y(r, s);
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(r.x - half, by, r.w + table::BAR, table::BAR),
+                            color,
+                        )
+                        .rounded(half),
+                    );
+                }
+                if let Some(&(_, last)) = bars.last() {
+                    let by = self.column_bar_y(last, s);
+                    let joints = bars.iter().map(|(_, r)| r.x).chain([last.x + last.w]);
+                    for x in joints {
+                        cx.scene.quad(
+                            Quad::fill(
+                                Rect::new(x - half, by, table::BAR, table::BAR),
+                                theme::TABLE_MARKER.get(),
+                            )
+                            .rounded(half),
+                        );
+                    }
                 }
             }
             let Some(parts) = parts_of.get(&line) else {
@@ -8567,25 +8624,52 @@ impl Widget for EditorView {
                 }
                 None => shaped_plain,
             };
-            // A table row's marker (D-1092), on its first row.
+            // A table row's marker (D-1092, D-1095), on its first row, as
+            // IntelliJ's: the row's piece of a bar down the table (the
+            // hovered one blue), rounded at the table's ends, with a dot
+            // where rows meet (half in each row's own rect, so a row
+            // repaints alone).
             if sub == 0
                 && let Some(laid) = tables.as_ref()
                 && let Some(r) = self.row_marker_rect(laid, line)
+                && let Some((t, ri)) = laid.row_at(line)
             {
-                let first = laid.row_at(line).map(|(t, _)| t.first_line);
-                let hovered = first.is_some_and(|f| {
-                    self.table_hover == Some((f, table::TableMarker::Row(line - f)))
-                });
+                let hovered = self.table_hover == Some((t.first_line, table::TableMarker::Row(ri)));
                 let color = if hovered {
                     theme::TABLE_MARKER_HOVER.get()
                 } else {
                     theme::TABLE_MARKER.get()
                 };
-                let w = 4.0;
-                let bx = ((r.x + (self.char_w - w) / 2.0) * s).round() / s;
-                cx.scene.quad(
-                    Quad::fill(Rect::new(bx, r.y + 3.0, w, r.h - 6.0), color).rounded(w / 2.0),
-                );
+                let half = table::BAR / 2.0;
+                let bx = self.row_bar_x(r, s);
+                let (first, last) = (ri == 0, ri + 1 == t.rows.len());
+                let top = if first { r.y + half } else { r.y };
+                let bottom = if last { r.y + r.h - half } else { r.y + r.h };
+                cx.scene.quad(Quad::fill(
+                    Rect::new(bx, top, table::BAR, bottom - top),
+                    color,
+                ));
+                cx.scene.push_clip(r);
+                for (y, end) in [(r.y, first), (r.y + r.h, last)] {
+                    // An end: the bar's own colour, rounding it off.
+                    let (cy, c) = if end {
+                        (
+                            if first && y == r.y {
+                                y + half
+                            } else {
+                                y - half
+                            },
+                            color,
+                        )
+                    } else {
+                        (y, theme::TABLE_MARKER.get())
+                    };
+                    cx.scene.quad(
+                        Quad::fill(Rect::new(bx, cy - half, table::BAR, table::BAR), c)
+                            .rounded(half),
+                    );
+                }
+                cx.scene.pop_clip();
             }
             // Hint backgrounds, under their text.
             for (r, i) in disp.label_ranges() {
@@ -9162,7 +9246,11 @@ impl Widget for EditorView {
             // A hint's piece over a line (D-481): the owner's; elsewhere on
             // a hint row, nothing (no caret goes there).
             // A table's marker (D-1092): the owner's menu.
-            Event::MouseDown { pos, .. } if self.table_marker_click(*pos) => true,
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Left,
+                click_count,
+            } if self.table_marker_click(*pos, *click_count >= 2) => true,
             Event::MouseDown { pos, .. } if self.hint_part_at(*pos).is_some() => {
                 if let Some(h) = self.hint_part_at(*pos) {
                     self.hint_clicks.push(h);

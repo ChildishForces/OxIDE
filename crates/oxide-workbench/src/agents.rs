@@ -170,10 +170,11 @@ pub fn skills_in(dir: &Path) -> Vec<Skill> {
     out
 }
 
-/// Reads an update's `_meta` for subagents (D-368).
-pub type SubagentReader = fn(&Value) -> Subagent;
+/// Reads an update's `_meta`, and its tool call's input if it has one,
+/// for subagents (D-368, D-1091).
+pub type SubagentReader = fn(&Value, Option<&Value>) -> Subagent;
 
-/// What an update's `_meta` says about subagents.
+/// What an update says about subagents.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subagent {
     /// The update is a subagent's: the id of the tool call that launched
@@ -181,6 +182,15 @@ pub struct Subagent {
     pub parent: Option<String>,
     /// The tool call it reports launches a subagent.
     pub launches: bool,
+    /// The launch's subagent runs in the background: the call ends as it
+    /// starts, and the subagent works on until it hands back its report
+    /// or the turn ends (D-1091).
+    pub background: bool,
+    /// The tool call is the subagent handing its report back to its
+    /// launch: not a step of its work, and its report if the update says
+    /// it (D-1091).
+    pub hands_back: bool,
+    pub report: Option<String>,
 }
 
 /// Reads an agent's account limits from a `usage_update`'s `_meta`.
@@ -3636,6 +3646,10 @@ impl Agents {
                 {
                     c.log.push(Entry::Summary { text });
                 }
+                // Replayed: no background subagent still works (D-1091).
+                if c.loading {
+                    c.log.settle_background();
+                }
                 c.loading = false;
                 c.modes = modes;
                 c.config = config;
@@ -3678,27 +3692,37 @@ impl Agents {
                 session_id,
                 update,
                 meta,
+                message_id,
             } => {
                 if let Some(k) = self.side_of(a, &session_id) {
                     self.side_update(k, update);
                     return out;
                 }
                 if let Some(i) = self.chat_of(a, &session_id) {
+                    let (id, input) = match &update {
+                        SessionUpdate::ToolCall(c) => (Some(c.id.clone()), c.raw_input.as_ref()),
+                        SessionUpdate::ToolCallUpdate(p) => {
+                            (Some(p.id.clone()), p.raw_input.as_ref())
+                        }
+                        _ => (None, None),
+                    };
                     let sub = self.agents[self.agent_of(a)]
                         .subagents
-                        .map(|read| read(&meta))
+                        .map(|read| read(&meta, input))
                         .unwrap_or_default();
-                    let id = match &update {
-                        SessionUpdate::ToolCall(c) => Some(c.id.clone()),
-                        SessionUpdate::ToolCallUpdate(p) => Some(p.id.clone()),
-                        _ => None,
-                    };
                     if sub.launches
                         && let Some(id) = &id
                     {
                         self.chats[i].log.mark_subagent(id);
+                        if sub.background {
+                            self.chats[i].log.mark_background(id);
+                        }
                     }
                     match sub.parent {
+                        // Its report, handed back: not a step (D-1091).
+                        Some(parent) if sub.hands_back => {
+                            self.chats[i].log.hand_back(&parent, sub.report);
+                        }
                         // A subagent's: under its launch (D-368).
                         Some(parent) => {
                             let c = &mut self.chats[i];
@@ -3706,7 +3730,11 @@ impl Agents {
                                 note_changes(c, &call);
                             }
                         }
-                        None => self.update(i, update),
+                        None => {
+                            // A new message: a new reply (D-1091).
+                            self.chats[i].log.message(message_id.as_deref());
+                            self.update(i, update)
+                        }
                     }
                 }
             }
@@ -7799,10 +7827,13 @@ mod tests {
     /// folded under it.
     #[test]
     fn a_subagents_work_goes_under_its_launch() {
-        fn read(meta: &Value) -> Subagent {
+        fn read(meta: &Value, _: Option<&Value>) -> Subagent {
             Subagent {
                 parent: meta["parent"].as_str().map(str::to_string),
                 launches: meta["launch"].as_bool().unwrap_or(false),
+                background: meta["background"].as_bool().unwrap_or(false),
+                hands_back: meta["hands_back"].as_bool().unwrap_or(false),
+                report: meta["report"].as_str().map(str::to_string),
             }
         }
         let agent = AgentContribution {
@@ -7843,6 +7874,7 @@ mod tests {
                     session_id: "s".into(),
                     update,
                     meta,
+                    message_id: None,
                 },
             );
         };
@@ -7940,10 +7972,13 @@ mod tests {
             }
             out
         }
-        fn read(meta: &Value) -> Subagent {
+        fn read(meta: &Value, _: Option<&Value>) -> Subagent {
             Subagent {
                 parent: meta["parent"].as_str().map(str::to_string),
                 launches: meta["launch"].as_bool().unwrap_or(false),
+                background: meta["background"].as_bool().unwrap_or(false),
+                hands_back: meta["hands_back"].as_bool().unwrap_or(false),
+                report: meta["report"].as_str().map(str::to_string),
             }
         }
         let agent = AgentContribution {
@@ -7996,6 +8031,7 @@ mod tests {
                     session_id: "s".into(),
                     update,
                     meta,
+                    message_id: None,
                 },
             );
         };
@@ -8095,6 +8131,172 @@ mod tests {
         tree.remove(container);
         agents.poll(&mut tree, None);
         assert!(agents.subtabs.is_empty());
+    }
+
+    /// A background subagent (D-1091): its launch ends as it starts, and
+    /// says only that; the subagent works on, its messages and steps
+    /// under the launch, until it hands back its report, which is then
+    /// its report (the handback not a step); one that never hands back
+    /// stops with the turn.
+    #[test]
+    fn a_background_subagent_works_on_until_it_hands_back() {
+        fn read(meta: &Value, _: Option<&Value>) -> Subagent {
+            Subagent {
+                parent: meta["parent"].as_str().map(str::to_string),
+                launches: meta["launch"].as_bool().unwrap_or(false),
+                background: meta["background"].as_bool().unwrap_or(false),
+                hands_back: meta["hands_back"].as_bool().unwrap_or(false),
+                report: meta["report"].as_str().map(str::to_string),
+            }
+        }
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: Some(read),
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].session = Some("s".into());
+        let call = |id: &str, title: &str, status: &str| ToolCall {
+            id: id.into(),
+            title: title.into(),
+            kind: "think".into(),
+            status: status.into(),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({ "subagent_type": "explore", "description": title })),
+            output: None,
+            exit_code: None,
+        };
+        let send = |agents: &mut Agents, update: SessionUpdate, meta: Value| {
+            agents.event(
+                0,
+                AcpEvent::Update {
+                    session_id: "s".into(),
+                    update,
+                    meta,
+                    message_id: None,
+                },
+            );
+        };
+        let started = |agents: &mut Agents, id: &str| {
+            send(
+                agents,
+                SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                    id: id.into(),
+                    status: Some("completed".into()),
+                    content: Some(vec![ToolContent::Text(
+                        "Async agent launched successfully.".into(),
+                    )]),
+                    ..Default::default()
+                }),
+                json!({ "launch": true, "background": true }),
+            );
+        };
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("a", "Find the parser", "pending")),
+            json!({ "launch": true, "background": true }),
+        );
+        started(&mut agents, "a");
+        let log = &agents.chats[0].log;
+        let Some(Entry::Tool { call: launch, .. }) = log.entries.last() else {
+            panic!("{:?}", log.entries)
+        };
+        assert!(log.sub_running(launch), "working after its call ended");
+        assert!(log.subagent_rows()[0].running);
+        // Its work, then its report handed back.
+        let theirs = json!({ "parent": "a" });
+        send(
+            &mut agents,
+            SessionUpdate::AgentChunk("Reading lib.rs.".into()),
+            theirs.clone(),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(ToolCall {
+                kind: "read".into(),
+                ..call("r", "Read lib.rs", "completed")
+            }),
+            theirs.clone(),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("h", "SubagentHandback", "pending")),
+            json!({ "parent": "a", "hands_back": true, "report": "It's in parse.rs." }),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                id: "h".into(),
+                status: Some("completed".into()),
+                ..Default::default()
+            }),
+            json!({ "parent": "a", "hands_back": true }),
+        );
+        let log = &agents.chats[0].log;
+        let Some(Entry::Tool { call: launch, .. }) = log.entries.last() else {
+            panic!()
+        };
+        assert!(!log.sub_running(launch));
+        assert_eq!(log.children["a"].len(), 2, "the handback isn't a step");
+        let mut tab = Log::default();
+        log.subagent_log("a", &mut tab).unwrap();
+        assert!(matches!(
+            tab.entries.last(),
+            Some(Entry::Agent { text }) if text == "It's in parse.rs."
+        ));
+        // Drawn open: its work and its report, not the launch's words.
+        let doc = tree.add(Panel::new(Style::default()));
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let log = &mut agents.chats[0].log;
+        log.open.insert("sub:a".into());
+        log.sync(&mut tree, doc, &clicks, true, &std::env::temp_dir());
+        let mut texts = log::tests::all_labels(&mut tree, doc);
+        let mut todo = vec![doc];
+        while let Some(w) = todo.pop() {
+            if let Some(d) = tree.get_mut_quiet::<DocPopup>(w) {
+                texts.push(d.plain_text());
+            }
+            todo.extend(tree.children(w).iter().copied());
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("Reading lib.rs.")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("Read lib.rs")), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("It's in parse.rs.")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Async agent launched")),
+            "{texts:?}"
+        );
+        // One that never hands back stops with the turn, with no report.
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("b", "Look again", "pending")),
+            json!({ "launch": true, "background": true }),
+        );
+        started(&mut agents, "b");
+        assert!(agents.chats[0].log.subagent_rows()[1].running);
+        agents.chats[0].log.end_turn();
+        let log = &agents.chats[0].log;
+        assert!(!log.subagent_rows()[1].running);
+        let mut tab = Log::default();
+        log.subagent_log("b", &mut tab).unwrap();
+        assert!(!tab.entries.iter().any(|e| matches!(e, Entry::Agent { .. })));
     }
 
     /// Agent Sessions as Air's (D-1077): each session's files under it,
