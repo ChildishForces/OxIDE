@@ -66,3 +66,6 @@ oxide-keymaps.workspace = true
 oxide-import.workspace = true
 oxide-agent-gemini.workspace = true
 oxide-agent-opencode.workspace = true
+
+[dev-dependencies]
+sha2 = "0.10"

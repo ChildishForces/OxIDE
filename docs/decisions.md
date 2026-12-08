@@ -13628,3 +13628,32 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - the porting rule stands: IntelliJ's (Apache-2.0) and intellij-rust's (MIT) code keep their notices and are marked as modified.
 - **Rule from now on:** new dependencies must be Apache-2.0-compatible (permissive, or MPL-2.0); never GPL or AGPL.
 - **Revisit:** before outside contributions (a CLA or DCO), and when packaging should ship `LICENSE` and `NOTICE` inside the app and DMG.
+
+### D-1102 · What the Apache-2.0 license needs: third-party notices, and the license shipped and shown in the app (user)
+
+- **What (Chris):** "Do all the work needed for the Apache 2 license change," after D-1101.
+- **Why:** Apache-2.0 4(a) and 4(d) ask that whoever receives OxIDE gets the license and the `NOTICE`. Most of the crates OxIDE links are MIT or BSD, which ask that their copyright and license text go with binaries too. So do the bundled grammars, queries and icons, and Inter's OFL. Until now the app shipped none of it.
+- **`THIRD-PARTY-NOTICES.txt`** at the root is written by `tools/third-party-notices.py`. It covers:
+  - every crate the `oxide` binary links on any platform: `oxide-app`'s normal dependencies, followed through the workspace (1,295);
+  - the crates in the HTTP Client's script engine, from its own lock file;
+  - every license, notice or copying file under `crates/` (79 folders: grammars, queries, icons, keymaps, schemas, the Inter font), with the folder each covers.
+  - Each crate's own files are used. Two crates have none, `clipboard-win` (BSL-1.0) and `hexf-parse` (CC0-1.0); they get their license's standard text from another crate's. Each distinct text is written once with what it applies to: 534 texts, 1.7 MiB.
+  - The file names the SHA-256 of its inputs (both lock files and the bundled license files). `oxide-app`'s `tests/third_party_notices.rs` recomputes it and fails until the script is run again: a new dependency can't ship without its notice. This is the pattern of the script engine's and the Java server's source hashes.
+- **The app:**
+  - `tools/make-app.sh`'s assemble step copies `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` and `packaging/macos/Credits.rtf` into `Contents/Resources`, and the DMG gets `License.txt` beside its read-me.
+  - The About panel (muda's standard one) shows `Credits.rtf`: the license, linked, and where the notices are. It's RTF with no colour of its own, so it follows Dark mode.
+  - `Info.plist`'s copyright line names the license.
+- **`NOTICE`** names the copyright and the main third-party works (IntelliJ Community, intellij-rust, tree-sitter's grammars, Inter), and points at the notices.
+- **Docs:**
+  - the documentation's welcome page has a License section;
+  - the DMG's read-me, the README and `CLAUDE.md` (a rule: rewrite the notices after changing dependencies) follow;
+  - the roadmap's Windows and Linux packaging item now includes shipping the same files and filling muda's About metadata there.
+- **Checked:**
+  - `make-app.sh build icon assemble` produced a bundle with all four files in its Resources and the new copyright;
+  - `Credits.rtf` converts cleanly (`textutil`).
+  - Not checked: the About panel itself on screen. Opening it needs a menu click, and osascript has no accessibility access here.
+- **Left alone:**
+  - The IntelliJ server jar is OxIDE's own code, and the IntelliJ platform it runs on is downloaded, not shipped, so the jar needs nothing.
+  - The example plugins and spikes ship nothing.
+  - Source files get no per-file headers (Apache-2.0 doesn't need them).
+  - Outside contributions (a CLA or DCO, a `CONTRIBUTING.md`) wait on Chris.
