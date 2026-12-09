@@ -752,6 +752,46 @@ def encode_video(frames, out, crop, size):
     )
 
 
+def draw_figure(shot, theme, out):
+    """A drawn figure (`figure = "figures/NAME.svg"`): the SVG in the figures'
+    style (figures/style.css) with the theme's colours, at 2x, by
+    rsvg-convert (`brew install librsvg`). The fonts are Inter and JetBrains
+    Mono, as installed on this computer."""
+    css = (HERE / "figures" / "style.css").read_text()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    blocks = dict(re.findall(r"^(\.tw(?:\.dark)?) \{\n(.*?)^\}\n", css, flags=re.S | re.M))
+    rules = re.sub(r"^\.tw(?:\.dark)? \{\n.*?^\}\n", "", css, flags=re.S | re.M)
+    colours = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", blocks[".tw"]))
+    if theme == "dark":
+        colours.update(re.findall(r"(--[\w-]+):\s*([^;]+);", blocks[".tw.dark"]))
+
+    def colour(m):
+        if m.group(1) not in colours:
+            raise RuntimeError(f"figures/style.css: no {m.group(1)}")
+        return colours[m.group(1)]
+
+    rules = re.sub(r"var\((--[\w-]+)\)", colour, rules)
+    svg = (HERE / shot["figure"]).read_text()
+    # `xml:space`: rsvg-convert keeps spaces only for it, not `white-space: pre`.
+    svg, n = re.subn(
+        r"<svg\b([^>]*)>",
+        lambda m: f'<svg{m.group(1)} xml:space="preserve">\n<style>{rules}</style>',
+        svg,
+        count=1,
+    )
+    if n != 1:
+        raise RuntimeError(f'{shot["figure"]}: no <svg>')
+    try:
+        subprocess.run(
+            ["rsvg-convert", "--zoom", str(SCALE), "--output", str(out), "/dev/stdin"],
+            input=svg.encode(), check=True, capture_output=True,
+        )
+    except FileNotFoundError:
+        raise RuntimeError("no rsvg-convert: brew install librsvg") from None
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(e.stderr.decode()[-2000:]) from None
+
+
 def crates_with_images():
     """(crate dir, images dir, shots.rs) for every crate that keeps screenshots."""
     out = []
@@ -831,9 +871,27 @@ def main():
         sys.exit(f"shoot: no such shot: {', '.join(sorted(unknown))}")
     todo = [s for s in shots if not args.names or s["name"] in args.names]
 
+    # Drawn figures aren't taken from OxIDE: they're drawn now.
+    figures = [s for s in todo if s.get("figure")]
+    todo = [s for s in todo if not s.get("figure")]
+    themes = list(THEMES) if args.theme == "both" else [args.theme]
+    failed = []
+    for shot in figures:
+        for theme in themes:
+            if args.raw:
+                out = Path(args.raw) / f'{shot["name"]}.{theme}.png'
+            else:
+                out = REPO / shot["crate"] / shot["images"] / f'{shot["name"]}.{theme}.png'
+            out.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                draw_figure(shot, theme, out)
+            except RuntimeError as e:
+                failed.append(f'{shot["name"]} ({theme}): {e}')
+    drawn = len(figures) * len(themes) - len(failed)
+
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
     oxide = target / "release" / "oxide"
-    if not oxide.exists():
+    if todo and not oxide.exists():
         sys.exit(f"shoot: no {oxide}: cargo build --release -p oxide-app")
 
     # Its real path (/private/var/…): OxIDE shows the projects' paths
@@ -850,8 +908,6 @@ def main():
             PROJECTS[p](pristine[p])
         shared_target = work / "cargo-target"
         tools = {t: fetch_tool(t, work) for s in todo for t in s.get("tools", [])}
-
-        themes = list(THEMES) if args.theme == "both" else [args.theme]
 
         def take(shot, theme):
             run = work / "runs" / f'{shot["name"]}-{theme}'
@@ -962,7 +1018,7 @@ def main():
         # The first of each project alone: its language server's build fills
         # the shared target before the rest start.
         jobs = [(s, t) for s in todo for t in themes]
-        failed = []
+        taken = len(failed)
         if jobs:
             first = take(*jobs[0])
             if first:
@@ -973,7 +1029,9 @@ def main():
                         failed.append(result)
         for f in failed:
             print(f"shoot: {f}", file=sys.stderr)
-        print(f"{len(jobs) - len(failed)} of {len(jobs)} picture(s) taken")
+        if figures:
+            print(f"{drawn} of {len(figures) * len(themes)} figure(s) drawn")
+        print(f"{len(jobs) - (len(failed) - taken)} of {len(jobs)} picture(s) taken")
         if not args.raw:
             for crate, images, shots_rs in crates_with_images():
                 write_shots_rs(crate, images, shots_rs, shots)

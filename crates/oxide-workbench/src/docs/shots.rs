@@ -237,6 +237,13 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         video: None,
     },
     Screenshot {
+        page: "tool-windows",
+        name: "tool-windows-layout",
+        light: include_bytes!("images/tool-windows-layout.light.png"),
+        dark: include_bytes!("images/tool-windows-layout.dark.png"),
+        video: None,
+    },
+    Screenshot {
         page: "spelling",
         name: "typo-fixes",
         light: include_bytes!("images/typo-fixes.light.png"),

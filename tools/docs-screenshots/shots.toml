@@ -24,6 +24,9 @@
 #             seconds, encoded beside the pictures as NAME.light.mp4 and
 #             NAME.dark.mp4 (the picture is its poster); the input should end
 #             with what the video shows
+#   figure    a drawing, not a screenshot: the SVG (figures/NAME.svg) drawn in
+#             the figures' style (figures/style.css) in each theme's colours
+#             (the website's own pictures); nothing else of the shot applies
 
 [defaults]
 crate = "crates/oxide-workbench"
@@ -157,6 +160,11 @@ settle = 5
 input = "action:ide.recentFiles;wait:1000"
 
 # ── Tool windows ───────────────────────────────────────────────────────
+
+[[shot]]
+name = "tool-windows-layout"
+page = "tool-windows"
+figure = "figures/tool-windows.svg"
 
 [[shot]]
 name = "project-view"

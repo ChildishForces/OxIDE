@@ -1,0 +1,250 @@
+/* The figures' style: the website's (oxide-site, src/styles/global.css), in
+   OxIDE's own Light and Dark themes' colours (oxide-ui/themes/light.toml,
+   dark.toml). `.tw` holds the light theme's colours and `.tw.dark` the dark's;
+   shoot.py puts in the theme's values for each picture. */
+
+.tw {
+  --tw-shell: #e9eaee;
+  --tw-edge: #d1d3d9;
+  --tw-island: #ffffff;
+  --tw-text: #27282e;
+  --tw-strong: #000000;
+  --tw-dim: #6c707e;
+  --tw-icon: #6c707e;
+  --tw-num: #aeb3c2;
+  --tw-on: rgba(0, 0, 0, 0.1);
+  --tw-sel: #dfe1e5;
+  --tw-tab: #e3ebfe;
+  --tw-tab-edge: #a7c5ff;
+  --tw-tab-plain: #e9eaee;
+  --tw-row: #f5f8fe;
+  --tw-card: #f7f8f9;
+  --tw-thumb: rgba(0, 0, 0, 0.2);
+  --tw-link: #3871e1;
+  --tw-folder: #548af7;
+  --tw-green: #208a3c;
+  --tw-accent: #3574f0;
+  --tw-k: #0033b3;
+  --tw-f: #00627a;
+  --tw-ty: #000000;
+  --tw-s: #067d17;
+  --tw-c: #8c8c8c;
+  --tw-code: #080808;
+}
+
+.tw.dark {
+  --tw-shell: #1b1c1f;
+  --tw-edge: #393b40;
+  --tw-island: #121314;
+  --tw-text: #d1d3d9;
+  --tw-strong: #dfe1e5;
+  --tw-dim: #868a91;
+  --tw-icon: #ced0d6;
+  --tw-num: #606366;
+  --tw-on: #3b3d42;
+  --tw-sel: #3b3d42;
+  --tw-tab: #233558;
+  --tw-tab-edge: #2e4d89;
+  --tw-tab-plain: #1e2024;
+  --tw-row: rgba(255, 255, 255, 0.03);
+  --tw-card: #191a1c;
+  --tw-thumb: rgba(255, 255, 255, 0.18);
+  --tw-link: #6c9df8;
+  --tw-folder: #548af7;
+  --tw-green: #5fa865;
+  --tw-accent: #3574f0;
+  --tw-k: #89ddff;
+  --tw-f: #82aaff;
+  --tw-ty: #ffcb6b;
+  --tw-s: #c3e88d;
+  --tw-c: #676e95;
+  --tw-code: #babed8;
+}
+
+.tw text {
+  font-family: 'Inter', sans-serif;
+  font-size: 12px;
+  fill: var(--tw-text);
+  white-space: pre;
+}
+
+.tw .mono text,
+.tw text.mono {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.tw .win {
+  fill: var(--tw-shell);
+  stroke: var(--tw-edge);
+}
+
+.tw .island {
+  fill: var(--tw-island);
+}
+
+.tw text.strong,
+.tw tspan.strong {
+  fill: var(--tw-strong);
+}
+
+.tw text.dim {
+  fill: var(--tw-dim);
+}
+
+.tw text.link {
+  fill: var(--tw-link);
+}
+
+.tw text.md {
+  fill: var(--tw-folder);
+}
+
+.tw .ic {
+  fill: none;
+  stroke: var(--tw-icon);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tw .ic.thin {
+  stroke: var(--tw-dim);
+  stroke-width: 1.2;
+}
+
+.tw .ic.accent-stroke {
+  stroke: var(--tw-folder);
+}
+
+.tw .folder {
+  fill: none;
+  stroke: var(--tw-folder);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.tw .rule {
+  stroke: var(--tw-edge);
+}
+
+.tw .run {
+  fill: none;
+  stroke: var(--tw-green);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.tw .debug {
+  fill: none;
+  stroke: var(--tw-green);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.tw .on {
+  fill: var(--tw-on);
+}
+
+.tw .sel {
+  fill: var(--tw-sel);
+}
+
+.tw .tab {
+  fill: var(--tw-tab);
+  stroke: var(--tw-tab-edge);
+}
+
+.tw .tabsel {
+  fill: var(--tw-tab-plain);
+}
+
+.tw .row {
+  fill: var(--tw-row);
+}
+
+.tw .card {
+  fill: var(--tw-card);
+  stroke: var(--tw-edge);
+}
+
+.tw .info {
+  fill: var(--tw-accent);
+}
+
+.tw .thumb {
+  fill: var(--tw-thumb);
+}
+
+.tw .caret,
+.tw .block {
+  fill: var(--tw-strong);
+}
+
+.tw .changed {
+  fill: var(--tw-green);
+}
+
+.tw .num text {
+  fill: var(--tw-num);
+}
+
+.tw .num text.cur {
+  fill: var(--tw-text);
+}
+
+.tw .code text {
+  fill: var(--tw-code);
+}
+
+.tw .code .k {
+  fill: var(--tw-k);
+}
+
+.tw .code .f {
+  fill: var(--tw-f);
+}
+
+.tw .code .ty {
+  fill: var(--tw-ty);
+}
+
+.tw .code .s {
+  fill: var(--tw-s);
+}
+
+.tw .code text.c {
+  fill: var(--tw-c);
+  font-style: italic;
+}
+
+.tw .term text {
+  fill: var(--tw-text);
+}
+
+.tw .term .ok {
+  fill: var(--tw-green);
+  font-weight: 700;
+}
+
+.tw .term .path {
+  fill: var(--tw-link);
+}
+
+.tw .zone rect {
+  fill: none;
+  stroke: var(--tw-accent);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+
+.tw .tag rect {
+  fill: var(--tw-accent);
+}
+
+.tw .tag text {
+  fill: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-anchor: middle;
+}

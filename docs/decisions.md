@@ -13861,3 +13861,25 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - if a pre-release's `-beta.1` in `CFBundleShortVersionString` matters (macOS shows it as it is; the App Store would refuse it, but OxIDE isn't there);
   - if CI should commit the version back.
+
+### D-1116 · Tool windows' page shows the website's drawing of the window, not a text one (user)
+
+- **What (Chris):** "update the ASCII diagram in the documentation for Tool Windows with the image we now use on oxide-site."
+- **How:**
+  - The page shows the picture as a screenshot (`screenshot:tool-windows-layout`), light or dark with the theme, like D-1045's, so the Documentation window, `oxide docs export` and agents' `docs_read` all have it.
+  - It isn't taken from OxIDE: it's the site's SVG (`tools/docs-screenshots/figures/tool-windows.svg`, copied from `oxide-site`'s `crates/content/src/figures/`) in the site's style (`figures/style.css`, its `.tw` rules, OxIDE's Light and Dark colours). A shot with `figure = "…svg"` in `shots.toml` is drawn by `shoot.py`: the theme's colours put in for the CSS variables, at 2x, by `rsvg-convert` (librsvg; it keeps spaces only for `xml:space="preserve"`, which `shoot.py` adds).
+  - The Documentation window shows only PNGs, so a picture rather than the SVG.
+- **Not done:** the website. Its `figures.rs` swapped the old text drawing for its SVG; the page has no drawing now, so its `the_figures_are_current` test will fail at the next export, and the site will show the PNG, until `oxide-site` drops that figure or shows its SVG for this screenshot. That's another repository.
+- **Fonts:** Inter and JetBrains Mono as installed on the computer drawing it (fontconfig), as the site names them.
+- **Revisit:** if the window's layout changes (redraw the SVG on both sides), or if more figures come (the site could then take the SVGs from here).
+
+### D-1117 · A project in Agent Sessions starts sessions there (user)
+
+- **What (Chris):** "When right clicking on a project folder in the agent sessions tool window - please offer the ability to instantiate a new agent session in that directory."
+- **How:**
+  - A project's row has a menu: **New *agent* Session** for each agent that's on (disabled with the reason if it can't start), as New Session ▾ has.
+  - This project's adds **New *agent* Session in Terminal** (the Terminal works in this project). Another project's adds **Open Project** instead.
+  - Another project's new session starts in this window, as one opened from its list does (D-1084): the agent's process for that project (`slot_for`), working in its folder, remembered with its sessions (`Agents::new_session_in`).
+- **Not done:** terminal sessions in another project, and worktree sessions there. A terminal session would be listed in that project but run in this window's Terminal, and D-1084 starts worktree sessions from the project's own window; both are reached through **Open Project**.
+- **Revisit:** if a project's menu should also offer presets, or a worktree session for another project.
+

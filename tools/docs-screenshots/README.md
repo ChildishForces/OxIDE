@@ -41,6 +41,14 @@ Language crates keep their own pictures (`docs/images`, `docs/shots.rs`): platfo
 name no language or tool, and `tests/profile_boundary.rs` reads their pages' text, the
 screenshots' names included.
 
+## Drawn figures
+
+A shot with `figure = "figures/NAME.svg"` isn't taken from OxIDE: `shoot.py` draws that SVG in the
+figures' style (`figures/style.css`, the website's, with OxIDE's Light and Dark colours), at 2x,
+with `rsvg-convert` (`brew install librsvg`) and the Inter and JetBrains Mono fonts installed on the
+computer (D-1116). The Tool windows page's picture of the window's layout is one; the website shows
+the same drawing.
+
 ## Videos
 
 A shot with `video = SECONDS` is also recorded (D-1064): OxIDE saves the window's last SECONDS of
