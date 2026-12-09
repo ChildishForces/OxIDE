@@ -64,6 +64,10 @@ struct Overlay {
     appear: Option<Appear>,
     /// It fades out as it closes (`animate_overlay`).
     animated: bool,
+    /// What opened it, when that isn't its anchor (a menu placed at a
+    /// point worked out from its button, D-1140): the corner it grows
+    /// from lines up with it.
+    trigger: Option<Rect>,
 }
 
 /// An overlay's appearance (D-1139): a spring from 0 (gone) to 100 (shown)
@@ -845,6 +849,7 @@ impl WidgetTree {
             opener: None,
             appear: None,
             animated: false,
+            trigger: None,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
@@ -1061,10 +1066,24 @@ impl WidgetTree {
         self.overlays_moving()
     }
 
+    /// What opened overlay `id` (`trigger`), when that isn't its anchor
+    /// (D-1140): a menu placed at a point worked out from its button (its
+    /// right edge with the button's) grows from the corner lined up with
+    /// the button.
+    pub fn set_overlay_trigger(&mut self, id: WidgetId, trigger: Rect) {
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
+            o.trigger = Some(trigger);
+        }
+    }
+
     /// How overlay `id` is drawn while appearing or going: its opacity, its
-    /// scale and the corner it scales from (the one nearest its anchor:
-    /// a menu's at the click, a dropdown's under its button). `None` when
-    /// fully shown.
+    /// scale and the corner it scales from. That's the corner lined up
+    /// with what opened it (its trigger, else its anchor; D-1140): on the
+    /// side whose edge is nearer the trigger's same edge (a dropdown
+    /// aligned with its button's right edge grows from its right; a menu
+    /// at a click from its left, unless the window's edge pushed it back
+    /// to end there), at the top below it and the bottom above it. `None`
+    /// when fully shown.
     fn appearance(&self, id: WidgetId) -> Option<(f32, f32, (f32, f32))> {
         let o = self
             .overlays
@@ -1073,11 +1092,11 @@ impl WidgetTree {
             .find(|o| o.id == id)?;
         let p = o.appear?.progress();
         let f = self.node(id)?.frame;
-        let a = o.anchor;
-        let x = if f.x + f.w / 2.0 >= a.x + a.w / 2.0 {
-            f.x
-        } else {
+        let a = o.trigger.unwrap_or(o.anchor);
+        let x = if ((f.x + f.w) - (a.x + a.w)).abs() < (f.x - a.x).abs() {
             f.x + f.w
+        } else {
+            f.x
         };
         let y = if f.y + f.h / 2.0 >= a.y + a.h / 2.0 {
             f.y
@@ -2714,8 +2733,10 @@ impl WidgetTree {
 
     /// Apply a focus change requested during dispatch.
     pub(crate) fn apply_focus(&mut self) {
-        // Overlays closed during dispatch (Escape, accept) go away now.
-        if !self.pending_close.is_empty() {
+        // Overlays closed during dispatch (Escape, accept) go away now,
+        // and rects asked to be shown are (an action's too, not just an
+        // event's; D-1140).
+        if !self.pending_close.is_empty() || !self.pending_reveal.is_empty() {
             self.apply_pending_close();
         }
         let Some(new) = self.pending_focus.take() else {
@@ -3764,6 +3785,42 @@ mod tests {
         assert!(o < 1.0 && k < 1.0, "fading and shrinking: {o} {k}");
         settle(&mut f, &|t| !t.contains(p));
         assert!(!f.tree.wants_frame());
+    }
+
+    /// A menu grows from the corner lined up with what opened it
+    /// (D-1140): placed so its right edge is its button's, from its top
+    /// right; at a point, from its top left.
+    #[test]
+    fn menus_grow_from_the_corner_lined_up_with_their_trigger() {
+        use crate::kit::{OverlayOptions, Placement};
+        let mut f = fixture();
+        let menu = |log| Probe {
+            name: "menu",
+            size: Some((120.0, 80.0)),
+            focusable: false,
+            handles: true,
+            log,
+        };
+        let at = OverlayOptions {
+            placement: Placement::At,
+            gap: 0.0,
+            ..Default::default()
+        };
+        // A button at 180..220: the menu under it, right edges level.
+        let button = Rect::new(180.0, 20.0, 40.0, 24.0);
+        let p = f
+            .tree
+            .show_overlay(menu(f.log.clone()), Rect::new(100.0, 48.0, 1.0, 1.0), at);
+        f.tree.animate_overlay(p);
+        f.tree.set_overlay_trigger(p, button);
+        let q = f
+            .tree
+            .show_overlay(menu(f.log.clone()), Rect::new(30.0, 150.0, 1.0, 1.0), at);
+        f.tree.animate_overlay(q);
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        assert_eq!(f.tree.frame(p), Rect::new(100.0, 48.0, 120.0, 80.0));
+        assert_eq!(f.tree.appearance(p).unwrap().2, (220.0, 48.0), "top right");
+        assert_eq!(f.tree.appearance(q).unwrap().2, (30.0, 150.0), "top left");
     }
 
     #[test]

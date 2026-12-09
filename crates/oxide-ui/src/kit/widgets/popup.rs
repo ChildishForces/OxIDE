@@ -423,9 +423,9 @@ impl PopupList {
         } else if *action == actions::MOVE_UP {
             (self.selected + n - 1) % n
         } else if *action == actions::PAGE_DOWN {
-            (self.selected + self.max_rows).min(n - 1)
+            (self.selected + self.page()).min(n - 1)
         } else if *action == actions::PAGE_UP {
-            self.selected.saturating_sub(self.max_rows)
+            self.selected.saturating_sub(self.page())
         } else {
             return None;
         })
@@ -441,6 +441,12 @@ impl PopupList {
         self.selected = row;
         self.reveal(row);
         true
+    }
+
+    /// A page's rows: those shown, or 10 for a list laid out whole in a
+    /// scroll view (D-1140).
+    fn page(&self) -> usize {
+        self.max_rows.min(10)
     }
 
     /// Scroll so a scrolling row shows.
@@ -1084,6 +1090,12 @@ impl Widget for PopupList {
         }
         if let Some(row) = self.target(action) {
             self.select(cx, row);
+            // Every row laid out (in a scroll view, D-1140): the scroll
+            // view brings the row the keys moved to into view.
+            if self.scroll_len() <= self.max_rows {
+                let b = cx.bounds();
+                cx.reveal_rect(self.row_rect(b, self.selected));
+            }
         } else if *action == actions::INSERT_NEWLINE {
             self.accept(cx, Accepted::Enter);
         } else if *action == actions::INSERT_TAB {

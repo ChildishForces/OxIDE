@@ -31,7 +31,7 @@ fn font() -> f32 {
     if theme::compact() { 12.0 } else { 13.0 }
 }
 
-fn height() -> f32 {
+pub(crate) fn height() -> f32 {
     if theme::compact() { 26.0 } else { 30.0 }
 }
 

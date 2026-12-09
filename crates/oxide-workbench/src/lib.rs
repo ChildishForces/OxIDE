@@ -4267,6 +4267,9 @@ impl Workbench {
                 oxide_ui::kit::widgets::PopUpButton::new(Vec::new(), 0)
                     .flat()
                     .chevron()
+                    // As tall as the project and branch widgets beside it
+                    // (D-1140).
+                    .flat_height(project_widget::height)
                     .on_change(move |_, i| asked.set(Some(i))),
             )
         };
@@ -29490,8 +29493,12 @@ impl Workbench {
             tree.close_overlay(o);
             return;
         }
-        // Under it, its right edge with the gear's (kept in the window).
+        // Under it, its right edge with the gear's (kept in the window),
+        // growing from its top right (D-1140).
         self.show_gear_menu(tree, (r.x + r.w - 220.0, r.y + r.h + 4.0));
+        if let Some((o, _)) = &self.gear_menu {
+            tree.set_overlay_trigger(*o, r);
+        }
     }
 
     /// The gear's menu at `at` (D-327); also Quick Switch Scheme's (⌃`,
