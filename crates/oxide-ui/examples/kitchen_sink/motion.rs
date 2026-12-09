@@ -363,6 +363,7 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let spring = motion::SPRING_SLIDE;
     let toast = motion::SPRING_TOAST;
     let swipe = motion::SPRING_SWIPE;
+    let popup = motion::SPRING_POPUP;
     let wheel = motion::MOMENTUM_WHEEL;
     let flick = motion::MOMENTUM_FLICK;
     for (demo, name, lines, use_) in [
@@ -393,6 +394,16 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
                 format!("settles in ≈ {}", shown(swipe.settle())),
             ],
             "A toast swiped away",
+        ),
+        (
+            Demo::Spring(popup),
+            "SPRING_POPUP",
+            vec![
+                format!("stiffness {}", popup.stiffness),
+                format!("settles in ≈ {}", shown(popup.settle())),
+                format!("from {}× size", motion::POPUP_SCALE),
+            ],
+            "Menus and dropdowns scaling from their corner as they fade in and out",
         ),
         (
             Demo::Momentum(wheel),

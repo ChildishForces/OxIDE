@@ -311,6 +311,10 @@ mod other {
     }
     pub fn forget_title_bar(_window: &winit::window::Window) {}
     pub fn invalidate_shadow(_window: &winit::window::Window) {}
+    /// Not here yet: a windowed overlay fades its content instead (D-1139).
+    pub fn set_window_alpha(_window: &winit::window::Window, _alpha: f32) -> bool {
+        false
+    }
     pub fn set_corner_radius(_window: &winit::window::Window, _radius: Option<f32>) {}
     pub fn forget_corner_radius(_window: &winit::window::Window) {}
     pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}

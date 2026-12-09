@@ -59,6 +59,37 @@ struct Overlay {
     /// The widget whose event opened it (D-274): told when it closes,
     /// however it does (`Widget::overlay_closed`), and repainted.
     opener: Option<WidgetId>,
+    /// Appearing or going (D-1139): scaling from the corner it opens from
+    /// as it fades, until it's fully shown (then `None`) or gone.
+    appear: Option<Appear>,
+    /// It fades out as it closes (`animate_overlay`).
+    animated: bool,
+}
+
+/// An overlay's appearance (D-1139): a spring from 0 (gone) to 100 (shown)
+/// and when it last stepped (its first step only starts the clock, so a
+/// frame after a long idle doesn't skip the animation).
+#[derive(Clone, Copy, Debug)]
+struct Appear {
+    spring: crate::anim::Spring,
+    last: Option<Instant>,
+}
+
+impl Appear {
+    /// 0 (gone) to 1 (shown).
+    fn progress(&self) -> f32 {
+        (self.spring.value / 100.0).clamp(0.0, 1.0)
+    }
+
+    /// Advance to now; whether it's still moving.
+    fn step(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self
+            .last
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.last = Some(now);
+        self.spring.step(dt)
+    }
 }
 
 struct Slot {
@@ -101,6 +132,9 @@ pub struct WidgetTree {
     blits: Vec<Blit>,
     /// Popups above the main tree, bottom to top.
     overlays: Vec<Overlay>,
+    /// Overlays closed but still fading out (D-1139): drawn, never hit,
+    /// focused or read out; removed when they've gone.
+    closing: Vec<Overlay>,
     /// Overlays (all but window-filling ones) go in native windows of
     /// their own (D-427): placed within `screen`, not drawn in this
     /// tree's window but by `paint_overlay` in theirs.
@@ -266,6 +300,7 @@ impl WidgetTree {
             rect_timers: Vec::new(),
             blits: Vec::new(),
             overlays: Vec::new(),
+            closing: Vec::new(),
             pending_close: Vec::new(),
             pending_reveal: Vec::new(),
             tooltip_due: None,
@@ -412,7 +447,7 @@ impl WidgetTree {
     /// Whether a widget is animating: the host must keep drawing frames,
     /// even for one started after this frame's update (D-486).
     pub fn wants_frame(&self) -> bool {
-        !self.animating.is_empty()
+        !self.animating.is_empty() || self.overlays_moving()
     }
 
     /// Re-run layout before the next paint.
@@ -808,9 +843,14 @@ impl WidgetTree {
             host,
             owner: None,
             opener: None,
+            appear: None,
+            animated: false,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
+        if self.widget_mut(id).is_some_and(|w| w.animates_as_overlay()) {
+            self.animate_overlay(id);
+        }
         id
     }
 
@@ -875,9 +915,189 @@ impl WidgetTree {
         for o in owned {
             self.close_overlay(o);
         }
-        if self.is_overlay(id) {
+        let fades = self.overlays.iter().any(|o| o.id == id && o.animated);
+        if fades && !crate::theme::motion::instant() {
+            self.start_closing(id);
+        } else if self.is_overlay(id) {
             self.remove(id);
         }
+    }
+
+    // ── Overlays appearing and going (D-1139) ───────────────────────────
+
+    /// Have overlay `id` (just shown) scale in from the corner it opens
+    /// from as it fades in, and out again as it closes, on
+    /// `motion::SPRING_POPUP`: menus and dropdowns. Nothing when motion is
+    /// instant.
+    pub fn animate_overlay(&mut self, id: WidgetId) {
+        if crate::theme::motion::instant() {
+            return;
+        }
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        let mut spring = crate::theme::motion::SPRING_POPUP.spring(0.0);
+        spring.target = 100.0;
+        o.appear = Some(Appear { spring, last: None });
+        o.animated = true;
+    }
+
+    /// Overlay `id` closed but fading out: out of the overlays (never hit,
+    /// focused or read out again), its opener told now, drawn until it's
+    /// gone.
+    fn start_closing(&mut self, id: WidgetId) {
+        let Some(i) = self.overlays.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let mut o = self.overlays.remove(i);
+        let mut appear = o.appear.unwrap_or(Appear {
+            spring: crate::theme::motion::SPRING_POPUP.spring(100.0),
+            last: None,
+        });
+        appear.spring.target = 0.0;
+        o.appear = Some(appear);
+        if let Some(opener) = o.opener.filter(|&w| self.contains(w)) {
+            if let Some(w) = self.widget_mut(opener) {
+                w.overlay_closed(id);
+            }
+            let r = self.overdraw_rect(opener);
+            self.invalidate(r);
+        }
+        o.opener = None;
+        for slot in [&mut self.focus, &mut self.hover, &mut self.capture] {
+            if let Some(w) = *slot
+                && Self::within(&self.slots, w, id)
+            {
+                *slot = None;
+            }
+        }
+        if let Some(Some(f)) = self.pending_focus
+            && Self::within(&self.slots, f, id)
+        {
+            self.pending_focus = None;
+        }
+        self.closing.push(o);
+        self.redraw_overlay(id);
+        self.a11y_dirty = true;
+    }
+
+    /// Whether `w` is `ancestor` or inside it (for borrowing `slots` only).
+    fn within(slots: &[Slot], mut w: WidgetId, ancestor: WidgetId) -> bool {
+        loop {
+            if w == ancestor {
+                return true;
+            }
+            let Some(n) = slots
+                .get(w.index as usize)
+                .filter(|s| s.generation == w.generation)
+                .and_then(|s| s.node.as_ref())
+            else {
+                return false;
+            };
+            match n.parent {
+                Some(p) => w = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// Whether any overlay is appearing or going.
+    fn overlays_moving(&self) -> bool {
+        !self.closing.is_empty() || self.overlays.iter().any(|o| o.appear.is_some())
+    }
+
+    /// Repaint overlay `id` whole: in its window, or in this one.
+    fn redraw_overlay(&mut self, id: WidgetId) {
+        let windowed = self
+            .overlays
+            .iter()
+            .chain(&self.closing)
+            .find(|o| o.id == id)
+            .is_some_and(|o| self.windowed(&o.options));
+        if windowed {
+            self.overlay_dirty.insert(id);
+        } else {
+            let r = self.overdraw_rect(id);
+            self.invalidate(r);
+        }
+    }
+
+    /// Step overlays appearing and going; remove those gone. Whether any
+    /// still move.
+    fn step_overlays(&mut self) -> bool {
+        // The last 2% of a spring's way can't be seen, and only makes it
+        // feel slow: it ends there.
+        const NEAR: f32 = 2.0;
+        let mut moved = Vec::new();
+        for o in &mut self.overlays {
+            if let Some(a) = &mut o.appear {
+                moved.push(o.id);
+                if !a.step() || a.spring.value >= 100.0 - NEAR {
+                    o.appear = None;
+                }
+            }
+        }
+        let mut gone = Vec::new();
+        for o in &mut self.closing {
+            if let Some(a) = &mut o.appear {
+                if a.step() && a.spring.value > NEAR {
+                    moved.push(o.id);
+                } else {
+                    gone.push(o.id);
+                }
+            }
+        }
+        for id in moved {
+            self.redraw_overlay(id);
+        }
+        for id in gone {
+            self.redraw_overlay(id);
+            if let Some(i) = self.closing.iter().position(|o| o.id == id) {
+                let o = self.closing.remove(i);
+                let _ = self.taffy.remove(o.host);
+            }
+            self.remove(id);
+        }
+        self.overlays_moving()
+    }
+
+    /// How overlay `id` is drawn while appearing or going: its opacity, its
+    /// scale and the corner it scales from (the one nearest its anchor:
+    /// a menu's at the click, a dropdown's under its button). `None` when
+    /// fully shown.
+    fn appearance(&self, id: WidgetId) -> Option<(f32, f32, (f32, f32))> {
+        let o = self
+            .overlays
+            .iter()
+            .chain(&self.closing)
+            .find(|o| o.id == id)?;
+        let p = o.appear?.progress();
+        let f = self.node(id)?.frame;
+        let a = o.anchor;
+        let x = if f.x + f.w / 2.0 >= a.x + a.w / 2.0 {
+            f.x
+        } else {
+            f.x + f.w
+        };
+        let y = if f.y + f.h / 2.0 >= a.y + a.h / 2.0 {
+            f.y
+        } else {
+            f.y + f.h
+        };
+        let k = crate::theme::motion::POPUP_SCALE;
+        Some((p, k + (1.0 - k) * p, (x, y)))
+    }
+
+    /// A windowed overlay's opacity (D-1139): its window is faded as a
+    /// whole, the system's shadow too.
+    pub fn overlay_alpha(&self, id: WidgetId) -> f32 {
+        self.appearance(id).map_or(1.0, |a| a.0)
+    }
+
+    /// Whether windowed overlay `id` is scaling (its window's shadow must
+    /// follow its shape).
+    pub fn overlay_scaling(&self, id: WidgetId) -> bool {
+        self.appearance(id).is_some()
     }
 
     /// The corner squares of every shown island (D-108).
@@ -1035,10 +1255,13 @@ impl WidgetTree {
     pub fn windowed_overlays(&self) -> Vec<(WidgetId, Rect, bool, bool)> {
         self.overlays
             .iter()
+            .chain(&self.closing)
             .filter(|o| self.windowed(&o.options))
             .filter_map(|o| {
                 let n = self.node(o.id)?;
-                let hit = n.widget.as_ref().is_some_and(|w| w.hit_testable());
+                // One fading out (D-1139) lets clicks through.
+                let open = self.is_overlay(o.id);
+                let hit = open && n.widget.as_ref().is_some_and(|w| w.hit_testable());
                 let detached = o.options.window == super::OverlayWindow::Detached;
                 Some((o.id, n.frame, hit, detached))
             })
@@ -1063,7 +1286,22 @@ impl WidgetTree {
         let area = self.overdraw_rect(id);
         let mut timers = std::mem::take(&mut self.timers);
         let mut rect_timers = std::mem::take(&mut self.rect_timers);
+        // Appearing or going (D-1139): scaled here; faded by its window's
+        // alpha where the platform has it (the system's shadow fades too),
+        // else here.
+        let look = self.appearance(id);
+        if let Some((opacity, k, from)) = look {
+            let opacity = if cfg!(target_os = "macos") {
+                1.0
+            } else {
+                opacity
+            };
+            scene.push_group_scaled(area, opacity, (0.0, 0.0), k, from);
+        }
         self.draw_node(id, &[area], scene, text, &mut timers, &mut rect_timers);
+        if look.is_some() {
+            scene.pop_group();
+        }
         timers.append(&mut self.timers);
         self.timers = timers;
         rect_timers.append(&mut self.rect_timers);
@@ -2607,8 +2845,9 @@ impl WidgetTree {
                 self.animating.remove(&id);
             }
         }
+        let popups = self.step_overlays();
         self.apply_focus();
-        !self.animating.is_empty()
+        !self.animating.is_empty() || popups
     }
 
     /// Draw everything that intersects the damaged rects. Returns what was
@@ -2622,6 +2861,7 @@ impl WidgetTree {
             let marks: Vec<WidgetId> = self
                 .overlays
                 .iter()
+                .chain(&self.closing)
                 .filter(|o| self.windowed(&o.options))
                 .map(|o| o.id)
                 .filter(|&id| {
@@ -2670,19 +2910,27 @@ impl WidgetTree {
         self.draw_node(root, &rects, scene, text, &mut timers, &mut rect_timers);
         // Overlays paint above everything, each on its own layer; those in
         // windows of their own paint there (D-427).
-        let windowed: Vec<WidgetId> = self
-            .overlays
+        // Those closing (D-1139) under those open, as they were.
+        let shown: Vec<WidgetId> = self
+            .closing
             .iter()
-            .filter(|o| self.windowed(&o.options))
+            .chain(&self.overlays)
+            .filter(|o| !self.windowed(&o.options))
             .map(|o| o.id)
             .collect();
-        for id in self.overlays() {
-            if windowed.contains(&id) {
-                continue;
-            }
-            if rects.iter().any(|r| intersects(r, &self.overdraw_rect(id))) {
+        for id in shown {
+            let area = self.overdraw_rect(id);
+            if rects.iter().any(|r| intersects(r, &area)) {
                 scene.push_layer();
+                // Appearing or going (D-1139): faded and scaled as one.
+                let look = self.appearance(id);
+                if let Some((opacity, k, from)) = look {
+                    scene.push_group_scaled(area, opacity, (0.0, 0.0), k, from);
+                }
                 self.draw_node(id, &rects, scene, text, &mut timers, &mut rect_timers);
+                if look.is_some() {
+                    scene.pop_group();
+                }
             }
         }
         timers.append(&mut self.timers);
@@ -3459,6 +3707,63 @@ mod tests {
         f.tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
         assert!(f.tree.overlays().is_empty());
         assert!(f.tree.widget_mut(p).is_none());
+    }
+
+    #[test]
+    fn menus_scale_in_from_their_corner_and_fade_out_before_going() {
+        use crate::kit::OverlayOptions;
+        use crate::theme::motion::POPUP_SCALE;
+        let mut f = fixture();
+        let log = f.log.clone();
+        let p = f.tree.show_overlay(
+            Probe {
+                name: "menu",
+                size: Some((120.0, 80.0)),
+                focusable: false,
+                handles: true,
+                log,
+            },
+            Rect::new(350.0, 250.0, 10.0, 20.0),
+            OverlayOptions::default(),
+        );
+        f.tree.animate_overlay(p);
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        assert_eq!(f.tree.frame(p), Rect::new(268.0, 168.0, 120.0, 80.0));
+        // Flipped above its anchor and pushed left by the window's edge:
+        // it grows from its bottom right, the corner nearest the anchor,
+        // from nothing.
+        assert_eq!(
+            f.tree.appearance(p),
+            Some((0.0, POPUP_SCALE, (388.0, 248.0)))
+        );
+        assert!(f.tree.wants_frame());
+        let settle = |f: &mut Fixture, done: &dyn Fn(&WidgetTree) -> bool| {
+            let start = Instant::now();
+            while !done(&f.tree) {
+                assert!(start.elapsed().as_secs() < 2, "it settles");
+                f.tree.update(0.0);
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            start.elapsed()
+        };
+        let took = settle(&mut f, &|t| t.appearance(p).is_none());
+        assert!(took.as_millis() < 400, "about 150 ms: {took:?}");
+        assert!(!f.tree.wants_frame(), "nothing moves once it's shown");
+        assert_eq!(f.tree.hit_test((300.0, 200.0)), Some(p));
+        // Closed: no longer an overlay (never hit or read out), but drawn
+        // as it fades and shrinks back towards its corner, then gone.
+        f.tree.close_overlay(p);
+        assert!(!f.tree.is_overlay(p));
+        assert!(f.tree.contains(p), "still fading");
+        assert_ne!(f.tree.hit_test((300.0, 200.0)), Some(p));
+        assert!(f.tree.wants_frame());
+        f.tree.update(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        f.tree.update(0.0);
+        let (o, k, _) = f.tree.appearance(p).expect("going");
+        assert!(o < 1.0 && k < 1.0, "fading and shrinking: {o} {k}");
+        settle(&mut f, &|t| !t.contains(p));
+        assert!(!f.tree.wants_frame());
     }
 
     #[test]

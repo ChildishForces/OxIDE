@@ -198,6 +198,11 @@ pub const SPRING_SLIDE: SpringConfig = SpringConfig { stiffness: 900.0 };
 /// Toasts arriving, moving back, opening out and leaving (D-1085):
 /// settling in about Sonner's 400 ms.
 pub const SPRING_TOAST: SpringConfig = SpringConfig { stiffness: 300.0 };
+/// Menus and dropdowns opening and closing (D-1139): scaling from the
+/// corner they open from as they fade, settling in about 150 ms.
+pub const SPRING_POPUP: SpringConfig = SpringConfig { stiffness: 1936.0 };
+/// How large a menu starts as it opens (and ends as it closes).
+pub const POPUP_SCALE: f32 = 0.95;
 /// A toast swiped away: quicker.
 pub const SPRING_SWIPE: SpringConfig = SpringConfig { stiffness: 700.0 };
 

@@ -386,6 +386,8 @@ impl CrumbPopup {
                 ..Default::default()
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(popup);
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let c = chosen.clone();
         let mut list = PopupList::new(items, 0)

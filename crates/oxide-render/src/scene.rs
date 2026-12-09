@@ -192,6 +192,11 @@ pub struct Group {
     pub opacity: f32,
     /// Logical px the composite is moved by (a row rising as it fades in).
     pub offset: (f32, f32),
+    /// How much the composite is scaled by, about `anchor` (a menu growing
+    /// from its corner as it opens, D-1139): 1 for none.
+    pub scale: f32,
+    /// The point it scales about (logical px, before the offset).
+    pub anchor: (f32, f32),
     /// The group it's inside, if any.
     pub parent: Option<u32>,
     /// 1 for a group in the frame itself, 2 inside one, and so on.
@@ -312,7 +317,21 @@ impl Scene {
     /// image composited at `opacity`, moved by `offset` (logical px), and
     /// shown only within `bounds` (see [`Group`]). Groups nest.
     pub fn push_group(&mut self, bounds: Rect, opacity: f32, offset: (f32, f32)) {
+        self.push_group_scaled(bounds, opacity, offset, 1.0, (0.0, 0.0));
+    }
+
+    /// [`push_group`](Self::push_group), its composite also scaled by
+    /// `scale` about `anchor` (logical px; D-1139).
+    pub fn push_group_scaled(
+        &mut self,
+        bounds: Rect,
+        opacity: f32,
+        offset: (f32, f32),
+        scale: f32,
+        anchor: (f32, f32),
+    ) {
         let bounds = self.moved(bounds);
+        let anchor = (anchor.0 + self.origin.0, anchor.1 + self.origin.1);
         let parent = self.group_stack.last().copied();
         let depth = parent.map_or(1, |p| self.groups[p as usize].depth + 1);
         self.groups.push(Group {
@@ -320,6 +339,8 @@ impl Scene {
             clip: self.current_clip(),
             opacity: opacity.clamp(0.0, 1.0),
             offset,
+            scale: scale.max(0.01),
+            anchor,
             parent,
             depth,
         });

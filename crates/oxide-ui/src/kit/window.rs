@@ -296,6 +296,12 @@ struct OverlayWin {
     native: Option<std::sync::Arc<winit::window::Window>>,
     /// The mouse in it (main window px), for its clicks and scrolls.
     cursor: Option<(f32, f32)>,
+    /// Whether it takes the mouse (not while fading out, D-1139).
+    hit: bool,
+    /// The alpha its window was last given, and whether it was scaling
+    /// last paint (its shadow follows once more when it stops; D-1139).
+    alpha: f32,
+    scaling: bool,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -440,6 +446,9 @@ impl<D: WindowDelegate> KitWindow<D> {
             let at = (screen.0 + origin.0, screen.1 + origin.1);
             if let Some(o) = self.overlay_wins.iter_mut().find(|o| o.overlay == overlay) {
                 if let Some(w) = &o.native {
+                    if o.hit != hit {
+                        let _ = w.set_cursor_hittest(hit);
+                    }
                     if o.origin != origin {
                         w.set_outer_position(winit::dpi::LogicalPosition::new(
                             crate::zoom::to_os(at.0),
@@ -455,6 +464,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                 }
                 o.origin = origin;
                 o.size = size;
+                o.hit = hit;
                 continue;
             }
             let id = self.tree.next_window_id();
@@ -477,6 +487,9 @@ impl<D: WindowDelegate> KitWindow<D> {
                 size,
                 native: None,
                 cursor: None,
+                hit,
+                alpha: 1.0,
+                scaling: false,
             });
         }
     }
@@ -1402,8 +1415,23 @@ impl<D: WindowDelegate> View for KitWindow<D> {
 
     fn window_paint(&mut self, id: super::WinId, cx: &mut PaintCx, _ui: &Cx) {
         // An overlay's window: the overlay, from the main tree (D-427).
-        if let Some(o) = self.overlay_wins.iter().find(|o| o.id == id) {
+        if let Some(o) = self.overlay_wins.iter_mut().find(|o| o.id == id) {
             let overlay = o.overlay;
+            // Appearing or going (D-1139): the window faded as a whole
+            // (its shadow too), the shadow following the popup's shape as
+            // it scales.
+            if let Some(w) = &o.native {
+                let alpha = self.tree.overlay_alpha(overlay);
+                if alpha != o.alpha {
+                    o.alpha = alpha;
+                    crate::platform::set_window_alpha(w, alpha);
+                }
+                let scaling = self.tree.overlay_scaling(overlay);
+                if scaling || o.scaling {
+                    crate::platform::invalidate_shadow(w);
+                }
+                o.scaling = scaling;
+            }
             self.tree.paint_overlay(overlay, cx.scene, cx.text);
             return;
         }

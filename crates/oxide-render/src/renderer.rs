@@ -86,14 +86,16 @@ struct BackdropInstance {
 }
 
 /// One group's composite, for `group.wgsl` (D-266): where it shows
-/// (logical px, moved by its offset), its clip, and `[opacity, offset x,
-/// offset y (physical px), 0]`.
+/// (logical px, scaled and moved), its clip, `[opacity, offset x, offset
+/// y (physical px), scale]` and `[anchor x, anchor y (physical px), 0, 0]`
+/// (D-1139).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GroupInstance {
     bounds: Rect,
     clip: Rect,
     params: [f32; 4],
+    anchor: [f32; 4],
 }
 
 /// The texture groups at one depth are rendered into: the target's size,
@@ -467,8 +469,9 @@ impl Renderer {
                 bind_group_layouts: &[Some(&globals_layout), Some(&group_layout)],
                 immediate_size: 0,
             });
-        const GROUP_ATTRS: [wgpu::VertexAttribute; 3] =
-            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        const GROUP_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+        ];
         let group_pipeline = create_pipeline(
             device,
             "group",
@@ -701,15 +704,19 @@ impl Renderer {
         self.group_data.clear();
         for g in &scene.groups {
             let (dx, dy) = ((g.offset.0 * s).round(), (g.offset.1 * s).round());
+            // Scaled about its anchor (D-1139), then moved.
+            let k = g.scale;
+            let (ax, ay) = g.anchor;
             self.group_data.push(GroupInstance {
                 bounds: Rect::new(
-                    g.bounds.x + dx / s,
-                    g.bounds.y + dy / s,
-                    g.bounds.w,
-                    g.bounds.h,
+                    ax + (g.bounds.x - ax) * k + dx / s,
+                    ay + (g.bounds.y - ay) * k + dy / s,
+                    g.bounds.w * k,
+                    g.bounds.h * k,
                 ),
                 clip: g.clip,
-                params: [g.opacity, dx, dy, 0.0],
+                params: [g.opacity, dx, dy, k],
+                anchor: [ax * s, ay * s, 0.0, 0.0],
             });
         }
         self.group_instances

@@ -476,6 +476,12 @@ impl ContextMenu {
 }
 
 impl Widget for ContextMenu {
+    /// A menu scales and fades in and out; a submenu shows at once, so
+    /// moving down a menu doesn't leave submenus fading (D-1139).
+    fn animates_as_overlay(&self) -> bool {
+        self.root
+    }
+
     fn style(&self) -> Style {
         Style::default()
     }

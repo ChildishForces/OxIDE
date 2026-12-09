@@ -499,6 +499,8 @@ impl ProjectPopup {
                 window: Default::default(),
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(overlay);
         let pad = LengthPercentage::length;
         let row = tree.add_child(
             overlay,
@@ -586,7 +588,7 @@ impl ProjectPopup {
     }
 
     pub fn is_open(&self, tree: &WidgetTree) -> bool {
-        tree.contains(self.overlay)
+        tree.is_overlay(self.overlay)
     }
 
     pub fn close(&mut self, tree: &mut WidgetTree) {

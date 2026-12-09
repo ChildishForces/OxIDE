@@ -259,6 +259,8 @@ impl PopUpButton {
                 window: Default::default(),
             },
         );
+        // Scaling and fading in and out, as menus do (D-1139).
+        cx.animate_overlay(overlay);
         let items = self
             .options
             .iter()

@@ -455,6 +455,16 @@ pub fn invalidate_shadow(window: &winit::window::Window) {
     }
 }
 
+/// Fade a whole window, its system shadow too (a menu in a window of its
+/// own appearing, D-1139). Whether it could.
+pub fn set_window_alpha(window: &winit::window::Window, alpha: f32) -> bool {
+    let Some(w) = ns_window(window) else {
+        return false;
+    };
+    w.setAlphaValue(f64::from(alpha.clamp(0.0, 1.0)));
+    true
+}
+
 /// Borderless windows' corner radii in pt, by their `NSWindow`s'
 /// addresses, for `_cornerMask` (D-443).
 static CORNER_RADII: std::sync::Mutex<Vec<(usize, f64)>> = std::sync::Mutex::new(Vec::new());

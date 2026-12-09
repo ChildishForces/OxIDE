@@ -350,6 +350,12 @@ impl EventCx<'_> {
         id
     }
 
+    /// Have overlay `id` scale and fade in and out
+    /// (`WidgetTree::animate_overlay`, D-1139): a dropdown.
+    pub fn animate_overlay(&mut self, id: WidgetId) {
+        self.tree.animate_overlay(id);
+    }
+
     /// Open an overlay owned by another (a submenu by its menu, D-231): a
     /// click in it doesn't dismiss the owner; closing the owner closes it.
     pub fn show_overlay_from<W: Widget>(
@@ -820,6 +826,13 @@ pub trait Widget: Any {
     /// straight into the frame, at no cost.
     fn composite(&self) -> Option<Composite> {
         None
+    }
+
+    /// Shown as an overlay, scale in from the corner it opens from as it
+    /// fades in, and out again as it closes (menus, D-1139;
+    /// `WidgetTree::animate_overlay` does it for any overlay).
+    fn animates_as_overlay(&self) -> bool {
+        false
     }
 
     /// Fill in this widget's accessibility node (role defaults to

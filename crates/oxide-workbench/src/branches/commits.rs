@@ -394,6 +394,8 @@ impl CommitsPopup {
                 window: Default::default(),
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(overlay);
         let pad = |v: f32| LengthPercentage::length(v);
         let header = tree.add_child(
             overlay,
@@ -489,7 +491,7 @@ impl CommitsPopup {
     }
 
     pub fn is_open(&self, tree: &WidgetTree) -> bool {
-        tree.contains(self.overlay)
+        tree.is_overlay(self.overlay)
     }
 
     pub fn item(&self, i: usize) -> Option<Item> {
