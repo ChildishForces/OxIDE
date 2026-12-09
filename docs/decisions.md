@@ -14042,3 +14042,22 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **The lookup (`language::icon_for_name`) now goes:** a contributed icon by name → the platform's by name → a contributed icon by extension → the platform's by extension. Names are matched against the file's own name and allow one `*` (`name_matches`, as file types' names). Before, names were matched against the *typed* name (D-396: `flake.lock` → `flake.lock.json`), so a name of a file that a file type claims never matched: Nix's `flake.lock` icon never showed; now it does. And the platform's names come before extensions so `LICENSE.rst` is a license, not reStructuredText.
 - **Verified:** `every_icon_parses_and_files_map_by_extension` (every new icon parses at 16×16; licenses, not-licenses such as `LICENSES` and `license.rs`, readmes, locks, CMake, logs, PDF, Word, Haskell, Elixir, Objective-C, Typst); `icons_by_name_then_known_names_then_extension` (a name a file type claims, a `*_test.go` glob, a typed lock file, `LICENSE.rst` over a contributed `rst`); a snapshot of the Project view over a scratch folder of 51 such files (every icon in place; `flake.lock` Nix's, `Cargo.lock` the lock without Cargo's profile, `package.json` npm's in the JavaScript profile, `README.md` still Markdown's).
 - **Revisit:** when a language crate arrives for one of the platform's languages, move its icon there. If OxIDE's own Go, Lua, Nix, Ruby, PowerShell, JSX, TSX, Svelte or Zig icons are to give way to OpenIDEA's, that's a new decision.
+
+### D-1129 · Updates: OxIDE's own updater, a signed feed on a host of ours, Stable and EAP, full downloads before patches (ADR 0024, user)
+
+- **What (Chris):** "I want to plan the update mechanism", the ADR that roadmap stage S20 starts with (D-582). Asked, he chose the recommended option each time:
+  - **Install:** OxIDE's own updater, in Rust, not Sparkle 2 (an Objective-C framework, Mac-only) and not notify-only.
+  - **Hosting:** a static host of ours: object storage under Chris's domain, with Cloudflare R2 recommended. Not GitHub Releases, whose downloads would have to be public.
+  - **Channels:** Stable and EAP. EAP is the release candidates, which are now to be notarized, superseding that part of D-1118.
+  - **Size:** full downloads first (the 0.2.1 DMG is 98 MB), with patches from the last two or three versions later in S20. The feed's format has room for them from the start.
+- **The design (ADR 0024):**
+  - **The feed:** a JSON feed per channel, signed with Ed25519. The app holds the public key, and `ring` verifies it. Each archive's SHA-256 is in the feed.
+  - **Checking:** at start (a minute after the first window draws) and daily. The request sends no identifier, and offline mode is honored.
+  - **The UI:** IntelliJ's Updates settings, Check for Updates…, the notification and update dialog, and What's New in a tab after an update.
+  - **Installing:** downloaded, staged beside the installed app, and verified twice: by the feed's hash, and by the staged app's code signature against team `TRC45844K7` (it has no quarantine flag, so Gatekeeper won't check it). The staged app swaps itself in once the old one has quit, then relaunches. When the app can't be swapped (a folder the user can't write, a translocated app), the DMG is downloaded instead.
+  - **Where the code lives:** a new platform crate, `oxide-update`, with the UI in the workbench and the swap in `oxide-app`.
+  - **CI:** release notes in `docs/releases/<version>.md`; CI publishes the archive and both feeds.
+- **Why:** pure Rust and OxIDE's own UI. One design also serves Windows and Linux. With two independent checks, a stolen feed key alone, or a compromised host alone, can't install anything.
+- **Roadmap:** S20's single item is replaced by the ADR's items.
+- **Blocked on Chris:** the storage account, the domain, CI's credentials and the signing key. Everything but publishing can be built and tested against a local feed (`OXIDE_UPDATE_FEED`).
+- **Revisit:** an administrator prompt for apps in folders the user can't write; Windows and Linux installs with their ports; plugin updates sharing the feed's format.
