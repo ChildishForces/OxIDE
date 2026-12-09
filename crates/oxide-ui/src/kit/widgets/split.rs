@@ -627,6 +627,40 @@ pub fn set_pane_size(tree: &mut WidgetTree, split: WidgetId, size: f32) {
     tree.set_needs_layout();
 }
 
+/// Move a shown sized pane to `size` with the slide's spring (another tool
+/// window taking the area at its own size, D-1142); its content follows
+/// each frame. A hidden pane, one filling the split or one sliding out or
+/// filling takes the size as `set_pane_size` does (when it opens), and so
+/// does any pane when `animated` is false.
+pub fn animate_pane_size(tree: &mut WidgetTree, split: WidgetId, size: f32, animated: bool) {
+    let Some(c) = tree.get_mut_quiet::<SplitContainer>(split) else {
+        return;
+    };
+    let shown = c.target_visible() && !c.fill.get() && !c.to_fill && c.fill_len == 0.0;
+    c.open_size = size;
+    if !shown {
+        // Hidden or sliding out: it opens at the size.
+        return;
+    }
+    if !animated {
+        c.slide = None;
+        c.sliding.set(0.0);
+        c.set_extent(size + c.full);
+        tree.set_needs_layout();
+        return;
+    }
+    // Opening still: keep the content at the open size it's sliding to.
+    if c.sliding.get() > 0.0 {
+        c.sliding.set(size);
+    }
+    let mut sp = c
+        .slide
+        .unwrap_or_else(|| Spring::new(c.extent(), STIFFNESS));
+    sp.target = size + c.full;
+    c.slide = Some(sp);
+    tree.start_animation(split);
+}
+
 /// Whether the sized pane is shown (or sliding in).
 pub fn is_pane_visible(tree: &mut WidgetTree, split: WidgetId) -> bool {
     tree.get_mut_quiet::<SplitContainer>(split)
@@ -894,6 +928,53 @@ mod tests {
         set_pane_size(&mut tree, split, 150.0);
         layout(&mut tree);
         assert_eq!(tree.frame(bottom).h, 150.0);
+    }
+
+    /// Another tool window taking an area at its own size (D-1142): a
+    /// shown pane glides there, its content following; a hidden one opens
+    /// at it.
+    #[test]
+    fn a_shown_pane_glides_to_a_new_size_and_a_hidden_one_opens_at_it() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(fill());
+        tree.set_root(root);
+        let a = tree.add(fill());
+        let b = tree.add(fill());
+        let split = split_view(&mut tree, root, a, b, 200.0, 100.0);
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |t: &mut WidgetTree| t.layout((800.0, 600.0), 2.0, &mut text);
+        layout(&mut tree);
+        animate_pane_size(&mut tree, split, 320.0, true);
+        assert_eq!(
+            pane_size(&mut tree, split),
+            Some(320.0),
+            "the target at once"
+        );
+        let mut ws = Vec::new();
+        while tree.update(1.0 / 120.0) {
+            layout(&mut tree);
+            ws.push(tree.frame(a).w);
+        }
+        layout(&mut tree);
+        assert!(ws.len() > 5, "it animated: {ws:?}");
+        assert!(ws.windows(2).all(|w| w[1] >= w[0]), "no overshoot: {ws:?}");
+        assert!(
+            ws.iter().all(|w| (w * 2.0).fract() == 0.0),
+            "whole device px"
+        );
+        assert_eq!(tree.frame(a).w, 320.0, "the content follows");
+        assert!(is_pane_visible(&mut tree, split));
+        // Hidden: no animation; it opens at the new size.
+        set_pane_visible(&mut tree, split, false, false);
+        animate_pane_size(&mut tree, split, 150.0, true);
+        assert!(!tree.update(1.0 / 120.0), "nothing moves");
+        set_pane_visible(&mut tree, split, true, false);
+        layout(&mut tree);
+        assert_eq!(tree.frame(a).w, 150.0);
+        // Not animated: at once.
+        animate_pane_size(&mut tree, split, 250.0, false);
+        layout(&mut tree);
+        assert_eq!(tree.frame(a).w, 250.0);
     }
 
     #[test]

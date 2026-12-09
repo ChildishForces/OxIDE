@@ -161,6 +161,7 @@ In **Settings ▸ Appearance & Behavior ▸ Appearance**:
 |---|---|---|
 | **Show breadcrumbs in the status bar** | on | The path to the code at the caret, at the left of the status bar. |
 | **Show scrollbars** | on | Scrollbars where content is taller or wider than its view. Off hides them; the editor's error stripe stays. |
+| **Remember each tool window's size** | on | Each tool window keeps the width or height you last gave it: when another tool window opens in the same place, the place glides to that window's size. Off: a place keeps one size, whichever tool window it shows. See doc:tool-windows#the-six-places. |
 | **Show indent guides in trees** | off | A faint vertical line down each level of the Project, Structure and other tool windows' trees. |
 | **Blur the edges of tool windows' content (experimental)** | off | Content scrolls under a blurred title and blurs at the bottom while there's more below. Off: a hairline under the title once you've scrolled. |
 

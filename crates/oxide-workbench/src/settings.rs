@@ -1165,6 +1165,13 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("A faint vertical line down each level of the Project, Structure and other tool window trees."),
         SettingDef::bool(
+            "appearance.tool_window_sizes",
+            "Remember each tool window's size",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .help("Each tool window keeps the width or height you last gave it, and the area glides to that size when another tool window opens in its place. Off: an area keeps one size, whichever tool window it shows."),
+        SettingDef::bool(
             "appearance.scrollbars",
             "Show scrollbars",
             "Appearance & Behavior/Appearance",
@@ -2743,6 +2750,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("appearance.compact", "UI Options"),
         ("appearance.blur_panel_edges", "UI Options"),
         ("appearance.tree_indent_guides", "UI Options"),
+        ("appearance.tool_window_sizes", "UI Options"),
         ("appearance.scrollbars", "UI Options"),
         (crate::viewers::TRACKPAD_PANS_KEY, "UI Options"),
         ("editor.minimap", "Appearance"),

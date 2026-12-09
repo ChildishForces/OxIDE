@@ -704,6 +704,18 @@ fn path_components(path: &Path) -> Vec<String> {
 }
 
 /// The pair `a` is in, and whether it's the pair's second.
+/// What a tool window's own size is kept under (D-1142): its id, and for
+/// the bottom row (a height, not a width) `@bottom` after it.
+fn window_size_key(action: &Action, a: usize) -> String {
+    let id = action.as_str();
+    let id = id.strip_prefix("toolwindow.").unwrap_or(id);
+    if a == Anchor::Bottom.index() {
+        format!("{id}@bottom")
+    } else {
+        id.to_string()
+    }
+}
+
 fn pair_of(a: usize) -> (usize, bool) {
     let p = PAIRS
         .iter()
@@ -2926,6 +2938,11 @@ pub struct Workbench {
     /// and the size last set and the room it was set in.
     pair_fraction: [f32; 3],
     pair_set: [Option<(f32, f32)>; 3],
+    /// Each tool window's own size when open, by its action (D-1142),
+    /// and per area the window whose size the area holds now: switching
+    /// to another records it, then takes the other's.
+    window_sizes: std::collections::BTreeMap<String, f32>,
+    sized_by: [Option<String>; AREAS],
     /// Tool windows' header controls (D-241): the window's toggle, the
     /// controls' box and what each does; their clicks (control box, button).
     /// Each window's controls: its action, their group, what each does
@@ -5226,6 +5243,8 @@ impl Workbench {
             tab_menu: None,
             pair_fraction: [0.5; 3],
             pair_set: [None; 3],
+            window_sizes: Default::default(),
+            sized_by: Default::default(),
             panel_edges,
             panel_edges_blur: false,
             tool_controls,
@@ -22341,10 +22360,18 @@ impl Workbench {
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
+            // The size the area holds is its window's (D-1142).
+            if let (Some(id), Some(size), (_, false)) = (&self.sized_by[a], ws.sizes[a], pair_of(a))
+            {
+                ws.window_sizes.insert(id.clone(), size);
+            }
             // A pair's second is its share of their place (D-222, D-394).
             if let (p, true) = pair_of(a) {
                 ws.sizes[a] = Some(self.pair_fraction[p]);
             }
+        }
+        for (id, size) in &self.window_sizes {
+            ws.window_sizes.entry(id.clone()).or_insert(*size);
         }
         ws.settings = self.settings.project_values();
         // Shared through version control (S21): written there too.
@@ -22721,6 +22748,9 @@ impl Workbench {
         // Their buttons in the order they were dragged to (D-383).
         let order = ws.stripes.clone();
         self.apply_stripe_order(tree, &order);
+        // Each area's size is its shown window's again as it shows below.
+        self.window_sizes = ws.window_sizes.clone();
+        self.sized_by = Default::default();
         for a in 0..AREAS {
             // A pair's second is a share of their place (D-222, D-394); a
             // height from before (D-220, D-221) goes back to half.
@@ -25433,11 +25463,40 @@ impl Workbench {
         }
         area.shown = Some(w);
         let content = area.windows[w].1;
-        if !self.area_visible(tree, a) {
+        let visible = self.area_visible(tree, a);
+        self.take_window_size(tree, a, w, visible);
+        if !visible {
             self.set_area_visible(tree, a, true, true);
         }
         if focus && let Some(f) = Self::first_focusable(tree, content) {
             tree.set_focus(Some(f));
+        }
+    }
+
+    /// The area takes the size its new window `w` last had (D-1142),
+    /// after keeping the one it had for the window it held: gliding to it
+    /// when the area shows (`visible`), else opening at it. A pair's second
+    /// area is a share of its place (D-222), so it keeps that.
+    fn take_window_size(&mut self, tree: &mut WidgetTree, a: usize, w: usize, visible: bool) {
+        use oxide_ui::kit::widgets::{animate_pane_size, pane_size};
+        if pair_of(a).1 {
+            return;
+        }
+        let split = self.areas[a].split;
+        let id = window_size_key(&self.areas[a].windows[w].0, a);
+        if let Some(prev) = self.sized_by[a].replace(id.clone())
+            && prev != id
+            && let Some(size) = pane_size(tree, split)
+        {
+            self.window_sizes.insert(prev, size);
+        }
+        if !self.settings.bool("appearance.tool_window_sizes") {
+            return;
+        }
+        if let Some(&size) = self.window_sizes.get(&id)
+            && pane_size(tree, split) != Some(size)
+        {
+            animate_pane_size(tree, split, size, visible && !theme::motion::instant());
         }
     }
 
@@ -49979,6 +50038,65 @@ pub(crate) mod tests {
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (2, 1));
         assert_eq!(tree.focused(), Some(editor));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each tool window keeps its own size (D-1142): another one in the
+    /// area glides to its own, the size it had comes back with it, and the
+    /// sizes are remembered; off, an area keeps one size.
+    #[test]
+    fn tool_windows_keep_their_own_sizes_in_an_area() {
+        use oxide_ui::kit::widgets::{pane_size, set_pane_size};
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1400.0, 900.0), 1.0, &mut text);
+        let mut settle = |tree: &mut WidgetTree| {
+            let mut frames = 0;
+            while tree.update(1.0 / 120.0) {
+                tree.layout((1400.0, 900.0), 1.0, &mut text);
+                frames += 1;
+            }
+            tree.layout((1400.0, 900.0), 1.0, &mut text);
+            frames
+        };
+        let split = wb.areas[0].split;
+        let (one, two) = (
+            wb.areas[0].windows[0].0.clone(),
+            wb.areas[0].windows[1].0.clone(),
+        );
+        wb.show_tool_window(&mut tree, &one, false);
+        settle(&mut tree);
+        set_pane_size(&mut tree, split, 300.0);
+        settle(&mut tree);
+        // The second has no size of its own yet: it takes the area's.
+        wb.show_tool_window(&mut tree, &two, false);
+        assert_eq!(settle(&mut tree), 0, "nothing to glide to");
+        set_pane_size(&mut tree, split, 420.0);
+        settle(&mut tree);
+        // Back to the first: it glides to its 300.
+        wb.show_tool_window(&mut tree, &one, false);
+        assert!(settle(&mut tree) > 5, "glided");
+        assert_eq!(pane_size(&mut tree, split), Some(300.0));
+        // Hidden, then the second opens at its own 420.
+        wb.hide_area(&mut tree, 0);
+        settle(&mut tree);
+        wb.show_tool_window(&mut tree, &two, false);
+        settle(&mut tree);
+        assert_eq!(pane_size(&mut tree, split), Some(420.0));
+        // Remembered with the workspace, by id.
+        let ws = wb.capture_state(&mut tree);
+        let key = |a: &Action| a.as_str().strip_prefix("toolwindow.").unwrap().to_string();
+        assert_eq!(ws.window_sizes.get(&key(&one)), Some(&300.0));
+        assert_eq!(ws.window_sizes.get(&key(&two)), Some(&420.0));
+        // Off: the area keeps the size it has.
+        wb.settings.set(
+            "appearance.tool_window_sizes",
+            Some(serde_json::json!(false)),
+            settings::Scope::Global,
+        );
+        wb.show_tool_window(&mut tree, &one, false);
+        assert_eq!(settle(&mut tree), 0);
+        assert_eq!(pane_size(&mut tree, split), Some(420.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

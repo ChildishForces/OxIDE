@@ -294,7 +294,7 @@ The window is a shell (`theme::SHELL`, #1b1c1f in Dark, darker than IntelliJ's #
 ## Remembered state (D-105)
 
 `state.rs` keeps what OxIDE remembers in the app's data folder, never in the project: macOS `~/Library/Application Support/OxIDE`, Linux `$XDG_DATA_HOME/oxide`, Windows `%APPDATA%\OxIDE`, or `OXIDE_STATE_DIR`.
-- **`projects/<FNV hash of the root>/workspace.json`:** the open tabs with each caret (line, UTF-16 column) and scroll, the active tab, and per docking area the tool window shown and the pane's size. Saved on quit and when switching to another app (with autosave); restored at startup before files named on the command line open (they come on top). Files that no longer exist are skipped.
+- **`projects/<FNV hash of the root>/workspace.json`:** the open tabs with each caret (line, UTF-16 column) and scroll, the active tab, and per docking area the tool window shown and the pane's size, and each tool window's own size (`window_sizes`, by its id, `@bottom` after it for a height; D-1142: `Workbench::take_window_size`, as a window shows, keeps the area's size for the window that had it and, with `appearance.tool_window_sizes` on, glides the area to the new one's; a pair's second area keeps its share). Saved on quit and when switching to another app (with autosave); restored at startup before files named on the command line open (they come on top). Files that no longer exist are skipped.
 - **`recent.json`:** projects opened, newest first, at most 20 (the welcome screen's list and the title bar's projects popup).
 - Written atomically (temporary file, then rename); unreadable files are ignored.
 
