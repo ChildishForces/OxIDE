@@ -2237,7 +2237,7 @@ impl Log {
                 ..
             } => note(tree, parent, text, false),
             Entry::User { text, .. } => {
-                let row = user_bubble(tree, parent, text, self.asker.as_deref());
+                let row = user_bubble(tree, parent, text, self.asker.as_deref(), clicks);
                 with_menu(tree, row, clicks, i)
             }
             Entry::Agent { text, .. } => {
@@ -3054,7 +3054,10 @@ fn user_bubble(
     parent: WidgetId,
     text: &str,
     from: Option<&str>,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) -> WidgetId {
+    // Its pictures and videos as thumbnails above the text (D-1137).
+    let (text, files) = super::media::split(text);
     let column = tree.add_child(parent, Panel::new(column_style(4.0)));
     actor_label(tree, column, from.unwrap_or("You"), true);
     let row = tree.add_child(
@@ -3075,6 +3078,11 @@ fn user_bubble(
         Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 1.0,
+            // Thumbnails apart from the text (D-1137).
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(0.0),
+                height: LengthPercentage::length(8.0),
+            },
             max_size: oxide_ui::kit::taffy::Size {
                 width: LengthPercentageAuto::percent(0.8),
                 height: LengthPercentageAuto::auto(),
@@ -3090,7 +3098,15 @@ fn user_bubble(
         .background(HOVER)
         .rounded(6.0),
     );
-    tree.add_child(bubble, DocPopup::embedded(text, None).fit());
+    if !files.is_empty() {
+        let c = clicks.clone();
+        super::media::MediaStrip::add(tree, bubble, files, move |path| {
+            c.borrow_mut().push(ChatClick::OpenMedia(path))
+        });
+    }
+    if !text.is_empty() {
+        tree.add_child(bubble, DocPopup::embedded(&text, None).fit());
+    }
     column
 }
 

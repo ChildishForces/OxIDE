@@ -322,8 +322,8 @@ impl Workbench {
 /// system's default for it.
 pub fn open_with(program: &str, file: &Path) -> Result<(), String> {
     if program.is_empty() {
-        let url = format!("file://{}", file.display());
-        return if oxide_ui::open_url(&url) {
+        // `open_url` takes only web pages (D-605): a file goes to its app.
+        return if oxide_ui::open_file(file) {
             Ok(())
         } else {
             Err(format!("Can't open {}", file.display()))

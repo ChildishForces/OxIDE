@@ -2442,14 +2442,19 @@ impl Terminal {
                 self.groups.iter().position(|g| g.bar == bar)
             };
             let Some(fg) = from_group else { continue };
-            let (from, pos, dropped) = match drag {
-                TabDrag::Move { from, pos } => (from, pos, false),
-                TabDrag::Drop { from, pos } => (from, pos, true),
+            let (from, pos, dropped, shown) = match drag {
+                TabDrag::Move { from, pos } => (from, pos, false, None),
+                TabDrag::Drop { from, pos, slot } => (from, pos, true, slot),
             };
             let width = tree
                 .get_mut_quiet::<TabBar>(bar)
                 .map_or(100.0, |b| b.dragged_width());
-            let target = self.drop_target(tree, pos, editor_area);
+            // Dropped on its own bar: where the target was shown (the bar
+            // has let go of the drag by now, D-1136).
+            let target = match shown {
+                Some(s) => Some(DropAt::Bar(fg, s)),
+                None => self.drop_target(tree, pos, editor_area),
+            };
             // Room on the bar it would go to; none elsewhere.
             for g in 0..self.groups.len() {
                 let slot = match target {

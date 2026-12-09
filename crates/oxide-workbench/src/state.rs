@@ -171,6 +171,9 @@ pub struct Workspace {
     /// Per area: the pane's size when open (logical px); the left split's
     /// is its share of the column (0 to 1, D-222).
     pub sizes: [Option<f32>; 6],
+    /// Each tool window's own size when open (logical px), by its id
+    /// without `toolwindow.` (D-1142): what its area takes when it shows.
+    pub window_sizes: std::collections::BTreeMap<String, f32>,
     /// The editors' minimap was hidden (D-147), from before it became a
     /// setting (D-160): read once to carry it over, no longer written.
     pub minimap: Option<bool>,
@@ -293,6 +296,7 @@ impl Workspace {
                 "sizes": self.sizes,
                 "anchors": self.anchors,
                 "view_modes": self.view_modes,
+                "window_sizes": self.window_sizes,
             },
             "settings": self.settings,
             "run": self.run,
@@ -392,6 +396,14 @@ impl Workspace {
             mnemonics: marks.1,
             bookmark_notes: marks.2,
             view_modes: tw["view_modes"].clone(),
+            window_sizes: tw["window_sizes"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_f64()? as f32)))
+                        .collect()
+                })
+                .unwrap_or_default(),
             anchors: tw["anchors"]
                 .as_object()
                 .map(|m| {
@@ -551,6 +563,11 @@ mod tests {
             view_modes: json!({ "modes": { "terminal": "float" }, "frames": { "terminal": [10.0, 20.0, 500.0, 300.0] }, "shown": ["terminal"] }),
             folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
             anchors: [("structure".to_string(), "right".to_string())].into(),
+            window_sizes: [
+                ("project".to_string(), 320.0),
+                ("terminal".to_string(), 180.0),
+            ]
+            .into(),
             recent: vec![
                 PathBuf::from("/p/app/src/lib.rs"),
                 PathBuf::from("/p/app/src/main.rs"),

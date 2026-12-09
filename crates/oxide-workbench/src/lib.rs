@@ -704,6 +704,18 @@ fn path_components(path: &Path) -> Vec<String> {
 }
 
 /// The pair `a` is in, and whether it's the pair's second.
+/// What a tool window's own size is kept under (D-1142): its id, and for
+/// the bottom row (a height, not a width) `@bottom` after it.
+fn window_size_key(action: &Action, a: usize) -> String {
+    let id = action.as_str();
+    let id = id.strip_prefix("toolwindow.").unwrap_or(id);
+    if a == Anchor::Bottom.index() {
+        format!("{id}@bottom")
+    } else {
+        id.to_string()
+    }
+}
+
 fn pair_of(a: usize) -> (usize, bool) {
     let p = PAIRS
         .iter()
@@ -2926,6 +2938,11 @@ pub struct Workbench {
     /// and the size last set and the room it was set in.
     pair_fraction: [f32; 3],
     pair_set: [Option<(f32, f32)>; 3],
+    /// Each tool window's own size when open, by its action (D-1142),
+    /// and per area the window whose size the area holds now: switching
+    /// to another records it, then takes the other's.
+    window_sizes: std::collections::BTreeMap<String, f32>,
+    sized_by: [Option<String>; AREAS],
     /// Tool windows' header controls (D-241): the window's toggle, the
     /// controls' box and what each does; their clicks (control box, button).
     /// Each window's controls: its action, their group, what each does
@@ -4267,6 +4284,9 @@ impl Workbench {
                 oxide_ui::kit::widgets::PopUpButton::new(Vec::new(), 0)
                     .flat()
                     .chevron()
+                    // As tall as the project and branch widgets beside it
+                    // (D-1140).
+                    .flat_height(project_widget::height)
                     .on_change(move |_, i| asked.set(Some(i))),
             )
         };
@@ -5223,6 +5243,8 @@ impl Workbench {
             tab_menu: None,
             pair_fraction: [0.5; 3],
             pair_set: [None; 3],
+            window_sizes: Default::default(),
+            sized_by: Default::default(),
             panel_edges,
             panel_edges_blur: false,
             tool_controls,
@@ -15586,6 +15608,11 @@ impl Workbench {
             self.run_menu
                 .show_items(tree, anchor, rows, selected, below);
         }
+        // At the title bar's right: its right edge with the button's,
+        // growing from its top right (D-1141).
+        if let Some(p) = self.run_menu.popup() {
+            tree.align_overlay_end(p);
+        }
     }
 
     /// Is this configuration running, or being debugged (D-641)?
@@ -22117,9 +22144,9 @@ impl Workbench {
     /// A group left empty slides out.
     fn drag_tab(&mut self, tree: &mut WidgetTree, drag: oxide_ui::kit::widgets::TabDrag) {
         use oxide_ui::kit::widgets::{TabBar, TabDrag};
-        let (from, pos, dropped) = match drag {
-            TabDrag::Move { from, pos } => (from, pos, false),
-            TabDrag::Drop { from, pos } => (from, pos, true),
+        let (from, pos, dropped, shown) = match drag {
+            TabDrag::Move { from, pos } => (from, pos, false, None),
+            TabDrag::Drop { from, pos, slot } => (from, pos, true, slot),
         };
         let width = tree
             .get_mut_quiet::<TabBar>(self.editors.tab_bar)
@@ -22136,11 +22163,16 @@ impl Workbench {
             } else {
                 &self.other_groups[g - 1]
             };
-            let shown = !tree.is_hidden(group.tab_bar);
-            let on_bar = tree
-                .get_mut_quiet::<TabBar>(group.tab_bar)
-                .filter(|b| shown && b.over(pos))
-                .map(|b| b.slot_at_pos(pos));
+            let visible = !tree.is_hidden(group.tab_bar);
+            // Dropped on its own bar: where the target was shown (the bar
+            // has let go of the drag by now, D-1136).
+            let on_bar = if g == 0 && dropped {
+                shown
+            } else {
+                tree.get_mut_quiet::<TabBar>(group.tab_bar)
+                    .filter(|b| visible && b.over(pos))
+                    .map(|b| b.slot_at_pos(pos))
+            };
             if let Some(slot) = on_bar {
                 target = Some((g, slot));
                 break;
@@ -22328,10 +22360,18 @@ impl Workbench {
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
+            // The size the area holds is its window's (D-1142).
+            if let (Some(id), Some(size), (_, false)) = (&self.sized_by[a], ws.sizes[a], pair_of(a))
+            {
+                ws.window_sizes.insert(id.clone(), size);
+            }
             // A pair's second is its share of their place (D-222, D-394).
             if let (p, true) = pair_of(a) {
                 ws.sizes[a] = Some(self.pair_fraction[p]);
             }
+        }
+        for (id, size) in &self.window_sizes {
+            ws.window_sizes.entry(id.clone()).or_insert(*size);
         }
         ws.settings = self.settings.project_values();
         // Shared through version control (S21): written there too.
@@ -22708,6 +22748,9 @@ impl Workbench {
         // Their buttons in the order they were dragged to (D-383).
         let order = ws.stripes.clone();
         self.apply_stripe_order(tree, &order);
+        // Each area's size is its shown window's again as it shows below.
+        self.window_sizes = ws.window_sizes.clone();
+        self.sized_by = Default::default();
         for a in 0..AREAS {
             // A pair's second is a share of their place (D-222, D-394); a
             // height from before (D-220, D-221) goes back to half.
@@ -25420,11 +25463,40 @@ impl Workbench {
         }
         area.shown = Some(w);
         let content = area.windows[w].1;
-        if !self.area_visible(tree, a) {
+        let visible = self.area_visible(tree, a);
+        self.take_window_size(tree, a, w, visible);
+        if !visible {
             self.set_area_visible(tree, a, true, true);
         }
         if focus && let Some(f) = Self::first_focusable(tree, content) {
             tree.set_focus(Some(f));
+        }
+    }
+
+    /// The area takes the size its new window `w` last had (D-1142),
+    /// after keeping the one it had for the window it held: gliding to it
+    /// when the area shows (`visible`), else opening at it. A pair's second
+    /// area is a share of its place (D-222), so it keeps that.
+    fn take_window_size(&mut self, tree: &mut WidgetTree, a: usize, w: usize, visible: bool) {
+        use oxide_ui::kit::widgets::{animate_pane_size, pane_size};
+        if pair_of(a).1 {
+            return;
+        }
+        let split = self.areas[a].split;
+        let id = window_size_key(&self.areas[a].windows[w].0, a);
+        if let Some(prev) = self.sized_by[a].replace(id.clone())
+            && prev != id
+            && let Some(size) = pane_size(tree, split)
+        {
+            self.window_sizes.insert(prev, size);
+        }
+        if !self.settings.bool("appearance.tool_window_sizes") {
+            return;
+        }
+        if let Some(&size) = self.window_sizes.get(&id)
+            && pane_size(tree, split) != Some(size)
+        {
+            animate_pane_size(tree, split, size, visible && !theme::motion::instant());
         }
     }
 
@@ -29485,8 +29557,12 @@ impl Workbench {
             tree.close_overlay(o);
             return;
         }
-        // Under it, its right edge with the gear's (kept in the window).
-        self.show_gear_menu(tree, (r.x + r.w - 220.0, r.y + r.h + 4.0));
+        // Under it, its right edge with the gear's (kept in the window),
+        // growing from its top right (D-1140, D-1141).
+        self.show_gear_menu(tree, (r.x + r.w, r.y + r.h + 4.0));
+        if let Some((o, _)) = &self.gear_menu {
+            tree.align_overlay_end(*o);
+        }
     }
 
     /// The gear's menu at `at` (D-327); also Quick Switch Scheme's (⌃`,
@@ -48538,6 +48614,7 @@ pub(crate) mod tests {
         let left = wb.other_groups[0].tab_bar;
         let l = tree.frame(left);
         let end = (l.x + l.w - 60.0, l.y + l.h / 2.0);
+                slot: Some(0),
         wb.drag_tab(&mut tree, TabDrag::Move { from: 2, pos: end });
         layout(&mut tree);
         let room = |tree: &mut WidgetTree, id| {
@@ -48548,7 +48625,14 @@ pub(crate) mod tests {
         };
         assert_eq!(room(&mut tree, left), Some(1), "after its tab");
         assert_eq!(room(&mut tree, bar), None, "not in its own");
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 2, pos: end });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 2,
+                pos: end,
+                slot: None,
+            },
+        );
         assert_eq!(
             names(&wb.editors),
             ["a.txt", "b.txt"],
@@ -48563,7 +48647,14 @@ pub(crate) mod tests {
         layout(&mut tree);
         let l = tree.frame(wb.other_groups[0].tab_bar);
         let on = (l.x + 10.0, l.y + l.h / 2.0);
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 1, pos: on });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 1,
+                pos: on,
+                slot: None,
+            },
+        );
         assert_eq!(names(&wb.editors), ["a.txt", "b.txt"]);
         assert_eq!(wb.editors.selected, Some(0));
         perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
@@ -48572,7 +48663,14 @@ pub(crate) mod tests {
         // Dropped on the other group's text: at its end.
         let island = tree.frame(wb.other_groups[0].container);
         let mid = (island.x + island.w / 2.0, island.y + island.h / 2.0);
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 0, pos: mid });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 0,
+                pos: mid,
+                slot: None,
+            },
+        );
         assert_eq!(names(&wb.editors), ["a.txt", "b.txt", "c.txt"]);
         assert!(wb.other_groups.is_empty(), "the emptied group went");
         assert!(!wb.group_order(&tree).contains(&right));
@@ -48588,6 +48686,60 @@ pub(crate) mod tests {
         let text =
             |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
         let status = |tree: &mut WidgetTree, wb: &Workbench| {
+    /// A tab dragged with the mouse and let go lands where its target was
+    /// shown, though the bar's own drop is handled later, from a queue,
+    /// when the bar has let go of the drag (D-1136): dragged left over a
+    /// tab, the target moves before it once the pointer is three quarters
+    /// of the way back across it, short of its middle.
+    #[test]
+    fn an_editor_tab_dropped_lands_where_its_target_was_shown() {
+        use oxide_ui::kit::widgets::TabBar;
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |tree: &mut WidgetTree| {
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, &mut text);
+        };
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(f)).unwrap();
+        }
+        for _ in 0..200 {
+            layout(&mut tree);
+            if !tree.update(1.0 / 60.0) {
+                break;
+            }
+        }
+        layout(&mut tree);
+        let bar = wb.editors.tab_bar;
+        let (b, c) = {
+            let t = tree.get_mut_quiet::<TabBar>(bar).unwrap();
+            (t.tab_rect(1), t.tab_rect(2))
+        };
+        let y = c.y + c.h / 2.0;
+        // Past b.txt's middle, short of its three quarters.
+        let x = b.x + b.w * 0.7;
+        tree.mouse_down((c.x + 10.0, y), MouseButton::Left, 1);
+        wb.run_open_queues(&mut tree);
+        for _ in 0..3 {
+            tree.mouse_moved((x, y));
+            wb.run_open_queues(&mut tree);
+        }
+        let shown = tree.get_mut_quiet::<TabBar>(bar).unwrap().drop_slot();
+        assert_eq!(shown.map(|(s, _)| s), Some(1), "the target before b.txt");
+        tree.mouse_up((x, y), MouseButton::Left);
+        wb.run_open_queues(&mut tree);
+        let names: Vec<String> = wb
+            .editors
+            .docs
+            .iter()
+            .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.txt", "c.txt", "b.txt"], "dropped where shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
             tree.get_mut::<Label>(wb.status_left)
                 .unwrap()
                 .text()
@@ -49886,6 +50038,65 @@ pub(crate) mod tests {
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (2, 1));
         assert_eq!(tree.focused(), Some(editor));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each tool window keeps its own size (D-1142): another one in the
+    /// area glides to its own, the size it had comes back with it, and the
+    /// sizes are remembered; off, an area keeps one size.
+    #[test]
+    fn tool_windows_keep_their_own_sizes_in_an_area() {
+        use oxide_ui::kit::widgets::{pane_size, set_pane_size};
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1400.0, 900.0), 1.0, &mut text);
+        let mut settle = |tree: &mut WidgetTree| {
+            let mut frames = 0;
+            while tree.update(1.0 / 120.0) {
+                tree.layout((1400.0, 900.0), 1.0, &mut text);
+                frames += 1;
+            }
+            tree.layout((1400.0, 900.0), 1.0, &mut text);
+            frames
+        };
+        let split = wb.areas[0].split;
+        let (one, two) = (
+            wb.areas[0].windows[0].0.clone(),
+            wb.areas[0].windows[1].0.clone(),
+        );
+        wb.show_tool_window(&mut tree, &one, false);
+        settle(&mut tree);
+        set_pane_size(&mut tree, split, 300.0);
+        settle(&mut tree);
+        // The second has no size of its own yet: it takes the area's.
+        wb.show_tool_window(&mut tree, &two, false);
+        assert_eq!(settle(&mut tree), 0, "nothing to glide to");
+        set_pane_size(&mut tree, split, 420.0);
+        settle(&mut tree);
+        // Back to the first: it glides to its 300.
+        wb.show_tool_window(&mut tree, &one, false);
+        assert!(settle(&mut tree) > 5, "glided");
+        assert_eq!(pane_size(&mut tree, split), Some(300.0));
+        // Hidden, then the second opens at its own 420.
+        wb.hide_area(&mut tree, 0);
+        settle(&mut tree);
+        wb.show_tool_window(&mut tree, &two, false);
+        settle(&mut tree);
+        assert_eq!(pane_size(&mut tree, split), Some(420.0));
+        // Remembered with the workspace, by id.
+        let ws = wb.capture_state(&mut tree);
+        let key = |a: &Action| a.as_str().strip_prefix("toolwindow.").unwrap().to_string();
+        assert_eq!(ws.window_sizes.get(&key(&one)), Some(&300.0));
+        assert_eq!(ws.window_sizes.get(&key(&two)), Some(&420.0));
+        // Off: the area keeps the size it has.
+        wb.settings.set(
+            "appearance.tool_window_sizes",
+            Some(serde_json::json!(false)),
+            settings::Scope::Global,
+        );
+        wb.show_tool_window(&mut tree, &one, false);
+        assert_eq!(settle(&mut tree), 0);
+        assert_eq!(pane_size(&mut tree, split), Some(420.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

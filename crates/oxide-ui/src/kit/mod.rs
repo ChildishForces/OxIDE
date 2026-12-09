@@ -350,6 +350,12 @@ impl EventCx<'_> {
         id
     }
 
+    /// Have overlay `id` scale and fade in and out
+    /// (`WidgetTree::animate_overlay`, D-1139): a dropdown.
+    pub fn animate_overlay(&mut self, id: WidgetId) {
+        self.tree.animate_overlay(id);
+    }
+
     /// Open an overlay owned by another (a submenu by its menu, D-231): a
     /// click in it doesn't dismiss the owner; closing the owner closes it.
     pub fn show_overlay_from<W: Widget>(
@@ -461,6 +467,15 @@ thread_local! {
 
 /// The answer the next [`EventCx::choose_folder`] without a window gets
 /// (tests and verifiers stand in for the panel; else `None`).
+/// Whether two rects (logical px) are the same, to half a pixel: a
+/// dropdown's anchor and the button it hangs from (D-1132).
+pub fn same_rect(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.5
+        && (a.y - b.y).abs() < 0.5
+        && (a.w - b.w).abs() < 0.5
+        && (a.h - b.h).abs() < 0.5
+}
+
 pub fn answer_next_folder_choice(path: Option<std::path::PathBuf>) {
     FOLDER_ANSWER.with_borrow_mut(|a| *a = path);
 }
@@ -781,6 +796,17 @@ pub trait Widget: Any {
         0.0
     }
 
+    /// Whether the part of it at `anchor` (window px; `frame` is its own)
+    /// is a button a dropdown hangs from (D-1132): a click there while
+    /// the dropdown is open only closes it. For a widget drawing buttons
+    /// itself (a status bar's segments, an icon bar's icons, a search
+    /// field's history); a dropdown anchored to a widget's whole frame, or
+    /// opened by it, needs none.
+    fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {
+        let _ = (frame, anchor);
+        false
+    }
+
     /// An overlay this widget opened (from one of its events) closed, by
     /// any means: chosen from, Escape, a click elsewhere (D-274). It's
     /// repainted after.
@@ -800,6 +826,22 @@ pub trait Widget: Any {
     /// straight into the frame, at no cost.
     fn composite(&self) -> Option<Composite> {
         None
+    }
+
+    /// The selected row or item, from its frame's top left (logical px),
+    /// for a widget that moves a selection with the keys (a tree, a list;
+    /// D-1141). After an action or key it handled moves it, the scroll
+    /// views above it scroll to show it, as `reveal_rect` would. `None`:
+    /// nothing selected, or no selection (the default).
+    fn selection_rect(&self) -> Option<Rect> {
+        None
+    }
+
+    /// Shown as an overlay, scale in from the corner it opens from as it
+    /// fades in, and out again as it closes (menus, D-1139;
+    /// `WidgetTree::animate_overlay` does it for any overlay).
+    fn animates_as_overlay(&self) -> bool {
+        false
     }
 
     /// Fill in this widget's accessibility node (role defaults to

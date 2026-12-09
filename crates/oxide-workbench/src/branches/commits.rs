@@ -73,6 +73,8 @@ struct Shared {
     footer: bool,
     close: bool,
     now: i64,
+    /// The list, whose scroll view follows the keys (D-1141).
+    list: Option<WidgetId>,
 }
 
 /// The box: OpenIDEA's surface, and the keys.
@@ -135,6 +137,14 @@ impl Widget for CommitsBox {
                 let d = if *action == actions::MOVE_DOWN { 1 } else { -1 };
                 let to = at.map_or(0, |a| (a as i32 + d).rem_euclid(n));
                 s.active = Some(sel[to as usize]);
+                // The row shown in the list's scroll view (D-1141).
+                if let Some(list) = s.list
+                    && let Some(f) = cx.widget_frame(list)
+                {
+                    let h = row_h();
+                    let y = f.y + sel[to as usize] as f32 * h;
+                    cx.reveal_rect_in(list, Rect::new(f.x, y, 1.0, h));
+                }
             }
         } else if *action == actions::INSERT_NEWLINE {
             s.chosen = s.active;
@@ -394,6 +404,8 @@ impl CommitsPopup {
                 window: Default::default(),
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(overlay);
         let pad = |v: f32| LengthPercentage::length(v);
         let header = tree.add_child(
             overlay,
@@ -458,6 +470,7 @@ impl CommitsPopup {
                 },
             ))
         };
+        shared.borrow_mut().list = list;
         if let Some(f) = footer {
             tree.add_child(overlay, Hairline(BORDER.into()));
             let row = tree.add_child(
@@ -489,7 +502,7 @@ impl CommitsPopup {
     }
 
     pub fn is_open(&self, tree: &WidgetTree) -> bool {
-        tree.contains(self.overlay)
+        tree.is_overlay(self.overlay)
     }
 
     pub fn item(&self, i: usize) -> Option<Item> {

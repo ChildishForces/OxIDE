@@ -314,6 +314,14 @@ impl SearchField {
 }
 
 impl Widget for SearchField {
+    /// Its history hangs from its leading button: a click there only
+    /// closes it (D-1132).
+    fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {
+        self.parts(frame)
+            .iter()
+            .any(|&(p, r)| p == Part::Leading && crate::kit::same_rect(r, anchor))
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;

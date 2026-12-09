@@ -876,7 +876,7 @@ impl Widget for TableView {
                 x + self.widths[c] > body.x && x < body.x + body.w
             })
             .collect();
-        let grid = theme::BORDER.get();
+        let grid = theme::TABLE_GRID.get();
         let focused = cx.is_focused() && cx.is_window_focused();
         let sel_fill = if focused {
             theme::SELECTION.get().with_alpha(0.35)
@@ -953,7 +953,7 @@ impl Widget for TableView {
         let header = Rect::new(body.x, b.y, body.w, HEADER_H);
         cx.scene.quad(Quad::fill(
             Rect::new(b.x, b.y, b.w, HEADER_H),
-            theme::FILL.get(),
+            theme::TABLE_GRID_HEADER.get(),
         ));
         cx.scene.push_clip(header);
         let mut bold = st.clone();
@@ -1003,7 +1003,8 @@ impl Widget for TableView {
         ));
         // ── The row numbers ──
         let gutter = Rect::new(b.x, body.y, g, body.h);
-        cx.scene.quad(Quad::fill(gutter, theme::FILL.get()));
+        cx.scene
+            .quad(Quad::fill(gutter, theme::TABLE_GRID_HEADER.get()));
         cx.scene.push_clip(gutter);
         let mut small = ui_style(theme::UI_FONT_SIZE - 1.0);
         small.weight = 400.0;

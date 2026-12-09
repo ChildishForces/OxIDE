@@ -5805,7 +5805,7 @@ impl EditorView {
         cx.scene.quad(
             Quad::fill(r, theme::BG.get())
                 .rounded(6.0)
-                .border(1.0, theme::POPUP_BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
         cx.scene
             .push_clip(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0));
@@ -9998,9 +9998,16 @@ impl Widget for EditorView {
         self.sync_wrap();
         let before = self.state();
         let edited_line = before.caret_line;
+        // The caret shows solid again after a command it carries out, not
+        // after one it only passes on (a tool window's toggle reaching the
+        // focused editor first; D-1141).
+        let epoch = self.blink_epoch;
         self.blink_epoch = Instant::now();
         let folds = self.fold_generation;
         let handled = self.command(action);
+        if !handled {
+            self.blink_epoch = epoch;
+        }
         // Its tooltip may fall on rows a scroll blitted: draw it all.
         use oxide_ui::kit::actions::{NEXT_ERROR, PREVIOUS_ERROR};
         if handled && (*action == NEXT_ERROR || *action == PREVIOUS_ERROR) {
@@ -10543,6 +10550,27 @@ mod tests {
         e.buffer.set_caret(at, false);
         e.fold_by_default(&[(0, 2), (5, 8)]);
         assert_eq!(e.collapsed_lines(), [(0, 2)]);
+    }
+
+    /// The caret's blink starts again after a command the editor carries
+    /// out, not after one it only passes on, as a tool window's toggle
+    /// reaching the focused editor first (D-1141).
+    #[test]
+    fn only_commands_it_carries_out_restart_the_blink() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("abc\ndef\n");
+        tree.set_focus(Some(id));
+        let mut ts = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 2.0, &mut ts);
+        let epoch = |tree: &mut oxide_ui::kit::WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(id).unwrap().blink_epoch
+        };
+        let before = epoch(&mut tree);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tree.perform_action(&Action::new("toolwindow.project"));
+        assert_eq!(epoch(&mut tree), before, "passed on: blinking as it was");
+        tree.perform_action(&MOVE_RIGHT);
+        assert!(epoch(&mut tree) > before, "moved: solid again");
     }
 
     /// Focus Gutter (S21): the keys move among the gutter's icons, Enter

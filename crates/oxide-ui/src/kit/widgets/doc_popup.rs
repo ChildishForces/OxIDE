@@ -3344,7 +3344,7 @@ impl Widget for DocPopup {
             cx.scene.quad(
                 Quad::fill(b, BG.get())
                     .rounded(RADIUS)
-                    .border(1.0, theme::BORDER.get()),
+                    .border(1.0, theme::MENU_BORDER.get()),
             );
         }
         cx.scene.push_clip(self.clip_rect());

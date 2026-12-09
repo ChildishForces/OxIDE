@@ -34,7 +34,7 @@ Turn on **Sync with OS** in the same settings, and OxIDE uses **Preferred light 
 
 **View ▸ Zoom IDE** has **Zoom In IDE**, **Zoom Out IDE** and **Reset IDE Zoom**. They make everything bigger or smaller at once (menus, tool windows, the editor, popups), as a browser zooms a page, in steps from 80% to 250%. The step is the **Zoom IDE** setting in **Settings ▸ Appearance & Behavior ▸ Appearance**, kept until you change it.
 
-**UI font** in the same settings sets the font of menus, tool windows and the rest of the UI (the editor has its own; see [The editor font](doc:appearance#the-editor-font)). Its default is Inter, which comes with OxIDE. To make the UI's text bigger, zoom the IDE.
+**UI font** in the same settings sets the font of menus, tool windows and the rest of the UI (the editor has its own; see [The editor font](doc:appearance#the-editor-font)). Its default is Inter, which comes with OxIDE. Its list shows each font in itself, as do the editor's and the console's font lists. To make the UI's text bigger, zoom the IDE.
 
 ## Editing colors in Settings
 
@@ -161,6 +161,7 @@ In **Settings ▸ Appearance & Behavior ▸ Appearance**:
 |---|---|---|
 | **Show breadcrumbs in the status bar** | on | The path to the code at the caret, at the left of the status bar. |
 | **Show scrollbars** | on | Scrollbars where content is taller or wider than its view. Off hides them; the editor's error stripe stays. |
+| **Remember each tool window's size** | on | Each tool window keeps the width or height you last gave it: when another tool window opens in the same place, the place glides to that window's size. Off: a place keeps one size, whichever tool window it shows. See doc:tool-windows#the-six-places. |
 | **Show indent guides in trees** | off | A faint vertical line down each level of the Project, Structure and other tool windows' trees. |
 | **Blur the edges of tool windows' content (experimental)** | off | Content scrolls under a blurred title and blurs at the bottom while there's more below. Off: a hairline under the title once you've scrolled. |
 

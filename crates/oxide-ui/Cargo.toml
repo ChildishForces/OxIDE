@@ -30,13 +30,19 @@ muda.workspace = true
 # Same version wgpu-hal uses, so these are the same CAMetalLayer types.
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation"] }
 # Native layers' geometry (D-347).
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFURL", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData", "NSDictionary", "NSLocale"] }
 # The window's title bar and toolbar style (D-111); the versions muda uses.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "NSSound", "NSTrackingArea", "NSImage", "NSBezierPath", "NSColor", "NSEvent", "NSWorkspace", "NSAccessibility", "NSMenu", "NSMenuItem", "block2"] }
 # The file picker's completion handler (D-285).
 block2 = "0.6"
+# A video's poster frame for agent chats' previews (D-1137).
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetImageGenerator", "objc2-core-media", "objc2-core-graphics", "objc2-core-foundation"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
+# Pictures the pure Rust decoders can't read (HEIC, TIFF), as thumbnails (D-1137).
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 raw-window-handle = "0.6"
 
 # The UI kitchen sink (D-369): `cargo run -p oxide-ui --example kitchen-sink`.

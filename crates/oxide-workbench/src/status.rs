@@ -166,6 +166,14 @@ impl Widget for Segments {
         self.shaped.clear();
     }
 
+    /// Its buttons' popups hang from them: a click on the button only
+    /// closes its open popup (D-1132).
+    fn is_dropdown_button(&self, _frame: Rect, anchor: Rect) -> bool {
+        self.items()
+            .iter()
+            .any(|&(r, _)| oxide_ui::kit::same_rect(r, anchor))
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -286,6 +294,13 @@ type SearchParts = (WidgetId, WidgetId, Rc<Cell<Option<SearchIds>>>);
 
 /// The popup, its rows' values, and the row chosen.
 type OpenChoices<T> = (WidgetId, Vec<T>, Rc<Cell<Option<usize>>>);
+
+impl<T> Choices<T> {
+    /// The open popup's overlay, if one's open.
+    pub fn popup(&self) -> Option<WidgetId> {
+        self.open.as_ref().map(|o| o.0)
+    }
+}
 
 impl<T> Default for Choices<T> {
     fn default() -> Self {
@@ -559,6 +574,8 @@ impl<T: Clone> Choices<T> {
                 ..Default::default()
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(popup);
         // The field: the kit's search field, bordered (D-450).
         let field_box = tree.add_child(
             popup,
@@ -614,7 +631,7 @@ impl<T: Clone> Choices<T> {
         let (scroll, doc) = scroll_view(tree, popup, Style::default());
         if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
             v.set_top_hairline(true);
-            v.set_top_hairline_color(theme::BORDER);
+            v.set_top_hairline_color(theme::MENU_BORDER);
             v.style.flex_grow = 0.0;
             v.style.flex_shrink = 0.0;
             v.style.size.height = Dimension::length(list_height(main.len()));
@@ -653,7 +670,7 @@ impl<T: Clone> Choices<T> {
                 },
                 ..Default::default()
             })
-            .background(theme::BORDER),
+            .background(theme::MENU_BORDER),
         );
         let (c, i) = (chosen.clone(), ids.clone());
         let mut foot = PopupList::new(pinned.to_vec(), 0)
@@ -825,6 +842,8 @@ impl<T: Clone> Choices<T> {
                 ..Default::default()
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(popup);
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let c = chosen.clone();
         let mut list = PopupList::new(items, 0)
@@ -1222,6 +1241,62 @@ mod tests {
         assert_eq!(step((true, 0), 0, 1, true), Some((true, 0)));
         // No footer: the list wraps.
         assert_eq!(step((false, 2), 3, 0, true), Some((false, 0)));
+    }
+
+    /// A click on a status bar button whose popup is open only closes
+    /// it (D-1132): the button doesn't hear it, so nothing opens it again.
+    #[test]
+    fn a_click_on_its_button_closes_the_popup() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(24.0),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let clicks: Rc<RefCell<Vec<Button>>> = Rc::default();
+        let mut segments = Segments::new(clicks.clone());
+        segments.set_segments(vec![
+            Segment::button("LF", Button::LineEnding),
+            Segment::button("UTF-8", Button::Encoding),
+        ]);
+        let bar = tree.add_child(root, segments);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let anchor = tree
+            .get_mut_quiet::<Segments>(bar)
+            .and_then(|s| s.button_rect(Button::LineEnding))
+            .unwrap();
+        let at = (anchor.x + anchor.w / 2.0, anchor.y + anchor.h / 2.0);
+        let mut c: Choices<usize> = Choices::default();
+        c.show(
+            &mut tree,
+            anchor,
+            vec![("LF".into(), 0), ("CRLF".into(), 1)],
+            Some(0),
+        );
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        assert_eq!(tree.overlays().len(), 1);
+        assert!(tree.mouse_down(at, winit::event::MouseButton::Left, 1));
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        assert!(tree.overlays().is_empty(), "the popup closed");
+        assert!(clicks.borrow().is_empty(), "and the button wasn't clicked");
+        // Its neighbour still hears a click that closes the popup.
+        c.show(&mut tree, anchor, vec![("LF".into(), 0)], Some(0));
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let other = tree
+            .get_mut_quiet::<Segments>(bar)
+            .and_then(|s| s.button_rect(Button::Encoding))
+            .unwrap();
+        let at = (other.x + other.w / 2.0, other.y + other.h / 2.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        assert!(tree.overlays().is_empty());
+        assert_eq!(*clicks.borrow(), vec![Button::Encoding]);
     }
 
     /// A row chosen closes the popup; asking for inline clicks first (as

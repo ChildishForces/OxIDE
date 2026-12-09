@@ -158,6 +158,9 @@ impl Scene {
             put_f32(out, g.opacity);
             put_f32(out, g.offset.0);
             put_f32(out, g.offset.1);
+            put_f32(out, g.scale);
+            put_f32(out, g.anchor.0);
+            put_f32(out, g.anchor.1);
             put_u32(out, g.parent.unwrap_or(u32::MAX));
             put_u32(out, g.depth);
         }
@@ -208,6 +211,8 @@ impl Scene {
             let clip = r.rect()?;
             let opacity = r.f32()?;
             let offset = (r.f32()?, r.f32()?);
+            let scale = r.f32()?;
+            let anchor = (r.f32()?, r.f32()?);
             let parent = r.u32()?;
             let depth = r.u32()?;
             self.groups.push(Group {
@@ -215,6 +220,8 @@ impl Scene {
                 clip,
                 opacity,
                 offset,
+                scale,
+                anchor,
                 parent: (parent != u32::MAX).then_some(parent),
                 depth,
             });

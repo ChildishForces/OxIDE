@@ -198,6 +198,12 @@ pub struct SlashCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
     UserChunk(String),
+    /// A picture in your message, sent inline (base64, decoded here, off
+    /// the UI thread): a replayed session's pasted image (D-1137).
+    UserImage {
+        mime: String,
+        data: Vec<u8>,
+    },
     AgentChunk(String),
     ThoughtChunk(String),
     ToolCall(ToolCall),
@@ -354,6 +360,20 @@ pub fn content_text(v: &Value) -> String {
     }
 }
 
+/// An `image` block's picture, when it carries one inline: its MIME type
+/// and bytes.
+fn inline_image(v: &Value) -> Option<(String, Vec<u8>)> {
+    use base64::Engine;
+    if v["type"].as_str() != Some("image") {
+        return None;
+    }
+    let data = v["data"].as_str().filter(|d| !d.is_empty())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .ok()?;
+    Some((v["mimeType"].as_str().unwrap_or("").to_string(), bytes))
+}
+
 fn opt_str(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
@@ -463,7 +483,10 @@ pub fn config_options(v: &Value) -> Vec<ConfigOption> {
 pub fn session_update(u: &Value) -> SessionUpdate {
     let kind = u["sessionUpdate"].as_str().unwrap_or("");
     match kind {
-        "user_message_chunk" => SessionUpdate::UserChunk(content_text(&u["content"])),
+        "user_message_chunk" => match inline_image(&u["content"]) {
+            Some((mime, data)) => SessionUpdate::UserImage { mime, data },
+            None => SessionUpdate::UserChunk(content_text(&u["content"])),
+        },
         "compaction_update" => SessionUpdate::Compaction {
             id: u["compactionId"].as_str().unwrap_or("").to_string(),
             status: u["status"].as_str().unwrap_or("in_progress").to_string(),

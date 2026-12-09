@@ -128,7 +128,7 @@ impl Widget for SwitcherView {
         cx.scene.quad(
             Quad::fill(b, theme::POPUP.get())
                 .rounded(8.0)
-                .border(1.0, theme::POPUP_BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
         let head = oxide_render::TextStyle {
             weight: 600.0,

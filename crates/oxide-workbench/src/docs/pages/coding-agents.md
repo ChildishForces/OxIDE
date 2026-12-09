@@ -116,6 +116,8 @@ Links the agent mentions, such as issues, pull requests, commits, websites and d
 
 Attachments show as chips above your text; click a chip's ✕ to remove it.
 
+Once sent, pictures and videos show as thumbnails in your message, above its text (a video by a frame from it, with a play mark), and the other attachments are named under it. Click a thumbnail to open it: a picture in OxIDE's image viewer, a video in your system's video player. Sessions you reopen show their pictures the same way, as long as the files are still there.
+
 ## Permission requests
 
 When the agent wants to do something its mode doesn't allow on its own, such as running a command or editing a file, the chat shows a card, "Allow …?", with the agent's options (for example allowing it once, always, or rejecting it). Click one to answer; the chat keeps a line saying what you chose. If you stop the turn, unanswered requests are canceled.

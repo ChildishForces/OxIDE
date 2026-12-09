@@ -673,6 +673,8 @@ impl BranchesPopup {
                 window: Default::default(),
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(overlay);
         // The search row: the field, Fetch, Options.
         let pad = |v: f32| LengthPercentage::length(v);
         let row = tree.add_child(
@@ -806,7 +808,7 @@ impl BranchesPopup {
     }
 
     pub fn is_open(&self, tree: &WidgetTree) -> bool {
-        tree.contains(self.overlay)
+        tree.is_overlay(self.overlay)
     }
 
     pub fn close(&mut self, tree: &mut WidgetTree) {

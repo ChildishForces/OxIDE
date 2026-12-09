@@ -110,6 +110,8 @@ The places come in pairs: a side's top and bottom, and the bottom row's left and
 
 The bottom tool windows span the full width under the editor and the side columns. Drag the edge between a tool window and the editor to make it bigger or smaller.
 
+Each tool window keeps its own size. Make Project wide and Commit narrow, and the left column glides between those widths as you switch from one to the other; a place that's hidden opens at the size of the window it shows. The share between the two places of a pair stays as it is. To give a place one size whichever window it shows, turn off **Remember each tool window's size** in **Settings ▸ Appearance & Behavior ▸ Appearance** (doc:appearance#other-display-options).
+
 ## Moving a tool window
 
 You can move any tool window to any of the six places.
@@ -188,6 +190,7 @@ OxIDE's window is a darker shell with the editor and each tool window area on it
 OxIDE remembers each project's layout and restores it when you open the project again:
 
 - which tool window each place shows, and how big it is;
+- each tool window's own size;
 - where you've moved tool windows, and the order of the stripe buttons;
 - the share between the two places of a pair.
 

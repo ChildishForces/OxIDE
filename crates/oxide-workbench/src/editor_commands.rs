@@ -612,7 +612,7 @@ impl Widget for FloatingToolbar {
         cx.scene.quad(
             Quad::fill(b, theme::POPUP.get())
                 .rounded(8.0)
-                .border(1.0, theme::BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
         let rects = self.rects(b);
         for (i, (btn, r)) in self.buttons.iter().zip(&rects).enumerate() {
@@ -818,7 +818,7 @@ impl Widget for GridPicker {
         cx.scene.quad(
             Quad::fill(b, theme::POPUP.get())
                 .rounded(8.0)
-                .border(1.0, theme::BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
         for r in 0..GRID_ROWS {
             for c in 0..GRID_COLS {

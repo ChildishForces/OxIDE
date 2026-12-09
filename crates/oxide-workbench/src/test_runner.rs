@@ -868,6 +868,13 @@ impl TestTreeView {
 }
 
 impl Widget for TestTreeView {
+    /// The selected row, for the scroll view it's laid out in to follow
+    /// the keys (D-1141).
+    fn selection_rect(&self) -> Option<oxide_render::Rect> {
+        (!self.rows.is_empty())
+            .then(|| oxide_render::Rect::new(0.0, self.selected as f32 * ROW, 1.0, ROW))
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped.clear();

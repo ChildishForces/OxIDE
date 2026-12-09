@@ -168,6 +168,14 @@ fn first_shown(widths: &[f32], room: f32, ellipsis: f32) -> usize {
 }
 
 impl Widget for Breadcrumbs {
+    /// A crumb's popup hangs from it: a click on the crumb only closes it
+    /// (D-1132).
+    fn is_dropdown_button(&self, _frame: Rect, anchor: Rect) -> bool {
+        self.items()
+            .iter()
+            .any(|&(r, _)| oxide_ui::kit::same_rect(r, anchor))
+    }
+
     /// A crumb's whole text (S23: one cut short shows it); the `…`, the
     /// crumbs it stands for.
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
@@ -378,6 +386,8 @@ impl CrumbPopup {
                 ..Default::default()
             },
         );
+        // A dropdown: scaling and fading in and out (D-1139).
+        tree.animate_overlay(popup);
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let c = chosen.clone();
         let mut list = PopupList::new(items, 0)

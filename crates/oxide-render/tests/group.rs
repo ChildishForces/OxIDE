@@ -134,6 +134,36 @@ fn offsets_move_and_nested_opacities_multiply() {
 }
 
 #[test]
+fn a_scaled_group_shrinks_about_its_anchor() {
+    let (gpu, mut text, mut renderer) = setup();
+    let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+    let draw = |anchor: (f32, f32), text: &mut TextSystem, renderer: &mut Renderer| {
+        let mut s = Scene::new(1.0);
+        s.push_group_scaled(
+            Rect::new(0.0, 0.0, W as f32, H as f32),
+            1.0,
+            (0.0, 0.0),
+            0.5,
+            anchor,
+        );
+        s.quad(Quad::fill(Rect::new(20.0, 20.0, 40.0, 40.0), white));
+        s.pop_group();
+        renderer.snapshot(&gpu, &s, text, (W, H), BG)
+    };
+    // About its top left: 20..40 on each side.
+    let img = draw((20.0, 20.0), &mut text, &mut renderer);
+    assert_eq!(px(&img, 25, 25), [255, 255, 255, 255]);
+    assert_eq!(px(&img, 38, 38), [255, 255, 255, 255]);
+    assert!(px(&img, 45, 45)[0] <= 1, "{:?}", px(&img, 45, 45));
+    assert!(px(&img, 15, 15)[0] <= 1);
+    // About its bottom right: 40..60.
+    let img = draw((60.0, 60.0), &mut text, &mut renderer);
+    assert_eq!(px(&img, 55, 55), [255, 255, 255, 255]);
+    assert!(px(&img, 35, 35)[0] <= 1);
+    assert!(px(&img, 65, 65)[0] <= 1);
+}
+
+#[test]
 fn bounds_and_clips_limit_the_composite_and_partial_redraws_match() {
     let (gpu, mut text, mut renderer) = setup();
     let scene = |text: &mut TextSystem| {

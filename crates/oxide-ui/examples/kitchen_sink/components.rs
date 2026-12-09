@@ -336,6 +336,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Choice("Size", &["Regular", "Small"], 0),
                 Knob::Toggle("Chevron", true),
                 Knob::Toggle("Icon", false),
+                Knob::Toggle("Fonts", false),
             ],
             play: Some(play_popup_button),
             code: code_popup_button,
@@ -343,6 +344,7 @@ pub fn stories() -> Vec<Story> {
             dos: &[
                 "Use the framed style in forms and the flat one in toolbars and headers.",
                 "Use the small framed size in a toolbar or beside small fields and compact buttons.",
+                "Give a font picker `.fonts(..)`, so each font shows in itself (D-1143).",
                 "Order options as people think of them, not alphabetically by default.",
             ],
             donts: &[
@@ -1542,10 +1544,30 @@ fn profiles() -> Vec<String> {
     vec!["Debug".to_string(), "Release".into(), "Profile".into()]
 }
 
+/// Some installed fonts, for a font picker (D-1143).
+fn families() -> Vec<String> {
+    oxide_render::font_families()
+        .iter()
+        .filter(|f| !f.starts_with('.'))
+        .take(40)
+        .cloned()
+        .collect()
+}
+
 fn play_popup_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
-    let mut p = PopUpButton::new(profiles(), 0)
-        .on_change(move |_, i| log(&r, format!("Pop-up: {}", profiles()[i])));
+    let options = if k.on("Fonts") {
+        families()
+    } else {
+        profiles()
+    };
+    let names = options.clone();
+    let mut p = PopUpButton::new(options.clone(), 0)
+        .on_change(move |_, i| log(&r, format!("Pop-up: {}", names[i])));
+    if k.on("Fonts") {
+        // Each font's row in the list drawn in it.
+        p = p.fonts(options.into_iter().map(Some).collect());
+    }
     match k.pick("Style") {
         1 => p = p.flat(),
         2 => p = p.text_hover(),
@@ -1578,6 +1600,9 @@ fn code_popup_button(k: &Knobs) -> String {
     }
     if k.on("Chevron") {
         s += "\n.chevron()";
+    }
+    if k.on("Fonts") {
+        s += "\n// Each option's row in its own font (family names).\n.fonts(families.iter().cloned().map(Some).collect())";
     }
     s += "\n.on_change(|cx, i| { /* option i */ });";
     if k.on("Icon") {

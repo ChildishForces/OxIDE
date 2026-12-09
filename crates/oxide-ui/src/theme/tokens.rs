@@ -68,6 +68,10 @@ tokens! {
     ICON_PRESSED = "ui.icon_pressed";
     /// A table's header row in documentation.
     TABLE_HEADER = "ui.table_header";
+    /// A data table's column header and row numbers (kit `Table`: CSV
+    /// files, query results), and the lines between its cells.
+    TABLE_GRID_HEADER = "ui.table_grid_header";
+    TABLE_GRID = "ui.table_grid";
     /// An image viewer's checkerboard behind transparent pixels (D-532):
     /// its light and dark squares.
     CHECKER_LIGHT = "ui.checker_light";
@@ -78,6 +82,8 @@ tokens! {
     SHADOW_STRONG = "ui.shadow_strong";
     /// The dimming behind a modal dialog.
     SCRIM = "ui.scrim";
+    /// Behind a video thumbnail's play mark (D-1137).
+    MEDIA_BADGE = "ui.media_badge";
 
     // ── Lines ──
     BORDER = "ui.border";
@@ -85,9 +91,9 @@ tokens! {
     SEPARATOR = "ui.separator";
     /// Cards' and frames' borders, a selected tab's border.
     BORDER_STRONG = "ui.border_strong";
-    /// Popups' borders.
+    /// Outlined buttons' and notifications' borders.
     POPUP_BORDER = "ui.popup_border";
-    /// Menus' borders.
+    /// Menus' and popups' borders and the dividers inside them (D-1138).
     MENU_BORDER = "ui.menu_border";
     /// Lines in tooltips, icon bars and documentation popups.
     LINE = "ui.line";

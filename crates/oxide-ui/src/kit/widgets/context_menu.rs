@@ -476,6 +476,12 @@ impl ContextMenu {
 }
 
 impl Widget for ContextMenu {
+    /// A menu scales and fades in and out; a submenu shows at once, so
+    /// moving down a menu doesn't leave submenus fading (D-1139).
+    fn animates_as_overlay(&self) -> bool {
+        self.root
+    }
+
     fn style(&self) -> Style {
         Style::default()
     }
@@ -587,7 +593,7 @@ impl Widget for ContextMenu {
             ));
             cx.scene.quad(Quad::fill(
                 Rect::new(b.x + 8.0, snap(b.y + SEARCH_H), b.w - 16.0, 1.0),
-                theme::BORDER.get(),
+                theme::MENU_BORDER.get(),
             ));
         }
         for i in 0..self.entries.len() {
@@ -597,7 +603,7 @@ impl Widget for ContextMenu {
                 MenuEntry::Separator => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(b.x + INSET, snap(r.y + SEP_H / 2.0), b.w - 2.0 * INSET, 1.0),
-                        theme::BORDER.get(),
+                        theme::MENU_BORDER.get(),
                     ));
                 }
                 MenuEntry::Item(row) => {

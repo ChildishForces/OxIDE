@@ -656,11 +656,25 @@ impl Component for Row {
                         // A saved value no longer found stays, marked
                         // (IntelliJ's missing SDK).
                         let v = text.get();
-                        if !v.is_empty() && !options.iter().any(|(o, _)| *o == v) {
+                        let missing = !v.is_empty() && !options.iter().any(|(o, _)| *o == v);
+                        if missing {
                             let shown = v.split_once(':').map_or(v.as_str(), |(_, p)| p);
                             options.push((v.clone(), format!("⚠ Not found: {shown}")));
                         }
-                        picker(options, text).width(320.0).boxed()
+                        // Fonts, each shown in itself (D-1143); one not
+                        // found in the UI's.
+                        let fonts = d.fonts.map_or_else(Vec::new, |default| {
+                            let found = options.len() - usize::from(missing);
+                            options
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (v, _))| {
+                                    (i < found)
+                                        .then(|| if v.is_empty() { default } else { v }.to_string())
+                                })
+                                .collect()
+                        });
+                        picker(options, text).fonts(fonts).width(320.0).boxed()
                     }
                     // Paths and commands get the wide field.
                     _ => {
@@ -2290,6 +2304,11 @@ impl SettingsDialog {
         }
         // What the window's widgets asked.
         let reqs = std::mem::take(&mut *o.reqs.borrow_mut());
+        // The keys moved the selection: the tree's scroll view follows
+        // (D-1141).
+        let stepped = reqs
+            .iter()
+            .any(|r| matches!(r, Req::Step(_) | Req::Home | Req::End));
         for r in reqs {
             let rows = {
                 let s = o.draft.0.borrow();
@@ -2430,12 +2449,19 @@ impl SettingsDialog {
                 .cloned()
                 .collect()
         });
+        let mut shown = None;
         if let Some(v) = tree.get_mut::<PageTree>(o.tree_view) {
             v.selected = rows.iter().position(|r| r.path == o.current);
             v.rows = rows;
             if let Some(d) = dirty {
                 v.dirty = d;
             }
+            shown = v.selected;
+        }
+        if stepped && let Some(i) = shown {
+            let f = tree.frame(o.tree_view);
+            let h = tree_row_h();
+            tree.reveal_rect(o.tree_view, Rect::new(f.x, f.y + i as f32 * h, 1.0, h));
         }
         // The header.
         let page_edited = o.draft.0.borrow().page_differs(&o.original, &o.current)

@@ -270,6 +270,13 @@ impl IconBar {
 }
 
 impl Widget for IconBar {
+    /// A menu hangs from one of its buttons (a tool window's options):
+    /// a click on that button only closes it (D-1132).
+    fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {
+        (0..self.buttons.len())
+            .any(|i| self.shown(i) && crate::kit::same_rect(self.rect(frame, i), anchor))
+    }
+
     fn style(&self) -> Style {
         let (w, h) = if self.vertical {
             (Dimension::length(BTN + 2.0), Dimension::auto())
@@ -400,6 +407,59 @@ impl Widget for IconBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A menu hanging from one of its buttons closes on a click on that
+    /// button, which isn't clicked (D-1132); a click on another button
+    /// closes it and is.
+    #[test]
+    fn a_click_on_its_menus_button_only_closes_the_menu() {
+        use crate::kit::widgets::Panel;
+        use crate::kit::{OverlayOptions, Placement, WidgetTree};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let clicked: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let c = clicked.clone();
+        let icon = crate::icons::general_filter().clone();
+        let bar = tree.add_child(
+            root,
+            IconBar::new(vec![(icon.clone(), "A".into()), (icon, "Options".into())])
+                .on_click(move |_, i| c.borrow_mut().push(i)),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let menu = |tree: &mut WidgetTree| {
+            let r = tree.get_mut_quiet::<IconBar>(bar).unwrap().button_rect(1);
+            tree.show_overlay(
+                Panel::new(Style::default()),
+                r,
+                OverlayOptions {
+                    placement: Placement::Below,
+                    ..Default::default()
+                },
+            );
+        };
+        let centre = |tree: &mut WidgetTree, i: usize| {
+            let r = tree.get_mut_quiet::<IconBar>(bar).unwrap().button_rect(i);
+            (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        };
+        menu(&mut tree);
+        let at = centre(&mut tree, 1);
+        assert!(tree.mouse_down(at, winit::event::MouseButton::Left, 1));
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        assert!(tree.overlays().is_empty());
+        assert!(clicked.borrow().is_empty(), "its button wasn't clicked");
+        menu(&mut tree);
+        let at = centre(&mut tree, 0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        assert!(tree.overlays().is_empty());
+        assert_eq!(*clicked.borrow(), vec![0], "another button was");
+    }
 
     /// `small_hover` shrinks the fill, not the button (D-434).
     #[test]

@@ -17,7 +17,8 @@ use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
 use super::basic::ui_style;
-use super::popup::{Popup, PopupItem, PopupList};
+use super::popup::{POPUP_ROW, Popup, PopupItem, PopupList};
+use super::scroll::{ScrollView, scroll_view};
 use crate::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
     WidgetId, actions,
@@ -25,6 +26,8 @@ use crate::kit::{
 use crate::theme;
 
 const H: f32 = 28.0;
+/// The rows its open list shows before it scrolls.
+const VISIBLE: usize = 10;
 /// `small()`'s height, as a small field's (D-557).
 const SMALL_H: f32 = 24.0;
 /// A flat one's height and its title's inset.
@@ -68,6 +71,12 @@ pub struct PopUpButton {
     small: bool,
     /// Off (D-650): muted, its list doesn't open.
     disabled: bool,
+    /// Flat: its height, asked each layout (a title bar's, by its
+    /// density; D-1140); else `FLAT_H`.
+    flat_height: Option<fn() -> f32>,
+    /// Per option, the font its row in the list is drawn in (a font
+    /// picker's; D-1143).
+    fonts: Vec<Option<String>>,
 }
 
 impl PopUpButton {
@@ -90,7 +99,21 @@ impl PopUpButton {
             on_open: None,
             small: false,
             disabled: false,
+            flat_height: None,
+            fonts: Vec::new(),
         }
+    }
+
+    /// Each option's row in the list drawn in its own font (a font
+    /// picker's, D-1143): per option, a family, or `None` for the UI's.
+    pub fn fonts(mut self, fonts: Vec<Option<String>>) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
+    /// As [`Self::fonts`], for the next time the list opens.
+    pub fn set_fonts(&mut self, fonts: Vec<Option<String>>) {
+        self.fonts = fonts;
     }
 
     /// Flat, lit by its text alone (D-436): hovered or open, its title and
@@ -150,6 +173,18 @@ impl PopUpButton {
             },
             None => ui_style(theme::UI_FONT_SIZE),
         }
+    }
+
+    /// Flat: as tall as `height` says (asked at each layout), to stand in
+    /// a row of other widgets (the title bar's, D-1140).
+    pub fn flat_height(mut self, height: fn() -> f32) -> Self {
+        self.flat_height = Some(height);
+        self
+    }
+
+    /// A flat one's height.
+    fn flat_h(&self) -> f32 {
+        self.flat_height.map_or(FLAT_H, |h| h())
     }
 
     /// Flat: a ▾ after the title.
@@ -259,11 +294,15 @@ impl PopUpButton {
                 window: Default::default(),
             },
         );
+        // Scaling and fading in and out, as menus do (D-1139).
+        cx.animate_overlay(overlay);
         let items = self
             .options
             .iter()
-            .map(|t| PopupItem {
+            .enumerate()
+            .map(|(i, t)| PopupItem {
                 label: t.clone(),
+                font: self.fonts.get(i).cloned().flatten(),
                 ..Default::default()
             })
             .collect();
@@ -283,7 +322,20 @@ impl PopUpButton {
             });
         list.set_selected(self.selected.get());
         list.overlay = Some(overlay);
-        cx.add_child(overlay, list);
+        // In the kit's scroll view (D-1140): every row laid out, scrolled
+        // by the pixel with the overlay scrollbar, as other lists in
+        // popups; `VISIBLE` rows show, the chosen one in view.
+        let rows = self.options.len();
+        let h = rows.clamp(1, VISIBLE) as f32 * POPUP_ROW;
+        let (scroll, doc) = scroll_view(cx.tree, overlay, Style::default());
+        if let Some(v) = cx.tree.get_mut::<ScrollView>(scroll) {
+            v.style.flex_grow = 0.0;
+            v.style.flex_shrink = 0.0;
+            v.style.size.height = Dimension::length(h);
+            let i = self.selected.get().min(rows.saturating_sub(1));
+            v.set_offset_y(((i + 1) as f32 * POPUP_ROW - h).max(0.0));
+        }
+        cx.add_child(doc, list.max_rows(usize::MAX / 2));
         self.open = Some(overlay);
         // Lit while open (opened by keys, it wasn't hovered).
         cx.set_needs_display();
@@ -365,7 +417,11 @@ impl Widget for PopUpButton {
         Style {
             size: taffy::Size {
                 width: self.width,
-                height: Dimension::length(if self.flat { FLAT_H } else { self.box_h() }),
+                height: Dimension::length(if self.flat {
+                    self.flat_h()
+                } else {
+                    self.box_h()
+                }),
             },
             flex_shrink: if self.flat { 0.0 } else { 1.0 },
             // A heading's text where a plain title's would be.
@@ -412,7 +468,7 @@ impl Widget for PopUpButton {
                 )
                 .width
                 / cx.scale;
-            return (w + 2.0 * FLAT_PAD + self.flat_extra(), FLAT_H);
+            return (w + 2.0 * FLAT_PAD + self.flat_extra(), self.flat_h());
         }
         (widest + 8.0 + 8.0 + 16.0 + 6.0, self.box_h())
     }
@@ -573,6 +629,97 @@ mod tests {
         assert!(tree.has_damage(), "repainted unlit");
     }
 
+    /// The list in an open one's overlay: in its scroll view's document
+    /// (D-1140).
+    fn list_of(tree: &WidgetTree, overlay: WidgetId) -> WidgetId {
+        let scroll = tree.children(overlay)[0];
+        tree.children(tree.children(scroll)[0])[0]
+    }
+
+    /// Its list is in the kit's scroll view (D-1140): ten rows show, the
+    /// chosen one in view, a trackpad scrolls it by the pixel, and the
+    /// keys bring the row they move to into view.
+    #[test]
+    fn its_list_scrolls_in_a_scroll_view() {
+        use crate::kit::actions;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let options = (0..30).map(|i| format!("Option {i}")).collect();
+        let b = tree.add_child(root, PopUpButton::new(options, 25));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 900.0), 1.0, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        tree.layout((400.0, 900.0), 1.0, &mut text);
+        let list = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open.unwrap();
+        let scroll = tree.children(list)[0];
+        let offset =
+            |tree: &mut WidgetTree| tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1;
+        assert_eq!(tree.frame(scroll).h, 10.0 * POPUP_ROW, "ten rows show");
+        assert_eq!(
+            offset(&mut tree),
+            26.0 * POPUP_ROW - 10.0 * POPUP_ROW,
+            "the chosen row, the last shown"
+        );
+        let sf = tree.frame(scroll);
+        let mid = (sf.x + sf.w / 2.0, sf.y + sf.h / 2.0);
+        let before = offset(&mut tree);
+        tree.scroll(mid, 0.0, 7.0, true);
+        tree.layout((400.0, 900.0), 1.0, &mut text);
+        assert!(
+            (offset(&mut tree) - before).abs() == 7.0,
+            "by the pixel: {} from {before}",
+            offset(&mut tree)
+        );
+        // ↑ from the top row shown wraps to the last; ↓ from there to the
+        // first, out of view: the scroll view follows.
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::MOVE_DOWN);
+        crate::kit::view::flush(&mut tree);
+        tree.layout((400.0, 900.0), 1.0, &mut text);
+        assert_eq!(offset(&mut tree), 0.0, "the first row, wrapped to, in view");
+    }
+
+    /// A click on it while its list is open closes the list, and it stays
+    /// closed (D-1132): the click isn't an outside click that closes it
+    /// and then a press that opens it again. The next click opens it.
+    #[test]
+    fn a_click_on_it_closes_its_open_list() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let b = tree.add_child(
+            root,
+            PopUpButton::new(vec!["Opus".into(), "Sonnet".into()], 0),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        let open = |tree: &mut WidgetTree| tree.get_mut_quiet::<PopUpButton>(b).unwrap().open;
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let list = open(&mut tree).expect("the first click opens it");
+        assert!(
+            tree.mouse_down(at, MouseButton::Left, 1),
+            "the click is taken"
+        );
+        tree.mouse_up(at, MouseButton::Left);
+        assert!(!tree.is_overlay(list));
+        assert_eq!(open(&mut tree), None, "the second click closes it");
+        assert!(tree.overlays().is_empty(), "and opens nothing");
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        assert!(open(&mut tree).is_some(), "the third opens it again");
+    }
+
     /// In its open list, the row under the mouse is highlighted (it
     /// becomes the selection, as a menu's), and a click there chooses it.
     #[test]
@@ -598,7 +745,7 @@ mod tests {
         let overlay = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open.unwrap();
         tree.layout((400.0, 300.0), 1.0, &mut text);
         tree.paint(&mut scene, &mut text);
-        let list = tree.children(overlay)[0];
+        let list = list_of(&tree, overlay);
         let lf = tree.frame(list);
         let row = |i: usize| {
             (
@@ -653,7 +800,7 @@ mod tests {
         let overlay = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open.unwrap();
         tree.layout((400.0, 300.0), 1.0, &mut text);
         tree.paint(&mut scene, &mut text);
-        let lf = tree.frame(tree.children(overlay)[0]);
+        let lf = tree.frame(list_of(&tree, overlay));
         let row1 = (lf.x + 20.0, lf.y + 1.5 * super::super::POPUP_ROW);
         tree.mouse_down(row1, MouseButton::Left, 1);
         tree.mouse_up(row1, MouseButton::Left);
