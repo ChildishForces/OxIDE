@@ -858,6 +858,7 @@ pub struct PickerView {
     options: Vec<(String, String)>,
     value: State<String>,
     width: Option<f32>,
+    fonts: Vec<Option<String>>,
 }
 
 /// A choice from a list, as a pop-up button (`Picker` with the menu
@@ -867,10 +868,18 @@ pub fn picker(options: Vec<(String, String)>, value: State<String>) -> PickerVie
         options,
         value,
         width: None,
+        fonts: Vec::new(),
     }
 }
 
 impl PickerView {
+    /// Each option's row in the list drawn in its own font (a font
+    /// picker's, D-1143): per option, a family, or `None` for the UI's.
+    pub fn fonts(mut self, fonts: Vec<Option<String>>) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
         self
@@ -905,7 +914,7 @@ impl View for PickerView {
         if let Some(w) = self.width {
             p = p.width(w);
         }
-        cx.insert(p)
+        cx.insert(p.fonts(self.fonts.clone()))
     }
 
     fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
@@ -921,6 +930,11 @@ impl View for PickerView {
                 p.set_options(self.options.iter().map(|(_, t)| t.clone()).collect());
             }
             p.set_selected(i);
+        }
+        if self.fonts != prev.fonts
+            && let Some(p) = cx.tree.get_mut_quiet::<PopUpButton>(*id)
+        {
+            p.set_fonts(self.fonts.clone());
         }
         cx.skip();
     }

@@ -117,6 +117,10 @@ pub struct PopupItem {
     /// Deprecated (a completion the server marks so, S25): the label
     /// muted and struck through, as IntelliJ's.
     pub deprecated: bool,
+    /// The label in this font family rather than the list's (a font
+    /// picker's, each font shown in itself; D-1143), the UI font filling
+    /// in characters it lacks.
+    pub font: Option<String>,
 }
 
 /// A submenu's chevron's room at a row's end.
@@ -254,6 +258,10 @@ pub struct PopupList {
     index: Vec<usize>,
     /// A precise scroll's px not yet a whole row (D-448).
     scroll_px: f32,
+    /// Per row with a font of its own (D-1143), its label in it: shaped
+    /// when the row first draws, as shaping every installed font when a
+    /// font picker opens takes about 70 ms (458 families).
+    fonted: Vec<Option<ShapedLine>>,
 }
 
 impl PopupList {
@@ -285,6 +293,7 @@ impl PopupList {
             filter: None,
             index: Vec::new(),
             scroll_px: 0.0,
+            fonted: Vec::new(),
         }
     }
 
@@ -779,6 +788,7 @@ impl PopupList {
             .collect();
         self.elided = vec![None; self.items.len()];
         self.elided_hints = vec![None; self.items.len()];
+        self.fonted = vec![None; self.items.len()];
         self.shaped_scale = scale;
         let badges = self
             .items
@@ -844,6 +854,7 @@ impl Widget for PopupList {
         self.hints.iter_mut().for_each(|s| *s = None);
         self.elided.iter_mut().for_each(|s| *s = None);
         self.elided_hints.iter_mut().for_each(|s| *s = None);
+        self.fonted.iter_mut().for_each(|s| *s = None);
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
@@ -882,8 +893,28 @@ impl Widget for PopupList {
                 cx.scene
                     .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));
             }
+            if let Some(f) = &self.items[row].font
+                && self.fonted.get(row).is_some_and(Option::is_none)
+            {
+                let style = oxide_render::TextStyle {
+                    family: format!("{f}, {}", theme::ui_font()).into(),
+                    ..ui_style(theme::UI_FONT_SIZE)
+                };
+                let color = self.colors.0.get();
+                self.fonted[row] =
+                    Some(
+                        cx.text
+                            .shape_line(&self.items[row].label, &[], color, &style, s),
+                    );
+            }
             let (label, detail, label_detail, letter) = &self.shaped[row];
             let y = r.y + (POPUP_ROW - label.height / s) / 2.0;
+            // In its own font, on the UI font's baseline: fonts' line
+            // heights differ widely, so centring each would wander.
+            let (label, label_y) = match self.fonted.get(row).and_then(Option::as_ref) {
+                Some(own) => (own, y + (label.baseline - own.baseline).round() / s),
+                None => (label, y),
+            };
             let mut x = r.x + 8.0;
             if let (Some((_, color)), Some(letter)) = (self.items[row].badge, letter) {
                 let br = Rect::new(x, r.y + (POPUP_ROW - 14.0) / 2.0, 14.0, 14.0);
@@ -920,7 +951,7 @@ impl Widget for PopupList {
             };
             cx.scene
                 .push_clip(Rect::new(x, r.y, (room - x).max(0.0), r.h));
-            cx.text.paint_line(cx.scene, label, (x, y));
+            cx.text.paint_line(cx.scene, label, (x, label_y));
             if self.items[row].deprecated {
                 let mid = ((r.y + r.h / 2.0) * s).round() / s;
                 cx.scene.quad(Quad::fill(
@@ -1178,6 +1209,29 @@ impl Widget for PopupList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A font picker's rows (D-1143): each label in its own font, shaped
+    /// as its row draws.
+    #[test]
+    fn rows_with_a_font_are_drawn_in_it() {
+        let item = |font: Option<&str>| PopupItem {
+            label: "Hamburgefonstiv".into(),
+            font: font.map(str::to_string),
+            ..Default::default()
+        };
+        let mut tree = crate::kit::WidgetTree::new();
+        let list =
+            tree.add(PopupList::new(vec![item(None), item(Some("JetBrains Mono"))], 0).ui_font());
+        tree.set_root(list);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 200.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let l = tree.get_mut_quiet::<PopupList>(list).unwrap();
+        assert!(l.fonted[0].is_none(), "no font of its own");
+        let (ui, mono) = (l.shaped[1].0.width, l.fonted[1].as_ref().unwrap().width);
+        assert!(mono > ui, "monospace is wider: {mono} vs {ui}");
+    }
 
     /// Inline buttons (D-641): shown on the selected and hovered rows; a
     /// click on one calls back with its item and button and closes the

@@ -656,11 +656,25 @@ impl Component for Row {
                         // A saved value no longer found stays, marked
                         // (IntelliJ's missing SDK).
                         let v = text.get();
-                        if !v.is_empty() && !options.iter().any(|(o, _)| *o == v) {
+                        let missing = !v.is_empty() && !options.iter().any(|(o, _)| *o == v);
+                        if missing {
                             let shown = v.split_once(':').map_or(v.as_str(), |(_, p)| p);
                             options.push((v.clone(), format!("⚠ Not found: {shown}")));
                         }
-                        picker(options, text).width(320.0).boxed()
+                        // Fonts, each shown in itself (D-1143); one not
+                        // found in the UI's.
+                        let fonts = d.fonts.map_or_else(Vec::new, |default| {
+                            let found = options.len() - usize::from(missing);
+                            options
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (v, _))| {
+                                    (i < found)
+                                        .then(|| if v.is_empty() { default } else { v }.to_string())
+                                })
+                                .collect()
+                        });
+                        picker(options, text).fonts(fonts).width(320.0).boxed()
                     }
                     // Paths and commands get the wide field.
                     _ => {

@@ -107,6 +107,9 @@ pub struct SettingDef {
     /// Its section on the page (a titled separator, OpenIDEA's; empty:
     /// before the titled ones; D-324).
     pub section: &'static str,
+    /// Its choices are font families (D-1143): each shown in its own in
+    /// the list, the default (the empty value) in this one.
+    pub fonts: Option<&'static str>,
 }
 
 impl SettingDef {
@@ -120,6 +123,7 @@ impl SettingDef {
             default: Value::Bool(default),
             project: false,
             section: "",
+            fonts: None,
         }
     }
 
@@ -140,6 +144,7 @@ impl SettingDef {
             default: Value::from(default),
             project: false,
             section: "",
+            fonts: None,
         }
     }
 
@@ -153,6 +158,7 @@ impl SettingDef {
             default: Value::from(default),
             project: false,
             section: "",
+            fonts: None,
         }
     }
 
@@ -172,6 +178,7 @@ impl SettingDef {
             default: Value::from(default),
             project: false,
             section: "",
+            fonts: None,
         }
     }
 
@@ -242,6 +249,13 @@ impl SettingDef {
             kind: Kind::Button(action),
             ..Self::text(key, title, page, "")
         }
+    }
+
+    /// Its choices are font families, each shown in its own in the list;
+    /// the default's is `default` (D-1143).
+    pub fn fonts(mut self, default: &'static str) -> Self {
+        self.fonts = Some(default);
+        self
     }
 
     pub fn help(mut self, help: &'static str) -> Self {
@@ -1113,7 +1127,8 @@ pub fn platform() -> Vec<SettingDef> {
             "Appearance & Behavior/Appearance",
             ui_font_choices,
             "",
-        ),
+        )
+        .fonts("Inter"),
         SettingDef::choice(
             "appearance.zoom",
             "Zoom IDE",
@@ -1346,6 +1361,7 @@ pub fn platform() -> Vec<SettingDef> {
             font_choices,
             "",
         )
+        .fonts("JetBrains Mono")
         .help("The installed fixed-pitch fonts. Characters it lacks come from the fallback font, then JetBrains Mono and Menlo."),
         SettingDef::choice_with(
             "editor.font.fallback",
@@ -1353,7 +1369,8 @@ pub fn platform() -> Vec<SettingDef> {
             "Editor/Font",
             font_choices,
             "",
-        ),
+        )
+        .fonts("JetBrains Mono"),
         SettingDef::bool(
             "editor.font.ligatures",
             "Enable ligatures",
@@ -1373,6 +1390,7 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Console")
         .help("The Run, Debug, Build and Services consoles; the Terminal has its own (Tools ▸ Terminal)."),
         SettingDef::choice_with(CONSOLE_FONT_FAMILY, "Console font", "Editor/Font", font_choices, "")
+            .fonts("JetBrains Mono")
             .section("Console"),
         SettingDef::int(CONSOLE_FONT_SIZE, "Console font size", "Editor/Font", 13, 6, 72)
             .section("Console"),

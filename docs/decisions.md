@@ -14219,3 +14219,11 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:** if a window's own size should differ when it shares a column with another.
 - **Checked:** `a_shown_pane_glides_to_a_new_size_and_a_hidden_one_opens_at_it` (monotonic, in whole device px, the content following; hidden and not animated cases); `tool_windows_keep_their_own_sizes_in_an_area` (two windows in the left area, 300 and 420 px, gliding back, opening at their own size after a hide, saved by id, and the setting off keeping one size); the workspace round trip.
 - **Not checked:** the glide by eye in the app.
+
+### D-1143 · Font pickers show each font in itself (user)
+
+- **Decided (user):** the font dropdowns' rows are drawn in the fonts they name.
+- **How:** `PopupItem::font` names a family for the row's label (the UI font after it, for characters it lacks); `PopUpButton::fonts` / `set_fonts` and `picker(..).fonts(..)` give one per option; `SettingDef::fonts(default)` marks a setting whose choices are families, the default (empty) value shown in `default`'s. The UI font (Inter), editor font and fallback (JetBrains Mono) and console font (JetBrains Mono) pickers use it; a saved font no longer installed ("⚠ Not found") stays in the UI font. The button's own title stays in the UI font, so the form's fields line up.
+- **Measured:** shaping all 458 installed families at once, when the list opened, took 69.6 ms (release, this Mac): eight frames. So a row is shaped in its font when it first draws (the list in its scroll view draws only what shows), about ten at a time; widths are taken from the UI font. Each label sits on the UI font's baseline rather than centred by its own line height, which differs widely between fonts (Academy Engraved's sat high).
+- **Checked:** `rows_with_a_font_are_drawn_in_it` (a row with JetBrains Mono shaped in it, wider than the UI font's; one without, untouched); the kitchen sink's Pop-up button playground has a Fonts option, and its snapshot shows each font in itself on one baseline.
+- **Not checked:** the Settings dialog's list by eye (snapshots' clicks don't reach the Settings window); it's the same `PopUpButton`.

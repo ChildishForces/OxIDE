@@ -74,6 +74,9 @@ pub struct PopUpButton {
     /// Flat: its height, asked each layout (a title bar's, by its
     /// density; D-1140); else `FLAT_H`.
     flat_height: Option<fn() -> f32>,
+    /// Per option, the font its row in the list is drawn in (a font
+    /// picker's; D-1143).
+    fonts: Vec<Option<String>>,
 }
 
 impl PopUpButton {
@@ -97,7 +100,20 @@ impl PopUpButton {
             small: false,
             disabled: false,
             flat_height: None,
+            fonts: Vec::new(),
         }
+    }
+
+    /// Each option's row in the list drawn in its own font (a font
+    /// picker's, D-1143): per option, a family, or `None` for the UI's.
+    pub fn fonts(mut self, fonts: Vec<Option<String>>) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
+    /// As [`Self::fonts`], for the next time the list opens.
+    pub fn set_fonts(&mut self, fonts: Vec<Option<String>>) {
+        self.fonts = fonts;
     }
 
     /// Flat, lit by its text alone (D-436): hovered or open, its title and
@@ -283,8 +299,10 @@ impl PopUpButton {
         let items = self
             .options
             .iter()
-            .map(|t| PopupItem {
+            .enumerate()
+            .map(|(i, t)| PopupItem {
                 label: t.clone(),
+                font: self.fonts.get(i).cloned().flatten(),
                 ..Default::default()
             })
             .collect();

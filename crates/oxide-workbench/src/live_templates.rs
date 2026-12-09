@@ -1700,6 +1700,7 @@ impl Engine {
                     inline: Vec::new(),
                     submenu: false,
                     deprecated: false,
+                    font: None,
                 }
             })
             .collect();

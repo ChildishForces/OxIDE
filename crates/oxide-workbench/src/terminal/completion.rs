@@ -711,6 +711,7 @@ impl Completer {
                 inline: Vec::new(),
                 submenu: false,
                 deprecated: false,
+                font: None,
             })
             .collect();
         self.shown = items;
