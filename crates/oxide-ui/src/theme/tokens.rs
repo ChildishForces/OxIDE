@@ -82,6 +82,8 @@ tokens! {
     SHADOW_STRONG = "ui.shadow_strong";
     /// The dimming behind a modal dialog.
     SCRIM = "ui.scrim";
+    /// Behind a video thumbnail's play mark (D-1137).
+    MEDIA_BADGE = "ui.media_badge";
 
     // ── Lines ──
     BORDER = "ui.border";

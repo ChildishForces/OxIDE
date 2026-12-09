@@ -8,3 +8,5 @@ license.workspace = true
 
 [dependencies]
 serde_json = "1"
+# Pictures in replayed messages, sent inline (D-1137).
+base64 = "0.22"

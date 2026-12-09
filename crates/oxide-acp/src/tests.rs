@@ -74,6 +74,32 @@ fn decodes_initialize_and_a_new_session() {
 #[test]
 fn decodes_session_updates() {
     let u = |json: &str| session_update(&serde_json::from_str::<Value>(json).unwrap());
+    // A picture in your message, inline (D-1137): its bytes; one only
+    // linked by URL, or broken, stays a mark.
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"user_message_chunk","content":{"type":"image",
+            "mimeType":"image/png","data":"iVBORw=="}}"#
+        ),
+        SessionUpdate::UserImage {
+            mime: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        }
+    );
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"user_message_chunk","content":{"type":"image",
+            "mimeType":"image/png","data":"","uri":"https://example.com/a.png"}}"#
+        ),
+        SessionUpdate::UserChunk("[image]".into())
+    );
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"user_message_chunk","content":{"type":"image",
+            "mimeType":"image/png","data":"not base64!"}}"#
+        ),
+        SessionUpdate::UserChunk("[image]".into())
+    );
     assert_eq!(
         u(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}"#),
         SessionUpdate::AgentChunk("Hi".into())

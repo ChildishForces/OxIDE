@@ -43,6 +43,7 @@ use crate::{Anchor, ToolWindow};
 
 mod asks;
 mod log;
+mod media;
 mod panes;
 mod plan;
 mod question;
@@ -326,6 +327,25 @@ impl Attachment {
             }),
         }
     }
+}
+
+/// A picture or a video from a message opened (D-1137): a picture the
+/// image viewer reads (or an SVG) in a tab, anything else in the system's
+/// app for it.
+fn open_media(path: &Path) -> Option<Effect> {
+    if !path.exists() {
+        return Some(Effect::Notice(format!(
+            "{} isn't there any more",
+            path.display()
+        )));
+    }
+    let svg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if svg || crate::viewers::kind_by_name(path) == Some(crate::viewers::Kind::Image) {
+        return Some(Effect::OpenFile(path.to_path_buf()));
+    }
+    (!oxide_ui::open_file(path)).then(|| Effect::Notice(format!("Can't open {}", path.display())))
 }
 
 /// Searches `PATH`, then Homebrew's and nvm's folders (the newest Node
@@ -937,6 +957,8 @@ enum ChatClick {
     Place(usize),
     /// A worktree's changes into your checkout.
     Accept,
+    /// A picture or a video in a message clicked: opened (D-1137).
+    OpenMedia(PathBuf),
 }
 
 impl Chat {
@@ -2926,6 +2948,8 @@ impl Agents {
         if wake.is_some() {
             self.wake = wake.clone();
         }
+        // Thumbnails decoded for messages' pictures and videos (D-1137).
+        media::arrived(tree, self.wake.as_ref());
         // References' titles that came in.
         if let Some(rx) = &self.title_answers {
             for (url, t) in rx.try_iter() {
@@ -4292,6 +4316,14 @@ impl Agents {
 
     /// A session's update into its transcript.
     fn update(&mut self, i: usize, u: SessionUpdate) {
+        // A picture in your message, inline (a replayed session's): kept
+        // as a file and linked, as an attached one is (D-1137).
+        let u = match u {
+            SessionUpdate::UserImage { mime, data } => {
+                SessionUpdate::UserChunk(media::link(&media::keep_inline(&mime, data)))
+            }
+            u => u,
+        };
         let c = &mut self.chats[i];
         match u {
             // A compaction's line; the summary agents then send as your
@@ -4299,10 +4331,14 @@ impl Agents {
             SessionUpdate::Compaction { id, status, error } => {
                 c.log.compaction(&id, &status, error);
             }
+            // Made a link above.
+            SessionUpdate::UserImage { .. } => {}
             SessionUpdate::UserChunk(_) if !c.loading && c.log.after_compaction() => {}
             SessionUpdate::UserChunk(t) => {
-                if c.loading && c.record.title == "New Session" {
-                    c.record.title = title_of(&t);
+                // Titled by its text, not a picture's link.
+                let words = media::split(&t).0;
+                if c.loading && c.record.title == "New Session" && !words.trim().is_empty() {
+                    c.record.title = title_of(&words);
                 }
                 // A replayed message: its chunks are one entry.
                 match c.log.entries.last_mut() {
@@ -4530,9 +4566,24 @@ impl Agents {
         }
         c.record.updated = now();
         let mut shown = text.clone();
-        if !att.is_empty() {
-            let names: Vec<String> = att.iter().map(|a| format!("`{}`", a.label())).collect();
+        // Pictures and videos as links, shown as thumbnails (D-1137); the
+        // rest named.
+        let (media, rest): (Vec<&Attachment>, Vec<&Attachment>) = att
+            .iter()
+            .partition(|a| matches!(a, Attachment::File(p) if media::kind(p).is_some()));
+        if !rest.is_empty() {
+            let names: Vec<String> = rest.iter().map(|a| format!("`{}`", a.label())).collect();
             shown.push_str(&format!("\n\n📎 {}", names.join(", ")));
+        }
+        if !media.is_empty() {
+            let links: Vec<String> = media
+                .iter()
+                .filter_map(|a| match a {
+                    Attachment::File(p) => Some(media::link(p)),
+                    _ => None,
+                })
+                .collect();
+            shown.push_str(&format!("\n\n{}", links.join(" ")));
         }
         // A turn the agent began on its own ends as yours starts (D-1114).
         if std::mem::take(&mut c.resumed) {
@@ -4624,6 +4675,7 @@ impl Agents {
                 }
                 // Saved where the agent can read it, then attached as any
                 // file (D-285).
+                ChatClick::OpenMedia(path) => out.extend(open_media(&path)),
                 ChatClick::PasteImage(png) => match save_pasted_image(&png) {
                     Ok(path) => self.attach(i, Attachment::File(path)),
                     Err(e) => out.push(Effect::Notice(format!("Can't attach the image: {e}"))),
@@ -4860,6 +4912,8 @@ impl Agents {
                         }
                         _ => continue,
                     };
+                    // Without its pictures' and videos' links (D-1137).
+                    let (text, files) = media::split(&text);
                     match act {
                         MessageAct::Copy => out.push(Effect::CopyText(text)),
                         MessageAct::Quote => {
@@ -4868,14 +4922,23 @@ impl Agents {
                         }
                         MessageAct::Edit => {
                             let composer = self.chats[i].composer;
-                            // Without the attachments' line it was sent with.
+                            // Without the attachments' line it was sent with;
+                            // its pictures and videos attached again.
                             let text = text.split("\n\n📎").next().unwrap_or(&text);
                             set_composer(tree, composer, text);
+                            for f in files.into_iter().filter(|f| f.exists()) {
+                                self.attach(i, Attachment::File(f));
+                            }
                             tree.set_focus(Some(composer));
                         }
                         MessageAct::RunAgain => {
                             let text = text.split("\n\n📎").next().unwrap_or(&text).to_string();
-                            self.submit(i, text, Vec::new());
+                            let att = files
+                                .into_iter()
+                                .filter(|f| f.exists())
+                                .map(Attachment::File)
+                                .collect();
+                            self.submit(i, text, att);
                         }
                         MessageAct::Fork => out.extend(self.fork(tree, i)),
                     }
@@ -10301,6 +10364,133 @@ done"#,
         assert_eq!(saved.extension().and_then(|e| e.to_str()), Some("png"));
         assert_eq!(std::fs::read(saved).unwrap(), png);
         let _ = std::fs::remove_file(saved);
+    }
+
+    /// Pictures and videos sent are kept as links and shown as
+    /// thumbnails in the message (D-1137); the rest named; a replayed
+    /// inline picture shows the same way; a thumbnail opens its file.
+    #[test]
+    fn pictures_sent_show_as_thumbnails_and_open() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let dir = std::env::temp_dir().join(format!("oxide-media-chat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("a shot.png");
+        image::RgbaImage::from_pixel(300, 150, image::Rgba([200, 30, 30, 255]))
+            .save(&shot)
+            .unwrap();
+        let clip = dir.join("clip.mp4");
+        std::fs::write(&clip, b"not a video").unwrap();
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        agents.send_now(
+            0,
+            "Why is this red?".into(),
+            vec![
+                Attachment::File("/p/src/main.rs".into()),
+                Attachment::File(shot.clone()),
+                Attachment::File(clip.clone()),
+            ],
+        );
+        let Some(Entry::User { text, .. }) = agents.chats[0].log.entries.last() else {
+            panic!("no message")
+        };
+        assert_eq!(
+            media::split(text),
+            (
+                "Why is this red?\n\n📎 `main.rs`".to_string(),
+                vec![shot.clone(), clip.clone()]
+            )
+        );
+        // Its bubble: the thumbnails, decoded on the worker.
+        let strips = |tree: &mut WidgetTree, root: WidgetId| {
+            let mut out = Vec::new();
+            let mut stack = vec![root];
+            while let Some(w) = stack.pop() {
+                if tree.get_mut_quiet::<media::MediaStrip>(w).is_some() {
+                    out.push(w);
+                }
+                stack.extend(tree.children(w).iter().copied());
+            }
+            out
+        };
+        let start = std::time::Instant::now();
+        let strip = loop {
+            agents.poll(&mut tree, None);
+            let found = strips(&mut tree, agents.chats[0].container);
+            if let Some(&w) = found.first()
+                && !tree
+                    .get_mut_quiet::<media::MediaStrip>(w)
+                    .unwrap()
+                    .loading_for_test()
+            {
+                break w;
+            }
+            assert!(start.elapsed().as_secs() < 10, "no thumbnails: {found:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let sizes = tree
+            .get_mut_quiet::<media::MediaStrip>(strip)
+            .unwrap()
+            .sizes_for_test();
+        // The picture fitted in 240×120, the video (unreadable) by its name.
+        assert_eq!(sizes, [(240.0, 120.0), (180.0, 48.0)]);
+        // A replayed inline picture: a link, then a thumbnail.
+        agents.chats[0].loading = true;
+        agents.update(0, SessionUpdate::AgentChunk("It's a red square.".into()));
+        let png = std::fs::read(&shot).unwrap();
+        agents.update(
+            0,
+            SessionUpdate::UserImage {
+                mime: "image/png".into(),
+                data: png,
+            },
+        );
+        let Some(Entry::User { text, .. }) = agents.chats[0].log.entries.last() else {
+            panic!("no message")
+        };
+        let (words, files) = media::split(text);
+        assert_eq!(words, "");
+        assert_eq!(files.len(), 1);
+        assert!(files[0].starts_with(std::env::temp_dir().join("oxide-agent-images")));
+        // Clicked: a picture in its tab; one gone, a notice.
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::OpenMedia(shot.clone()));
+        let effects = agents.poll(&mut tree, None);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenFile(p) if *p == shot)),
+            "{effects:?}"
+        );
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::OpenMedia(dir.join("gone.png")));
+        let effects = agents.poll(&mut tree, None);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Notice(n) if n.contains("isn't there"))),
+            "{effects:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file dropped on a chat shown (D-277) is attached to its prompt,

@@ -1278,3 +1278,113 @@ pub fn start_system_dictation() -> bool {
     let none: Option<&AnyObject> = None;
     unsafe { msg_send![&*app, sendAction: sel!(startDictation:), to: none, from: none] }
 }
+
+// MARK: Pictures and videos as thumbnails (D-1137)
+
+/// A frame from the video at `path` (a second in, or a third of the way
+/// through a shorter one), at most `max` px on its longer side, as
+/// AVFoundation decodes it; `None` if it isn't a video it can read. Blocks
+/// while it decodes: call it on a worker.
+pub fn video_frame(path: &std::path::Path, max: u32) -> Option<oxide_render::Frame> {
+    use objc2_av_foundation::{AVAsset, AVAssetImageGenerator};
+    use objc2_core_foundation::CGSize;
+    use objc2_core_media::CMTime;
+    use objc2_foundation::{NSString, NSURL};
+
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    // SAFETY: plain AVFoundation calls on objects made here; the actual
+    // time's pointer may be null.
+    let image = unsafe {
+        let asset = AVAsset::assetWithURL(&url);
+        let seconds = asset.duration().seconds();
+        let at = if seconds.is_finite() && seconds > 0.0 {
+            (seconds / 3.0).min(1.0)
+        } else {
+            0.0
+        };
+        let generator = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
+        generator.setAppliesPreferredTrackTransform(true);
+        generator.setMaximumSize(CGSize::new(max as f64, max as f64));
+        #[allow(deprecated)]
+        generator
+            .copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut())
+            .ok()?
+    };
+    cg_pixels(&image)
+}
+
+/// A picture at `path` (any ImageIO reads: HEIC, TIFF and the rest), at
+/// most `max` px on its longer side, turned as its orientation says;
+/// `None` if ImageIO can't read it. Call it on a worker.
+pub fn image_frame(path: &std::path::Path, max: u32) -> Option<oxide_render::Frame> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CFType, CFURL};
+    use objc2_image_io::{
+        CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+        kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
+    };
+
+    let url = CFURL::from_file_path(path)?;
+    // SAFETY: ImageIO's calls with a dictionary of its own keys and
+    // values of the types they take.
+    let image = unsafe {
+        let source = CGImageSource::with_url(&url, None)?;
+        let yes = CFBoolean::new(true);
+        let size = CFNumber::new_i64(max as i64);
+        let keys: [&CFString; 3] = [
+            kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceThumbnailMaxPixelSize,
+        ];
+        let values: [&CFType; 3] = [yes.as_ref(), yes.as_ref(), size.as_ref()];
+        let options = CFDictionary::from_slices(&keys, &values);
+        source.thumbnail_at_index(0, Some(options.as_opaque()))?
+    };
+    cg_pixels(&image)
+}
+
+/// A Core Graphics image's pixels, straight-alpha RGBA.
+fn cg_pixels(image: &objc2_core_graphics::CGImage) -> Option<oxide_render::Frame> {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
+        CGImageByteOrderInfo,
+    };
+
+    let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; w * h * 4];
+    let space = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }))?;
+    // SAFETY: `pixels` holds `h` rows of `w * 4` bytes and outlives the
+    // context, which is dropped below, before it's read.
+    let cx = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            w,
+            h,
+            8,
+            w * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0,
+        )
+    }?;
+    let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
+    CGContext::draw_image(Some(&cx), rect, Some(image));
+    drop(cx);
+    // Core Graphics draws premultiplied: undone.
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        if a != 0 && a != 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    Some(oxide_render::Frame {
+        width: w as u32,
+        height: h as u32,
+        pixels: pixels.into(),
+        dirty: None,
+    })
+}

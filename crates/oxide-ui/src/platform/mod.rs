@@ -101,6 +101,31 @@ fn languages_of_locales() {
     assert_eq!(language_of_locale("POSIX"), None);
 }
 
+/// Open a file in the app the system opens it with (a video in its
+/// player; D-1137). `OXIDE_OPEN_URLS_TO=file` writes its `file://` URL
+/// there instead, as [`open_url`] does.
+pub fn open_file(path: &std::path::Path) -> bool {
+    if let Some(log) = std::env::var_os("OXIDE_OPEN_URLS_TO") {
+        use std::io::Write;
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut f| writeln!(f, "file://{}", path.display()))
+            .is_ok();
+    }
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    r.is_ok()
+}
+
 /// Open a web page in the user's browser. Only `http`/`https` (links in
 /// documentation popups); anything else is refused.
 pub fn open_url(url: &str) -> bool {
@@ -306,6 +331,14 @@ mod other {
     }
     pub fn system_sounds() -> Vec<(std::path::PathBuf, String)> {
         Vec::new()
+    }
+    /// Not here yet (D-1137): a video shows as a tile, without a frame.
+    pub fn video_frame(_path: &std::path::Path, _max: u32) -> Option<oxide_render::Frame> {
+        None
+    }
+    /// Not here yet (D-1137): only what the pure Rust decoders read.
+    pub fn image_frame(_path: &std::path::Path, _max: u32) -> Option<oxide_render::Frame> {
+        None
     }
 }
 #[cfg(not(target_os = "macos"))]
