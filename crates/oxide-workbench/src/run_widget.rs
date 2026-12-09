@@ -252,6 +252,14 @@ impl Widget for RunWidget {
         self.dest_shaped = None;
     }
 
+    /// The configurations' and destinations' lists hang from their parts:
+    /// a click on the part only closes its open list (D-1132).
+    fn is_dropdown_button(&self, _frame: Rect, anchor: Rect) -> bool {
+        self.rects(self.bounds).iter().any(|(p, r)| {
+            matches!(p, Part::Choose | Part::Destination) && oxide_ui::kit::same_rect(*r, anchor)
+        })
+    }
+
     fn style(&self) -> Style {
         // Right-aligned over the title bar, whatever else is in its row.
         Style {

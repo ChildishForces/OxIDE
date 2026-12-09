@@ -461,6 +461,15 @@ thread_local! {
 
 /// The answer the next [`EventCx::choose_folder`] without a window gets
 /// (tests and verifiers stand in for the panel; else `None`).
+/// Whether two rects (logical px) are the same, to half a pixel: a
+/// dropdown's anchor and the button it hangs from (D-1132).
+pub fn same_rect(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.5
+        && (a.y - b.y).abs() < 0.5
+        && (a.w - b.w).abs() < 0.5
+        && (a.h - b.h).abs() < 0.5
+}
+
 pub fn answer_next_folder_choice(path: Option<std::path::PathBuf>) {
     FOLDER_ANSWER.with_borrow_mut(|a| *a = path);
 }
@@ -779,6 +788,17 @@ pub trait Widget: Any {
     /// repaints that area too.
     fn overdraw(&self) -> f32 {
         0.0
+    }
+
+    /// Whether the part of it at `anchor` (window px; `frame` is its own)
+    /// is a button a dropdown hangs from (D-1132): a click there while
+    /// the dropdown is open only closes it. For a widget drawing buttons
+    /// itself (a status bar's segments, an icon bar's icons, a search
+    /// field's history); a dropdown anchored to a widget's whole frame, or
+    /// opened by it, needs none.
+    fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {
+        let _ = (frame, anchor);
+        false
     }
 
     /// An overlay this widget opened (from one of its events) closed, by

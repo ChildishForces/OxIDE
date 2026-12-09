@@ -1938,7 +1938,7 @@ impl WidgetTree {
         // (D-1132): delivered, it would open it again at once.
         let toggled = self
             .hit_test(pos)
-            .is_some_and(|h| dismiss.iter().any(|&o| self.toggles_overlay(h, o)));
+            .is_some_and(|h| dismiss.iter().any(|&o| self.toggles_overlay(h, o, pos)));
         for id in dismiss {
             self.close_overlay(id);
         }
@@ -2000,8 +2000,10 @@ impl WidgetTree {
     /// Whether a press on `hit` is a press on the button that opened
     /// dropdown `overlay` (D-1132): `hit` is in the widget that opened it,
     /// or in the one it hangs below or above (its anchor is that widget's
-    /// frame), and isn't in a text field (a click there places the caret).
-    fn toggles_overlay(&self, hit: WidgetId, overlay: WidgetId) -> bool {
+    /// frame), or on a part of one that says it's the button
+    /// (`Widget::is_dropdown_button`), and isn't in a text field (a click
+    /// there places the caret).
+    fn toggles_overlay(&self, hit: WidgetId, overlay: WidgetId, pos: (f32, f32)) -> bool {
         let Some(o) = self.overlays.iter().find(|o| o.id == overlay) else {
             return false;
         };
@@ -2011,24 +2013,21 @@ impl WidgetTree {
         if !matches!(o.options.placement, Placement::Below | Placement::Above) {
             return false;
         }
-        let same = |f: Rect| {
-            a.w > 0.0
-                && a.h > 0.0
-                && (f.x - a.x).abs() < 0.5
-                && (f.y - a.y).abs() < 0.5
-                && (f.w - a.w).abs() < 0.5
-                && (f.h - a.h).abs() < 0.5
-        };
+        let same = |f: Rect| a.w > 0.0 && a.h > 0.0 && super::same_rect(f, a);
+        let on_anchor = (a.x..a.x + a.w).contains(&pos.0) && (a.y..a.y + a.h).contains(&pos.1);
         let mut cur = Some(hit);
         while let Some(id) = cur {
-            if self
-                .node(id)
-                .and_then(|n| n.widget.as_ref())
-                .is_some_and(|w| w.accepts_text_input())
-            {
+            let Some(w) = self.node(id).and_then(|n| n.widget.as_ref()) else {
+                break;
+            };
+            let frame = self.frame(id);
+            if on_anchor && w.is_dropdown_button(frame, a) {
+                return true;
+            }
+            if w.accepts_text_input() {
                 return false;
             }
-            if o.opener == Some(id) || same(self.frame(id)) {
+            if o.opener == Some(id) || same(frame) {
                 return true;
             }
             cur = self.parent(id);

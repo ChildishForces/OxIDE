@@ -118,6 +118,14 @@ impl Widget for BranchWidget {
         self.shaped = None;
     }
 
+    /// The Branches popup hangs from it (its row, as a click reports
+    /// it): a click on it only closes the popup (D-1132).
+    fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {
+        let h = height();
+        let r = Rect::new(frame.x, frame.y + ((frame.h - h) / 2.0).round(), frame.w, h);
+        oxide_ui::kit::same_rect(r, anchor)
+    }
+
     fn style(&self) -> Style {
         // In the title bar's left group, past the window's controls (D-560).
         Style {

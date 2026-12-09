@@ -14139,6 +14139,26 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Checked:** `a_click_on_it_closes_its_open_list` (a `PopUpButton`: open, closed by the second click with nothing opened, open again on the third); it fails without the change.
 - **Revisit:** if a dropdown anchored to something larger than its button (a whole bar) appears, it should anchor to its button, or a click anywhere on that bar would only close it.
 
+### D-1133 · Dropdowns hanging from part of a widget close on their button too (supersedes part of D-1132)
+- **What (Chris):** D-1132 didn't fix the status bar's dropdowns. The status bar is one widget (`Segments`) that draws its buttons itself, and a popup hangs from a button's rect, which is no widget's frame, so the tree couldn't tell the click was on its button. The run configurations' list (the run widget's chooser) and the breadcrumbs' popups had the same bug for the same reason.
+- **How:** `Widget::is_dropdown_button(frame, anchor)`, false by default: a widget drawing buttons itself says whether `anchor` is one of them. The tree asks it when the press is inside the anchor, before the text-field rule, so a search field's history button counts while a click in its text still places the caret. `kit::same_rect` compares rects to half a pixel. Implemented by:
+  - the status bar's segments (line separator, encoding, indent, the profiles' and languages' choices);
+  - the run widget (configurations and destinations);
+  - the breadcrumbs (each crumb's popup);
+  - the branch widget (its popup hangs from its row, not its frame);
+  - `IconBar` (tool windows' options and filter menus) and `SearchField` (its history).
+- **Checked:**
+  - **Tests:** `a_click_on_its_button_closes_the_popup` (the status bar: the button isn't clicked; its neighbour still is) and `a_click_on_its_menus_button_only_closes_the_menu` (`IconBar`).
+  - **The app, in snapshots with scripted clicks:** the status bar's line separator, the run configurations, the branch widget, a breadcrumb, the project widget and the profile chooser each open on one click and are closed after two.
+- **Not checked live:** `IconBar`'s and `SearchField`'s menus in the app (unit tests only for `IconBar`; none for `SearchField`'s history, which the find bar and Find in Files already toggled themselves).
+
+## D-1134: a new agent session's prompt has the focus
+
+- **Decided (user asked):** starting a new agent session (New Session, a preset, an agent from its menu, Ask Agent, Add to Agent Chat with no chat open) puts the focus in the session's prompt, so you can type at once.
+- **How:** `Agents::new_session_in` focuses the chat's composer. The workbench's `ShowTab` handler then keeps any focus already inside the chat's container: selecting or adding the tab called `Editors::select`, which focused the tab's container (not focusable, so the focus was lost). That also fixes Add to Agent Chat and review notes' Attach (D-261, D-697), which focused the prompt before showing the tab and lost it the same way.
+- **Checked:** `a_new_agent_session_focuses_its_prompt` (the workbench: a new session's effects applied, the composer focused).
+- **Revisit:** if showing a chat by selecting it in the session list should focus its prompt too (now it leaves the focus with the tab, as before).
+
 ### D-1135 · Data tables' header and grid get tokens of their own, dimmer in Dark
 - **Decided (user asked):** the table view's (`TableView`: CSV files and others) column header and row numbers were filled with `ui.fill` (#313338), too bright against Dark's #121314 editor, and its grid lines were `ui.border` (#515658). They now draw with two new tokens: `ui.table_grid_header` (Dark: `rgba(255, 255, 255, 0.05)`, about #1e1f20 over the background) and `ui.table_grid` (Dark: #383b3f). A selected row's or column's tint over them is unchanged.
 - **Why tokens of their own:** `ui.fill` and `ui.border` are used across the IDE; dimming them for the table would have changed chips, tracks, dialogs and lists too. The header is translucent so it sits over whatever background a theme gives the table.
