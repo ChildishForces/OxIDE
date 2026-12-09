@@ -782,6 +782,12 @@ pub enum Effect {
         project: Option<PathBuf>,
         at: (f32, f32),
     },
+    /// A project's menu in the Agents window (D-1116): this project's
+    /// (`None`) or another's (its folder), where.
+    ProjectMenu {
+        project: Option<PathBuf>,
+        at: (f32, f32),
+    },
     /// Another project's session opened (D-1077): its project opened
     /// (or brought forward), the session shown there.
     OpenProjectSession { root: PathBuf, id: String },
@@ -1252,7 +1258,7 @@ struct Runtime {
 enum PanelClick {
     New(usize),
     Open(usize),
-    /// A session row's menu, where.
+    /// A session's or a project's row's menu, where.
     Menu((f32, f32)),
     Configure,
     /// New Session's ▾.
@@ -2724,6 +2730,21 @@ impl Agents {
 
     /// Start a session with `agent` (the first that can start, if `None`).
     pub fn new_session(&mut self, tree: &mut WidgetTree, agent: Option<usize>) -> Vec<Effect> {
+        self.new_session_in(tree, None, agent)
+    }
+
+    /// Start a session with `agent` in project `root` (D-1116): this
+    /// window's (`None`, or its own folder), or another, whose session
+    /// works there with its agent's own process for that project and is
+    /// kept with that project's sessions, as one opened from its list
+    /// (D-1084).
+    pub fn new_session_in(
+        &mut self,
+        tree: &mut WidgetTree,
+        root: Option<&Path>,
+        agent: Option<usize>,
+    ) -> Vec<Effect> {
+        let root = root.filter(|r| *r != self.root);
         let Some(agent) = agent.or_else(|| self.default_agent()) else {
             let on = (0..self.agents.len()).find(|&i| self.enabled[i]);
             return vec![Effect::Notice(match on.map(|i| &self.agents[i]) {
@@ -2745,7 +2766,14 @@ impl Agents {
             terminal: false,
             ..Default::default()
         };
-        let i = self.open_chat(tree, agent, record, false);
+        let slot = self.slot_for(agent, root);
+        let i = self.open_chat(tree, slot, record, false);
+        if let Some(root) = root {
+            if !self.home_branches.contains_key(root) {
+                self.ask_branch(root.to_path_buf());
+            }
+            self.panel_dirty = true;
+        }
         vec![self.show_effect(i)]
     }
 
@@ -3034,6 +3062,11 @@ impl Agents {
                                 });
                             }
                         }
+                        // New sessions there (D-1116).
+                        Some(PanelRow::Project(project)) => out.push(Effect::ProjectMenu {
+                            project: project.clone(),
+                            at,
+                        }),
                         _ => {}
                     }
                 }
@@ -8743,6 +8776,40 @@ mod tests {
             out.iter().any(|e| matches!(e, Effect::ShowTab { .. })),
             "{out:?}"
         );
+        // A project's row right-clicked: its menu (D-1116), this
+        // project's and another's.
+        for (n, want) in [(1, None), (k - 1, Some(other.clone()))] {
+            assert_eq!(agents.panel_rows[n], PanelRow::Project(want.clone()));
+            if let Some(v) = tree.get_mut_quiet::<TreeView>(list) {
+                v.select_node(n as u32);
+            }
+            agents
+                .panel_clicks
+                .borrow_mut()
+                .push(PanelClick::Menu((3.0, 4.0)));
+            let out = agents.poll(&mut tree, None);
+            assert!(
+                out.iter().any(|e| matches!(e,
+                    Effect::ProjectMenu { project, at: (3.0, 4.0) } if *project == want)),
+                "{out:?}"
+            );
+        }
+        // New Session there: it works in that project, with the agent's
+        // process for it; in this one's own folder, it's this project's.
+        let out = agents.new_session_in(&mut tree, Some(&other), Some(0));
+        assert!(matches!(&out[..], [Effect::ShowTab { title, .. }] if title == "New Session"));
+        let c = agents.chats.last().unwrap();
+        assert_eq!(c.home.as_deref(), Some(other.as_path()));
+        assert_eq!(
+            c.slot,
+            agents.agents.len(),
+            "the same process as its others"
+        );
+        assert!(c.record.id.is_empty());
+        assert_eq!(agents.cwd_of(agents.chats.len() - 1), other);
+        agents.new_session_in(&mut tree, Some(&root), Some(0));
+        let c = agents.chats.last().unwrap();
+        assert_eq!((c.home.as_deref(), c.slot), (None, 0));
     }
 
     /// An agent's command is worked out for the session's project as it
