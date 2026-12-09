@@ -183,7 +183,8 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 | `plugins/` | Example plugins |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against, each its own Cargo workspace |
-| `tools/` | `make-app.sh` (the macOS app and DMG), `third-party-notices.sh` (the app's `THIRD-PARTY-NOTICES.txt`), `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
+| `xtask/` | Build and release tasks, the same locally and on CI: `cargo xtask app` (the macOS app, its DMG and the update's archive), `notices` (the app's `THIRD-PARTY-NOTICES.txt`), `set-version`, and the update feeds' `update-key` and `feed` (D-1130). `cargo xtask help` lists them |
+| `tools/` | `docs-screenshots/` (the documentation's screenshots), and measurement helpers |
 | `packaging/` | The macOS bundle's `Info.plist`, entitlements, icon, About panel credits (`Credits.rtf`) and the DMG's read-me |
 | `docs/` | Decisions, ADRs, and the how-it-works docs |
 
@@ -237,23 +238,23 @@ All of these are described under "Verification" in `CLAUDE.md`.
 ## Packaging a release
 
 ```sh
-tools/make-app.sh [--build N] [--no-notarize] [STEP…]
+cargo xtask app [--build N] [--no-notarize] [STEP…]
 ```
 
-This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (macOS 14+). The app and DMG are signed with the keychain's Developer ID certificate, notarized and stapled (D-375). The steps (`build`, `icon`, `assemble`, `sign`, `notarize-app`, `dmg`, `notarize-dmg`, `check`) can run one at a time; the project's **OxIDE.app (signed)** pipeline in `.oxide/run.toml` runs them in the Build window.
+This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (macOS 14+). The app and DMG are signed with the keychain's Developer ID certificate, notarized and stapled (D-375). It also writes `dist/OxIDE-<version>-macos-aarch64.tar.gz`, the notarized app as an update downloads it (ADR 0024), and checks it by unpacking it again. The steps (`build`, `icon`, `assemble`, `sign`, `notarize-app`, `archive`, `dmg`, `notarize-dmg`, `check`) can run one at a time; `--no-notarize` leaves out `notarize-app`, `archive` and `notarize-dmg`. The project's **OxIDE.app (signed)** and **OxIDE.app (release)** pipelines in `.oxide/run.toml` run them in the Build window.
 
 ### On CI
 
 `.github/workflows/macos-dmg.yml` builds the same signed, notarized DMG on GitHub Actions (D-1104), on a `macos-26` runner (Apple Silicon, Xcode 26). It runs when a GitHub Release is published, or by hand (Actions ▸ macOS DMG ▸ Run workflow; D-1110).
 
-- **To release:** publish a GitHub Release on a version tag (`v0.3.0`, or `v0.3.0-beta.1`; GitHub can create the tag as you make the release). The tag sets the version the app is built as: the run writes it into `Cargo.toml`'s workspace version, so every crate, About OxIDE, the app's `Info.plist` and the DMG's name have it (D-1115). The run doesn't commit it back: bump `Cargo.toml` yourself to keep the repository in step. A tag that isn't a version fails the run. A draft doesn't start a build; publishing it does.
-- **What a run gives:** the DMG as the run's artifact. A release's run also attaches it to that release when it's built, about an hour after publishing. The build number (`CFBundleVersion`) is the run's number.
+- **To release:** publish a GitHub Release on a version tag (`v0.3.0`, or `v0.3.0-beta.1`; GitHub can create the tag as you make the release). The tag sets the version the app is built as: the run writes it into `Cargo.toml`'s workspace version, so every crate, About OxIDE, the app's `Info.plist` and the DMG's name have it (D-1115). Once the DMG is attached, the run commits the version (`Cargo.toml` and `Cargo.lock`) to the branch the release was made from, as `Version 0.3.0, set by its release [skip ci]`, so the repository stays in step and the commit starts no workflow (D-1131). It commits on the branch's newest commit, trying again if the branch moves meanwhile, and nothing when the branch has the version already. A release made from a commit rather than a branch has nowhere to commit it: that step fails, after the DMG is attached. A tag that isn't a version fails the run. A draft doesn't start a build; publishing it does.
+- **What a run gives:** the DMG and the update's archive as the run's artifact. A release's run also attaches it to that release when it's built, about an hour after publishing. The build number (`CFBundleVersion`) is the run's number.
 - **What it needs:** five repository secrets. The run fails without them; they're listed, with how to make each, at the top of the workflow:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization.
 
-`.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`make-app.sh --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
+`.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`cargo xtask app --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
 
 ## License
 
-Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `tools/third-party-notices.sh` writes as the app is packaged (D-1102, D-1106); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
+Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `cargo xtask notices` writes as the app is packaged (D-1102, D-1106, D-1130); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).

@@ -461,7 +461,7 @@ impl PluginLanguage {
             init_options: json(&srv.init_options),
             on_start: None,
             runtime_download: None,
-            watch_files: false,
+            watch_files: oxide_workbench::language::FileWatch::Own,
             download: None,
             env: Vec::new(),
             reports_status: false,
@@ -474,6 +474,8 @@ impl PluginLanguage {
             }),
             companion: None,
             settings_for: None,
+            icon: None,
+            completion_detail: None,
             library_symbols: None,
             wanted: None,
         }

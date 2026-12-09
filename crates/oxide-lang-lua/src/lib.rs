@@ -42,6 +42,8 @@ impl Language for Lua {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 EXTENSIONS.to_vec(),
@@ -80,7 +82,7 @@ impl Language for Lua {
                 settings: serde_json::json!({ "Lua": { "telemetry": { "enable": false } } }),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -89,6 +91,8 @@ impl Language for Lua {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

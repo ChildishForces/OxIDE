@@ -23,6 +23,8 @@ Hand-written, not made by `generate.py`. Each tries a format or a convention of 
 | `checker.frag` | GLSL 450 (Vulkan-style), fragment only |
 | `lit.vert` + `lit.frag` | A vertex shader and its fragment shader, paired by name; two uniform blocks |
 | `book-of-shaders.frag` | The Book of Shaders / WebGL style: `gl_FragColor`, loose `u_time`, `u_resolution`, `u_mouse` |
+| `webgl.vert` + `webgl.frag` | WebGL's GLSL ES 1.0 (D-1121): an `attribute`, a `varying`, a `sampler2D` read with `texture2D` in a loop that `break`s, `u_res` and `u_dpr` filled in, and a switch (`#ifdef GRAIN`) |
+| `three.vert` + `three.frag` | Three.js's `ShaderMaterial` style (D-1121): `position`, `normal`, `uv`, `projectionMatrix`, `modelViewMatrix` and `normalMatrix` used without being declared |
 | `rings.metal` | Metal, a fragment function on its own (macOS) |
 | `twist.metal` | Metal, a vertex and a fragment function (macOS) |
 

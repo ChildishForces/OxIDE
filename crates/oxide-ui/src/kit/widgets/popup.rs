@@ -608,6 +608,34 @@ impl PopupList {
         self.shaped.clear();
     }
 
+    /// The items in the rows showing (indices among every item), for an
+    /// owner that fills rows in lazily (a completion item's type, D-1123).
+    pub fn shown_items(&self) -> Vec<usize> {
+        (self.first..(self.first + self.visible_rows()).min(self.items.len()))
+            .map(|row| self.original(row))
+            .collect()
+    }
+
+    /// Change an item's text after the fact (a completion item's type,
+    /// come later; D-1123): what `f` does to it. Reach the list through
+    /// `tree.get_mut`: its width may change.
+    pub fn update_item(&mut self, item: usize, f: impl Fn(&mut PopupItem)) {
+        if let Some(filter) = &mut self.filter
+            && let Some(it) = filter.all.get_mut(item)
+        {
+            f(it);
+        }
+        let row = if self.filter.is_some() {
+            self.index.iter().position(|&i| i == item)
+        } else {
+            Some(item)
+        };
+        if let Some(it) = row.and_then(|r| self.items.get_mut(r)) {
+            f(it);
+            self.shaped.clear();
+        }
+    }
+
     /// Select `row` (e.g. the server's preselected item), scrolled into
     /// view. For use before the list is shown or with a repaint after.
     pub fn set_selected(&mut self, row: usize) {

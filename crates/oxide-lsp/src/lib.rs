@@ -27,8 +27,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+pub use log::{LogKind, LogLine, ServerLog};
 pub use oxide_text::TextChange;
 use serde_json::{Value, json};
 
@@ -37,6 +38,48 @@ fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXIDE_LSP_TRACE").is_some())
 }
+
+/// LSP's semantic token types (3.17), offered to servers: some keep
+/// their legend to what the client names.
+const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "class",
+    "enum",
+    "interface",
+    "struct",
+    "typeParameter",
+    "parameter",
+    "variable",
+    "property",
+    "enumMember",
+    "event",
+    "function",
+    "method",
+    "macro",
+    "keyword",
+    "modifier",
+    "comment",
+    "string",
+    "number",
+    "regexp",
+    "operator",
+    "decorator",
+];
+
+/// LSP's semantic token modifiers (3.17).
+const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[
+    "declaration",
+    "definition",
+    "readonly",
+    "static",
+    "deprecated",
+    "abstract",
+    "async",
+    "modification",
+    "documentation",
+    "defaultLibrary",
+];
 
 /// A request we're waiting on.
 pub type RequestId = i64;
@@ -681,6 +724,11 @@ pub enum LspEvent {
         server: String,
         semantic_legend: Option<SemanticLegend>,
     },
+    /// `window/showMessage` (or a `showMessageRequest`, answered with no
+    /// choice): something it wants the user to see, by LSP's
+    /// `MessageType` (1 error, 2 warning, 3 info, 4 log). Also in its log
+    /// (D-1120).
+    Message { level: u8, text: String },
     /// `initialize` refused (D-370): why. The server won't work; it's
     /// shut down.
     InitializeFailed { message: String },
@@ -723,10 +771,13 @@ pub enum LspEvent {
     /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
     SemanticTokensRefresh,
     /// The result of [`LspClient::resolve_completion`]: the item's other
-    /// edits (e.g. an import).
+    /// edits (e.g. an import), and its detail and documentation (a server
+    /// may send them only now; D-1123).
     CompletionResolved {
         id: RequestId,
         additional: Vec<(Range, String)>,
+        detail: Option<String>,
+        documentation: Option<String>,
     },
     /// The result of [`LspClient::signature_help`]: empty when the caret
     /// isn't in a call.
@@ -904,15 +955,58 @@ struct Shared {
     /// it indents with spaces. Sent with formatting requests, and answered
     /// when a server asks for a document's `formattingOptions`.
     indents: Mutex<HashMap<String, (u32, bool)>>,
+    /// What it said and what became of it (D-1120).
+    log: ServerLog,
+    /// Files the server asked us to watch for it, by registration id
+    /// (D-1122).
+    watchers: Mutex<Vec<(String, watch::Watcher)>>,
+    /// Bumped when they change.
+    watchers_changed: std::sync::atomic::AtomicU64,
 }
 
 /// How to start a server: the program, its arguments, and environment
-/// variables (D-329).
+/// variables (D-329); and whether it's offered to have files watched
+/// for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerCommand {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Offer `workspace/didChangeWatchedFiles` registrations (D-1122): the
+    /// server says which files it wants to hear about, and the client
+    /// tells it ([`LspClient::watches`]). Offered only to servers that
+    /// need it: one offered it may stop watching the disk itself.
+    pub client_watches: bool,
+}
+
+/// [`LspClient::file_notifier`]'s: sends `workspace/didChangeWatchedFiles`
+/// for the changes the server's watchers match.
+#[derive(Clone)]
+pub struct FileNotifier {
+    shared: Arc<Shared>,
+    out: Sender<Value>,
+}
+
+impl FileNotifier {
+    /// Tell the server of `changes` its watchers match; how many.
+    pub fn send(&self, changes: &[(PathBuf, DiskChange)]) -> usize {
+        let matched: Vec<(String, DiskChange)> = {
+            let watchers = self.shared.watchers.lock().unwrap();
+            changes
+                .iter()
+                .filter(|(p, c)| watchers.iter().any(|(_, w)| w.matches(p, *c)))
+                .map(|(p, c)| (path_to_uri(p), *c))
+                .collect()
+        };
+        if !matched.is_empty() {
+            let _ = self.out.send(json!({
+                "jsonrpc": "2.0",
+                "method": "workspace/didChangeWatchedFiles",
+                "params": file_changes_json(&matched),
+            }));
+        }
+        matched.len()
+    }
 }
 
 pub struct LspClient {
@@ -921,7 +1015,9 @@ pub struct LspClient {
     shared: Arc<Shared>,
     /// The server's process; `None` for one in process (D-671), which
     /// ends when it's told to exit or its input closes.
-    child: Option<Child>,
+    /// Shared with the reader, which reaps it when its output ends and
+    /// logs how it ended (D-1120); `None` once reaped.
+    child: Option<Arc<Mutex<Option<Child>>>>,
     root: PathBuf,
 }
 
@@ -981,12 +1077,62 @@ pub fn in_process(command: &str) -> Option<InProcessServer> {
 /// `FileRename`s: `oldUri`, `newUri`.
 /// `didChangeWatchedFiles`' parameters: each file changed (2), or deleted
 /// (3) where it's gone.
-fn file_changes_json(changes: &[(String, bool)]) -> Value {
+fn file_changes_json(changes: &[(String, DiskChange)]) -> Value {
     let changes: Vec<Value> = changes
         .iter()
-        .map(|(uri, gone)| json!({ "uri": uri, "type": if *gone { 3 } else { 2 } }))
+        .map(|(uri, change)| json!({ "uri": uri, "type": change.code() }))
         .collect();
     json!({ "changes": changes })
+}
+
+/// A completion item's `documentation`: a string or `MarkupContent`.
+fn documentation_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => o.get("value").and_then(|v| v.as_str()).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// `client/registerCapability`'s file watchers (D-1122), kept by
+/// registration id.
+fn register_watchers(shared: &Shared, params: &Value) {
+    let mut added = false;
+    let mut watchers = shared.watchers.lock().unwrap();
+    for r in params["registrations"].as_array().into_iter().flatten() {
+        if r["method"] != "workspace/didChangeWatchedFiles" {
+            continue;
+        }
+        let id = r["id"].as_str().unwrap_or_default().to_string();
+        for w in r["registerOptions"]["watchers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(w) = watch::Watcher::parse(w) {
+                watchers.push((id.clone(), w));
+                added = true;
+            }
+        }
+    }
+    if added {
+        shared.watchers_changed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `client/unregisterCapability` (`unregisterations`, as LSP spells it):
+/// its file watchers dropped.
+fn unregister_watchers(shared: &Shared, params: &Value) {
+    let mut watchers = shared.watchers.lock().unwrap();
+    let before = watchers.len();
+    for u in params["unregisterations"].as_array().into_iter().flatten() {
+        if u["method"] == "workspace/didChangeWatchedFiles" {
+            watchers.retain(|(id, _)| u["id"].as_str() != Some(id));
+        }
+    }
+    if watchers.len() != before {
+        shared.watchers_changed.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn rename_files_json(files: &[(String, String)]) -> Value {
@@ -1151,11 +1297,7 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
                 ),
                 None => (i["insertText"].as_str().unwrap_or(&label).to_string(), None),
             };
-            let documentation = match &i["documentation"] {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(o) => o.get("value").and_then(|v| v.as_str()).map(str::to_string),
-                _ => None,
-            };
+            let documentation = documentation_text(&i["documentation"]);
             // `labelDetails`: `detail` follows the label (`(…)`, an import),
             // `description` (a type) goes right, unless `detail` says more.
             let ld = &i["labelDetails"];
@@ -1198,6 +1340,15 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
         .collect()
 }
 
+/// A started server's ends: its process (none in process), its standard
+/// error, its input and its output.
+type Transport = (
+    Option<Child>,
+    Option<std::process::ChildStderr>,
+    Box<dyn Write + Send>,
+    Box<dyn io::Read + Send>,
+);
+
 impl LspClient {
     /// Start `command` (e.g. `rust-analyzer`) for the workspace at `root`
     /// and send `initialize`. `settings` go both in `initializationOptions`
@@ -1207,12 +1358,11 @@ impl LspClient {
         command: &str,
         root: &Path,
         settings: Value,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let cmd = ServerCommand {
             program: command.to_string(),
-            args: Vec::new(),
-            env: Vec::new(),
+            ..ServerCommand::default()
         };
         Self::spawn_with(&cmd, root, settings, None, wake)
     }
@@ -1228,13 +1378,29 @@ impl LspClient {
         root: &Path,
         settings: Value,
         init_options: Option<Value>,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let (child, mut stdin, stdout): (
-            Option<Child>,
-            Box<dyn Write + Send>,
-            Box<dyn io::Read + Send>,
-        ) = match in_process(&cmd.program) {
+        Self::spawn_logged(cmd, root, settings, init_options, ServerLog::new(), wake)
+    }
+
+    /// [`spawn_with`](Self::spawn_with), writing to `log` (D-1120): its
+    /// standard error, its log messages, how it ends, and (while tracing)
+    /// every message. A log kept across restarts keeps what the last
+    /// process said.
+    pub fn spawn_logged(
+        cmd: &ServerCommand,
+        root: &Path,
+        settings: Value,
+        init_options: Option<Value>,
+        log: ServerLog,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let wake = Arc::new(wake);
+        let command_line = std::iter::once(cmd.program.as_str())
+            .chain(cmd.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (child, stderr, mut stdin, stdout): Transport = match in_process(&cmd.program) {
             // On a thread, over pipes (D-671).
             Some(serve) => {
                 let (from_client, to_server) = io::pipe()?;
@@ -1242,21 +1408,68 @@ impl LspClient {
                 std::thread::Builder::new()
                     .name(format!("lsp-{}", cmd.program))
                     .spawn(move || serve(Box::new(from_client), Box::new(to_client)))?;
-                (None, Box::new(to_server), Box::new(from_server))
+                log.push(LogKind::Ide, &format!("Started {command_line} in OxIDE"));
+                (None, None, Box::new(to_server), Box::new(from_server))
             }
             None => {
-                let mut child = Command::new(&cmd.program)
+                let spawned = Command::new(&cmd.program)
                     .args(&cmd.args)
                     .envs(cmd.env.iter().map(|(k, v)| (k, v)))
                     .current_dir(root)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()?;
+                    .stderr(Stdio::piped())
+                    .spawn();
+                let mut child = match spawned {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log.error(&format!("Couldn't start {command_line}: {e}"));
+                        return Err(e);
+                    }
+                };
+                log.push(
+                    LogKind::Ide,
+                    &format!(
+                        "Started {command_line} in {} (process {})",
+                        root.display(),
+                        child.id()
+                    ),
+                );
                 let stdin = child.stdin.take().unwrap();
                 let stdout = child.stdout.take().unwrap();
-                (Some(child), Box::new(stdin), Box::new(stdout))
+                let stderr = child.stderr.take();
+                (Some(child), stderr, Box::new(stdin), Box::new(stdout))
             }
+        };
+        let child = child.map(|c| Arc::new(Mutex::new(Some(c))));
+        // Its standard error, a line at a time, into the log; a wake
+        // while someone shows it.
+        let stderr_reader = match stderr {
+            Some(err) => {
+                let log = log.clone();
+                let wake = wake.clone();
+                Some(
+                    std::thread::Builder::new()
+                        .name("lsp-stderr".into())
+                        .spawn(move || {
+                            let mut r = BufReader::new(err);
+                            let mut line = Vec::new();
+                            loop {
+                                line.clear();
+                                match r.read_until(b'\n', &mut line) {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(_) => {
+                                        log.push(LogKind::Stderr, &String::from_utf8_lossy(&line));
+                                        if log.watched() {
+                                            (*wake)();
+                                        }
+                                    }
+                                }
+                            }
+                        })?,
+                )
+            }
+            None => None,
         };
         let (out, out_rx) = channel::<Value>();
         let (events_tx, events) = channel();
@@ -1269,6 +1482,9 @@ impl LspClient {
             capabilities: Mutex::new(None),
             answered: std::sync::atomic::AtomicBool::new(false),
             indents: Mutex::new(HashMap::new()),
+            log: log.clone(),
+            watchers: Mutex::new(Vec::new()),
+            watchers_changed: std::sync::atomic::AtomicU64::new(0),
         });
 
         // Writer: owns stdin, so callers never block on the pipe. Until the
@@ -1284,6 +1500,9 @@ impl LspClient {
                     if trace() {
                         let m = msg.to_string();
                         eprintln!("lsp -> {}", &m[..m.len().min(300)]);
+                    }
+                    if gate.log.tracing() {
+                        gate.log.push(LogKind::Sent, &msg.to_string());
                     }
                     write_message(&mut stdin, msg).is_ok()
                 };
@@ -1326,6 +1545,7 @@ impl LspClient {
         let reply = out.clone();
         let reader_shared = shared.clone();
         let config = settings.clone();
+        let reaped = child.clone();
         std::thread::Builder::new()
             .name("lsp-reader".into())
             .spawn(move || {
@@ -1335,8 +1555,17 @@ impl LspClient {
                     let msg = match read_message(&mut r) {
                         Ok(Some(m)) => m,
                         _ => {
+                            // All it wrote to stderr, then how it ended,
+                            // logged before anyone hears it stopped.
+                            if let Some(t) = stderr_reader {
+                                let _ = t.join();
+                            }
+                            match &reaped {
+                                Some(c) => reap(c, &reader_shared.log, Duration::from_secs(2)),
+                                None => reader_shared.log.push(LogKind::Ide, "Stopped"),
+                            }
                             let _ = events_tx.send(LspEvent::Exited);
-                            wake();
+                            (*wake)();
                             return;
                         }
                     };
@@ -1344,12 +1573,15 @@ impl LspClient {
                         let m = msg.to_string();
                         eprintln!("lsp <- {}", &m[..m.len().min(300)]);
                     }
+                    if reader_shared.log.tracing() {
+                        reader_shared.log.push(LogKind::Received, &msg.to_string());
+                    }
                     let event = handle(&msg, &reader_shared, &reply, &config, &mut titles);
                     if let Some(e) = event {
                         if events_tx.send(e).is_err() {
                             return;
                         }
-                        wake();
+                        (*wake)();
                     }
                 }
             })?;
@@ -1386,6 +1618,12 @@ impl LspClient {
                         // Renamed and moved files (D-248): the server's
                         // edits first (a module's `mod` line), then told.
                         "fileOperations": { "willRename": true, "didRename": true },
+                        // Files watched for the server, where it wants
+                        // that (D-1122).
+                        "didChangeWatchedFiles": {
+                            "dynamicRegistration": cmd.client_watches,
+                            "relativePatternSupport": cmd.client_watches,
+                        },
                         "workspaceEdit": {
                             "documentChanges": true,
                             "snippetEditSupport": true,
@@ -1456,12 +1694,15 @@ impl LspClient {
                         "declaration": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
-                        // (ADR 0005). We accept any type the server names.
+                        // (ADR 0005). We accept any type the server names,
+                        // but list LSP's own: a server may keep its legend
+                        // to the client's, and an empty list leaves
+                        // TypeScript 7 with none at all.
                         "semanticTokens": {
                             "dynamicRegistration": false,
                             "requests": { "full": true },
-                            "tokenTypes": [],
-                            "tokenModifiers": [],
+                            "tokenTypes": SEMANTIC_TOKEN_TYPES,
+                            "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS,
                             "formats": ["relative"],
                             "overlappingTokenSupport": false,
                             "multilineTokenSupport": false,
@@ -1574,6 +1815,43 @@ impl LspClient {
             .unwrap()
             .as_ref()
             .is_none_or(|c| offers(&c[provider]))
+    }
+
+    /// Tells the server of files changed on disk that it asked to hear
+    /// about (D-1122), from any thread: an install brings tens of
+    /// thousands, matched off the UI thread.
+    pub fn file_notifier(&self) -> FileNotifier {
+        FileNotifier {
+            shared: self.shared.clone(),
+            out: self.out.clone(),
+        }
+    }
+
+    /// Whether it has asked for any files to be watched for it.
+    pub fn watches_files(&self) -> bool {
+        !self.shared.watchers.lock().unwrap().is_empty()
+    }
+
+    /// The folders its watchers start from (`…/node_modules` for
+    /// `…/node_modules/**/*`): where it wants changes even in folders
+    /// the project excludes. Compare with [`path_within`].
+    pub fn watched_folders(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self
+            .shared
+            .watchers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, w)| w.base().map(Path::to_path_buf))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// A count that changes whenever its watchers do.
+    pub fn watchers_generation(&self) -> u64 {
+        self.shared.watchers_changed.load(Ordering::Relaxed)
     }
 
     /// The server takes only whole documents: send them with
@@ -1848,9 +2126,9 @@ impl LspClient {
         );
     }
 
-    /// Files changed on disk (D-478), by URI: changed, or deleted where
-    /// `gone`. For a server that doesn't watch the disk itself.
-    pub fn did_change_files(&self, changes: &[(String, bool)]) {
+    /// Files changed on disk (D-478, D-1122), by URI: created, changed or
+    /// deleted. For a server that doesn't watch the disk itself.
+    pub fn did_change_files(&self, changes: &[(String, DiskChange)]) {
         self.notify(
             "workspace/didChangeWatchedFiles",
             file_changes_json(changes),
@@ -2013,7 +2291,17 @@ impl LspClient {
     /// The server process id (for memory reporting); `None` for one in
     /// process (D-671).
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        let c = self
+            .child
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        c.as_ref().map(Child::id)
+    }
+
+    /// Its log (D-1120).
+    pub fn log(&self) -> &ServerLog {
+        &self.shared.log
     }
 
     /// Ask the server to shut down and exit (doesn't wait).
@@ -2030,18 +2318,50 @@ impl Drop for LspClient {
         self.shutdown();
         // In process: it ends on `exit`, or when its input closes as the
         // writer thread ends with the client (D-671).
-        let Some(child) = self.child.as_mut() else {
+        let Some(child) = self.child.as_ref() else {
             return;
         };
+        // Still running (not one that died and was reaped): say so.
+        if child.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            self.shared.log.push(LogKind::Ide, "Stopping");
+        }
         // Give it a moment to exit cleanly; never hang the UI on it.
-        let deadline = Instant::now() + std::time::Duration::from_millis(500);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
+        reap(child, &self.shared.log, Duration::from_millis(500));
+        let mut c = child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut p) = c.take() {
+            let _ = p.kill();
+            let _ = p.wait();
+            self.shared
+                .log
+                .push(LogKind::Ide, "It didn't exit when asked: it was killed");
+        }
+    }
+}
+
+/// Wait up to `wait` for `child` to end; log how it did (D-1120). The
+/// lock is held a moment at a time: the reader and `Drop` both reap,
+/// and whichever sees it end logs it.
+fn reap(child: &Mutex<Option<Child>>, log: &ServerLog, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    loop {
+        {
+            let mut c = child.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = c.as_mut() else { return };
+            if let Ok(Some(status)) = p.try_wait() {
+                *c = None;
+                let how = log::describe_exit(status);
+                if status.success() {
+                    log.push(LogKind::Ide, &format!("Exited ({how})"));
+                } else {
+                    log.error(&format!("Exited ({how})"));
+                }
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = child.kill();
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -2133,6 +2453,21 @@ fn handle(
                     });
                 return None;
             }
+            if method == "window/showMessageRequest" {
+                let level = msg["params"]["type"].as_u64().unwrap_or(3).clamp(1, 5) as u8;
+                let text = msg["params"]["message"].as_str().unwrap_or("");
+                shared.log.push(LogKind::Message(level), text);
+                let _ = reply.send(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": null }));
+                return Some(LspEvent::Message {
+                    level,
+                    text: text.to_string(),
+                });
+            }
+            match method {
+                "client/registerCapability" => register_watchers(shared, &msg["params"]),
+                "client/unregisterCapability" => unregister_watchers(shared, &msg["params"]),
+                _ => {}
+            }
             let result = match method {
                 // Each item's section from the settings when they have it
                 // (`yaml`, `http`; D-329), else the settings whole (a
@@ -2181,6 +2516,16 @@ fn handle(
                         .map_or_else(Vec::new, |d| d.iter().map(diagnostic).collect()),
                     pulled: false,
                 }),
+                // Its log (D-1120); what it shows the user, a notice too.
+                "window/logMessage" | "window/showMessage" => {
+                    let level = p["type"].as_u64().unwrap_or(4).clamp(1, 5) as u8;
+                    let text = p["message"].as_str().unwrap_or("");
+                    shared.log.push(LogKind::Message(level), text);
+                    (method == "window/showMessage").then(|| LspEvent::Message {
+                        level,
+                        text: text.to_string(),
+                    })
+                }
                 "experimental/serverStatus" => Some(LspEvent::Status {
                     quiescent: p["quiescent"].as_bool().unwrap_or(false),
                     message: p["message"].as_str().map(str::to_string),
@@ -2408,6 +2753,8 @@ fn handle(
                 }),
                 Pending::Resolve => Some(LspEvent::CompletionResolved {
                     id,
+                    detail: result["detail"].as_str().map(str::to_string),
+                    documentation: documentation_text(&result["documentation"]),
                     additional: result["additionalTextEdits"].as_array().map_or_else(
                         Vec::new,
                         |a| {
@@ -2521,3 +2868,8 @@ pub fn available(command: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+pub mod log;
+mod watch;
+
+pub use watch::{DiskChange, path_within};

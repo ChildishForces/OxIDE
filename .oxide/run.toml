@@ -20,12 +20,12 @@ name = "OxIDE.app (signed)"
 type = "pipeline"
 cwd = ""
 steps = [
-  { name = "Build for Apple Silicon", command = '"$PROJECT_DIR$/tools/make-app.sh" build' },
-  { name = "Compile the icon", command = '"$PROJECT_DIR$/tools/make-app.sh" icon' },
-  { name = "Assemble OxIDE.app", command = '"$PROJECT_DIR$/tools/make-app.sh" assemble' },
-  { name = "Sign OxIDE.app", command = '"$PROJECT_DIR$/tools/make-app.sh" sign' },
-  { name = "Make the DMG", command = '"$PROJECT_DIR$/tools/make-app.sh" dmg' },
-  { name = "Check with Gatekeeper", command = '"$PROJECT_DIR$/tools/make-app.sh" check' },
+  { name = "Build for Apple Silicon", command = "cargo xtask app build" },
+  { name = "Compile the icon", command = "cargo xtask app icon" },
+  { name = "Assemble OxIDE.app", command = "cargo xtask app assemble" },
+  { name = "Sign OxIDE.app", command = "cargo xtask app sign" },
+  { name = "Make the DMG", command = "cargo xtask app dmg" },
+  { name = "Check with Gatekeeper", command = "cargo xtask app check" },
 ]
 
 [[configuration]]
@@ -33,12 +33,12 @@ name = "OxIDE.app (release)"
 type = "pipeline"
 cwd = ""
 steps = [
-  { name = "Build for Apple Silicon", command = '"$PROJECT_DIR$/tools/make-app.sh" build' },
-  { name = "Compile the icon", command = '"$PROJECT_DIR$/tools/make-app.sh" icon' },
-  { name = "Assemble OxIDE.app", command = '"$PROJECT_DIR$/tools/make-app.sh" assemble' },
-  { name = "Sign OxIDE.app", command = '"$PROJECT_DIR$/tools/make-app.sh" sign' },
-  { name = "Notarize OxIDE.app", command = '"$PROJECT_DIR$/tools/make-app.sh" notarize-app' },
-  { name = "Make the DMG", command = '"$PROJECT_DIR$/tools/make-app.sh" dmg' },
-  { name = "Notarize the DMG", command = '"$PROJECT_DIR$/tools/make-app.sh" notarize-dmg' },
-  { name = "Check with Gatekeeper", command = '"$PROJECT_DIR$/tools/make-app.sh" check' },
+  { name = "Build for Apple Silicon", command = "cargo xtask app build" },
+  { name = "Compile the icon", command = "cargo xtask app icon" },
+  { name = "Assemble OxIDE.app", command = "cargo xtask app assemble" },
+  { name = "Sign OxIDE.app", command = "cargo xtask app sign" },
+  { name = "Notarize OxIDE.app", command = "cargo xtask app notarize-app" },
+  { name = "Make the DMG", command = "cargo xtask app dmg" },
+  { name = "Notarize the DMG", command = "cargo xtask app notarize-dmg" },
+  { name = "Check with Gatekeeper", command = "cargo xtask app check" },
 ]

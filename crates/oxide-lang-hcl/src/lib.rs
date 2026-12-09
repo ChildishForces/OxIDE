@@ -38,6 +38,8 @@ impl Language for Hcl {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Terraform File",
@@ -71,7 +73,7 @@ impl Language for Hcl {
                 settings: serde_json::Value::Null,
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -80,6 +82,8 @@ impl Language for Hcl {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

@@ -115,16 +115,35 @@ OxIDE uses its own copies first for language servers. For other programs, such a
 
 ### Language Services
 
-The `{}` button at the right of the status bar shows how the language servers are doing: a green dot when they're ready, amber while one is starting or working, red when one wasn't found or has stopped. Click it, or choose **Window ▸ Show Language Services** ({{action:ide.showLanguageServices}}), for a list of every server with:
+The language services button at the right of the status bar shows the language servers working on the current file: each one's language icon, with a dot for how it's doing: green when it's ready, amber while it's starting or working, gray when it's stopped, red when something's wrong (it failed to start, or stopped by itself lately). With no server on the file, it shows `{}`, with a dot for the worst state of them all. Hover it to see the file's servers and their states.
 
-- its name and version;
-- what it's doing ("Starting…", indexing progress, "Ready (loaded in 2.7 s)"), or why it isn't running;
-- the project folder it works in;
-- a **Restart** button.
+Click it, or choose **Window ▸ Show Language Services** ({{action:ide.showLanguageServices}}), for the **Language Services** popup:
+
+- **Running on Current File:** the servers working on the file in the editor ("No Services" if there are none);
+- **Running on Other Files:** every other server;
+- **More Languages…:** opens **Settings ▸ Plugins**, for languages from plugins.
+
+Each server shows its icon, its name and version, and what it's doing when it isn't ready ("Starting…", indexing progress, why it isn't running). Move the mouse over a server, or select it with the arrow keys, for its buttons:
+
+- **ⓘ** (red), when something's wrong: its tooltip says what; click it for the server's log;
+- **Restart:** stops the server and starts it again;
+- **Settings:** opens its language's page in **Settings ▸ Languages & Frameworks**.
+
+Clicking a server, or pressing Enter, also opens its log.
 
 **Window ▸ Restart Language Servers** ({{action:ide.restartLanguageServers}}) restarts all of them. A restarted server is sent your open files again, and errors, colors and hints come back once it's ready.
 
-A server that stops by itself while it's working (it ran out of memory, or crashed) is started again, and a notification says so; if it stops three times in three minutes, it's left stopped until you restart it. A server that hasn't finished starting after two minutes is stopped and marked failed; **Settings ▸ Languages & Frameworks ▸ Language Servers ▸ Wait for a language server to start** sets how long (0 waits as long as it takes).
+A server that stops by itself while it's working (it ran out of memory, or crashed) is started again, and a notification says so with the last thing it wrote; if it stops three times in three minutes, it's left stopped until you restart it. A server that hasn't finished starting after two minutes is stopped and marked failed; **Settings ▸ Languages & Frameworks ▸ Language Servers ▸ Wait for a language server to start** sets how long (0 waits as long as it takes). A server's errors and warnings for you (its `window/showMessage`) are notifications too. Each of these notifications has **Show Log**, which opens the server's log.
+
+#### The Language Services tool window
+
+The **Language Services** tool window, at the bottom (its `{}` button shows in the stripe while there are servers), lists every server with how it's doing. Select one to see:
+
+- **Log:** what the server wrote to its error output, the messages it logged (marked `[Error]`, `[Warn]`, `[Info]` or `[Log]`), and OxIDE's own lines about it: when it was started, with its command line, folder and process, when it was stopped, how its process ended (its exit code, or the signal that killed it) and why it didn't start. Each line has its time, and errors are red. The log follows as lines arrive, and lasts across restarts, so a server that stopped still shows why. It keeps the last 20,000 lines.
+- **Messages:** every message between OxIDE and the server, both ways, once **Trace Messages** is on (it's off by default, as tracing costs a little). Each `→` is OxIDE's, each `←` the server's.
+- **Details:** its name, state, command, folder, language and process ID.
+
+The toolbar has **Restart** (**Start** for a server that isn't running), **Stop**, **Clear Log** and **Settings**; the server's right-click menu has those, **Copy Log** and **Trace Messages**. A stopped server stays stopped, even as files of its language open, until you start it again.
 
 While a server is starting or indexing, its progress also shows in the background tasks indicator at the right of the status bar (**Window ▸ Show Background Tasks**, {{action:ide.showBackgroundTasks}}).
 

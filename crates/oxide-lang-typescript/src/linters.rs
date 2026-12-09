@@ -196,6 +196,10 @@ fn eslint_settings_for(root: &Path) -> Option<Value> {
     }))
 }
 
+/// oxc's logo, for oxlint's and oxfmt's servers in Language Services
+/// (D-1125; `icons/README.md`).
+const OXC_ICON: &[u8] = include_bytes!("../icons/oxc.svg");
+
 fn base(
     command: &str,
     extensions: Vec<&'static str>,
@@ -224,7 +228,7 @@ fn base(
         settings: json!({}),
         on_start: None,
         runtime_download: None,
-        watch_files: false,
+        watch_files: oxide_workbench::language::FileWatch::Own,
         download: None,
         env: Vec::new(),
         reports_status: false,
@@ -233,6 +237,8 @@ fn base(
         consent: None,
         companion: Some(companion),
         settings_for: None,
+        icon: None,
+        completion_detail: None,
         library_symbols: None,
         wanted: Some(wanted),
     }
@@ -279,6 +285,7 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
         },
         LanguageServer {
             launch_for: Some(oxlint_launch),
+            icon: Some(OXC_ICON),
             ..base(
                 "oxlint",
                 extensions.clone(),
@@ -306,6 +313,7 @@ pub fn servers(extensions: Vec<&'static str>) -> Vec<LanguageServer> {
         },
         LanguageServer {
             launch_for: Some(oxfmt_launch),
+            icon: Some(OXC_ICON),
             ..base(
                 "oxfmt",
                 extensions.clone(),

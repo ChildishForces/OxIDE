@@ -463,6 +463,7 @@ impl Workbench {
                 &root,
                 self.excluded.clone(),
                 self.folders.rules(),
+                self.watch_wanted.clone(),
                 move || ww.wake(),
             )
             .ok();

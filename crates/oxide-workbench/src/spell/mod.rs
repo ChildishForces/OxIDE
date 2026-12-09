@@ -190,6 +190,17 @@ pub fn dictionary(e: English) -> &'static Dictionary {
     })
 }
 
+/// OxIDE's programming words alone (`programming.dic`), apart from
+/// English's: the Grammar inspection leaves them as written (D-1127).
+pub fn programming() -> &'static Dictionary {
+    static WORDS: OnceLock<Dictionary> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut d = Dictionary::default();
+        d.load(include_str!("programming.dic"), None);
+        d
+    })
+}
+
 /// The bundled dictionary in use (loaded on first use; [`warm`] loads it
 /// early).
 pub fn bundled() -> &'static Dictionary {
@@ -673,6 +684,21 @@ impl Spelling {
             .strip_suffix("'s")
             .or_else(|| lower.strip_suffix('\''));
         stem.is_some_and(|s| bundled().contains(s) || extra.contains(s))
+    }
+
+    /// Whether a word is a programming word rather than English's: in
+    /// OxIDE's list, a language's, the user's dictionaries or the user's
+    /// words. The Grammar inspection leaves such words as written (Harper
+    /// would capitalize `sql` or split `ctor`; D-1127).
+    pub fn technical(&self, word: &str) -> bool {
+        let lower = word.replace('’', "'").to_lowercase();
+        let lower = lower
+            .strip_suffix("'s")
+            .or_else(|| lower.strip_suffix('\''))
+            .unwrap_or(&lower);
+        programming().contains(lower)
+            || self.extra().contains(lower)
+            || self.0.read().is_ok_and(|s| s.words.contains(lower))
     }
 
     /// The user's dictionaries and the languages' words, merged as last

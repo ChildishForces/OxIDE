@@ -121,6 +121,7 @@ mod issue_links;
 mod issue_links_page;
 pub mod keymap_page;
 pub mod language;
+pub mod language_services;
 mod languages_page;
 mod light_edit;
 mod list_popup;
@@ -2609,6 +2610,9 @@ pub struct Workbench {
     /// Changes on disk from other apps (D-117); started on the first
     /// frame, leaving out `excluded` folders.
     watch: Option<watch::Watch>,
+    /// Folders language servers asked to have watched (D-1122), read by
+    /// the watcher's thread.
+    watch_wanted: watch::Wanted,
     excluded: Vec<String>,
     /// Go to declaration, Back/Forward (D-082).
     nav: navigation::Navigation,
@@ -3246,6 +3250,10 @@ pub struct Workbench {
     build: build::Build,
     /// The Services tool window and its providers (D-896).
     service_window: services_window::Services,
+    /// The Language Services tool window (D-1120): the servers and their
+    /// logs, and what it shares with its provider.
+    language_window: services_window::Services,
+    language_shared: Rc<RefCell<language_services::Shared>>,
     /// The Endpoints window (D-914), the languages' finders and actions,
     /// a scan under way, when to scan again (after files change), and an
     /// endpoint's menu open.
@@ -4508,6 +4516,27 @@ impl Workbench {
         // bottom; offered while a profile has some.
         let service_window = services_window::Services::new();
         tool_windows.push(service_window.tool_window());
+        // Language Services (D-1120): the language servers and their
+        // logs, at the bottom; offered while there are some.
+        let language_shared = Rc::new(RefCell::new(language_services::Shared::default()));
+        let mut language_window = services_window::Services::with_empty_text(
+            "No language servers: they start as files of their languages open",
+        );
+        language_window.add(
+            vec![Box::new(language_services::LanguageServers::new(
+                language_shared.clone(),
+            ))],
+            "platform",
+            None,
+            &settings::Settings::default(),
+        );
+        tool_windows.push(language_window.tool_window_as(
+            language_services::ID,
+            "Language Services",
+            oxide_ui::icons::tool_window_language_services(),
+            "LS",
+            Anchor::Bottom,
+        ));
         // Endpoints (D-914): the web frameworks' routes, at the bottom;
         // offered once there are some.
         let endpoints_window = endpoints_window::EndpointsWindow::new(root_dir.clone());
@@ -5046,6 +5075,7 @@ impl Workbench {
             syntax: Syntax::new(Vec::new()),
             search: search::Search::new(root_dir_for_search),
             watch: None,
+            watch_wanted: watch::Wanted::default(),
             conflicts: Vec::new(),
             conflict: None,
             excluded: Vec::new(),
@@ -5345,6 +5375,8 @@ impl Workbench {
             debug,
             build,
             service_window,
+            language_window,
+            language_shared,
             endpoints_window,
             endpoint_finders: Vec::new(),
             endpoint_actions: Vec::new(),
@@ -6864,11 +6896,13 @@ impl Workbench {
             self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
+        self.analysis.share_watched_folders(&self.watch_wanted);
         self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
         let notices = std::mem::take(&mut self.analysis.notices);
         self.notify_all(notices);
+        self.notify_servers();
         self.poll_move(tree);
         // Formatting and imports for saving, Reformat File and Optimize
         // Imports (D-593): asked once this frame's edits reached servers.
@@ -12060,6 +12094,23 @@ impl Workbench {
         language::icon_for_path(&self.file_icons.borrow(), path)
     }
 
+    /// Notices about language servers (D-1120): each with Show Log, which
+    /// opens the server's log in Language Services.
+    fn notify_servers(&mut self) {
+        let notices = std::mem::take(&mut self.analysis.server_notices);
+        if notices.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        for (i, text) in notices {
+            self.notifications
+                .post(&text, now, &format!("lsp_log:{i}"), vec!["Show Log".into()]);
+            self.notice = Some(text);
+        }
+    }
+
     /// Several notices at once (servers that can't start, D-408): each
     /// into the Notifications window, the last in the status bar too.
     fn notify_all(&mut self, mut notices: Vec<String>) {
@@ -12343,6 +12394,9 @@ impl Workbench {
         } else if *action == services_window::action() {
             // Services (D-896): while a profile provides some.
             self.service_window.any()
+        } else if *action == language_services::action() {
+            // Language Services (D-1120): while there are servers.
+            self.services.has_servers()
         } else if action.as_str() == "toolwindow.commit" {
             // Not while its changes are the Git window's (S24).
             self.local_changes_home.is_none()
@@ -22774,8 +22828,16 @@ impl Workbench {
     /// profiles.
     fn run_watch(&mut self, tree: &mut WidgetTree) {
         let Some(watch) = &self.watch else { return };
-        let batches = watch.take();
+        let mut batches = watch.take();
         if batches.is_empty() {
+            return;
+        }
+        // For language servers: what changed, and how (D-1122).
+        let changes = watch::Changes::take(&mut batches);
+        // Only changes in excluded folders that a language server asked
+        // for: for it alone.
+        if batches.iter().all(|b| b.hidden_only) {
+            self.analysis.files_changed(changes);
             return;
         }
         let mut paths = Vec::new();
@@ -22814,7 +22876,7 @@ impl Workbench {
             self.endpoints_due =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
         }
-        self.analysis.files_changed(&paths);
+        self.analysis.files_changed(changes);
         // Build files: the project reloaded, or Load Changes shown (S22).
         self.reload_files_changed(tree, &paths);
         // Rerun Automatically (D-625).
@@ -23178,6 +23240,7 @@ impl Workbench {
                 &self.root_dir,
                 self.excluded.clone(),
                 self.folders.rules(),
+                self.watch_wanted.clone(),
                 move || ww.wake(),
             ) {
                 Ok(watch) => self.watch = Some(watch),
@@ -23255,6 +23318,32 @@ impl Workbench {
                         self.settings_dialog.show(tree, &self.settings, true);
                         self.settings_dialog.select_page(tree, &page);
                     }
+                }
+            }
+            // Language Services (D-1120): its servers' logs, and what its
+            // buttons ask.
+            let asks = self
+                .language_window
+                .sync(tree, self.waker.as_ref(), &self.settings);
+            for ask in asks {
+                use services_window::ServiceRequest as Ask;
+                match ask {
+                    Ask::Notice(text) => self.notice = Some(text),
+                    Ask::Copy(text) => oxide_ui::clipboard::set(&text),
+                    Ask::Terminal { .. } | Ask::Open(_) | Ask::Settings(_) => {}
+                }
+            }
+            let asks = std::mem::take(&mut self.language_shared.borrow_mut().asks);
+            for ask in asks {
+                match ask {
+                    language_services::Ask::Restart(i) => self.restart_server(i),
+                    language_services::Ask::Stop(i) => {
+                        self.analysis.stop(i);
+                        if let Some(s) = self.analysis.servers().get(i) {
+                            self.notice = Some(format!("{} stopped", s.name));
+                        }
+                    }
+                    language_services::Ask::Settings(i) => self.server_settings(tree, i),
                 }
             }
             // Project settings a profile set (D-753): saved, and the
@@ -26571,9 +26660,14 @@ impl Workbench {
                             self.apply_annotations(tree, e);
                         }
                     }
+                    // Only blame asked for (Annotate) says why it failed:
+                    // the author hints' own asking, for every file shown,
+                    // stays quiet (a new file has no blame yet, D-1126).
                     Err(e) => {
-                        self.notice = Some(format!("Can't annotate: {e}"));
-                        self.annotate.retain(|_, p| *p != path);
+                        if self.annotate.values().any(|p| *p == path) {
+                            self.notice = Some(format!("Can't annotate: {}", first_line(&e)));
+                            self.annotate.retain(|_, p| *p != path);
+                        }
                     }
                 },
                 git::Done::GitHubShared(r) => match r {
@@ -28688,6 +28782,16 @@ impl Workbench {
     }
 
     /// Annotate with Git Blame (D-156): toggle the active editor's.
+    /// Whether `path` has a history to blame: not a file that isn't in a
+    /// commit yet (added, untracked or ignored), as IntelliJ's Annotate is
+    /// off for those (`AnnotateLocalFileAction`, D-1126).
+    fn blamable(&self, path: &Path) -> bool {
+        !matches!(
+            self.git.status.get(path),
+            Some(oxide_git::StatusKind::Added | oxide_git::StatusKind::Untracked)
+        ) && !self.git_ignored(path)
+    }
+
     fn toggle_annotate(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.editors.active() else {
             return;
@@ -32763,6 +32867,12 @@ impl Workbench {
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
+            // A language server's Show Log (D-1120).
+            if let Some(i) = key.strip_prefix("lsp_log:").and_then(|i| i.parse().ok()) {
+                let _ = link;
+                self.show_server_log(tree, i);
+                continue;
+            }
             // S19: a background fetch's conflicts, a commit's message.
             // Required plugins (S21): turned on (the window built again),
             // or the Plugins page.
@@ -33887,12 +33997,107 @@ impl Workbench {
             });
         }
         self.background.sync(tree, running);
-        if let Some(i) = self.services.sync(tree, self.analysis.servers())
-            && let Some(w) = &self.waker
-        {
-            self.analysis.restart(i, w);
+        // Language Services (D-1120): the status bar's button and popup,
+        // and the tool window's servers when they change.
+        let servers = self.analysis.servers();
+        let current = self
+            .editors
+            .active()
+            .map_or_else(Vec::new, |d| self.analysis.servers_of(d.editor));
+        if servers != self.language_shared.borrow().servers() {
+            let icons = servers.iter().map(|s| self.server_icon(s)).collect();
+            let pids = (0..servers.len())
+                .map(|i| self.analysis.server_pid(i))
+                .collect();
+            self.language_shared
+                .borrow_mut()
+                .set(servers.clone(), icons, pids);
+        }
+        let icons = self.file_icons.clone();
+        let had = self.services.has_servers();
+        let choice = self.services.sync(tree, servers, current, |s| {
+            server_icon_from(&icons.borrow(), s)
+        });
+        // Its tool window's stripe button: while there are servers.
+        if had != self.services.has_servers() {
+            self.sync_available(tree, &language_services::action());
+        }
+        match choice {
+            Some(services::Choice::ShowLog(i)) => self.show_server_log(tree, i),
+            Some(services::Choice::Restart(i)) => self.restart_server(i),
+            Some(services::Choice::Settings(i)) => self.server_settings(tree, i),
+            Some(services::Choice::MoreLanguages) => {
+                self.settings_dialog.show(tree, &self.settings, true);
+                self.settings_dialog
+                    .select_page(tree, settings_dialog::PLUGINS_PAGE);
+            }
+            None => {}
         }
     }
+
+    /// A language server's icon: its own, else its language's files'.
+    fn server_icon(&self, s: &analysis::ServerInfo) -> oxide_render::Icon {
+        server_icon_from(&self.file_icons.borrow(), s)
+    }
+
+    /// Server `i`'s log, in the Language Services tool window (D-1120).
+    fn show_server_log(&mut self, tree: &mut WidgetTree, i: usize) {
+        self.show_tool_window(tree, &language_services::action(), false);
+        self.language_window
+            .sync(tree, self.waker.as_ref(), &self.settings);
+        self.language_window
+            .select(tree, 0, &language_services::key(i));
+    }
+
+    /// Restart server `i` (Language Services), saying so as RustRover
+    /// does.
+    fn restart_server(&mut self, i: usize) {
+        let Some(w) = self.waker.clone() else { return };
+        self.analysis.restart(i, &w);
+        if let Some(s) = self.analysis.servers().get(i) {
+            let name = s.name.clone();
+            self.notice = Some(format!("{name} restarted"));
+        }
+    }
+
+    /// The settings page of the language whose LSP id is `language`
+    /// (`typescript`: Languages & Frameworks ▸ TypeScript), if it has one.
+    fn language_page(&self, language: &str) -> Option<String> {
+        let want = language.to_lowercase();
+        self.settings
+            .defs()
+            .iter()
+            .map(|d| d.page)
+            .find(|p| {
+                p.strip_prefix("Languages & Frameworks/")
+                    .is_some_and(|name| {
+                        !name.contains('/') && name.to_lowercase().replace(' ', "") == want
+                    })
+            })
+            .map(str::to_string)
+    }
+
+    /// Server `i`'s language's settings page, else Language Servers'.
+    fn server_settings(&mut self, tree: &mut WidgetTree, i: usize) {
+        let page = self
+            .analysis
+            .servers()
+            .get(i)
+            .and_then(|s| self.language_page(s.language))
+            .unwrap_or_else(|| "Languages & Frameworks/Language Servers".to_string());
+        self.settings_dialog.show(tree, &self.settings, true);
+        self.settings_dialog.select_page(tree, &page);
+    }
+}
+
+/// A language server's icon (D-1120): its own (D-1125), else its
+/// language's files'.
+fn server_icon_from(icons: &[language::FileIcon], s: &analysis::ServerInfo) -> oxide_render::Icon {
+    if let Some(icon) = s.icon.and_then(oxide_render::Icon::from_svg) {
+        return icon;
+    }
+    let ext = s.extensions.first().copied().unwrap_or("txt");
+    language::icon_for_name(icons, &format!("file.{ext}"))
 }
 
 /// Set a label's text, marking it dirty only if it changed.
@@ -36539,7 +36744,10 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == GIT_ANNOTATE
                 && self.git.repo.is_some()
-                && self.editors.active().is_some())
+                && self
+                    .editors
+                    .active()
+                    .is_some_and(|d| self.blamable(&d.path)))
             || (*action == GIT_SHOW_DIFF
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())
@@ -37542,6 +37750,7 @@ impl WindowDelegate for Workbench {
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        self.analysis.share_watched_folders(&self.watch_wanted);
         self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
@@ -37549,6 +37758,7 @@ impl WindowDelegate for Workbench {
         // The shared MCP token retired, on a worker (D-866).
         notices.extend(agent_pages::take_retire_notice());
         self.notify_all(notices);
+        self.notify_servers();
         self.poll_move(tree);
         // An answer for a format run (D-593): a frame to go on in.
         if self.format_run.is_some()
@@ -41004,6 +41214,74 @@ pub(crate) mod tests {
             wb.annotation_label(&c, None),
             format!("{} AKL", &first[..8])
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file in no commit (D-1126): the author hints' blame of it fails
+    /// quietly, and Annotate with Git Blame is off for it; it fails aloud
+    /// only when Annotate asked.
+    #[test]
+    fn blame_of_untracked_file_is_quiet() {
+        let dir = std::env::temp_dir().join(format!("oxide-blame-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "ada@example.com"]);
+        g(&["config", "user.name", "Ada"]);
+        let old = dir.join("a.txt");
+        std::fs::write(&old, "value\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "first"]);
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        let new = dir.join("new/b.txt");
+        std::fs::write(&new, "fresh\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.git.repo.is_some() && wb.git.status.contains_key(&new)
+        });
+        wb.open(&mut tree, &new).unwrap();
+        assert!(!wb.validate_action(&GIT_ANNOTATE));
+        // The hints ask for both; the old file's blame comes after the new
+        // one's has failed.
+        wb.notice = None;
+        assert!(wb.git.blame(&new));
+        assert!(wb.git.blame(&old));
+        wait(&mut wb, &mut tree, &|wb| wb.blames.contains_key(&old));
+        assert_eq!(wb.notice, None);
+        // Asked for by Annotate (an author's click), it says why.
+        let editor = wb.editors.active().unwrap().editor;
+        wb.annotate.insert(editor, new.clone());
+        assert!(wb.git.blame(&new));
+        wait(&mut wb, &mut tree, &|wb| wb.notice.is_some());
+        assert!(
+            wb.notice
+                .as_deref()
+                .unwrap()
+                .starts_with("Can't annotate: ")
+        );
+        assert!(!wb.annotate.contains_key(&editor));
+        wb.open(&mut tree, &old).unwrap();
+        assert!(wb.validate_action(&GIT_ANNOTATE));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1727,7 +1727,8 @@ mod tests {
     }
 
     /// The project's own pipelines (`.oxide/run.toml`): they load, and
-    /// make-app.sh's steps run from the project, its path quoted.
+    /// The app task's steps (the repository's xtask), run from the project
+    /// by the build tool on `PATH`.
     #[test]
     fn the_projects_app_pipelines_load() {
         let text = include_str!("../../../.oxide/run.toml");
@@ -1741,9 +1742,13 @@ mod tests {
             let b = c.build_command(Path::new("/my projects/OxIDE"), p).unwrap();
             assert_eq!(b.steps.len(), n, "{name}");
             let first = &b.steps[0];
-            assert_eq!(first.config.program, "/my projects/OxIDE/tools/make-app.sh");
-            assert_eq!(first.config.args, ["build"]);
-            assert_eq!(b.steps.last().unwrap().config.args, ["check"]);
+            assert!(!first.config.program.contains('/'));
+            assert_eq!(first.config.args, ["xtask", "app", "build"]);
+            assert_eq!(first.config.cwd, Path::new("/my projects/OxIDE"));
+            assert_eq!(
+                b.steps.last().unwrap().config.args,
+                ["xtask", "app", "check"]
+            );
         }
     }
 

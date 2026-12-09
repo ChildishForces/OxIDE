@@ -1,0 +1,4 @@
+# Protocol Buffers' words for the spellchecker and the Grammar inspection (D-723, D-1127).
+oneof
+protobufs
+protoc

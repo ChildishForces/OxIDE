@@ -3,19 +3,24 @@
 //! own, each frame read back into a [`Surface`] for the UI to show.
 //!
 //! - **A program** is WGSL, wgpu's own: a fragment stage, and a vertex
-//!   stage or OxIDE's (which hands the fragment stage `uv` at location 0
-//!   and the normal at 1, from bind group 3). Its uniform buffers are
+//!   stage or OxIDE's (which hands the fragment stage `uv` at location 0,
+//!   the normal at 1 and the colour at 2, from bind group 3). Its uniform buffers are
 //!   described by the caller (group, binding, size, fields by name, offset
 //!   and kind); a language turns its shaders into this.
-//! - **The mesh** has its position at location 0, its normal at 1 and its
-//!   texture coordinates at 2. The plane fills the picture (`mvp` is the
+//! - **The mesh** has its position at location 0, its normal at 1, its
+//!   texture coordinates at 2 and a colour at 3 (a gradient across it). The plane fills the picture (`mvp` is the
 //!   identity); the sphere turns with the view's yaw and pitch, in
 //!   perspective, over the view's background.
 //! - **Built-in uniforms** are filled in by name wherever a program
 //!   declares them (case, underscores and a `u_`, `u` or `i` prefix aside):
-//!   `time`, `resolution`, `mouse`, `frame`, and the matrices `mvp`,
-//!   `model`, `view` and `projection`. The rest come from the view's
+//!   `time`, `resolution`, `mouse`, `frame`, `pixelRatio`, the matrices
+//!   `mvp`, `model`, `view`, `projection`, `modelView` and `normalMatrix`,
+//!   and `cameraPosition` (Three.js's names among them). The rest come from the view's
 //!   values by name, else 1 in every component (a matrix: the identity).
+//! - **Textures** (`texture_2d<f32>`, GLSL's `texture2D`) take an image by
+//!   their name ([`ShaderPreview::set_image`]), else the preview's sample
+//!   picture; each sampler is linear and clamps to the edge. An image's top
+//!   row is at `v` = 0, as WebGL uploads it by default.
 //! - **Nothing is drawn unasked:** each [`ShaderPreview::render`] draws one
 //!   frame (renders queued while one draws collapse into the latest), so an
 //!   animation is the UI asking once a frame, and a still shader costs
@@ -87,7 +92,7 @@ pub struct UniformBuffer {
 }
 
 /// A stage: its source and entry point.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stage {
     /// WGSL, or the GPU's own language for a native program.
     pub source: String,
@@ -116,8 +121,17 @@ impl CompileError {
     }
 }
 
+/// A texture a program samples: its name (an image is set for it by that
+/// name) and its group and binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureSlot {
+    pub name: String,
+    pub group: u32,
+    pub binding: u32,
+}
+
 /// What to draw.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Program {
     /// `None`: OxIDE's vertex stage.
     pub vertex: Option<Stage>,
@@ -132,6 +146,23 @@ pub struct Program {
     /// the buffer slot it reads (the mesh is at slot 30). Only where the
     /// device takes such sources (`ShaderPreview` says so if not).
     pub native: bool,
+    /// The 2D textures it samples (filterable floats).
+    pub textures: Vec<TextureSlot>,
+    /// Its samplers, by group and binding: each linear, clamped to the
+    /// edge.
+    pub samplers: Vec<(u32, u32)>,
+    /// The preprocessor's switches its source tests (`#ifdef FINAL`) and
+    /// doesn't define itself, for the panel to turn on (the language
+    /// prepares it again with them).
+    pub defines: Vec<String>,
+}
+
+/// An image for a texture: straight RGBA8, its top row first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
 }
 
 impl Program {
@@ -162,6 +193,8 @@ pub struct View {
     /// Seconds since the preview started (or was restarted).
     pub time: f32,
     pub frame: u32,
+    /// Device pixels a point (the `pixelRatio` built-in).
+    pub scale: f32,
     /// The pointer in device pixels from the top left, and whether a
     /// button is down (1) or not (0).
     pub mouse: [f32; 3],
@@ -183,6 +216,7 @@ impl Default for View {
             size: (256, 256),
             time: 0.0,
             frame: 0,
+            scale: 1.0,
             mouse: [0.0; 3],
             yaw: 0.6,
             pitch: 0.35,
@@ -212,6 +246,10 @@ enum Builtin {
     Model,
     ViewMatrix,
     Projection,
+    ModelView,
+    NormalMatrix,
+    Camera,
+    PixelRatio,
 }
 
 /// A field's name as a built-in's: lowercased, underscores and a `u_`,
@@ -234,13 +272,17 @@ fn builtin(name: &str) -> Option<Builtin> {
         .collect();
     Some(match key.as_str() {
         "time" | "globaltime" => Builtin::Time,
-        "resolution" => Builtin::Resolution,
+        "resolution" | "res" => Builtin::Resolution,
         "mouse" => Builtin::Mouse,
         "frame" => Builtin::Frame,
         "mvp" | "modelviewprojection" | "modelviewprojectionmatrix" => Builtin::Mvp,
         "model" | "modelmatrix" => Builtin::Model,
         "view" | "viewmatrix" => Builtin::ViewMatrix,
         "projection" | "projectionmatrix" | "proj" => Builtin::Projection,
+        "modelview" | "modelviewmatrix" => Builtin::ModelView,
+        "normalmatrix" => Builtin::NormalMatrix,
+        "cameraposition" | "camerapos" => Builtin::Camera,
+        "pixelratio" | "devicepixelratio" | "dpr" => Builtin::PixelRatio,
         _ => return None,
     })
 }
@@ -253,6 +295,7 @@ pub fn is_builtin(name: &str) -> bool {
 enum Msg {
     Program(Program),
     Render(View),
+    Image(String, Option<Image>),
 }
 
 /// A shader preview: its thread, device and surface. Dropping it ends the
@@ -291,6 +334,12 @@ impl ShaderPreview {
     /// render.
     pub fn set_program(&self, program: Program) {
         self.tx.send(Msg::Program(program)).ok();
+    }
+
+    /// The image the texture `name` samples from the next render (`None`:
+    /// the sample picture again). Kept through programs.
+    pub fn set_image(&self, name: impl Into<String>, image: Option<Image>) {
+        self.tx.send(Msg::Image(name.into(), image)).ok();
     }
 
     /// Draw one frame with `view`.
@@ -339,6 +388,7 @@ fn run(
                     }
                 }
                 Msg::Render(_) => {}
+                Msg::Image(name, image) => r.set_image(name, image),
             }
         }
     }
@@ -356,6 +406,7 @@ struct OxideOut {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) normal: vec3f,
+    @location(2) color: vec3f,
 }
 
 @vertex
@@ -363,12 +414,27 @@ fn oxide_vertex(
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    @location(3) color: vec3f,
 ) -> OxideOut {
     var out: OxideOut;
     out.position = oxide_view.mvp * vec4f(position, 1.0);
     out.uv = uv;
     out.normal = (oxide_view.model * vec4f(normal, 0.0)).xyz;
+    out.color = color;
     return out;
+}
+";
+
+/// OxIDE's fragment stage, for a vertex shader with no fragment shader
+/// beside it (its entry is `oxide_fragment`): the surface it places, flat,
+/// with a grid every 24 device pixels so its shape reads.
+pub const OXIDE_FRAGMENT: &str = r"
+@fragment
+fn oxide_fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let g = abs(fract(at.xy / 24.0 + 0.5) - 0.5) * 24.0;
+    let line = 1.0 - smoothstep(0.0, 1.0, min(g.x, g.y));
+    let base = vec3f(0.38, 0.45, 0.62);
+    return vec4f(base + line * 0.18, 1.0);
 }
 ";
 
@@ -378,8 +444,10 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// antialiased, resolved into the picture read back. Four is what every
 /// adapter takes for these formats.
 const SAMPLES: u32 = 4;
-/// Floats a vertex holds: position, normal, uv.
-const VERTEX_FLOATS: usize = 8;
+/// Floats a vertex holds: position, normal, uv, colour.
+const VERTEX_FLOATS: usize = 11;
+/// The sample picture's side, in pixels.
+const SAMPLE_SIDE: u32 = 512;
 
 struct MeshBuffers {
     vertices: wgpu::Buffer,
@@ -390,8 +458,9 @@ struct MeshBuffers {
 struct Compiled {
     program: Program,
     pipeline: wgpu::RenderPipeline,
-    /// Per bind group 0 to 3: its group, and each buffer's (binding, the
-    /// buffer, its description).
+    /// Bind groups 0 to 3's layouts, and the groups (made again when an
+    /// image changes).
+    layouts: Vec<wgpu::BindGroupLayout>,
     groups: Vec<wgpu::BindGroup>,
     buffers: Vec<(wgpu::Buffer, UniformBuffer)>,
     /// OxIDE's view buffer (group 3), when its vertex stage is used.
@@ -401,9 +470,16 @@ struct Compiled {
 struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    plane: MeshBuffers,
-    sphere: MeshBuffers,
+    /// Each mesh with its `v` from the top, and from the bottom (for a
+    /// program whose `y` runs up).
+    plane: [MeshBuffers; 2],
+    sphere: [MeshBuffers; 2],
     compiled: Option<Compiled>,
+    /// The textures' images by name, the sample picture for the rest, and
+    /// the one sampler.
+    images: HashMap<String, wgpu::TextureView>,
+    sample: wgpu::TextureView,
+    sampler: wgpu::Sampler,
     /// The size, the multisampled colour, the resolved picture and the
     /// (multisampled) depth.
     target: Option<(u32, u32, wgpu::Texture, wgpu::Texture, wgpu::Texture)>,
@@ -430,16 +506,93 @@ impl Renderer {
         // A shader's mistakes are reported through error scopes, never a
         // panic on this thread.
         device.on_uncaptured_error(Arc::new(|e| eprintln!("shader preview: {e}")));
-        let plane = upload(&device, &plane_mesh(64));
-        let sphere = upload(&device, &sphere_mesh(64, 32));
+        let plane = [false, true].map(|up| upload(&device, &plane_mesh(64, up)));
+        let sphere = [false, true].map(|up| upload(&device, &sphere_mesh(64, 32, up)));
+        let sample = image_texture(&device, &queue, &sample_image(SAMPLE_SIDE));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("preview sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Self {
             device,
             queue,
             plane,
             sphere,
             compiled: None,
+            images: HashMap::new(),
+            sample,
+            sampler,
             target: None,
         }
+    }
+
+    /// `name`'s image (`None`: the sample picture), the program's groups
+    /// made again with it.
+    fn set_image(&mut self, name: String, image: Option<Image>) {
+        match image {
+            Some(i) if i.width > 0 && i.height > 0 => {
+                let view = image_texture(&self.device, &self.queue, &i);
+                self.images.insert(name, view);
+            }
+            _ => {
+                self.images.remove(&name);
+            }
+        }
+        if let Some(c) = &self.compiled {
+            let groups = self.groups(&c.program, &c.layouts, &c.buffers, c.oxide_view.as_ref());
+            if let Some(c) = &mut self.compiled {
+                c.groups = groups;
+            }
+        }
+    }
+
+    /// Bind groups 0 to 3 for `program`: its buffers, textures and
+    /// samplers, and OxIDE's view buffer in group 3.
+    fn groups(
+        &self,
+        program: &Program,
+        layouts: &[wgpu::BindGroupLayout],
+        buffers: &[(wgpu::Buffer, UniformBuffer)],
+        oxide_view: Option<&wgpu::Buffer>,
+    ) -> Vec<wgpu::BindGroup> {
+        (0..4u32)
+            .map(|g| {
+                let mut entries: Vec<wgpu::BindGroupEntry> = buffers
+                    .iter()
+                    .filter(|(_, u)| u.group == g)
+                    .map(|(b, u)| wgpu::BindGroupEntry {
+                        binding: u.binding,
+                        resource: b.as_entire_binding(),
+                    })
+                    .collect();
+                for t in program.textures.iter().filter(|t| t.group == g) {
+                    let view = self.images.get(&t.name).unwrap_or(&self.sample);
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: t.binding,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    });
+                }
+                for &(_, binding) in program.samplers.iter().filter(|s| s.0 == g) {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    });
+                }
+                if let (3, Some(b)) = (g, oxide_view) {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: b.as_entire_binding(),
+                    });
+                }
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layouts[g as usize],
+                    entries: &entries,
+                })
+            })
+            .collect()
     }
 
     fn compile(&mut self, program: Program) -> Result<(), String> {
@@ -522,6 +675,26 @@ impl Renderer {
                     count: None,
                 })
                 .collect();
+            for t in program.textures.iter().filter(|t| t.group == g) {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: t.binding,
+                    visibility,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+            }
+            for &(_, binding) in program.samplers.iter().filter(|s| s.0 == g) {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                });
+            }
             if g == 3 && own_vertex {
                 entries.push(wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -546,7 +719,12 @@ impl Renderer {
             bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let attributes = wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x2,
+            3 => Float32x3
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("preview"),
             layout: Some(&layout),
@@ -610,29 +788,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        let groups = (0..4u32)
-            .map(|g| {
-                let mut entries: Vec<wgpu::BindGroupEntry> = buffers
-                    .iter()
-                    .filter(|(_, u)| u.group == g)
-                    .map(|(b, u)| wgpu::BindGroupEntry {
-                        binding: u.binding,
-                        resource: b.as_entire_binding(),
-                    })
-                    .collect();
-                if let (3, Some(b)) = (g, &oxide_view) {
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: b.as_entire_binding(),
-                    });
-                }
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &layouts[g as usize],
-                    entries: &entries,
-                })
-            })
-            .collect();
+        let groups = self.groups(&program, &layouts, &buffers, oxide_view.as_ref());
         let internal = block_on(internal.pop());
         let validation = block_on(scope.pop());
         if let Some(e) = internal.or(validation) {
@@ -641,6 +797,7 @@ impl Renderer {
         self.compiled = Some(Compiled {
             program,
             pipeline,
+            layouts,
             groups,
             buffers,
             oxide_view,
@@ -698,9 +855,10 @@ impl Renderer {
         let samples_view = samples.create_view(&Default::default());
         let color_view = color.create_view(&Default::default());
         let depth_view = depth.create_view(&Default::default());
+        let up = usize::from(compiled.program.y_up);
         let mesh = match view.mesh {
-            Mesh::Plane => &self.plane,
-            Mesh::Sphere => &self.sphere,
+            Mesh::Plane => &self.plane[up],
+            Mesh::Sphere => &self.sphere[up],
         };
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = self
@@ -819,6 +977,8 @@ struct Matrices {
     model: [f32; 16],
     view: [f32; 16],
     projection: [f32; 16],
+    /// The camera's place in the world.
+    camera: [f32; 3],
 }
 
 const IDENTITY: [f32; 16] = [
@@ -840,6 +1000,8 @@ impl Matrices {
                     model: IDENTITY,
                     view: IDENTITY,
                     projection,
+                    // In front, looking at it.
+                    camera: [0.0, 0.0, 1.0],
                 }
             }
             Mesh::Sphere => {
@@ -863,6 +1025,7 @@ impl Matrices {
                     model,
                     view: camera,
                     projection,
+                    camera: [-camera[12], -camera[13], -camera[14]],
                 }
             }
         }
@@ -933,6 +1096,18 @@ fn fill(u: &UniformBuffer, view: &View, m: &Matrices, (w, h): (u32, u32), y_up: 
             Some(Builtin::Model) => m.model.to_vec(),
             Some(Builtin::ViewMatrix) => m.view.to_vec(),
             Some(Builtin::Projection) => m.projection.to_vec(),
+            Some(Builtin::ModelView) => mul(&m.view, &m.model).to_vec(),
+            // The model-view's rotation (it has no scale): its inverse
+            // transpose is itself. A 4×4 here; a `mat3` takes its corner.
+            Some(Builtin::NormalMatrix) => {
+                let mut n = mul(&m.view, &m.model);
+                n[12] = 0.0;
+                n[13] = 0.0;
+                n[14] = 0.0;
+                n.to_vec()
+            }
+            Some(Builtin::Camera) => m.camera.to_vec(),
+            Some(Builtin::PixelRatio) => vec![view.scale],
             None => view
                 .values
                 .get(&f.name)
@@ -1017,21 +1192,24 @@ fn upload(device: &wgpu::Device, (vertices, indices): &(Vec<f32>, Vec<u32>)) -> 
 }
 
 /// The plane: `n`×`n` quads over clip space (y up), facing the viewer; its
-/// `uv` from the top left, as a fragment's position runs.
-fn plane_mesh(n: u32) -> (Vec<f32>, Vec<u32>) {
+/// `uv` from the top left, as a fragment's position runs (`up`: from the
+/// bottom left, as GL's).
+fn plane_mesh(n: u32, up: bool) -> (Vec<f32>, Vec<u32>) {
     let mut v = Vec::new();
     for j in 0..=n {
         for i in 0..=n {
             let (u, t) = (i as f32 / n as f32, j as f32 / n as f32);
-            v.extend_from_slice(&[u * 2.0 - 1.0, 1.0 - t * 2.0, 0.0, 0.0, 0.0, 1.0, u, t]);
+            v.extend_from_slice(&[u * 2.0 - 1.0, 1.0 - t * 2.0, 0.0, 0.0, 0.0, 1.0]);
+            v.extend_from_slice(&[u, if up { 1.0 - t } else { t }]);
+            v.extend_from_slice(&gradient(u, t));
         }
     }
     (v, grid_indices(n, n))
 }
 
 /// A unit sphere: `around`×`down` quads, poles at ±y; `uv` around from the
-/// back, down from the top; normals outward.
-fn sphere_mesh(around: u32, down: u32) -> (Vec<f32>, Vec<u32>) {
+/// back, down from the top (`up`: up from the bottom); normals outward.
+fn sphere_mesh(around: u32, down: u32, up: bool) -> (Vec<f32>, Vec<u32>) {
     let mut v = Vec::new();
     for j in 0..=down {
         let t = j as f32 / down as f32;
@@ -1040,10 +1218,105 @@ fn sphere_mesh(around: u32, down: u32) -> (Vec<f32>, Vec<u32>) {
             let u = i as f32 / around as f32;
             let lon = std::f32::consts::TAU * u;
             let (x, y, z) = (lat.sin() * lon.sin(), lat.cos(), lat.sin() * lon.cos());
-            v.extend_from_slice(&[x, y, z, x, y, z, u, t]);
+            v.extend_from_slice(&[x, y, z, x, y, z, u, if up { 1.0 - t } else { t }]);
+            v.extend_from_slice(&gradient(u, t));
         }
     }
     (v, grid_indices(around, down))
+}
+
+/// The mesh's colour at `uv` (from the top left): four corners blended,
+/// warm at the top, cool at the bottom.
+fn gradient(u: f32, t: f32) -> [f32; 3] {
+    const CORNERS: [[f32; 3]; 4] = [
+        [1.0, 0.55, 0.2],
+        [0.95, 0.3, 0.6],
+        [0.2, 0.45, 1.0],
+        [0.2, 0.85, 0.7],
+    ];
+    let lerp = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
+    lerp(
+        lerp(CORNERS[0], CORNERS[1], u),
+        lerp(CORNERS[2], CORNERS[3], u),
+        t,
+    )
+}
+
+/// The picture a texture samples until an image is chosen for it: the
+/// mesh's gradient, soft light and dark blobs, and a fine grid with bright
+/// dots where its lines cross, so blurs, refraction and tone all show.
+fn sample_image(side: u32) -> Image {
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    let blobs = [
+        (0.3, 0.3, 0.18, 0.35),
+        (0.72, 0.4, 0.22, -0.3),
+        (0.45, 0.78, 0.2, 0.25),
+    ];
+    for y in 0..side {
+        for x in 0..side {
+            let (u, t) = (
+                (x as f32 + 0.5) / side as f32,
+                (y as f32 + 0.5) / side as f32,
+            );
+            let mut c = gradient(u, t);
+            for (bx, by, r, k) in blobs {
+                let d2 = ((u - bx).powi(2) + (t - by).powi(2)) / (r * r);
+                let w = (-d2).exp() * k;
+                c = c.map(|v| v + w * if k > 0.0 { 1.0 - v } else { v });
+            }
+            let cell = side as f32 / 8.0;
+            let (gx, gy) = (
+                ((x as f32 + 0.5) / cell).fract(),
+                ((y as f32 + 0.5) / cell).fract(),
+            );
+            let near = |f: f32| f.min(1.0 - f) * cell;
+            let line = 1.0 - near(gx).min(near(gy)).min(1.0);
+            let dot = (1.0 - (near(gx).hypot(near(gy)) / 3.0)).clamp(0.0, 1.0);
+            c = c.map(|v| v * (1.0 - 0.35 * line) + dot * (1.0 - v));
+            rgba.extend(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+            rgba.push(255);
+        }
+    }
+    Image {
+        width: side,
+        height: side,
+        rgba: rgba.into(),
+    }
+}
+
+/// An image as a texture the preview samples (straight RGBA8, not sRGB, as
+/// WebGL's `RGBA`/`UNSIGNED_BYTE` is).
+fn image_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    let (width, height) = (image.width.clamp(1, 8192), image.height.clamp(1, 8192));
+    let size = (width * height * 4) as usize;
+    let data: std::borrow::Cow<[u8]> =
+        if image.rgba.len() >= size && (width, height) == (image.width, image.height) {
+            (&image.rgba[..size]).into()
+        } else {
+            vec![0u8; size].into()
+        };
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("preview image"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &data,
+        )
+        .create_view(&Default::default())
 }
 
 fn grid_indices(w: u32, h: u32) -> Vec<u32> {
@@ -1143,8 +1416,7 @@ struct P { time: f32, tint: vec3f }
                     },
                 ],
             }],
-            y_up: false,
-            native: false,
+            ..Default::default()
         }
     }
 
@@ -1262,8 +1534,7 @@ struct P { mvp: mat4x4f }
                     },
                 }],
             }],
-            y_up: false,
-            native: false,
+            ..Default::default()
         };
         assert!(!program.animated());
         assert_eq!(program.user_fields().count(), 0, "mvp is a built-in");
@@ -1321,6 +1592,53 @@ struct P { mvp: mat4x4f }
         );
     }
 
+    /// A texture samples the sample picture until an image is set for
+    /// it by name; `None` puts the sample back.
+    #[test]
+    fn textures_take_images_by_name() {
+        let wgsl = r"
+@group(0) @binding(1) var pic: texture_2d<f32>;
+@group(0) @binding(2) var smp: sampler;
+@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
+    return textureSample(pic, smp, uv);
+}";
+        let program = Program {
+            fragment: Stage {
+                source: wgsl.into(),
+                entry: "fs".into(),
+            },
+            textures: vec![TextureSlot {
+                name: "pic".into(),
+                group: 0,
+                binding: 1,
+            }],
+            samplers: vec![(0, 2)],
+            ..Default::default()
+        };
+        let mut r = Renderer::new();
+        r.compile(program).unwrap();
+        let view = View {
+            size: (32, 32),
+            ..Default::default()
+        };
+        let sample = r.render(&view).unwrap();
+        // The sample's top is warm, its bottom cool.
+        let (top, bottom) = (px(&sample, 16, 2), px(&sample, 16, 29));
+        assert!(
+            top[0] > top[2] && bottom[2] > bottom[0],
+            "{top:?} {bottom:?}"
+        );
+        let green = Image {
+            width: 2,
+            height: 2,
+            rgba: [0, 255, 0, 255].repeat(4).into(),
+        };
+        r.set_image("pic".into(), Some(green));
+        assert_eq!(px(&r.render(&view).unwrap(), 16, 16), [0, 255, 0, 255]);
+        r.set_image("pic".into(), None);
+        assert_eq!(r.render(&view).unwrap().pixels, sample.pixels);
+    }
+
     #[test]
     fn compilers_messages_are_placed() {
         let m = "Compilation failed: \n\nprogram_source:21:42: error: no member named 'nope' in 'Params'\n    float v = params.nope;\n";
@@ -1341,6 +1659,12 @@ struct P { mvp: mat4x4f }
             ("u_mouse", Builtin::Mouse),
             ("model_view_projection", Builtin::Mvp),
             ("ModelMatrix", Builtin::Model),
+            ("u_res", Builtin::Resolution),
+            ("modelViewMatrix", Builtin::ModelView),
+            ("normalMatrix", Builtin::NormalMatrix),
+            ("cameraPosition", Builtin::Camera),
+            ("u_dpr", Builtin::PixelRatio),
+            ("pixelRatio", Builtin::PixelRatio),
         ] {
             assert_eq!(builtin(n), Some(b), "{n}");
         }

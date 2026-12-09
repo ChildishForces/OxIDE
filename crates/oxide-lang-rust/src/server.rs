@@ -138,7 +138,7 @@ pub fn glancer(semantic_capture: fn(&str, &[&str]) -> Option<&'static str>) -> L
         })),
         on_start: None,
         runtime_download: None,
-        watch_files: false,
+        watch_files: oxide_workbench::language::FileWatch::Own,
         download: Some(download()),
         env: Vec::new(),
         reports_status: false,
@@ -148,6 +148,8 @@ pub fn glancer(semantic_capture: fn(&str, &[&str]) -> Option<&'static str>) -> L
         consent: None,
         companion: None,
         settings_for: None,
+        icon: None,
+        completion_detail: None,
         library_symbols: None,
         wanted: None,
     }
@@ -172,7 +174,7 @@ pub fn analyzer(semantic_capture: fn(&str, &[&str]) -> Option<&'static str>) -> 
         // Its `experimental/serverStatus` says when it's loaded.
         on_start: None,
         runtime_download: None,
-        watch_files: false,
+        watch_files: oxide_workbench::language::FileWatch::Own,
         download: None,
         env: Vec::new(),
         reports_status: true,
@@ -199,6 +201,8 @@ pub fn analyzer(semantic_capture: fn(&str, &[&str]) -> Option<&'static str>) -> 
         // Search Everywhere's "Include non-project items" (D-904):
         // rust-analyzer's own `workspace/symbol` scope, which
         // leaves dependencies out unless asked.
+        icon: None,
+        completion_detail: None,
         library_symbols: Some(json!({
             "searchScope": "workspaceAndDependencies"
         })),

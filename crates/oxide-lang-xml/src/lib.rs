@@ -73,6 +73,8 @@ impl Language for Xml {
     fn contributions(&self) -> LanguageContributions {
         oxide_lsp::register_in_process(server::COMMAND, server::serve);
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             language_servers: vec![oxide_workbench::language::LanguageServer {
                 language_id: "xml",
                 extensions: EXTENSIONS.to_vec(),
@@ -89,7 +91,7 @@ impl Language for Xml {
                 settings: serde_json::json!({ "xml": { "resources": "" } }),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -98,6 +100,8 @@ impl Language for Xml {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

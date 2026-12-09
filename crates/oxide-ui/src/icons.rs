@@ -83,6 +83,40 @@ icon!(tool_window_notifications, "toolWindowNotifications.svg");
 icon!(status_error, "statusError.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(tool_window_hierarchy, "toolWindowHierarchy.svg");
+// OpenIDEA's file-type icons (Apache-2.0, `icons/fileTypes/`, D-1128):
+// files known by their name (a license, a readme, a lock file), documents,
+// and languages no OxIDE language crate supports yet, by extension.
+icon!(file_license, "fileTypes/license.svg");
+icon!(file_readme, "fileTypes/readme.svg");
+icon!(file_lock, "fileTypes/lock.svg");
+icon!(file_log, "fileTypes/log.svg");
+icon!(file_pdf, "fileTypes/pdf.svg");
+icon!(file_word, "fileTypes/word.svg");
+icon!(file_asciidoc, "fileTypes/asciidoc.svg");
+icon!(file_clojure, "fileTypes/clojure.svg");
+icon!(file_cmake, "fileTypes/cmake.svg");
+icon!(file_d, "fileTypes/d.svg");
+icon!(file_elixir, "fileTypes/elixir.svg");
+icon!(file_erlang, "fileTypes/erlang.svg");
+icon!(file_freemarker, "fileTypes/freemarker.svg");
+icon!(file_fsharp, "fileTypes/fsharp.svg");
+icon!(file_gdscript, "fileTypes/gdscript.svg");
+icon!(file_gdshader, "fileTypes/gdshader.svg");
+icon!(file_godot, "fileTypes/godot.svg");
+icon!(file_gherkin, "fileTypes/gherkin.svg");
+icon!(file_haskell, "fileTypes/haskell.svg");
+icon!(file_jsp, "fileTypes/jsp.svg");
+icon!(file_julia, "fileTypes/julia.svg");
+icon!(file_latex, "fileTypes/latex.svg");
+icon!(file_objective_c, "fileTypes/objectiveC.svg");
+icon!(file_objective_cpp, "fileTypes/objectiveCpp.svg");
+icon!(file_ocaml, "fileTypes/ocaml.svg");
+icon!(file_odin, "fileTypes/odin.svg");
+icon!(file_prisma, "fileTypes/prisma.svg");
+icon!(file_r, "fileTypes/r.svg");
+icon!(file_razor, "fileTypes/razor.svg");
+icon!(file_slint, "fileTypes/slint.svg");
+icon!(file_typst, "fileTypes/typst.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");
 icon!(json, "json.svg");
@@ -161,6 +195,11 @@ icon!(bookmark, "bookmark.svg");
 icon!(tool_window_build, "toolWindowBuild.svg");
 // OxIDE's own (D-896): a box with a ▶, for the Services tool window.
 icon!(tool_window_services, "toolWindowServices.svg");
+icon!(
+    tool_window_language_services,
+    "toolWindowLanguageServices.svg"
+);
+icon!(run_restart, "runRestart.svg");
 icon!(tool_window_endpoints, "toolWindowEndpoints.svg");
 icon!(endpoint, "endpoint.svg");
 icon!(soft_wrap, "softWrap.svg");
@@ -243,9 +282,42 @@ icon!(debugger_watch, "debuggerWatch.svg");
 icon!(run_with_coverage, "runWithCoverage.svg");
 icon!(tool_window_coverage, "toolWindowCoverage.svg");
 
+/// The icon for a file known by its name rather than its type (D-1128):
+/// a license (`LICENSE`, `LICENSE-MIT`, `COPYING.txt`), a readme without
+/// a markup extension, a lock file. Asked before the file's type, so
+/// `LICENSE.md` is a license and not Markdown, as OpenIDEA's names are.
+pub fn for_file_name(name: &str) -> Option<&'static Icon> {
+    let lower = name.to_ascii_lowercase();
+    let license = ["license", "licence", "copying"].iter().any(|base| {
+        lower.strip_prefix(base).is_some_and(|rest| {
+            rest.is_empty()
+                || matches!(rest, ".md" | ".txt" | ".rst")
+                || rest.strip_prefix('-').is_some_and(|r| {
+                    !r.is_empty()
+                        && r.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                })
+        })
+    });
+    if license {
+        Some(file_license())
+    } else if matches!(lower.as_str(), "readme" | "readme.txt") {
+        Some(file_readme())
+    } else if lower.ends_with(".lock") || lower.ends_with(".lockb") {
+        Some(file_lock())
+    } else if lower == "cmakelists.txt" {
+        Some(file_cmake())
+    } else {
+        None
+    }
+}
+
 /// The generic icon for a file named `name` (by extension, or a few well
 /// known names), as IntelliJ's file types do.
 pub fn for_file(name: &str) -> &'static Icon {
+    if let Some(icon) = for_file_name(name) {
+        return icon;
+    }
     let lower = name.to_ascii_lowercase();
     if lower == ".editorconfig" {
         return editor_config();
@@ -258,7 +330,10 @@ pub fn for_file(name: &str) -> &'static Icon {
     }
     let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
     match ext {
-        "txt" | "text" | "log" | "lock" | "" => text(),
+        "txt" | "text" | "" => text(),
+        "log" => file_log(),
+        "pdf" => file_pdf(),
+        "doc" | "docx" | "rtf" | "odt" => file_word(),
         "json" | "jsonc" | "json5" => json(),
         "md" | "markdown" => markdown(),
         "toml" => toml(),
@@ -275,6 +350,33 @@ pub fn for_file(name: &str) -> &'static Icon {
         // What the font viewer opens, and the web's fonts (D-547).
         "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" => font(),
         "ini" | "cfg" | "conf" | "properties" | "env" => config(),
+        // Languages without a language crate yet (D-1128), by OpenIDEA's
+        // extensions; a crate that comes for one contributes its own.
+        "adoc" | "asciidoc" => file_asciidoc(),
+        "clj" | "cljs" | "cljc" | "cljd" | "edn" => file_clojure(),
+        "cmake" => file_cmake(),
+        "d" | "di" => file_d(),
+        "ex" | "exs" => file_elixir(),
+        "erl" | "hrl" | "escript" => file_erlang(),
+        "ftl" | "ftlh" | "ftlx" => file_freemarker(),
+        "fs" | "fsi" | "fsx" => file_fsharp(),
+        "gd" => file_gdscript(),
+        "gdshader" | "gdshaderinc" => file_gdshader(),
+        "tscn" | "tres" | "godot" => file_godot(),
+        "feature" => file_gherkin(),
+        "hs" | "lhs" | "hs-boot" | "hsig" => file_haskell(),
+        "jsp" | "jspx" | "jspf" => file_jsp(),
+        "jl" => file_julia(),
+        "tex" | "ltx" | "sty" | "cls" | "bib" => file_latex(),
+        "m" => file_objective_c(),
+        "mm" => file_objective_cpp(),
+        "ml" | "mli" | "mll" | "mly" => file_ocaml(),
+        "odin" => file_odin(),
+        "prisma" => file_prisma(),
+        "r" => file_r(),
+        "cshtml" | "razor" => file_razor(),
+        "slint" => file_slint(),
+        "typ" => file_typst(),
         _ => unknown(),
     }
 }
@@ -307,13 +409,69 @@ mod tests {
             font(),
             config(),
             editor_config(),
+            file_license(),
+            file_readme(),
+            file_lock(),
+            file_log(),
+            file_pdf(),
+            file_word(),
+            file_asciidoc(),
+            file_clojure(),
+            file_cmake(),
+            file_d(),
+            file_elixir(),
+            file_erlang(),
+            file_freemarker(),
+            file_fsharp(),
+            file_gdscript(),
+            file_gdshader(),
+            file_godot(),
+            file_gherkin(),
+            file_haskell(),
+            file_jsp(),
+            file_julia(),
+            file_latex(),
+            file_objective_c(),
+            file_objective_cpp(),
+            file_ocaml(),
+            file_odin(),
+            file_prisma(),
+            file_r(),
+            file_razor(),
+            file_slint(),
+            file_typst(),
         ] {
             assert_eq!(i.size(), (16.0, 16.0));
         }
         assert_eq!(for_file("README.md"), markdown());
         assert_eq!(for_file("Settings.TOML"), toml());
         assert_eq!(for_file(".gitignore"), config());
-        assert_eq!(for_file("LICENSE"), text());
+        assert_eq!(for_file("LICENSE"), file_license());
+        for name in [
+            "LICENSE-MIT",
+            "LICENCE.txt",
+            "license.md",
+            "COPYING",
+            "LICENSE-APACHE",
+        ] {
+            assert_eq!(for_file_name(name), Some(file_license()), "{name}");
+        }
+        for name in ["LICENSES", "license.rs", "licensed.txt", "LICENSE-"] {
+            assert_eq!(for_file_name(name), None, "{name}");
+        }
+        assert_eq!(for_file("README"), file_readme());
+        assert_eq!(for_file("README.md"), markdown());
+        assert_eq!(for_file("yarn.lock"), file_lock());
+        assert_eq!(for_file("bun.lockb"), file_lock());
+        assert_eq!(for_file("CMakeLists.txt"), file_cmake());
+        assert_eq!(for_file("notes.txt"), text());
+        assert_eq!(for_file("server.log"), file_log());
+        assert_eq!(for_file("Spec.PDF"), file_pdf());
+        assert_eq!(for_file("letter.docx"), file_word());
+        assert_eq!(for_file("Main.hs"), file_haskell());
+        assert_eq!(for_file("mix.exs"), file_elixir());
+        assert_eq!(for_file("AppDelegate.m"), file_objective_c());
+        assert_eq!(for_file("paper.typ"), file_typst());
         assert_eq!(for_file("book.epub"), archive());
         assert_eq!(for_file("Inter-Regular.TTF"), font());
         assert_eq!(for_file("Family.ttc"), font());

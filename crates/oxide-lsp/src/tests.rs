@@ -866,16 +866,18 @@ fn capabilities_offer_unless_absent_or_false() {
     assert!(!offers(&Value::Null));
 }
 
-/// Files changed on disk (D-478): changed, or deleted where gone.
+/// Files changed on disk (D-478, D-1122): created, changed or deleted.
 #[test]
-fn file_changes_are_changed_or_deleted() {
+fn file_changes_are_created_changed_or_deleted() {
     let v = file_changes_json(&[
-        ("file:///a.java".into(), false),
-        ("file:///b.java".into(), true),
+        ("file:///n.java".into(), DiskChange::Created),
+        ("file:///a.java".into(), DiskChange::Changed),
+        ("file:///b.java".into(), DiskChange::Deleted),
     ]);
     assert_eq!(
         v,
         json!({ "changes": [
+            { "uri": "file:///n.java", "type": 1 },
             { "uri": "file:///a.java", "type": 2 },
             { "uri": "file:///b.java", "type": 3 },
         ] })
@@ -909,6 +911,9 @@ fn commands_run_and_their_edits_come_back() {
         capabilities: Mutex::new(None),
         answered: std::sync::atomic::AtomicBool::new(false),
         indents: Mutex::new(HashMap::new()),
+        log: ServerLog::new(),
+        watchers: Mutex::new(Vec::new()),
+        watchers_changed: std::sync::atomic::AtomicU64::new(0),
     };
     let (reply, replies) = std::sync::mpsc::channel();
     let msg = json!({
@@ -941,6 +946,9 @@ fn languages_answer_server_requests() {
         capabilities: Mutex::new(None),
         answered: std::sync::atomic::AtomicBool::new(false),
         indents: Mutex::new(HashMap::new()),
+        log: ServerLog::new(),
+        watchers: Mutex::new(Vec::new()),
+        watchers_changed: std::sync::atomic::AtomicU64::new(0),
     };
     register_client_request("test/echo", |p| match p.as_str() {
         Some("bad") => Err("no".into()),
@@ -994,6 +1002,9 @@ fn a_servers_rename_request_is_an_event() {
         capabilities: Mutex::new(None),
         answered: std::sync::atomic::AtomicBool::new(false),
         indents: Mutex::new(HashMap::new()),
+        log: ServerLog::new(),
+        watchers: Mutex::new(Vec::new()),
+        watchers_changed: std::sync::atomic::AtomicU64::new(0),
     };
     let (reply, replies) = std::sync::mpsc::channel();
     let msg = json!({
@@ -1038,4 +1049,177 @@ fn completion_items_that_ask_again() {
     ]));
     let again: Vec<bool> = items.iter().map(|i| i.retrigger).collect();
     assert_eq!(again, [true, false, false]);
+}
+
+/// A server that dies leaves why in its log (D-1120): what it wrote to
+/// standard error and how it ended, logged before `Exited` is queued.
+#[cfg(unix)]
+#[test]
+fn a_dying_server_leaves_its_stderr_and_exit_code_in_its_log() {
+    let cmd = ServerCommand {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "echo 'fatal: no project here' >&2; head -c 1 >/dev/null; exit 3".into(),
+        ],
+        env: Vec::new(),
+        ..ServerCommand::default()
+    };
+    let log = ServerLog::new();
+    log.set_tracing(true);
+    let client = LspClient::spawn_logged(
+        &cmd,
+        &std::env::temp_dir(),
+        serde_json::json!({}),
+        None,
+        log.clone(),
+        || {},
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !client.events().contains(&LspEvent::Exited) {
+        assert!(std::time::Instant::now() < deadline, "no Exited");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let lines = log.lines();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts[0].starts_with("Started sh -c"), "{texts:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.kind == LogKind::Stderr && l.text == "fatal: no project here"),
+        "{texts:?}"
+    );
+    let exit = lines
+        .iter()
+        .find(|l| l.text == "Exited (exit code 3)")
+        .expect("its exit code");
+    assert!(exit.error);
+    // `initialize`, traced.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.kind == LogKind::Sent && l.text.contains("\"initialize\"")),
+        "{texts:?}"
+    );
+    assert_eq!(log.last_error().as_deref(), Some("fatal: no project here"));
+}
+
+/// `window/logMessage` goes to the log; `window/showMessage` too, and
+/// is an event for a notice.
+#[test]
+fn log_and_show_messages_are_logged() {
+    let shared = test_shared();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut titles = std::collections::HashMap::new();
+    let log_msg = serde_json::json!({"jsonrpc": "2.0", "method": "window/logMessage",
+        "params": {"type": 3, "message": "indexing 12 crates"}});
+    assert_eq!(
+        handle(&log_msg, &shared, &tx, &serde_json::json!({}), &mut titles),
+        None
+    );
+    let show = serde_json::json!({"jsonrpc": "2.0", "method": "window/showMessage",
+        "params": {"type": 1, "message": "failed to load workspace"}});
+    assert_eq!(
+        handle(&show, &shared, &tx, &serde_json::json!({}), &mut titles),
+        Some(LspEvent::Message {
+            level: 1,
+            text: "failed to load workspace".into()
+        })
+    );
+    let kinds: Vec<_> = shared
+        .log
+        .lines()
+        .iter()
+        .map(|l| (l.kind, l.text.clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (LogKind::Message(3), "indexing 12 crates".into()),
+            (LogKind::Message(1), "failed to load workspace".into())
+        ]
+    );
+}
+
+fn test_shared() -> Shared {
+    Shared {
+        pending: Mutex::new(HashMap::new()),
+        uris: Mutex::new(Vec::new()),
+        next_id: AtomicI64::new(1),
+        will_rename: std::sync::atomic::AtomicBool::new(false),
+        full_sync: std::sync::atomic::AtomicBool::new(false),
+        capabilities: Mutex::new(None),
+        answered: std::sync::atomic::AtomicBool::new(false),
+        indents: Mutex::new(HashMap::new()),
+        log: ServerLog::new(),
+        watchers: Mutex::new(Vec::new()),
+        watchers_changed: std::sync::atomic::AtomicU64::new(0),
+    }
+}
+
+/// Files a server asks us to watch (D-1122): registered, matched by glob
+/// and kind, sent through the notifier, and dropped when unregistered.
+#[test]
+fn registered_watchers_choose_the_changes_sent() {
+    let shared = Arc::new(test_shared());
+    let (reply, replies) = std::sync::mpsc::channel();
+    let register = json!({
+        "jsonrpc": "2.0", "id": "ts3", "method": "client/registerCapability",
+        "params": { "registrations": [
+            { "id": "w1", "method": "workspace/didChangeWatchedFiles", "registerOptions": { "watchers": [
+                { "globPattern": "/p/node_modules/**/*", "kind": 1 },
+                { "globPattern": { "baseUri": "file:///p", "pattern": "**/*.json" } },
+            ] } },
+            { "id": "c", "method": "workspace/didChangeConfiguration", "registerOptions": {} },
+        ] },
+    });
+    let mut titles = HashMap::new();
+    assert!(handle(&register, &shared, &reply, &json!({}), &mut titles).is_none());
+    assert_eq!(replies.try_recv().unwrap()["id"], "ts3", "answered");
+    assert_eq!(shared.watchers.lock().unwrap().len(), 2);
+    assert_eq!(shared.watchers_changed.load(Ordering::Relaxed), 1);
+
+    let (out, sent) = std::sync::mpsc::channel();
+    let notifier = FileNotifier {
+        shared: shared.clone(),
+        out,
+    };
+    let n = notifier.send(&[
+        (
+            PathBuf::from("/p/node_modules/lib/index.d.ts"),
+            DiskChange::Created,
+        ),
+        (
+            PathBuf::from("/p/node_modules/lib/index.d.ts"),
+            DiskChange::Changed,
+        ),
+        (PathBuf::from("/p/tsconfig.json"), DiskChange::Changed),
+        (PathBuf::from("/p/src/a.ts"), DiskChange::Changed),
+    ]);
+    assert_eq!(n, 2, "a created typing, a changed config");
+    let msg = sent.try_recv().unwrap();
+    assert_eq!(msg["method"], "workspace/didChangeWatchedFiles");
+    assert_eq!(
+        msg["params"]["changes"],
+        json!([
+            { "uri": "file:///p/node_modules/lib/index.d.ts", "type": 1 },
+            { "uri": "file:///p/tsconfig.json", "type": 2 },
+        ])
+    );
+
+    let unregister = json!({
+        "jsonrpc": "2.0", "id": "ts4", "method": "client/unregisterCapability",
+        "params": { "unregisterations": [{ "id": "w1", "method": "workspace/didChangeWatchedFiles" }] },
+    });
+    handle(&unregister, &shared, &reply, &json!({}), &mut titles);
+    assert!(shared.watchers.lock().unwrap().is_empty());
+    assert_eq!(
+        notifier.send(&[(PathBuf::from("/p/tsconfig.json"), DiskChange::Changed)]),
+        0
+    );
+    assert!(
+        sent.try_recv().is_err(),
+        "nothing sent when nothing matches"
+    );
 }

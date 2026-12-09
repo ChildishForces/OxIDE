@@ -96,11 +96,15 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** update checks, patch updates and What's New, at the very end (Chris, D-582).
 
-**Notes:** **Starts with an ADR, and Chris chooses** how OxIDE is signed, hosted and updated.
+**Notes:** decided in [ADR 0024](docs/adr/0024-updates.md) (D-1129): OxIDE's own updater, in Rust; a signed feed per channel on a static host of ours; Stable and EAP; full downloads first, then patches. Publishing waits on Chris's host, domain, CI credentials and signing key. Everything else is built and tested against a local feed (`OXIDE_UPDATE_FEED`).
 
 **Needs:** everything else on this roadmap.
 
-- [ ] IDE update checks and What's New (Medium)
+- [ ] Update checks and their UI: Settings ▸ System Settings ▸ Updates, Check for Updates…, the notification, the update dialog (Update and Restart, Download, Ignore This Update, Remind Me Later), offline mode respected (Medium)
+- [ ] Installing on macOS: a resumable download, the hash check, staging beside the app, the code-signature check against the team, the swap and relaunch (`--finish-update`), and the DMG as a fallback when the app can't be swapped (Medium)
+- [ ] What's New: `docs/releases/<version>.md`, a tab after an update, Help ▸ What's New in OxIDE (Small)
+- [ ] Publishing from CI: the archive (`cargo xtask app` makes it) uploaded to the host, and the feeds added to and signed (`cargo xtask feed add`, `feed sign`) and uploaded by `macos-dmg.yml`; release candidates notarized and published to EAP (Small; blocked on the host and the key)
+- [ ] Patch updates: CI's per-file binary patches from the last two or three releases, applied to a copy and verified as a full download, falling back to it (Medium)
 
 ## Platforms and infrastructure
 

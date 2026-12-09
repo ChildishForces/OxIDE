@@ -103,6 +103,8 @@ impl Language for Web {
     fn contributions(&self) -> LanguageContributions {
         let all = vec!["vue", "svelte", "astro"];
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // Emmet in templates (S23), HTML's.
             abbreviations: vec![oxide_lang_html::emmet::contribution(all.clone())],
             // What types in pairs (D-583).
@@ -155,7 +157,7 @@ impl Language for Web {
                     settings: serde_json::json!({ "svelte": { "plugin": {} } }),
                     on_start: None,
                     runtime_download: None,
-                    watch_files: false,
+                    watch_files: oxide_workbench::language::FileWatch::Own,
                     download: None,
                     env: Vec::new(),
                     reports_status: false,
@@ -164,6 +166,8 @@ impl Language for Web {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    icon: None,
+                    completion_detail: None,
                     library_symbols: None,
                     wanted: None,
                 },
@@ -186,7 +190,7 @@ impl Language for Web {
                     settings: serde_json::json!({}),
                     on_start: None,
                     runtime_download: None,
-                    watch_files: false,
+                    watch_files: oxide_workbench::language::FileWatch::Own,
                     download: None,
                     env: Vec::new(),
                     reports_status: false,
@@ -195,6 +199,8 @@ impl Language for Web {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    icon: None,
+                    completion_detail: None,
                     library_symbols: None,
                     wanted: None,
                 },
@@ -214,7 +220,7 @@ impl Language for Web {
                     settings: serde_json::json!({}),
                     on_start: None,
                     runtime_download: None,
-                    watch_files: false,
+                    watch_files: oxide_workbench::language::FileWatch::Own,
                     download: None,
                     env: Vec::new(),
                     reports_status: false,
@@ -223,6 +229,8 @@ impl Language for Web {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    icon: None,
+                    completion_detail: None,
                     library_symbols: None,
                     wanted: None,
                 },

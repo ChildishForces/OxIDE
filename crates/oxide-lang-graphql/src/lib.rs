@@ -30,6 +30,8 @@ impl Language for GraphQl {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "GraphQL File",
@@ -56,7 +58,7 @@ impl Language for GraphQl {
                 settings: serde_json::json!({}),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -65,6 +67,8 @@ impl Language for GraphQl {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

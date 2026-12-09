@@ -32,6 +32,8 @@ impl Language for Csv {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             new_files: Vec::new(),
             tables: vec![TableContribution {
                 extensions: vec!["csv", "tsv", "tab"],

@@ -1,0 +1,22 @@
+# Shaders' words for the spellchecker and the Grammar inspection (D-723, D-1127).
+directx
+frag
+glsl
+hlsl
+metallib
+msl
+naga
+opengl
+pbr
+shadertoy
+spirv
+spv
+ssao
+threejs
+tonemap
+tonemapping
+vulkan
+webgl
+webgpu
+wgpu
+wgsl

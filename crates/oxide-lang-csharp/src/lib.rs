@@ -263,6 +263,8 @@ impl Language for CSharp {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // How statements end, for Complete Current Statement (D-587).
             statements: vec![oxide_workbench::language::StatementsContribution {
                 extensions: EXTENSIONS.to_vec(),
@@ -319,7 +321,7 @@ impl Language for CSharp {
                 install_hint: Some(INSTALL),
                 on_start: Some(open_at),
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 init_options: None,
@@ -330,6 +332,8 @@ impl Language for CSharp {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

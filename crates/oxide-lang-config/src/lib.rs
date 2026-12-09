@@ -100,6 +100,8 @@ impl Language for Config {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // D-583: quotes in properties and `.env`; ignore files' patterns as typed.
             pairs: vec![
                 oxide_workbench::language::PairsContribution::quotes(
@@ -180,8 +182,14 @@ impl Language for Config {
                 },
                 FileIcon {
                     names: vec![],
-                    extensions: vec!["properties", "env"],
+                    extensions: vec!["properties"],
                     icon: icon(include_bytes!("../icons/properties.svg")),
+                },
+                // OpenIDEA's `.env` icon (D-1128).
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["env"],
+                    icon: icon(include_bytes!("../icons/dotenv.svg")),
                 },
                 FileIcon {
                     names: vec![],

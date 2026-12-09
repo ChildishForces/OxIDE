@@ -27,6 +27,7 @@ const PLATFORM: &[&str] = &[
     "oxide-workbench",
     "oxide-plugins",
     "oxide-voice",
+    "oxide-update",
 ];
 const FORBIDDEN: &[&str] = &[
     "cargo",

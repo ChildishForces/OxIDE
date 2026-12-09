@@ -13894,3 +13894,237 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - Its own workflow rather than an input on `macos-dmg.yml`: that one always notarizes (D-1104), and a release's DMG shouldn't be one switch away from going out unnotarized.
 - **Verified:** the version step locally on a copy of `Cargo.toml` (`0.3.0-rc.1`, `v0.3.0`, ` 1.2.3 ` accepted; `v0.3`, `0.3.0.1` rejected), and the file parses as YAML. Not run on GitHub: that needs a push and the secrets. The certificate import and `make-app.sh` steps are the DMG workflow's, which runs.
 - **Revisit:** if candidates should be attached to a pre-release, or notarized after all (then they'd be `macos-dmg.yml` runs).
+
+### D-1119 · `bun.lock` opens as JSON5 (user)
+
+- **What:** Bun's text lockfile, `bun.lock`, is one of JSON's files known by name (D-396), as JSON5: highlighted, folded and in Structure as JSON is, and not sent to the JSON server. `bun.lockb`, Bun's older binary lockfile, isn't text and stays unmapped.
+- **Why JSON5, not JSON or JSON with comments:** Bun writes a trailing comma after every entry. The JSON server makes those errors in JSON and warnings in JSON with comments, so either would mark the whole file; JSON5 allows them and our grammar reads them as JSON.
+- **Revisit:** if the JSON server learns to accept trailing commas for a file (a schema with `allowTrailingCommas` for `bun.lock` in SchemaStore's catalog), `bun.lock` could go to the server as JSON with comments.
+
+### D-1120 · Language Services as RustRover's, and every server's log in a tool window of its own (user)
+
+- **Why:** Chris, comparing with RustRover: the popup should look and work like RustRover's, and a server that died left no way to find out why. OxIDE discarded every server's standard error (`Stdio::null()`), ignored `window/logMessage` and `window/showMessage`, and saw only "stdout closed", with no exit code. D-123's "Not yet" (no stop, no log viewer) is done here.
+- **The status bar (`services.rs`):** the icons of the servers on the current file, each with its state's dot (red with a problem); `{}` and the worst state's dot when none is on the file. The tooltip lists the file's servers.
+- **The popup:** RustRover's, from Chris's recording:
+  - "Language Services", then "Running on Current File" ("No Services" if none) and "Running on Other Files", then More Languages…, which opens Settings ▸ Plugins (RustRover's opens its marketplace).
+  - Each row: the language's icon with a state dot, then the name and version. OxIDE adds what the server is doing when it isn't ready, which RustRover doesn't show.
+  - The selected row (hover, or ↑/↓) shows the problem ⓘ (when there is one; it opens the log, as RustRover's does), Restart and Settings (its language's page).
+  - A click on a row or Enter opens its log.
+  - RustRover's TypeScript row also had a third icon (a stopwatch with a lock). It's TypeScript's own, not the widget's, so it isn't here.
+- **Chris chose a tool window for the logs** (over a read-only tab or a console in Services/Run). It's the Services window's tree and details reused, as a second instance with one provider (`language_services.rs`):
+  - **Log:** stderr, log messages by level, and OxIDE's own lines (started, with command line, folder and process; stopping; the exit code or signal; why it didn't start; stopped unexpectedly; given up on).
+  - **Messages:** JSON-RPC traced both ways, off until asked, since it costs.
+  - **Details:** a table.
+  - **Actions:** Restart/Start, Stop, Clear Log, Settings, Copy Log, Trace Messages.
+- **The log (`oxide_lsp::ServerLog`):**
+  - Kept per server by the workbench and handed to each process started there, so it survives restarts.
+  - Holds 20,000 lines; a traced message is cut at 64 KB.
+  - The reader logs the exit (after the stderr thread is done) before queuing `Exited`, so the log is complete when the workbench hears.
+  - The stderr thread wakes the UI only while the log is shown.
+  - `LspClient::spawn_with`'s waker must now be `Sync` (it's shared with the stderr thread). Every caller's already was.
+- **Notices:**
+  - "Stopped unexpectedly" notices now end with the last thing the server wrote to stderr (or an error message).
+  - They, "keeps stopping", and a server's `showMessage` errors and warnings carry a Show Log link.
+  - Info and log `showMessage`s only go to the log, to keep rust-analyzer's chatter out of Notifications. Revisit if a server's info turns out to matter.
+- **Stop:** a stopped server isn't started again by opening files, only by Restart/Start. A declined server ("not allowed": a download or a plugin's server the user refused) shows grey "Not allowed", not as a problem.
+- **Checked:**
+  - Unit tests: a real process that writes to stderr and exits 3, with its log and exit code read before `Exited`; log and show messages logged; the popup's sections, keys and buttons; the provider's log following, tracing, clearing and asks.
+  - A snapshot of the axum fixture's copy with a fake `vscode-json-language-server` on `PATH` that writes a Node error and exits 1: restarted three times, then the popup's red ⓘ; clicking it opened the log with the error, `Exited (exit code 1)` and "not started again".
+- **Not done:** no screenshot in the documentation shows this yet (none showed the old popup); one could be added to `languages-and-profiles` with the documentation's shots.
+
+### D-1121 · Shader previews: WebGL's and Three.js's GLSL ES, textures and switches
+
+- **Why:** Chris: the shader preview didn't work for the website's shaders (`oxide-site/src/shaders`: `art-grid` and `mesh-gradient`, eight files). Every one failed: they're WebGL 1 GLSL ES, some written for Three.js's `ShaderMaterial`, and D-554's rewrite took only a Book of Shaders fragment shader. What was missing, each now done:
+  - **GLSL ES vertex shaders, `attribute` and `varying`** (both stages), and uniforms shared by a pair.
+  - **Three.js's built-ins,** which `ShaderMaterial` declares before a shader's own: `position`, `normal`, `uv`, `color`, `projectionMatrix`, `modelViewMatrix`, `modelMatrix`, `viewMatrix`, `normalMatrix`, `cameraPosition`.
+  - **Textures** (`sampler2D`, `texture2D`): the renderer bound only uniform buffers.
+  - **Switches** (`#ifdef FINAL`, which Three.js's `defines` set).
+  - **More built-in names:** `u_res`, `u_dpr`.
+  - **A colour attribute** (`a_color`).
+  - **A vertex shader whose fragment shader has another name** (`quad.vert` serves three).
+- **The rewrite (`oxide-lang-shaders::glsl_es`)** replaces `book_of_shaders`. GLSL ES (no `#version`, or `100`) becomes GLSL 450, each of the shader's lines where it was (comments blanked):
+  - **Uniforms:** both stages' loose uniforms go into one block, the same in each, so a pair links. Three.js's uniforms are added when a stage uses one without declaring it.
+  - **Attributes** go onto the mesh's by name (position, normal, uv, color at 0 to 3). Anything else is an error that names them.
+  - **Varyings** get one location per name, shared by both stages. `uv`, `normal` and `color` (`vUv`, `v_normal`, …) go at 0, 1 and 2, where OxIDE's vertex stage puts them, so a lone fragment shader can read them. A lone fragment's other varyings are errors that say why.
+  - **Samplers:** `uniform sampler2D s` becomes a `texture2D` and a `sampler` (bindings `1 + 2i` and `2 + 2i` of set 0). `texture2D(s, uv)` becomes `textureLod(sampler2D(s, oxide_sampler_s), uv, 0.0)`: naga rejects implicit-derivative sampling outside uniform control flow, and `blur.frag` samples in a loop that `break`s. The preview's pictures have one level, so level 0 is the same picture. `samplerCube` is an error.
+  - **Inserted lines** are mapped back through `Inserted { at, n }`. GLSL 450 gets its switches after its `#version` line, mapped back the same way.
+- **The renderer (`oxide_render::shader_preview`):**
+  - **Textures:** `Program::textures` (2D float textures by name, group, binding) and `samplers` (one linear sampler, clamped to the edge). `ShaderPreview::set_image(name, Option<Image>)` gives a texture a picture, kept through programs; otherwise it shows the sample picture (a gradient, soft blobs, a grid with dots: so blur, refraction and tone all show). The bind groups are made again when an image changes.
+  - **Image orientation:** an image's top row is at `v` = 0, WebGL's default (`UNPACK_FLIP_Y` off), which `art.frag` assumes. Three.js flips its image textures, and GL render targets are bottom-up, so a Three.js pass that samples another pass's output (`frost`, `glass`, `blur`) sees the sample picture upside down. There's no way to tell those apart from the source; the picture works either way.
+  - **Meshes:** a colour attribute at location 3 (four corners blended); OxIDE's vertex stage (WGSL and Metal) passes it on at 2. Each mesh is also uploaded with `v` from the bottom, used for a `y_up` (GLSL ES) program, as GL's meshes have it.
+  - **Built-ins:** `res`, `pixelRatio`/`dpr` (the view's new `scale`), `modelView`, `normalMatrix` (the model-view's rotation; a `mat3` takes its corner) and `cameraPosition`.
+  - **`OXIDE_FRAGMENT`:** a fragment stage for a vertex shader with no fragment shader beside it: flat, with a 24 px grid. It replaces D-554's error ("put `lit.frag` beside it"): `quad.vert` is shared by three passes with other names, and drawing it shows what it does with the mesh.
+- **Switches:** `Program::defines` lists the names a source tests and doesn't define, leaving out `GL_*` and `__*`. `ShaderPreviewContribution::prepare` now takes the ones turned on.
+  - **GLSL:** `#define NAME 1` before the shader's lines.
+  - **Metal:** the same, then `#line 1`, so Metal's errors keep their lines.
+  - **WGSL** has no preprocessor.
+- **Metal textures,** for parity: `texture2d<float|half> name [[texture(n)]]` and `sampler name [[sampler(n)]]`. wgpu-hal's Metal backend counts textures and samplers apart, in the layout's order (as buffers, D-556), so slot *n* is binding 500 + *n* (textures) or 700 + *n* (samplers). A skipped slot gets a nameless texture, which has no row in the panel.
+- **The pane:**
+  - **A texture's row:** its picture's name ("Sample picture" until one's chosen, or why it couldn't be read), then Choose Image…. That opens the system's open panel (`choose_files`); the picture is read on a thread (`read_image`, the `image` crate, scaled to 4,096 px at most) and comes back through a queue and a wake.
+  - **A switch's row:** a checkbox (`#define NAME`); checking it compiles again.
+  - **Reset** also puts back the pictures and switches.
+- **Not done:** GLSL ES 3.0 (`#version 300 es`) isn't rewritten; it's another dialect (`in`/`out`, `texture`), which none of these shaders use. Revisit when a shader needs it.
+- **Checked:**
+  - All eight site shaders, through `prepare` and the renderer's thread, with `FINAL` off and on: each compiled and drew a frame, with no uncaptured GPU errors.
+  - Snapshots of the copies:
+    - `glass.frag` and `blur.frag` on the sample picture, with their uniforms, `u_src`'s row and `blur`'s `FINAL` checkbox;
+    - `mesh.vert`'s colour gradient;
+    - `art.frag`: white with every uniform at 1 (`u_cover` of 1 × 1 samples the picture's corner), as expected until it's set.
+  - A switch: a two-colour shader whose snapshot turned from blue to red when its `RED` box was clicked.
+  - New fixtures (`webgl.vert`/`.frag`, `three.vert`/`.frag`) in snapshots: Three.js's stripes lit on the sphere, WebGL's blur with its `u_img` row and `GRAIN` switch. A Metal shader sampling `[[texture(1)]]` drew the sample picture.
+  - Tests:
+    - the rewrite's pieces (switches, names to places, texture calls, mapped lines);
+    - the fixtures' programs;
+    - errors placed on their lines;
+    - a texture taking an image by name and back;
+    - Metal's switch (an error on its line with it on) and texture;
+    - reading a picture, a large one scaled, a bad one's message.
+- **Not checked live:** Choose Image… itself. The open panel needs a person, and snapshots can't drive it. Reading a picture and handing an image to the renderer are each tested.
+
+### D-1122 · TypeScript 7 told of files changing on disk: installs and `tsconfig.json` picked up
+
+- **What (Chris):** "make sure we are rereading types post install or on tsconfig change", while improving TypeScript's language server support.
+- **Found (measured, TypeScript 7.0.2 driven directly over LSP, and in OxIDE):** without the client offering to watch files, TypeScript 7 uses a watcher of its own ("client lacks dynamic watch registration"). That one saw a `tsconfig.json` change, but never an install: a package added to `node_modules` after the server started left "Cannot find module" in place 12 s later, and so did an updated `.d.ts`. With the client watching (`workspace.didChangeWatchedFiles.dynamicRegistration`), TypeScript 7 registers `<root>/**/*` and its other folders, and picks up installs and updates from `didChangeWatchedFiles`. TypeScript 4.8's `tsserver` through `typescript-language-server` picks up both by itself.
+- **Decided:**
+  - **`LanguageServer::watch_files` is a `FileWatch`:** `Own` (the default, as before), `Project` (D-478's: every project change, unasked; Java's and Markdown's servers) or `Registered` (offered registration, told what its watchers match). Only TypeScript's main server is `Registered`. It isn't offered to every server: one offered it may stop watching the disk itself (rust-analyzer, pyright), and then rely on OxIDE for folders outside the project, which OxIDE doesn't watch.
+  - **`oxide-lsp`** keeps `client/registerCapability`'s watchers by registration id (dropped on `client/unregisterCapability`) and matches LSP's globs (`*`, `**`, `?`, `{a,b}`, `[…]`, relative patterns) and watch kinds, ignoring case on macOS and Windows (TypeScript 7 asks for `/users/…` there). `FileNotifier` sends the matching changes from any thread.
+  - **Excluded folders:** the project watcher drops changes in excluded folders (`node_modules`), but while a server has watchers it keeps those its watchers' folders reach (`Batch::hidden`; Git's, Mercurial's, Subversion's and Jujutsu's folders never), as VS Code does. TypeScript 7 learns of installs only through its root's `**/*`, never registering `node_modules` before it needs it, so a rule of "only folders a registration names" (tried first) missed the install. A batch of only those goes to the servers alone: the Project view, the file index and Git aren't touched.
+  - **Kinds:** a created folder goes as created, a file as changed (new or not), a gone path as deleted. FSEvents keeps a file's "created" flag on its later changes, so an updated `.d.ts` came as created, and TypeScript 7 ignores "created" for a file it has (measured: an update sent as created, or as created then changed, wasn't read; as changed it was, and a new file sent as changed was found too). D-478's servers keep "changed or deleted".
+  - **Off the UI thread:** an install brings tens of thousands of paths. The watcher's thread works out which are gone; the UI thread moves them (no copies) to a worker that matches and sends them (`lsp-file-changes`, in order).
+- **Revisit:** offering registration to other servers (pyright, gopls) would need OxIDE to watch folders outside the project (their libraries); TypeScript 7's own watcher, if it comes to see installs.
+- **Verified:** tests (globs and kinds, `/users` against `/Users`, registration and unregistration through the reader, the notifier sending only matches; the watcher keeping a wanted file in `node_modules` as created and ignoring `target/`, `.git` never; a lookup's rows); live, release build, snapshot of a scratch project with OxIDE running TypeScript 7.0.2: "Cannot find module 'fancy-lib'", then the package written into `node_modules` from another shell (its types read: "Type 'string' is not assignable to type 'number'"), its `.d.ts` changed (that error gone), and `strict` turned off in `tsconfig.json` (the strict error gone), each from the `didChangeWatchedFiles` OxIDE sent.
+
+### D-1123 · Completion rows filled in when their types come later: TypeScript's
+
+- **What:** TypeScript 7 sends completion items with no detail or documentation; they come only from `completionItem/resolve`. OxIDE resolved items only once accepted (for auto-imports), so TypeScript's lookup showed bare names, each with a "v" (TypeScript 7 calls an imported class or function a variable).
+- **Decided:** the lookup resolves the rows showing and the selected one, once each, as it opens and scrolls (`Completion::rows_to_describe`; only items with resolve data and no detail or documentation, so rust-analyzer's, which come with theirs, aren't asked). Answers fill the row (`PopupList::update_item`) and the documentation beside the lookup, and are dropped for an earlier list. A language may read the detail into the row (`LanguageServer::completion_detail` → `CompletionRow`: text after the label, the type on the right, the kind): TypeScript's (`completion_detail.rs`) reads its hover line, `(alias) function makeUser(id: number, name: string): User` into `(id: number, name: string)` and `User` with a function's icon, a class or interface by its icon alone, long types cut at 36 characters. Without one, the detail's first line goes on the right. The documentation popup still shows only for an item with documentation.
+- **Not done:** IntelliJ's TypeScript lookup also shows the module an auto-import comes from; TypeScript 7 sends that only in its resolve data's own fields.
+- **Verified:** tests (a lookup asks for its visible rows once, fills a row and its documentation, drops an old list's answer; TypeScript's details read, generics, callbacks, overloads, long types); snapshot of the lookup over TypeScript 7.0.2: `Repo` with a class's icon, `makeUser(id: number, name: string)` … `User`, `n` … `number`, `u` … `User | undefined`.
+
+### D-1124 · Semantic tokens: the client lists LSP's token types
+
+- **What:** the client's `semanticTokens` capability listed no token types or modifiers ("we accept any"). TypeScript 7 keeps its legend to the client's list, so it answered with an empty legend and no tokens: its files were coloured by tree-sitter alone (measured: 0 tokens with the empty list, 14 with the standard types, the same file).
+- **Decided:** list LSP 3.17's standard types and modifiers (`SEMANTIC_TOKEN_TYPES`, `SEMANTIC_TOKEN_MODIFIERS`); a server's own legend is still taken whole, so servers that send their own types (rust-analyzer's) are unchanged.
+- **Verified:** snapshot of a TypeScript file: parameters in italics, types and properties coloured by the server; workspace tests.
+
+### D-1125 · Language servers' own icons: TypeScript's, and oxc's for oxlint and oxfmt (user)
+
+- **What (Chris):** "use appropriate icons for the TS, and oxc language servers": oxc's round logo for oxc's, TypeScript's icon for TypeScript's. Language Services (D-1120) showed each server with the file icon of the first extension it serves, `js` for TypeScript's servers, oxlint and oxfmt alike, so all three had JavaScript's.
+- **Decided:** `LanguageServer::icon` (an SVG, `None` by default): Language Services' button, popup and tool window show it in place of the file icon (`ServerInfo::icon`, `server_icon_from`). TypeScript's main server and TypeScript 6 beside it have `typeScript.svg` (D-460's); oxlint's and oxfmt's have oxc's `oxcRound.svg`, from the oxc IntelliJ plugin, MIT, bundled as `oxide-lang-typescript/icons/oxc.svg` with its license beside it (`LICENSE-oxc.txt`; the third-party notices find it). ESLint's and Biome's servers keep JavaScript's: not asked for, and they'd want their projects' own logos.
+- **Verified:** snapshot of Language Services over a scratch project with TypeScript 7.0.2, oxlint 1.58.0 and oxfmt 0.43.0 running: TypeScript's icon on `typescript-go`, oxc's logo (its blurred highlights drawn) on oxlint and oxfmt, in the tool window and the status bar's button; workspace tests.
+
+### D-1126 · Blame's failures shown only when Annotate asked: not for the author hints
+
+- **What (Chris):** opening an untracked file (`src/shaders/art-grid/art.vert` in oxide-site) showed "Can't annotate: The file to blame at … wasn't found in the first commit at …" every time. The code vision's author hints (D-484) ask Git for the blame of every file they show, and a failed blame went to the notification whichever had asked: a file not in a commit yet has none.
+- **Decided:** a blame that fails says so only when Annotate with Git Blame (or an author's click) asked for it in an editor showing that file; the hints' own asking stays quiet, and they show no author (the file is still asked once a session, again when HEAD moves, so committing it brings its authors). Annotate with Git Blame is off for a file that isn't in a commit yet (added, untracked or ignored), as IntelliJ's `AnnotateLocalFileAction` is. The message, when it shows, is its first line.
+- **Revisit:** if a file in no commit should show "Not Committed Yet" lines as `git blame` does.
+
+### D-1127 · Programming words for Grammar too, and many more of them
+
+- **What (Chris):** "compile a reasonably comprehensive dictionary of programming words to prevent Harper from flagging them (sql, db, glsl, svelte…)". Harper's SpellCheck is off (D-988), but other rules of its use its own dictionary, which OxIDE's lists never reached: OrthographicConsistency made `sql`, `json`, `uuid`, `http` all-caps and `numpy`, `graphql`, `vue`, `redis` their brands' case; SplitWords made `ctor` "ct or" and `dataframe` "data frame"; ExpandConfiguration made `config` "configuration".
+- **Decided:**
+  - **Grammar drops a lint on a single word spelling knows as a programming word** (`Spelling::technical`: `programming.dic` on its own, apart from English's (`spell::programming`), the languages' words, the user's dictionaries and words), whatever the rule; a repeated word (`LintKind::Repetition`) is still one, and lints over several words or around the word (an article, a comma) stand. Filtering Harper's results, rather than giving its `Document` a merged dictionary: those rules look words up in Harper's own curated dictionary, not the document's, so only a filter reaches them all. A word saved from a Typo fix counts too, as IntelliJ's Grazie follows the spelling dictionary.
+  - **The lists, about 1,470 words more:** `programming.dic` (413 → 1,140) gained computing's vocabulary that names no language: databases' and data formats' words (`db`, `crud`, `upsert`, `jsonb`, `parquet`), the web's (`cors`, `jwt`, `oidc`, `webhook`, `ssr`), infrastructure's (`serverless`, `vpc`, `hypervisor`, `systemd`, `homebrew`), version control's (`rebase`, `reflog`, `worktree`, `monorepo`), concurrency's and types' (`rwlock`, `futex`, `memoize`, `monad`, `covariant`), systems' (`syscall`, `segfault`, `sigterm`, `inode`, `pty`), Unix commands (`grep`, `xargs`, `rsync`), common abbreviations (`attr`, `conn`, `stmt`, `txn`, `elem`), UI and graphics (`combobox`, `swapchain`, `mipmap`, `kerning`), testing and tooling (`fuzzer`, `flamegraph`, `codelens`), networking (`cidr`, `mqtt`, `loopback`) and AI's (`llm`, `rag`, `mcp`). Each language's names and tools went to its crate's `dictionary.dic`: every one of the 43 language crates has one now (37 new; 50 → 793 words), e.g. `glsl`, `wgsl`, `webgpu`, `vulkan` in Shaders', `svelte`, `sveltekit`, `vue`, `astro` in Web's, `mysql`, `sqlite`, `plsql` in SQL's, `numpy`, `pytest`, `pydantic` in Python's, `kubectl`, `helm`, `buildx` in Docker's, `nullptr`, `decltype`, `cmake` in C's. A new word both kinds would have went to the language's only; a few the platform already had (`sql`, `css`, `postgres`) stay in both. `profile_boundary` checks the platform's names no language.
+  - Words English already has (`git`, `curl`, `python`, `checkbox`) were kept where they're programming words: they cost spelling nothing, and Harper's capitalization rules flag several of them.
+- **Verified:** `programming_words_are_left_as_written` (a SQL/JSON/TOML/config sentence and a ctor/vtable one come back clean, `numpy` is flagged until a list knows it, an article and a repeated `sql sql` still are); the earlier grammar tests; workspace tests, clippy.
+- **Revisit:** if a rule's lint on a programming word turns out to be wanted (a real misuse of `timeout` as a verb, say), filter by rule instead of by word.
+
+### D-1128 · OpenIDEA's file-type icons: files known by name, documents, Go's, style sheets', `.env`, JavaScript's project files, and languages without a crate (user)
+
+- **What (Chris):** "check https://github.com/l0ng-ai/openidea/blob/main/src/ui/openidea/fileTypes and pull and apply icons to file types (like for instance license)". Asked, Chris chose to **fill gaps only** (OxIDE's own Go, Lua, Nix, Ruby, PowerShell, JSX, TSX, Svelte and Zig icons stay; OpenIDEA's Go icon is the gopher, which D-410 left out) and to **add the icons of languages OxIDE doesn't support by extension** in the platform.
+- **Licence:** OpenIDEA is Apache-2.0, and its `THIRD_PARTY_LICENSES.md` says `src/ui/openidea/**` are its own drawings in the expui style, the page-with-a-badge ones reusing the outline of IntelliJ's Apache-2.0 `fileTypes/h.svg`. Each folder they're copied into keeps `LICENSE-openidea.txt` and `NOTICE-openidea.txt` beside them, which the third-party notices find (D-1103). The dark variants, renamed, as OxIDE's other icons (recoloured for light themes).
+- **Where each went (ADR 0021):**
+  - **Platform (`oxide-ui`, `icons/fileTypes/`):** `for_file_name` gives a license (`LICENSE`, `LICENCE`, `COPYING`, alone, with `-MIT`-style suffixes or `.md`/`.txt`/`.rst`, OpenIDEA's pattern), a readme (`README`, `README.txt`; `README.md` stays Markdown, as OpenIDEA's), any `*.lock`/`*.lockb`, and `CMakeLists.txt`; `for_file` gives `.log`, `.pdf`, Word's (`doc`, `docx`, `rtf`, `odt`) and, by OpenIDEA's extensions, AsciiDoc, Clojure, CMake, D, Elixir, Erlang, FreeMarker, F#, GDScript, Godot's shaders and scenes, Gherkin, Haskell, JSP, Julia, LaTeX, Objective-C and C++, OCaml, Odin, Prisma, R, Razor, Slint and Typst. A language crate that comes for one contributes its own icon, which wins. `.fs` stays GLSL's where Shaders contributes it.
+  - **Go:** `go.mod`, `go.work` and `go.sum`/`go.work.sum` (a lock) OpenIDEA's, in place of Go's icon. `*_test.go` gets OxIDE's Go icon with OpenIDEA's test badge (IntelliJ's `nodes/test`, scaled): OpenIDEA's own `goTest` is the gopher, which stays out.
+  - **CSS:** SCSS, Sass and LESS their own (they had CSS's).
+  - **Config:** `.env` files OpenIDEA's dotenv icon (they had properties').
+  - **TypeScript's profile:** `package.json` npm's, `bunfig.toml` Bun's, `package-lock.json`, `npm-shrinkwrap.json` and `pnpm-lock.yaml` a lock. Profile icons, so only in a JavaScript project, as Cargo's are.
+- **The lookup (`language::icon_for_name`) now goes:** a contributed icon by name → the platform's by name → a contributed icon by extension → the platform's by extension. Names are matched against the file's own name and allow one `*` (`name_matches`, as file types' names). Before, names were matched against the *typed* name (D-396: `flake.lock` → `flake.lock.json`), so a name of a file that a file type claims never matched: Nix's `flake.lock` icon never showed; now it does. And the platform's names come before extensions so `LICENSE.rst` is a license, not reStructuredText.
+- **Verified:** `every_icon_parses_and_files_map_by_extension` (every new icon parses at 16×16; licenses, not-licenses such as `LICENSES` and `license.rs`, readmes, locks, CMake, logs, PDF, Word, Haskell, Elixir, Objective-C, Typst); `icons_by_name_then_known_names_then_extension` (a name a file type claims, a `*_test.go` glob, a typed lock file, `LICENSE.rst` over a contributed `rst`); a snapshot of the Project view over a scratch folder of 51 such files (every icon in place; `flake.lock` Nix's, `Cargo.lock` the lock without Cargo's profile, `package.json` npm's in the JavaScript profile, `README.md` still Markdown's).
+- **Revisit:** when a language crate arrives for one of the platform's languages, move its icon there. If OxIDE's own Go, Lua, Nix, Ruby, PowerShell, JSX, TSX, Svelte or Zig icons are to give way to OpenIDEA's, that's a new decision.
+
+### D-1129 · Updates: OxIDE's own updater, a signed feed on a host of ours, Stable and EAP, full downloads before patches (ADR 0024, user)
+
+- **What (Chris):** "I want to plan the update mechanism", the ADR that roadmap stage S20 starts with (D-582). Asked, he chose the recommended option each time:
+  - **Install:** OxIDE's own updater, in Rust, not Sparkle 2 (an Objective-C framework, Mac-only) and not notify-only.
+  - **Hosting:** a static host of ours: object storage under Chris's domain, with Cloudflare R2 recommended. Not GitHub Releases, whose downloads would have to be public.
+  - **Channels:** Stable and EAP. EAP is the release candidates, which are now to be notarized, superseding that part of D-1118.
+  - **Size:** full downloads first (the 0.2.1 DMG is 98 MB), with patches from the last two or three versions later in S20. The feed's format has room for them from the start.
+- **The design (ADR 0024):**
+  - **The feed:** a JSON feed per channel, signed with Ed25519. The app holds the public key, and `ring` verifies it. Each archive's SHA-256 is in the feed.
+  - **Checking:** at start (a minute after the first window draws) and daily. The request sends no identifier, and offline mode is honored.
+  - **The UI:** IntelliJ's Updates settings, Check for Updates…, the notification and update dialog, and What's New in a tab after an update.
+  - **Installing:** downloaded, staged beside the installed app, and verified twice: by the feed's hash, and by the staged app's code signature against team `TRC45844K7` (it has no quarantine flag, so Gatekeeper won't check it). The staged app swaps itself in once the old one has quit, then relaunches. When the app can't be swapped (a folder the user can't write, a translocated app), the DMG is downloaded instead.
+  - **Where the code lives:** a new platform crate, `oxide-update`, with the UI in the workbench and the swap in `oxide-app`.
+  - **CI:** release notes in `docs/releases/<version>.md`; CI publishes the archive and both feeds.
+- **Why:** pure Rust and OxIDE's own UI. One design also serves Windows and Linux. With two independent checks, a stolen feed key alone, or a compromised host alone, can't install anything.
+- **Roadmap:** S20's single item is replaced by the ADR's items.
+- **Blocked on Chris:** the storage account, the domain, CI's credentials and the signing key. Everything but publishing can be built and tested against a local feed (`OXIDE_UPDATE_FEED`).
+- **Revisit:** an administrator prompt for apps in folders the user can't write; Windows and Linux installs with their ports; plugin updates sharing the feed's format.
+
+### D-1130 · `cargo xtask`: build and release tasks in Rust; `make-app.sh` and the notices script ported; `oxide-update`'s feed (user)
+
+- **What (Chris):** "Let's create a tooling crate for doing things in CI, etc." Asked, he chose:
+  - the `xtask` convention: `xtask/` at the root, run as `cargo xtask <task>` through an alias in `.cargo/config.toml`;
+  - ADR 0024's new tasks **and** ports of `tools/make-app.sh` and `tools/third-party-notices.sh`, one language for all tooling. This supersedes D-1103's choice of shell for the notices.
+- **The tasks** (`cargo xtask help`):
+  - `app [--build N] [--no-notarize] [STEP…]`: `make-app.sh`'s steps, the same names and order, plus `archive`, run after `notarize-app`. That step writes `dist/OxIDE-<version>-macos-aarch64.tar.gz`, the update's download, unpacks it again with the crates the updater will use (`tar`, `flate2`), and checks the copy with `codesign --verify --strict --deep`. `--no-notarize` leaves `archive` out as well, since only notarized archives are published. The archive is deterministic: no owners or times, symlinks kept, executables' modes kept.
+  - `notices [OUT]`: the third-party notices.
+  - `version`, and `set-version VERSION`: what the workflows' `perl` and `sed` lines did, now shared by both. It drops a leading `v` and spaces, checks the version and prints it.
+  - `update-key generate OUT`: an Ed25519 key, the private half base64 PKCS#8 in a new file readable by its owner alone, the public half printed. It won't overwrite a file.
+  - `feed add`, `feed sign` and `feed verify`, on a channel's feed (ADR 0024):
+    - `add` puts a release's full download or patch in the feed (made if missing), computing the size and SHA-256 itself; a release already there keeps its other downloads;
+    - `sign` refuses a feed that doesn't read, checks its own signature, and warns when the app doesn't hold the key;
+    - `verify` checks against the app's keys unless given others.
+  - On GitHub Actions, failures print as `::error::` annotations.
+- **`oxide-update`** (a platform crate, in `profile_boundary`'s list), the roadmap's first S20 item:
+  - **Its contents:** the feed's types (`Feed`, `Release`, `Artifact`, `Channel`, `Kind`), `verify` and `Feed::update`. `verify` checks the signature against every held key before reading anything, then the channel, so another channel's feed served in this one's place is refused. `Feed::update` gives the newest release newer than the running app and than an ignored one, with a full download for the platform, and its patch from the running version.
+  - **Stable** refuses and skips prereleases.
+  - **Rules:** a feed keeps twenty releases. `sha256` and `Artifact::check_file` check downloads.
+  - **Two details differ from ADR 0024's text, which now says so:**
+    - `min_os` is per artifact, since each platform has its own;
+    - key rotation is a list of keys the app accepts (`PUBLIC_KEYS`), not a feed naming its next key.
+  - `PUBLIC_KEYS` is empty until Chris makes the key, so every feed is refused until then.
+- **What moved:**
+  - `.oxide/run.toml`'s two pipelines run `cargo xtask app <step>`;
+  - the workflows run `cargo xtask set-version`/`version` and `cargo xtask app`. The toolchain step now comes before the version step, which needs it. The DMG workflow's artifact also holds the archive;
+  - the two scripts are removed;
+  - README, NOTICE, CLAUDE.md (also: new CI and release tasks go in xtask), `workbench.md`, ADR 0024 and the roadmap follow.
+- **A bug found and fixed:** the app's `build` step run from xtask rebuilt the whole app (71 s, 480 s of CPU), and so did `make-app.sh` after it, each time. `cargo -v` named the cause: ring's build script tracks `CARGO_MANIFEST_DIR`, which `cargo run` sets to xtask's folder. Every cargo that xtask starts now drops the variables cargo sets for the package it runs (`CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`, `CARGO_PKG_*`, `CARGO_CRATE_NAME`, `CARGO_BIN_NAME`, `CARGO_PRIMARY_PACKAGE`). After one rebuild, xtask's and the shell's builds were no-ops in either order (0.4 to 1.1 s).
+- **Checked:**
+  - **Notices:** the script's output and `cargo xtask notices`, on this tree, are identical byte for byte except the header line naming the generator: 1,118 crates, 82 bundled folders, 486 texts, 1,507 KiB. The script took 6.3 s, the task 1.9 s.
+  - **The app:** with `dist/` backed up, `make-app.sh build icon assemble`, then `cargo xtask app build icon assemble`. `diff -r` of the two apps differs only in the notices' header and `Assets.car`, which `actool` writes differently on every run (two runs of the script's own icon step differ too).
+  - **Signing and the DMG:** `cargo xtask app sign archive dmg check` signed with the Developer ID. The archive was 77.4 MB (the DMG 84.5 MB), packed in 3.4 s and unpacked in 0.5 s, and its copy verified. The DMG holds the app, the Applications link, `Read Me.txt` and `License.txt`. Gatekeeper rejected both as unnotarized, as it should.
+  - **Restored:** `dist/` was put back and is identical to the backup. That was a signed, unnotarized build from 15:39.
+  - **Tests:** unit tests of both crates: signing round trips, tampering, the wrong key or channel, update choice, patches, the feed's format, file checks, version parsing and setting, globbing as a shell sorts, the notices' text rules, the archive's round trip and determinism, and the tasks end to end (key, add, sign, verify). The workflows parse, with their steps in order.
+  - **A clean build of xtask** takes 6.8 s (41 s of CPU) here; CI pays it once per run, since `target/debug` isn't cached.
+- **Not checked:**
+  - **Notarizing** through xtask: it would submit to Apple. The command line is the script's.
+  - **A run on GitHub:** nothing is pushed.
+  - **The workflows' keychain steps** stay in YAML: they need the secrets and change the keychain search list, so they can't be tried here, and they've been debugged on CI (D-1107, D-1108).
+- **Revisit:**
+  - the keychain steps, if they're to move into xtask too;
+  - `hdiutil`'s deprecation (as D-1104), now in `xtask/src/app.rs`.
+
+### D-1131 · A release's run commits its version back to the release's branch, `[skip ci]` (user)
+
+- **What (Chris):** "Let's add a skip-ci commit on versioning in CI release." Until now, a release's tag set the version only for the build (D-1115), and the README said to bump `Cargo.toml` by hand to keep the repository in step.
+- **How:**
+  - **`cargo xtask commit-version VERSION --branch BRANCH [--remote origin]`:**
+    - fetches the branch's newest commit, with `--depth=1` only in a shallow checkout (CI's), so a full clone is never made shallow;
+    - sets the version there in a git worktree of its own, so the checkout it runs in, the release's tag on CI, is never touched;
+    - commits `Cargo.toml` and `Cargo.lock` as `Version X, set by its release [skip ci]` and pushes;
+    - if the push is refused (the branch moved meanwhile), starts again from a new fetch, three times in all;
+    - commits nothing when the branch has the version already;
+    - on GitHub Actions, commits as `github-actions[bot]`; elsewhere, as whoever runs it.
+  - **A release made from a commit:** its `target_commitish` is a SHA, not a branch. That's an error that says so.
+  - **`set-version` now updates `Cargo.lock` too:** it runs `cargo update --workspace`, which changes only the workspace's own crates, so the committed lock matches.
+  - **`macos-dmg.yml`:** a **Commit the version** step on releases, after the DMG is attached, so a failure there can't stop the DMG reaching the release. It pushes with the workflow's token (`contents: write`, as checkout leaves it). Pushes with that token start no workflow anyway; `[skip ci]` also covers anything else watching the branch.
+  - **The release candidate workflow** still commits nothing (D-1118).
+- **Checked:**
+  - **A test with a bare remote and two clones:** the version is committed on top of a commit pushed after the release's clone was made, with `[skip ci]` and both files, the lock's own entry at the new version. A second run adds nothing. The clone keeps its files and history, with no worktree left. A branch that doesn't exist fails.
+  - **`set-version` on a scratch worktree of this repository:** `Cargo.lock`'s 77 changed lines are all the workspace's own crates; `cargo update --workspace` took 0.5 s.
+  - **The workflow:** it parses, and its steps are in order.
+- **Not checked:**
+  - **A push on GitHub,** for the same reason as D-1104: nothing is pushed from here.
+  - **A protected branch:** if the release's branch is protected so the workflow's token can't push, the step fails after three tries and says so. A rule allowing `github-actions[bot]` (or a deploy key) would be needed.

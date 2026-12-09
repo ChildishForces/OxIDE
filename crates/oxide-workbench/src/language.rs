@@ -582,17 +582,24 @@ pub type TemplateDetails =
 #[derive(Clone)]
 pub struct ShaderPreviewContribution {
     pub extensions: Vec<&'static str>,
-    pub prepare: fn(
-        &std::path::Path,
-        &str,
-    ) -> Result<
-        oxide_render::shader_preview::Program,
-        Vec<oxide_render::shader_preview::CompileError>,
-    >,
+    /// The file's path and text, and the switches turned on (of the
+    /// program's `defines`).
+    pub prepare: ShaderPrepare,
     /// The language's part of the header's info line (D-1112), as
     /// `PreviewContribution::info`.
     pub info: Option<fn(&std::path::Path, &str) -> String>,
 }
+
+/// A shader file's path and text, and the switches turned on, as the
+/// preview's program or its errors (`ShaderPreviewContribution::prepare`).
+pub type ShaderPrepare = fn(
+    &std::path::Path,
+    &str,
+    &[String],
+) -> Result<
+    oxide_render::shader_preview::Program,
+    Vec<oxide_render::shader_preview::CompileError>,
+>;
 
 #[derive(Clone)]
 pub struct PreviewContribution {
@@ -2388,11 +2395,18 @@ pub fn interpreter(first_line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// The icon for a file named `name`: a language's, else the generic one
-/// for its kind, a file type's files by their type (D-396).
+/// The icon for a file named `name`: a language's for its name, else the
+/// platform's for a file known by its name (a license, a lock file;
+/// D-1128), else a language's for its extension, else the generic one for
+/// its kind. A file type's files go by their type (D-396), but its names
+/// are matched as the file is named (`flake.lock`, not `flake.lock.json`).
 pub fn icon_for_name(icons: &[FileIcon], name: &str) -> oxide_render::Icon {
-    let name = typed_name(name);
-    file_icon(icons, &name).unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
+    let typed = typed_name(name);
+    named_icon(icons, name)
+        .or_else(|| (typed != name).then(|| named_icon(icons, &typed)).flatten())
+        .or_else(|| oxide_ui::icons::for_file_name(name).cloned())
+        .or_else(|| extension_icon(icons, &typed))
+        .unwrap_or_else(|| oxide_ui::icons::for_file(&typed).clone())
 }
 
 /// The icon for the file at `path`: as [`icon_for_name`], and a file
@@ -2470,9 +2484,11 @@ pub fn comment_tokens(
         .unwrap_or_default()
 }
 
-/// An icon for files with these exact names or extensions.
+/// An icon for files with these names or extensions.
 #[derive(Clone)]
 pub struct FileIcon {
+    /// File names; one `*` matches any run of characters (`*_test.go`),
+    /// as file types' names do.
     pub names: Vec<&'static str>,
     pub extensions: Vec<&'static str>,
     pub icon: oxide_render::Icon,
@@ -2481,15 +2497,23 @@ pub struct FileIcon {
 /// The contributed icon for a file named `name`, if any: exact names
 /// first, then extensions.
 pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
-    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    named_icon(icons, name).or_else(|| extension_icon(icons, name))
+}
+
+/// The contributed icon for files named `name`, by name alone.
+fn named_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
     icons
         .iter()
-        .find(|i| i.names.contains(&name))
-        .or_else(|| {
-            icons
-                .iter()
-                .find(|i| ext.is_some_and(|e| i.extensions.contains(&e)))
-        })
+        .find(|i| i.names.iter().any(|p| name_matches(p, name)))
+        .map(|i| i.icon.clone())
+}
+
+/// The contributed icon for `name`'s extension.
+fn extension_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e)?;
+    icons
+        .iter()
+        .find(|i| i.extensions.contains(&ext))
         .map(|i| i.icon.clone())
 }
 
@@ -2562,11 +2586,8 @@ pub struct LanguageServer {
     /// `None` when there's one; asked about and fetched like `download`,
     /// after it.
     pub runtime_download: Option<fn() -> Option<ServerDownload>>,
-    /// Told of the project's files that changed on disk (each as changed,
-    /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
-    /// registering for them): for a server that doesn't watch the disk
-    /// itself (D-478). Excluded folders aren't reported.
-    pub watch_files: bool,
+    /// How it learns of files changing on disk (D-478, D-1122).
+    pub watch_files: FileWatch,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into
     /// its cache (IntelliJ's platform for Java, kotlin-lsp). `launch_for`
@@ -2605,6 +2626,17 @@ pub struct LanguageServer {
     /// non-project items" (D-904), for a server that leaves libraries out
     /// unless asked (rust-analyzer's `searchScope`). `None`: asked as
     /// usual, and whatever it gives outside the project is shown.
+    /// A completion item's detail as resolved, turned into what its row
+    /// shows (D-1123): a server whose detail is its whole hover line
+    /// (TypeScript's `(alias) function f(a: A): R`) gives the parameters
+    /// after the label, the type on the right and the kind for its icon.
+    /// `None`: the detail's first line on the right.
+    pub completion_detail: Option<fn(&str) -> CompletionRow>,
+    /// Its icon (an SVG) where Language Services list it (D-1125), when
+    /// its language's file icon doesn't say what it is: TypeScript's for
+    /// TypeScript's servers, which also serve JavaScript; a linter's own.
+    /// `None`: the icon of the first file type it serves.
+    pub icon: Option<&'static [u8]>,
     pub library_symbols: Option<serde_json::Value>,
     /// Whether to start it for a project's folder at all (D-910: a linter
     /// or formatter only where the project uses it, by its package or
@@ -2813,6 +2845,7 @@ pub fn settings_at(s: &LanguageServer, root: &Path) -> serde_json::Value {
 
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
     let mut cmd = server_command_bare(s, root);
+    cmd.client_watches = s.watch_files == FileWatch::Registered;
     cmd.env
         .extend(s.env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     cmd
@@ -2824,6 +2857,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program,
             args,
             env: Vec::new(),
+            ..Default::default()
         };
     }
     if let Some(program) = s.program_for.and_then(|f| f(&s.command, root)) {
@@ -2831,6 +2865,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program,
             args: s.args.iter().map(|a| a.to_string()).collect(),
             env: Vec::new(),
+            ..Default::default()
         };
     }
     let args: Vec<String> = s.args.iter().map(|a| a.to_string()).collect();
@@ -2848,6 +2883,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
                 program: c.program,
                 args: c.args,
                 env: c.env,
+                ..Default::default()
             };
         }
     }
@@ -2857,6 +2893,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program: p.to_string_lossy().into_owned(),
             args,
             env: Vec::new(),
+            ..Default::default()
         };
     }
     // Found where agents are, or in the server's own folders (an app
@@ -2871,7 +2908,39 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
         program,
         args,
         env: Vec::new(),
+        ..Default::default()
     }
+}
+
+/// A completion row as a language reads its server's detail
+/// ([`LanguageServer::completion_detail`], D-1123).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionRow {
+    /// After the label, muted (`(a: A)`).
+    pub label_detail: Option<String>,
+    /// Right-aligned (a type); empty for none.
+    pub detail: String,
+    /// LSP's `CompletionItemKind`, if the detail says better than the item.
+    pub kind: Option<u32>,
+}
+
+/// How a language server learns of files changing on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileWatch {
+    /// It watches the disk itself (most servers do, when the client
+    /// doesn't offer to).
+    #[default]
+    Own,
+    /// It's told of every project file that changes, without asking
+    /// (`workspace/didChangeWatchedFiles`; D-478: a server that doesn't
+    /// watch the disk). Excluded folders aren't reported.
+    Project,
+    /// It's offered to register the files it wants watched, and told of
+    /// changes that match them (D-1122: TypeScript 7, whose own watcher
+    /// misses packages installed after it started). Changes inside an
+    /// excluded folder (`node_modules`) reach it where a registration
+    /// names that folder.
+    Registered,
 }
 
 /// Captures for LSP's standard semantic token types and modifiers (LSP
@@ -3189,6 +3258,66 @@ mod tests {
         assert_eq!(typed_name("main.rs"), "main.rs");
     }
 
+    /// Icons (D-1128): a language's names first, matched as the file is
+    /// named (with `*`) even when a file type gives it another extension;
+    /// then the platform's for files known by name; then extensions.
+    #[test]
+    fn icons_by_name_then_known_names_then_extension() {
+        register_file_types(vec![FileTypeContribution {
+            extension: "jsonish",
+            names: vec!["seeds.lock", "other.lock"],
+            interpreters: vec![],
+        }]);
+        let svg = |c: &str| {
+            oxide_render::Icon::from_svg(
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="{c}"/></svg>"#)
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let (seeds, test, ext, rst) = (svg("#f00"), svg("#0f0"), svg("#00f"), svg("#ff0"));
+        let icons = vec![
+            FileIcon {
+                names: vec!["seeds.lock"],
+                extensions: vec![],
+                icon: seeds.clone(),
+            },
+            FileIcon {
+                names: vec!["*_test.go"],
+                extensions: vec![],
+                icon: test.clone(),
+            },
+            FileIcon {
+                names: vec![],
+                extensions: vec!["go", "jsonish"],
+                icon: ext.clone(),
+            },
+            FileIcon {
+                names: vec![],
+                extensions: vec!["rst"],
+                icon: rst.clone(),
+            },
+        ];
+        assert_eq!(icon_for_name(&icons, "seeds.lock"), seeds);
+        assert_eq!(icon_for_name(&icons, "parse_test.go"), test);
+        assert_eq!(icon_for_name(&icons, "parse.go"), ext);
+        // Typed by name, but a lock file: the platform's lock.
+        assert_eq!(
+            &icon_for_name(&icons, "other.lock"),
+            oxide_ui::icons::file_lock()
+        );
+        // A license whatever its extension's language.
+        assert_eq!(
+            &icon_for_name(&icons, "LICENSE.rst"),
+            oxide_ui::icons::file_license()
+        );
+        assert_eq!(icon_for_name(&icons, "guide.rst"), rst);
+        assert_eq!(
+            &icon_for_name(&icons, "LICENSE"),
+            oxide_ui::icons::file_license()
+        );
+    }
+
     /// A language's Code Style page (S23): three settings on its page,
     /// its files found by extension; registered once.
     #[test]
@@ -3239,7 +3368,7 @@ mod tests {
             init_options: None,
             on_start: None,
             runtime_download: None,
-            watch_files: false,
+            watch_files: crate::language::FileWatch::Own,
             download: None,
             env: Vec::new(),
             reports_status: false,
@@ -3249,6 +3378,8 @@ mod tests {
             consent: None,
             companion: None,
             settings_for: None,
+            icon: None,
+            completion_detail: None,
             library_symbols: None,
             wanted: None,
         }];

@@ -31,7 +31,10 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::completion::Completion;
-use crate::language::LanguageServer;
+use crate::language::{FileWatch, LanguageServer};
+
+/// Changes on disk for a server that registered watchers (D-1122).
+type FileJob = (Vec<oxide_lsp::FileNotifier>, crate::watch::Changes);
 use crate::profile::TaskProgress;
 use crate::syntax_theme::{Highlight, capture_style};
 
@@ -85,6 +88,20 @@ fn keeps_stopping(name: &str, advice: Option<&str>) -> String {
     }
 }
 
+/// The last thing a server said before it stopped (D-1120), for a
+/// notice: `: thread 'main' panicked…`, or nothing.
+fn last_words(log: &oxide_lsp::ServerLog) -> String {
+    match log.last_error() {
+        Some(e) => {
+            let e = e.trim();
+            let cut: String = e.chars().take(160).collect();
+            let more = if cut.len() < e.len() { "…" } else { "" };
+            format!(": {cut}{more}")
+        }
+        None => String::new(),
+    }
+}
+
 fn start_timeout() -> Option<Duration> {
     let s = START_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
     (s > 0).then(|| Duration::from_secs(s))
@@ -109,6 +126,10 @@ struct Server {
     /// `MAX_CRASHES` times in `CRASH_WINDOW`.
     crashes: Vec<Instant>,
     ready_after: Option<f32>,
+    /// What it said and what became of it, kept across restarts (D-1120).
+    log: oxide_lsp::ServerLog,
+    /// Stopped from Language Services: not started again until asked.
+    stopped: bool,
     legend: Option<SemanticLegend>,
     /// Styles by (token type, modifier bits), as the profile maps them.
     /// Each (type, modifiers)'s look, and whether it's a local or a
@@ -840,6 +861,8 @@ pub enum ServerState {
     Ready,
     /// Not found, or exited.
     Failed,
+    /// Stopped from Language Services (D-1120).
+    Stopped,
 }
 
 /// A language server as the Language Services popup shows it.
@@ -850,6 +873,18 @@ pub struct ServerInfo {
     pub root: PathBuf,
     pub state: ServerState,
     pub detail: String,
+    /// Its program, as the language names it.
+    pub command: String,
+    /// The language it serves (its LSP id) and the extensions it takes:
+    /// its icon, and its settings page.
+    pub language: &'static str,
+    pub extensions: Vec<&'static str>,
+    /// Its own icon, an SVG (`LanguageServer::icon`, D-1125).
+    pub icon: Option<&'static [u8]>,
+    /// Something wrong (D-1120): it failed, or stopped by itself lately.
+    /// The popup's problem button, which opens its log.
+    pub problem: Option<String>,
+    pub log: oxide_lsp::ServerLog,
 }
 
 /// Work-done progress at least this long is an import or indexing, after
@@ -865,6 +900,12 @@ pub struct Analysis {
     /// what severity, and which are suppressed.
     pub resolver: std::rc::Rc<crate::inspections::Resolver>,
     specs: Vec<LanguageServer>,
+    /// Matches and sends file changes to servers that registered watchers,
+    /// in order (D-1122); started with the first.
+    file_jobs: std::sync::OnceLock<std::sync::mpsc::Sender<FileJob>>,
+    /// Each server's watchers' generation when their folders were last
+    /// shared with the project's watcher (`None`: not running).
+    watched_generations: Vec<Option<u64>>,
     /// Safe Mode (D-750): no server starts until the project is trusted
     /// (they run its build scripts and macros, or tools it names).
     on_hold: bool,
@@ -902,6 +943,9 @@ pub struct Analysis {
         std::sync::mpsc::Receiver<SourceDone>,
     ),
     source_asked: Option<(WidgetId, u64, usize, Option<bool>)>,
+    /// Lookup rows being resolved for their type and documentation
+    /// (D-1123): (server, request) → (the lookup's generation, item).
+    describing: HashMap<(usize, RequestId), (u64, usize)>,
     #[allow(clippy::type_complexity)]
     held_lookup: Option<(
         WidgetId,
@@ -924,6 +968,8 @@ pub struct Analysis {
     /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
     /// for the workbench to notify once each.
     pub notices: Vec<String>,
+    /// Notices about a server (D-1120): shown with a link to its log.
+    pub server_notices: Vec<(usize, String)>,
     servers: Vec<Server>,
     docs: HashMap<WidgetId, Doc>,
     pending: Option<PendingCompletion>,
@@ -1138,6 +1184,8 @@ impl Analysis {
             on_hold: false,
             env: Vec::new(),
             specs,
+            file_jobs: std::sync::OnceLock::new(),
+            watched_generations: Vec::new(),
             held: Vec::new(),
             pushed_at: None,
             held_timer: false,
@@ -1152,12 +1200,14 @@ impl Analysis {
             source_done: std::sync::mpsc::channel(),
             source_asked: None,
             held_lookup: None,
+            describing: HashMap::new(),
             source_adds: false,
             saves: 0,
             source_entries: None,
             project_root: None,
             in_process_started: false,
             notices: Vec::new(),
+            server_notices: Vec::new(),
             servers: Vec::new(),
             docs: HashMap::new(),
             pending: None,
@@ -1519,12 +1569,14 @@ impl Analysis {
             self.notices
                 .push(format!("{}: {why}", program_name(&s.command)));
         }
+        let log = oxide_lsp::ServerLog::new();
         let client = match &init {
-            Ok(init) if !(refused || missing) => LspClient::spawn_with(
+            Ok(init) if !(refused || missing) => LspClient::spawn_logged(
                 &cmd,
                 &root,
                 crate::language::settings_at(s, &root),
                 init.clone(),
+                log.clone(),
                 move || w.wake(),
             )
             .ok()
@@ -1554,6 +1606,12 @@ impl Analysis {
         } else {
             Some(format!("{} not found", s.command))
         };
+        // Why it isn't running, in its log too (D-1120).
+        if client.is_none()
+            && let Some(why) = &progress
+        {
+            log.error(&format!("Not started: {why}"));
+        }
         self.servers.push(Server {
             root,
             spec,
@@ -1567,6 +1625,8 @@ impl Analysis {
             started: Instant::now(),
             crashes: Vec::new(),
             ready_after: None,
+            log,
+            stopped: false,
             legend: None,
             captures: HashMap::new(),
         });
@@ -1752,6 +1812,20 @@ impl Analysis {
                 self.resolving = Some((doc.server, id, editor, version, start));
             }
         }
+        // The lookup's rows whose types come only when asked (D-1123).
+        if let Some((editor, generation, items)) = self.completion.rows_to_describe(tree)
+            && let Some(doc) = self.docs.get(&self.primary(editor))
+            && let Some(c) = &self.servers[doc.server].client
+        {
+            if self.describing.len() > 200 {
+                // Answers that never came.
+                self.describing.clear();
+            }
+            for (i, item) in items {
+                let id = c.resolve_completion(&item);
+                self.describing.insert((doc.server, id), (generation, i));
+            }
+        }
         // Profiles' completion answered (D-720).
         self.poll_completion_sources(tree);
         // Completion for the active editor (as you type, or ⌃Space).
@@ -1887,6 +1961,10 @@ impl Analysis {
                 {
                     s.progress = Some(format!(
                         "failed: it didn't start within {} s",
+                        limit.as_secs()
+                    ));
+                    s.log.error(&format!(
+                        "It didn't start within {} s: stopped",
                         limit.as_secs()
                     ));
                     if let Some(old) = s.client.take() {
@@ -2204,8 +2282,9 @@ impl Analysis {
     }
 
     /// The servers of `editor`'s document: its main one, then its
-    /// companions (D-519).
-    fn servers_of(&self, editor: WidgetId) -> Vec<usize> {
+    /// companions (D-519); Language Services' "Running on Current File"
+    /// (D-1120).
+    pub fn servers_of(&self, editor: WidgetId) -> Vec<usize> {
         self.docs
             .get(&self.primary(editor))
             .map_or_else(Vec::new, |d| {
@@ -2528,24 +2607,89 @@ impl Analysis {
         sent
     }
 
-    /// Files other apps changed on disk (the watcher's batch, D-117): told
-    /// to running servers that ask for them (`LanguageServer::watch_files`,
-    /// D-478), those in each one's project.
-    pub fn files_changed(&self, paths: &[PathBuf]) {
+    /// Files other apps changed on disk (the watcher's batches, D-117):
+    /// told to running servers that want them (`LanguageServer::watch_files`):
+    /// every change in its project to one that's told of all (D-478); to
+    /// one that registered watchers, those they match, excluded folders'
+    /// included where it named them, matched and sent on a worker in the
+    /// order they came (an install brings tens of thousands; D-1122).
+    pub fn files_changed(&self, changes: crate::watch::Changes) {
+        let mut registered = Vec::new();
         for server in &self.servers {
             let Some(c) = &server.client else { continue };
-            if !self.specs.get(server.spec).is_some_and(|s| s.watch_files) {
+            let Some(spec) = self.specs.get(server.spec) else {
                 continue;
-            }
-            let changes: Vec<(String, bool)> = paths
-                .iter()
-                .filter(|p| p.starts_with(&server.root))
-                .map(|p| (path_to_uri(p), !p.exists()))
-                .collect();
-            if !changes.is_empty() {
-                c.did_change_files(&changes);
+            };
+            match spec.watch_files {
+                FileWatch::Own => {}
+                FileWatch::Project => {
+                    let ours: Vec<(String, oxide_lsp::DiskChange)> = changes
+                        .paths
+                        .iter()
+                        .filter(|p| p.starts_with(&server.root))
+                        // Changed or deleted, as it always was (D-478).
+                        .map(|p| {
+                            let gone = changes.kind(p) == oxide_lsp::DiskChange::Deleted;
+                            let kind = if gone {
+                                oxide_lsp::DiskChange::Deleted
+                            } else {
+                                oxide_lsp::DiskChange::Changed
+                            };
+                            (path_to_uri(p), kind)
+                        })
+                        .collect();
+                    if !ours.is_empty() {
+                        c.did_change_files(&ours);
+                    }
+                }
+                FileWatch::Registered if c.watches_files() => {
+                    registered.push(c.file_notifier());
+                }
+                FileWatch::Registered => {}
             }
         }
+        if registered.is_empty() || (changes.paths.is_empty() && changes.hidden.is_empty()) {
+            return;
+        }
+        let jobs = self.file_jobs.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<FileJob>();
+            let _ = std::thread::Builder::new()
+                .name("lsp-file-changes".into())
+                .spawn(move || {
+                    for (notifiers, changes) in rx {
+                        let all = changes.all();
+                        for n in notifiers {
+                            n.send(&all);
+                        }
+                    }
+                });
+            tx
+        });
+        let _ = jobs.send((registered, changes));
+    }
+
+    /// The folders running servers asked to have watched (D-1122), shared
+    /// with the project's watcher when they change, so it collects what
+    /// they want from excluded folders.
+    pub fn share_watched_folders(&mut self, wanted: &crate::watch::Wanted) {
+        let generations: Vec<Option<u64>> = self
+            .servers
+            .iter()
+            .map(|s| s.client.as_ref().map(LspClient::watchers_generation))
+            .collect();
+        if self.watched_generations == generations {
+            return;
+        }
+        self.watched_generations = generations;
+        let mut folders: Vec<PathBuf> = self
+            .servers
+            .iter()
+            .filter_map(|s| s.client.as_ref())
+            .flat_map(|c| c.watched_folders())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        *wanted.write().unwrap_or_else(|e| e.into_inner()) = folders;
     }
 
     /// Files or folders moved, (from, to) (D-248): told to every running
@@ -3808,7 +3952,27 @@ impl Analysis {
                 self.completion
                     .present(tree, editor_id, start, entries, selected);
             }
-            LspEvent::CompletionResolved { id, additional } => {
+            LspEvent::CompletionResolved {
+                id,
+                additional,
+                detail,
+                documentation,
+            } => {
+                // A row's type and documentation (D-1123).
+                if let Some((generation, item)) = self.describing.remove(&(s, id)) {
+                    // As its language reads the detail, else its first line.
+                    let full = detail.clone().unwrap_or_default();
+                    let row = match self.specs[self.servers[s].spec].completion_detail {
+                        Some(read) => read(&full),
+                        None => crate::language::CompletionRow {
+                            detail: full.lines().next().unwrap_or_default().trim().to_string(),
+                            ..Default::default()
+                        },
+                    };
+                    self.completion
+                        .describe(tree, generation, item, row, detail, documentation);
+                    return;
+                }
                 let Some((server, want, editor_id, version, start)) = self.resolving else {
                     return;
                 };
@@ -4356,8 +4520,16 @@ impl Analysis {
                     && restart_after_crash(&mut server.crashes, Instant::now())
                 {
                     let name = server.name.clone();
-                    self.notices
-                        .push(format!("{name} stopped unexpectedly: it was started again"));
+                    server
+                        .log
+                        .error("It stopped unexpectedly: starting it again");
+                    self.server_notices.push((
+                        s,
+                        format!(
+                            "{name} stopped unexpectedly: it was started again{}",
+                            last_words(&server.log)
+                        ),
+                    ));
                     self.restart(s, &w);
                     // The new one's crash history goes on.
                     return;
@@ -4370,15 +4542,37 @@ impl Analysis {
                         let advice = self.specs[server.spec]
                             .companion
                             .and_then(|c| c.when_stopping);
-                        self.notices.push(keeps_stopping(&name, advice));
+                        server.log.error(&format!(
+                            "It stopped {MAX_CRASHES} times in {} minutes: not started again",
+                            CRASH_WINDOW.as_secs() / 60
+                        ));
+                        self.server_notices.push((s, keeps_stopping(&name, advice)));
+                    } else if !server.stopped {
+                        server.log.error("It stopped unexpectedly");
+                        self.server_notices.push((
+                            s,
+                            format!("{name} stopped unexpectedly{}", last_words(&server.log)),
+                        ));
                     }
                     server.progress = Some("exited".into());
                 }
                 self.servers[s].work.clear();
             }
+            // What it wants the user to see (D-1120): errors and warnings
+            // as notices, with its log a click away; the rest is logged.
+            LspEvent::Message { level, text } => {
+                if level <= 2 && !text.trim().is_empty() {
+                    let name = self.servers[s].name.clone();
+                    self.server_notices
+                        .push((s, format!("{name}: {}", text.trim())));
+                }
+            }
             // It refused to start (D-370): failed, saying why, not
             // "Starting…" for ever.
             LspEvent::InitializeFailed { message } => {
+                self.servers[s]
+                    .log
+                    .error(&format!("It refused to start: {message}"));
                 self.servers[s].progress = Some(format!("failed: {message}"));
                 self.servers[s].work.clear();
             }
@@ -4408,6 +4602,10 @@ impl Analysis {
             .iter()
             .map(|s| {
                 let (state, detail) = match (&s.client, s.progress.as_deref()) {
+                    (None, _) if s.stopped => (ServerState::Stopped, "Stopped".into()),
+                    // Declined (a download, a plugin's server): the user's
+                    // choice, not a fault.
+                    (None, Some("not allowed")) => (ServerState::Stopped, "Not allowed".into()),
                     (None, p) => (ServerState::Failed, p.unwrap_or("Not running").to_string()),
                     (_, Some("exited")) => (ServerState::Failed, "Exited".into()),
                     (_, Some(p)) if p.starts_with("failed: ") => {
@@ -4436,14 +4634,68 @@ impl Analysis {
                     ),
                     _ => (ServerState::Working, "Working…".into()),
                 };
+                let spec = &self.specs[s.spec];
+                let recent = s
+                    .crashes
+                    .iter()
+                    .filter(|t| t.elapsed() < CRASH_WINDOW)
+                    .count();
+                let problem = match state {
+                    ServerState::Failed => Some(format!("{}: {detail}", s.name)),
+                    _ if recent > 0 => Some(format!(
+                        "{} stopped unexpectedly {} in the last {} minutes",
+                        s.name,
+                        if recent == 1 {
+                            "once".to_string()
+                        } else {
+                            format!("{recent} times")
+                        },
+                        CRASH_WINDOW.as_secs() / 60
+                    )),
+                    _ => None,
+                };
                 ServerInfo {
                     name: s.name.clone(),
                     root: s.root.clone(),
                     state,
                     detail,
+                    command: spec.command.clone(),
+                    language: spec.language_id,
+                    extensions: spec.extensions.clone(),
+                    icon: spec.icon,
+                    problem,
+                    log: s.log.clone(),
                 }
             })
             .collect()
+    }
+
+    /// Server `i`'s process id, while it runs as a process of its own.
+    pub fn server_pid(&self, i: usize) -> Option<u32> {
+        self.servers.get(i)?.client.as_ref()?.pid()
+    }
+
+    /// Stop server `i` (Language Services' Stop, D-1120): shut down on a
+    /// thread, not started again until Restart. Its documents wait.
+    pub fn stop(&mut self, i: usize) {
+        let Some(server) = self.servers.get_mut(i) else {
+            return;
+        };
+        server.stopped = true;
+        server
+            .log
+            .push(oxide_lsp::LogKind::Ide, "Stopped from Language Services");
+        if let Some(old) = server.client.take() {
+            let _ = std::thread::Builder::new()
+                .name("lsp-shutdown".into())
+                .spawn(move || drop(old));
+        }
+        server.progress = Some("stopped".into());
+        server.work.clear();
+        server.quiescent = false;
+        server.legend = None;
+        server.captures.clear();
+        self.forget_requests(i);
     }
 
     /// New server specs (settings changed them, D-160): servers whose
@@ -4501,8 +4753,9 @@ impl Analysis {
         let spec = &self.specs[server.spec];
         let w = waker.clone();
         let init = crate::language::init_options_at(spec, &server.root);
+        server.stopped = false;
         server.client = match &init {
-            Ok(init) => LspClient::spawn_with(
+            Ok(init) => LspClient::spawn_logged(
                 &with_env(
                     &self.env,
                     crate::language::server_command(spec, &server.root),
@@ -4510,6 +4763,7 @@ impl Analysis {
                 &server.root,
                 crate::language::settings_at(spec, &server.root),
                 init.clone(),
+                server.log.clone(),
                 move || w.wake(),
             )
             .ok()
@@ -4522,6 +4776,11 @@ impl Analysis {
             (None, Err(why)) => why.clone(),
             (None, Ok(_)) => format!("{} not found", spec.command),
         });
+        if server.client.is_none()
+            && let Some(why) = &server.progress
+        {
+            server.log.error(&format!("Not started: {why}"));
+        }
         server.work.clear();
         server.quiescent = false;
         server.started = Instant::now();
@@ -4529,6 +4788,13 @@ impl Analysis {
         server.legend = None;
         server.captures.clear();
         self.watch_start();
+        self.forget_requests(i);
+    }
+
+    /// Forget what server `i` had (its documents, opened on it again by
+    /// `sync`) and was asked (answered with nothing): it was restarted or
+    /// stopped.
+    fn forget_requests(&mut self, i: usize) {
         self.docs.retain(|_, d| d.server != i);
         // Documents it had as a companion: opened on it again by `sync`.
         for d in self.docs.values_mut() {
@@ -4553,6 +4819,7 @@ impl Analysis {
         if mine(&self.resolving) {
             self.resolving = None;
         }
+        self.describing.retain(|(s, _), _| *s != i);
         for p in [
             &mut self.goto_pending,
             &mut self.probe_pending,

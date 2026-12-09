@@ -25,6 +25,7 @@ pub mod doc_shots;
 pub mod tooling;
 
 pub mod classes;
+mod completion_detail;
 mod external_docs;
 mod imports;
 mod inlay;
@@ -261,7 +262,11 @@ impl Language for TypeScript {
                     settings: serde_json::json!({}),
                     on_start: None,
                     runtime_download: None,
-                    watch_files: false,
+                    // TypeScript 7's own watcher misses packages installed
+                    // after it started; told of what it registers, it
+                    // reads them (D-1122). typescript-language-server's
+                    // tsserver watches for itself.
+                    watch_files: oxide_workbench::language::FileWatch::Registered,
                     download: None,
                     env: Vec::new(),
                     reports_status: false,
@@ -270,6 +275,10 @@ impl Language for TypeScript {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    // Its whole hover line, read into the lookup's row (D-1123).
+                    // TypeScript's, though it serves JavaScript too (D-1125).
+                    icon: Some(include_bytes!("../icons/typeScript.svg")),
+                    completion_detail: Some(completion_detail::completion_row),
                     library_symbols: None,
                     wanted: None,
                 },
@@ -298,7 +307,7 @@ impl Language for TypeScript {
                     settings: serde_json::json!({}),
                     on_start: None,
                     runtime_download: None,
-                    watch_files: false,
+                    watch_files: oxide_workbench::language::FileWatch::Own,
                     download: None,
                     env: Vec::new(),
                     reports_status: false,
@@ -312,6 +321,9 @@ impl Language for TypeScript {
                         "TypeScript 6 may need more memory for this project: raise Settings › Languages & Frameworks › TypeScript › Memory for the service, then restart it",
                     )),
                     settings_for: None,
+                    // TypeScript's, though it serves JavaScript too (D-1125).
+                    icon: Some(include_bytes!("../icons/typeScript.svg")),
+                    completion_detail: None,
                     library_symbols: None,
                     wanted: None,
                 },

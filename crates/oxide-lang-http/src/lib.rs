@@ -72,6 +72,8 @@ impl Language for Http {
         // Its server is OxIDE's own, run in process (D-805).
         oxide_lsp::register_in_process(server::COMMAND, server::serve);
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             language_servers: vec![oxide_workbench::language::LanguageServer {
                 language_id: "http",
                 extensions: EXTENSIONS.to_vec(),
@@ -88,7 +90,7 @@ impl Language for Http {
                 settings: serde_json::json!({}),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -106,6 +108,8 @@ impl Language for Http {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

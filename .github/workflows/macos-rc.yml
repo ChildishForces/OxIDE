@@ -1,6 +1,7 @@
 # A macOS release candidate (D-1118): OxIDE.app for Apple Silicon at the
 # version it's given, signed with the Developer ID certificate, in a signed
-# DMG, built by tools/make-app.sh as it is locally (D-375), but not notarized.
+# DMG, built by `cargo xtask app` as it is locally (D-375, D-1130), but not
+# notarized.
 # The DMG opens on a Mac that trusts it (right-click ▸ Open, or
 # `xattr -dr com.apple.quarantine`), for trying a build before it's released;
 # releases come from macos-dmg.yml, notarized.
@@ -57,34 +58,28 @@ jobs:
             exit 1
           fi
 
-      # The version given (a leading v dropped) goes into the workspace's
-      # version, which every crate inherits and the app reads (its About box,
-      # Info.plist, the DMG's name). Cargo.lock follows at the build.
+      # xtask (D-1130) runs on the runner's own toolchain, before the cache:
+      # it builds into target/debug, which isn't cached.
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The version given (a leading v and spaces dropped) goes into the
+      # workspace's version, which every crate inherits and the app reads
+      # (its About box, Info.plist, the DMG's name). Cargo.lock follows at
+      # the build.
       - name: Version
         id: version
         env:
           INPUT: ${{ inputs.version }}
         run: |
-          version=$(printf '%s' "$INPUT" | tr -d '[:space:]')
-          version=${version#v}
-          if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
-            echo "::error::'$INPUT' isn't a version: give 1.2.3 (or 1.2.3-rc.1)"
-            exit 1
-          fi
-          perl -0pi -e 's/(\[workspace\.package\]\nversion = )"[^"]*"/$1"'"$version"'"/' Cargo.toml
-          if [ "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" != "$version" ]; then
-            echo "::error::Couldn't set the workspace's version in Cargo.toml"
-            exit 1
-          fi
+          version=$(cargo xtask set-version "$INPUT")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           echo "OxIDE $version, build ${{ github.run_number }} (release candidate, not notarized)"
 
-      - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
         with:
-          # make-app.sh builds into target/app; the same cache as the DMG's.
+          # `cargo xtask app` builds the app into target/app; the same cache
+          # as the DMG's.
           workspaces: ". -> target/app"
           cache-on-failure: true
 
@@ -123,11 +118,11 @@ jobs:
           fi
           echo "OXIDE_SIGN_ID=$id" >> "$GITHUB_ENV"
 
-      # Every step but notarize-app and notarize-dmg: build, icon, assemble,
-      # sign, dmg (signed too) and check (Gatekeeper rejects an app that isn't
+      # Every step but notarize-app, archive and notarize-dmg: build, icon,
+      # assemble, sign, dmg (signed too) and check (Gatekeeper rejects an app that isn't
       # notarized; check reports that without failing).
       - name: Build and sign
-        run: tools/make-app.sh --build ${{ github.run_number }} --no-notarize
+        run: cargo xtask app --build ${{ github.run_number }} --no-notarize
 
       - uses: actions/upload-artifact@v4
         with:

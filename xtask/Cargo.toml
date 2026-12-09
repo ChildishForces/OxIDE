@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "OxIDE's build and release tasks, locally and on CI: `cargo xtask` (D-1130)"
+
+[dependencies]
+oxide-update.workspace = true
+ring = "0.17"
+base64 = "0.22"
+semver = "1"
+tar = "0.4"
+flate2 = "1"

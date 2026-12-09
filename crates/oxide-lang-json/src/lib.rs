@@ -74,6 +74,8 @@ impl Language for Json {
         // Schemas' text, read for the server (S25).
         oxide_lsp::register_client_request(content::METHOD, content::answer);
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "JSON File",
@@ -117,7 +119,7 @@ impl Language for Json {
                 }),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                watch_files: oxide_workbench::language::FileWatch::Own,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -126,6 +128,8 @@ impl Language for Json {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],
@@ -179,6 +183,14 @@ impl Language for Json {
                     ],
                     interpreters: Vec::new(),
                 },
+                // Bun's text lockfile is JSON with trailing commas, which
+                // the JSON server would flag at every entry; JSON5 reads it
+                // without (D-1119).
+                FileTypeContribution {
+                    extension: "json5",
+                    names: vec!["bun.lock"],
+                    interpreters: Vec::new(),
+                },
             ],
             // Only JSON with comments has them.
             comments: vec![CommentContribution {
@@ -209,6 +221,25 @@ mod tests {
         for g in Json.contributions().grammars {
             (g.make)().expect("grammar and queries load");
         }
+    }
+
+    /// Bun's text lockfile opens as JSON5: JSON's, without the server
+    /// flagging its trailing commas.
+    #[test]
+    fn bun_lock_is_json5() {
+        oxide_workbench::language::register_file_types(Json.contributions().file_types);
+        let ext = oxide_workbench::language::file_ext(std::path::Path::new("/p/bun.lock"));
+        assert_eq!(ext.as_deref(), Some("json5"));
+        assert!(
+            Json.contributions().grammars[0]
+                .extensions
+                .contains(&"json5")
+        );
+        assert!(
+            !Json.contributions().language_servers[0]
+                .extensions
+                .contains(&"json5")
+        );
     }
 }
 

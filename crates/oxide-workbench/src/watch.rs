@@ -11,10 +11,14 @@
 //!
 //! Language servers aren't told, unless they ask
 //! (`LanguageServer::watch_files`, D-478): rust-analyzer watches the disk
-//! itself when the client doesn't offer to.
+//! itself when the client doesn't offer to. A server that registers
+//! watchers (D-1122) is told of changes its globs match in folders the
+//! project excludes too (`node_modules`, as VS Code does): while one has,
+//! they're collected for it ([`Batch::hidden`]), and nowhere else.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use notify::{EventKind, RecursiveMode, Watcher as _};
@@ -31,6 +35,121 @@ pub struct Batch {
     /// When something was created, removed or renamed: the project
     /// rescanned, for the Project view and the file index.
     pub rescan: Option<(FileTree, Vec<String>)>,
+    /// Paths that were created or renamed into place (among `paths` and
+    /// `hidden`; sorted): a language server tells a new file from a
+    /// changed one (D-1122).
+    pub created: Vec<PathBuf>,
+    /// Paths inside excluded folders that a language server asked to
+    /// hear about ([`Watch::start`]'s `wanted`; D-1122), sorted.
+    pub hidden: Vec<PathBuf>,
+    /// Paths that are gone (among `paths` and `hidden`; sorted), found
+    /// here rather than on the UI thread.
+    pub deleted: Vec<PathBuf>,
+    /// Nothing but `hidden` changed (an install into `node_modules`): no
+    /// one but the servers that asked needs to hear of it.
+    pub hidden_only: bool,
+}
+
+/// What batches changed, for language servers (D-478, D-1122): each list
+/// sorted.
+#[derive(Debug, Default)]
+pub struct Changes {
+    pub paths: Vec<PathBuf>,
+    pub hidden: Vec<PathBuf>,
+    pub created: Vec<PathBuf>,
+    pub deleted: Vec<PathBuf>,
+}
+
+impl Changes {
+    /// Batches merged: what only language servers need is taken from
+    /// them (an install's tens of thousands of paths aren't copied), the
+    /// project's own paths copied. Usually there's one batch.
+    pub fn take(batches: &mut [Batch]) -> Self {
+        let mut c = Self::default();
+        let last_deleted = batches
+            .last()
+            .map(|b| b.deleted.clone())
+            .unwrap_or_default();
+        for b in batches.iter_mut() {
+            c.paths.extend(b.paths.iter().cloned());
+            c.hidden.append(&mut b.hidden);
+            c.created.append(&mut b.created);
+            c.deleted.append(&mut b.deleted);
+        }
+        if batches.len() > 1 {
+            for v in [&mut c.paths, &mut c.hidden, &mut c.created, &mut c.deleted] {
+                v.sort();
+                v.dedup();
+            }
+            // Created in one batch and deleted in a later one: gone;
+            // deleted and created again: there, as created.
+            c.deleted.retain(|p| {
+                last_deleted.binary_search(p).is_ok() || c.created.binary_search(p).is_err()
+            });
+        }
+        c
+    }
+
+    /// Every change with what happened, the project's then the excluded
+    /// folders', for a server that registered watchers (on a worker: there
+    /// may be many, and it asks the disk). A created folder as created,
+    /// files as changed, new or not: FSEvents keeps a file's "created"
+    /// on its later changes, and TypeScript 7 ignores "created" for a file
+    /// it has, where "changed" brings in new files and changes alike
+    /// (measured; D-1122).
+    pub fn all(&self) -> Vec<(PathBuf, oxide_lsp::DiskChange)> {
+        use oxide_lsp::DiskChange::*;
+        self.paths
+            .iter()
+            .chain(&self.hidden)
+            .map(|p| {
+                let kind = match self.kind(p) {
+                    Created if !p.is_dir() => Changed,
+                    k => k,
+                };
+                (p.clone(), kind)
+            })
+            .collect()
+    }
+
+    /// What happened to `path`.
+    pub fn kind(&self, path: &Path) -> oxide_lsp::DiskChange {
+        if self
+            .deleted
+            .binary_search_by(|p| p.as_path().cmp(path))
+            .is_ok()
+        {
+            oxide_lsp::DiskChange::Deleted
+        } else if self
+            .created
+            .binary_search_by(|p| p.as_path().cmp(path))
+            .is_ok()
+        {
+            oxide_lsp::DiskChange::Created
+        } else {
+            oxide_lsp::DiskChange::Changed
+        }
+    }
+}
+
+/// Folders language servers want watched (D-1122), shared with the
+/// watcher's thread.
+pub type Wanted = Arc<RwLock<Vec<PathBuf>>>;
+
+/// Whether `path`, inside an excluded folder, is wanted: a folder in
+/// `wanted` (where a server's watchers start) holds it. TypeScript 7
+/// learns of installs through its project's `**/*`, so the root counts.
+/// Version control's own folders never (as VS Code's default exclusions).
+fn wanted_hidden(root: &Path, path: &Path, wanted: &[PathBuf]) -> bool {
+    let vcs = path.strip_prefix(root).is_ok_and(|rel| {
+        rel.components().any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some(".git" | ".hg" | ".svn" | ".jj")
+            )
+        })
+    });
+    !vcs && wanted.iter().any(|w| oxide_lsp::path_within(path, w))
 }
 
 /// Is `path` Git's state for the repository at `root` (its `HEAD`,
@@ -57,12 +176,14 @@ pub struct Watch {
 
 impl Watch {
     /// Watch `root`, ignoring excluded folders (`oxide_index::is_excluded`'s
-    /// form); a rescan reads the tree with `rules` (D-382). `wake` is
-    /// called (on the debounce thread) when a batch is ready.
+    /// form) but for what's `wanted` in them; a rescan reads the tree with
+    /// `rules` (D-382). `wake` is called (on the debounce thread) when a
+    /// batch is ready.
     pub fn start(
         root: &Path,
         excluded: Vec<String>,
         rules: oxide_ui::tree::ScanRules,
+        wanted: Wanted,
         wake: impl Fn() + Send + 'static,
     ) -> notify::Result<Self> {
         let (raw_tx, raw) = channel::<notify::Result<notify::Event>>();
@@ -76,6 +197,8 @@ impl Watch {
                 // Ends when the watcher (and its sender) is dropped.
                 while let Ok(first) = raw.recv() {
                     let mut paths = Vec::new();
+                    let mut created = Vec::new();
+                    let mut hidden = Vec::new();
                     let mut structural = false;
                     let mut vcs = false;
                     let mut take = |e: notify::Result<notify::Event>| {
@@ -92,11 +215,26 @@ impl Watch {
                         // terminal; D-152) makes a batch, though `.git` is
                         // otherwise left out.
                         vcs |= e.paths.iter().any(|p| is_git_state(&root, p));
-                        let kept: Vec<PathBuf> = e
+                        let new = matches!(
+                            e.kind,
+                            EventKind::Create(_)
+                                | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                        );
+                        if new {
+                            created.extend(e.paths.iter().cloned());
+                        }
+                        let (kept, out): (Vec<PathBuf>, Vec<PathBuf>) = e
                             .paths
                             .into_iter()
-                            .filter(|p| !is_excluded(&root, p, &excluded))
-                            .collect();
+                            .partition(|p| !is_excluded(&root, p, &excluded));
+                        if !out.is_empty() {
+                            let wanted = wanted.read().unwrap_or_else(|e| e.into_inner());
+                            if !wanted.is_empty() {
+                                hidden.extend(
+                                    out.into_iter().filter(|p| wanted_hidden(&root, p, &wanted)),
+                                );
+                            }
+                        }
                         if kept.is_empty() {
                             return;
                         }
@@ -117,18 +255,43 @@ impl Watch {
                             Err(RecvTimeoutError::Disconnected) => return,
                         }
                     }
-                    if paths.is_empty() && !structural && !vcs {
+                    if paths.is_empty() && hidden.is_empty() && !structural && !vcs {
                         continue;
                     }
                     paths.sort();
                     paths.dedup();
+                    hidden.sort();
+                    hidden.dedup();
+                    created.sort();
+                    created.dedup();
+                    created.retain(|p| {
+                        paths.binary_search(p).is_ok() || hidden.binary_search(p).is_ok()
+                    });
+                    let deleted: Vec<PathBuf> = paths
+                        .iter()
+                        .chain(&hidden)
+                        .filter(|p| !p.exists())
+                        .cloned()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    created.retain(|p| deleted.binary_search(p).is_err());
                     let rescan = structural.then(|| {
                         let tree = FileTree::scan_rules(&root, &rules).unwrap_or_else(|_| {
                             FileTree::scan_with(&root, &[]).unwrap_or(empty(&root))
                         });
                         (tree, crate::search::walk(&root, &excluded))
                     });
-                    if tx.send(Batch { paths, rescan }).is_err() {
+                    let hidden_only = paths.is_empty() && !structural && !vcs;
+                    let batch = Batch {
+                        paths,
+                        rescan,
+                        created,
+                        hidden,
+                        deleted,
+                        hidden_only,
+                    };
+                    if tx.send(batch).is_err() {
                         return;
                     }
                     wake();
@@ -254,6 +417,90 @@ mod tests {
         assert!(!is_excluded(root, Path::new("/p/README.md"), &ex));
     }
 
+    /// Excluded folders' changes go to a server where its watchers'
+    /// folders hold them (D-1122), version control's own never.
+    #[test]
+    fn excluded_changes_are_wanted_where_a_servers_watchers_reach() {
+        let root = Path::new("/p");
+        let lib = Path::new("/p/node_modules/lib/index.d.ts");
+        let at = |w: &str| [PathBuf::from(w)];
+        assert!(wanted_hidden(root, lib, &at("/p")), "the root's `**/*`");
+        assert!(wanted_hidden(root, lib, &at("/p/node_modules")));
+        assert!(!wanted_hidden(root, lib, &at("/p/src")));
+        assert!(!wanted_hidden(root, lib, &[]));
+        assert!(!wanted_hidden(root, Path::new("/p/.git/index"), &at("/p")));
+    }
+
+    #[test]
+    fn reports_wanted_changes_in_excluded_folders_and_new_files() {
+        let root = std::env::temp_dir().join(format!("oxide-watch-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let wanted = Wanted::default();
+        *wanted.write().unwrap() = vec![root.join("node_modules")];
+        let (wake_tx, woken) = channel();
+        let watch = Watch::start(
+            &root,
+            vec!["node_modules".into(), "target".into()],
+            Default::default(),
+            wanted,
+            move || {
+                let _ = wake_tx.send(());
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        while woken.try_recv().is_ok() {}
+        let _ = watch.take();
+        std::fs::create_dir_all(root.join("node_modules/lib")).unwrap();
+        std::fs::write(root.join("node_modules/lib/index.d.ts"), "x").unwrap();
+        std::fs::write(root.join("target/out"), "x").unwrap();
+        std::fs::write(root.join("src/new.ts"), "x").unwrap();
+        let typings = root.join("node_modules/lib/index.d.ts");
+        let new = root.join("src/new.ts");
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            if woken.recv_timeout(Duration::from_millis(100)).is_ok() {
+                got.extend(watch.take());
+                let has = |p: &PathBuf| {
+                    got.iter()
+                        .any(|b| b.hidden.contains(p) || b.paths.contains(p))
+                };
+                if has(&typings) && has(&new) {
+                    break;
+                }
+            }
+        }
+        assert!(
+            got.iter()
+                .any(|b| b.hidden.contains(&typings) && b.created.contains(&typings))
+        );
+        assert!(
+            got.iter()
+                .any(|b| b.paths.contains(&new) && b.created.contains(&new))
+        );
+        assert!(
+            got.iter().all(|b| {
+                b.paths
+                    .iter()
+                    .chain(&b.hidden)
+                    .all(|p| !p.starts_with(root.join("target")))
+            }),
+            "no server's watchers reach it"
+        );
+        assert!(
+            got.iter().all(|b| b
+                .paths
+                .iter()
+                .all(|p| !p.starts_with(root.join("node_modules")))),
+            "the Project view and the index still ignore them"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn reports_changes_and_rescans_when_files_come_and_go() {
         let root = std::env::temp_dir().join(format!("oxide-watch-{}", std::process::id()));
@@ -268,6 +515,7 @@ mod tests {
             &root,
             vec!["target".into()],
             Default::default(),
+            Wanted::default(),
             move || {
                 let _ = wake_tx.send(());
             },

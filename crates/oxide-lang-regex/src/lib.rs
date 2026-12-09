@@ -22,6 +22,8 @@ impl Language for Regex {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             grammars: vec![GrammarContribution {
                 names: vec!["regex", "regexp"],
                 extensions: Vec::new(),
