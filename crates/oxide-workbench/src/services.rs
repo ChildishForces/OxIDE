@@ -76,14 +76,26 @@ fn overall(servers: &[ServerInfo]) -> Option<theme::Token> {
 }
 
 /// A dot over an icon's top-right corner, ringed in `ring` (the
-/// background) so it reads over the icon.
-fn draw_dot(cx: &mut DrawCx, x: f32, y: f32, d: f32, color: Color, ring: Option<Color>) {
+/// background) so it reads over the icon: its quads, for [`draw_over`].
+fn dot(over: &mut Vec<Quad>, x: f32, y: f32, d: f32, color: Color, ring: Option<Color>) {
     if let Some(ring) = ring {
         let r = Rect::new(x - 1.0, y - 1.0, d + 2.0, d + 2.0);
-        cx.scene.quad(Quad::fill(r, ring).rounded((d + 2.0) / 2.0));
+        over.push(Quad::fill(r, ring).rounded((d + 2.0) / 2.0));
     }
-    cx.scene
-        .quad(Quad::fill(Rect::new(x, y, d, d), color).rounded(d / 2.0));
+    over.push(Quad::fill(Rect::new(x, y, d, d), color).rounded(d / 2.0));
+}
+
+/// Quads that go over icons (dots, the Restart button's square): in a
+/// layer of their own, as a layer paints its glyphs, icons among them,
+/// over all its quads (`rendering.md` §2.2). One layer for all of them.
+fn draw_over(cx: &mut DrawCx, over: Vec<Quad>) {
+    if over.is_empty() {
+        return;
+    }
+    cx.scene.push_layer();
+    for q in over {
+        cx.scene.quad(q);
+    }
 }
 
 /// What the status-bar button shows.
@@ -155,17 +167,21 @@ impl Widget for ServicesButton {
             if let Some(c) = self.look.overall {
                 let d = 5.0;
                 let (x, y) = (b.x + b.w - d - 4.0, b.y + b.h / 2.0 - 7.0);
-                draw_dot(cx, x, y, d, c.get(), ring);
+                let mut over = Vec::new();
+                dot(&mut over, x, y, d, c.get(), ring);
+                draw_over(cx, over);
             }
             return;
         }
         let y = ((b.y + (b.h - 14.0) / 2.0) * s).round() / s;
-        for (k, (icon, dot)) in self.look.current.iter().enumerate() {
+        let mut over = Vec::new();
+        for (k, (icon, color)) in self.look.current.iter().enumerate() {
             let x = ((b.x + 4.0 + k as f32 * ICON_STEP + 3.0) * s).round() / s;
             cx.text.paint_icon(cx.scene, icon, (x, y), 14.0, 1.0);
             let d = 5.0;
-            draw_dot(cx, x + 14.0 - d + 1.0, y - 1.0, d, dot.get(), ring);
+            dot(&mut over, x + 14.0 - d + 1.0, y - 1.0, d, color.get(), ring);
         }
+        draw_over(cx, over);
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -411,6 +427,7 @@ impl Widget for ServerList {
         let s = cx.scale;
         let snap = |v: f32| (v * s).round() / s;
         let rects = self.rects(b.x, b.y, b.w);
+        let mut over = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
             let r = rects[i];
             if !cx.scene.shows(r) {
@@ -505,8 +522,8 @@ impl Widget for ServerList {
                     let iy = snap(r.y + (r.h - 16.0) / 2.0);
                     cx.text
                         .paint_icon(cx.scene, &self.icons[*k], (ix, iy), 16.0, 1.0);
-                    draw_dot(
-                        cx,
+                    dot(
+                        &mut over,
                         ix + 11.0,
                         iy - 1.0,
                         6.0,
@@ -589,20 +606,20 @@ impl Widget for ServerList {
                             // RustRover's: a red square on the arrow (stop,
                             // then start).
                             let q = Rect::new(snap(ox + 10.0), snap(oy + 10.0), 6.0, 6.0);
-                            cx.scene.quad(
+                            over.push(
                                 Quad::fill(
                                     Rect::new(q.x - 1.0, q.y - 1.0, q.w + 2.0, q.h + 2.0),
                                     bg,
                                 )
                                 .rounded(2.0),
                             );
-                            cx.scene
-                                .quad(Quad::fill(q, theme::ERROR.get()).rounded(1.5));
+                            over.push(Quad::fill(q, theme::ERROR.get()).rounded(1.5));
                         }
                     }
                 }
             }
         }
+        draw_over(cx, over);
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
