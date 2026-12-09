@@ -13900,3 +13900,34 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **What:** Bun's text lockfile, `bun.lock`, is one of JSON's files known by name (D-396), as JSON5: highlighted, folded and in Structure as JSON is, and not sent to the JSON server. `bun.lockb`, Bun's older binary lockfile, isn't text and stays unmapped.
 - **Why JSON5, not JSON or JSON with comments:** Bun writes a trailing comma after every entry. The JSON server makes those errors in JSON and warnings in JSON with comments, so either would mark the whole file; JSON5 allows them and our grammar reads them as JSON.
 - **Revisit:** if the JSON server learns to accept trailing commas for a file (a schema with `allowTrailingCommas` for `bun.lock` in SchemaStore's catalog), `bun.lock` could go to the server as JSON with comments.
+
+### D-1120 · Language Services as RustRover's, and every server's log in a tool window of its own (user)
+
+- **Why:** Chris, comparing with RustRover: the popup should look and work like RustRover's, and a server that died left no way to find out why. OxIDE discarded every server's standard error (`Stdio::null()`), ignored `window/logMessage` and `window/showMessage`, and saw only "stdout closed", with no exit code. D-123's "Not yet" (no stop, no log viewer) is done here.
+- **The status bar (`services.rs`):** the icons of the servers on the current file, each with its state's dot (red with a problem); `{}` and the worst state's dot when none is on the file. The tooltip lists the file's servers.
+- **The popup:** RustRover's, from Chris's recording:
+  - "Language Services", then "Running on Current File" ("No Services" if none) and "Running on Other Files", then More Languages…, which opens Settings ▸ Plugins (RustRover's opens its marketplace).
+  - Each row: the language's icon with a state dot, then the name and version. OxIDE adds what the server is doing when it isn't ready, which RustRover doesn't show.
+  - The selected row (hover, or ↑/↓) shows the problem ⓘ (when there is one; it opens the log, as RustRover's does), Restart and Settings (its language's page).
+  - A click on a row or Enter opens its log.
+  - RustRover's TypeScript row also had a third icon (a stopwatch with a lock). It's TypeScript's own, not the widget's, so it isn't here.
+- **Chris chose a tool window for the logs** (over a read-only tab or a console in Services/Run). It's the Services window's tree and details reused, as a second instance with one provider (`language_services.rs`):
+  - **Log:** stderr, log messages by level, and OxIDE's own lines (started, with command line, folder and process; stopping; the exit code or signal; why it didn't start; stopped unexpectedly; given up on).
+  - **Messages:** JSON-RPC traced both ways, off until asked, since it costs.
+  - **Details:** a table.
+  - **Actions:** Restart/Start, Stop, Clear Log, Settings, Copy Log, Trace Messages.
+- **The log (`oxide_lsp::ServerLog`):**
+  - Kept per server by the workbench and handed to each process started there, so it survives restarts.
+  - Holds 20,000 lines; a traced message is cut at 64 KB.
+  - The reader logs the exit (after the stderr thread is done) before queuing `Exited`, so the log is complete when the workbench hears.
+  - The stderr thread wakes the UI only while the log is shown.
+  - `LspClient::spawn_with`'s waker must now be `Sync` (it's shared with the stderr thread). Every caller's already was.
+- **Notices:**
+  - "Stopped unexpectedly" notices now end with the last thing the server wrote to stderr (or an error message).
+  - They, "keeps stopping", and a server's `showMessage` errors and warnings carry a Show Log link.
+  - Info and log `showMessage`s only go to the log, to keep rust-analyzer's chatter out of Notifications. Revisit if a server's info turns out to matter.
+- **Stop:** a stopped server isn't started again by opening files, only by Restart/Start. A declined server ("not allowed": a download or a plugin's server the user refused) shows grey "Not allowed", not as a problem.
+- **Checked:**
+  - Unit tests: a real process that writes to stderr and exits 3, with its log and exit code read before `Exited`; log and show messages logged; the popup's sections, keys and buttons; the provider's log following, tracing, clearing and asks.
+  - A snapshot of the axum fixture's copy with a fake `vscode-json-language-server` on `PATH` that writes a Node error and exits 1: restarted three times, then the popup's red ⓘ; clicking it opened the log with the error, `Exited (exit code 1)` and "not started again".
+- **Not done:** no screenshot in the documentation shows this yet (none showed the old popup); one could be added to `languages-and-profiles` with the documentation's shots.

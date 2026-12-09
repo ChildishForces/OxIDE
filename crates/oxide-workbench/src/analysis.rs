@@ -85,6 +85,20 @@ fn keeps_stopping(name: &str, advice: Option<&str>) -> String {
     }
 }
 
+/// The last thing a server said before it stopped (D-1120), for a
+/// notice: `: thread 'main' panicked…`, or nothing.
+fn last_words(log: &oxide_lsp::ServerLog) -> String {
+    match log.last_error() {
+        Some(e) => {
+            let e = e.trim();
+            let cut: String = e.chars().take(160).collect();
+            let more = if cut.len() < e.len() { "…" } else { "" };
+            format!(": {cut}{more}")
+        }
+        None => String::new(),
+    }
+}
+
 fn start_timeout() -> Option<Duration> {
     let s = START_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
     (s > 0).then(|| Duration::from_secs(s))
@@ -109,6 +123,10 @@ struct Server {
     /// `MAX_CRASHES` times in `CRASH_WINDOW`.
     crashes: Vec<Instant>,
     ready_after: Option<f32>,
+    /// What it said and what became of it, kept across restarts (D-1120).
+    log: oxide_lsp::ServerLog,
+    /// Stopped from Language Services: not started again until asked.
+    stopped: bool,
     legend: Option<SemanticLegend>,
     /// Styles by (token type, modifier bits), as the profile maps them.
     /// Each (type, modifiers)'s look, and whether it's a local or a
@@ -840,6 +858,8 @@ pub enum ServerState {
     Ready,
     /// Not found, or exited.
     Failed,
+    /// Stopped from Language Services (D-1120).
+    Stopped,
 }
 
 /// A language server as the Language Services popup shows it.
@@ -850,6 +870,16 @@ pub struct ServerInfo {
     pub root: PathBuf,
     pub state: ServerState,
     pub detail: String,
+    /// Its program, as the language names it.
+    pub command: String,
+    /// The language it serves (its LSP id) and the extensions it takes:
+    /// its icon, and its settings page.
+    pub language: &'static str,
+    pub extensions: Vec<&'static str>,
+    /// Something wrong (D-1120): it failed, or stopped by itself lately.
+    /// The popup's problem button, which opens its log.
+    pub problem: Option<String>,
+    pub log: oxide_lsp::ServerLog,
 }
 
 /// Work-done progress at least this long is an import or indexing, after
@@ -924,6 +954,8 @@ pub struct Analysis {
     /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
     /// for the workbench to notify once each.
     pub notices: Vec<String>,
+    /// Notices about a server (D-1120): shown with a link to its log.
+    pub server_notices: Vec<(usize, String)>,
     servers: Vec<Server>,
     docs: HashMap<WidgetId, Doc>,
     pending: Option<PendingCompletion>,
@@ -1158,6 +1190,7 @@ impl Analysis {
             project_root: None,
             in_process_started: false,
             notices: Vec::new(),
+            server_notices: Vec::new(),
             servers: Vec::new(),
             docs: HashMap::new(),
             pending: None,
@@ -1519,12 +1552,14 @@ impl Analysis {
             self.notices
                 .push(format!("{}: {why}", program_name(&s.command)));
         }
+        let log = oxide_lsp::ServerLog::new();
         let client = match &init {
-            Ok(init) if !(refused || missing) => LspClient::spawn_with(
+            Ok(init) if !(refused || missing) => LspClient::spawn_logged(
                 &cmd,
                 &root,
                 crate::language::settings_at(s, &root),
                 init.clone(),
+                log.clone(),
                 move || w.wake(),
             )
             .ok()
@@ -1554,6 +1589,12 @@ impl Analysis {
         } else {
             Some(format!("{} not found", s.command))
         };
+        // Why it isn't running, in its log too (D-1120).
+        if client.is_none()
+            && let Some(why) = &progress
+        {
+            log.error(&format!("Not started: {why}"));
+        }
         self.servers.push(Server {
             root,
             spec,
@@ -1567,6 +1608,8 @@ impl Analysis {
             started: Instant::now(),
             crashes: Vec::new(),
             ready_after: None,
+            log,
+            stopped: false,
             legend: None,
             captures: HashMap::new(),
         });
@@ -1889,6 +1932,10 @@ impl Analysis {
                         "failed: it didn't start within {} s",
                         limit.as_secs()
                     ));
+                    s.log.error(&format!(
+                        "It didn't start within {} s: stopped",
+                        limit.as_secs()
+                    ));
                     if let Some(old) = s.client.take() {
                         let _ = std::thread::Builder::new()
                             .name("lsp-shutdown".into())
@@ -2204,8 +2251,9 @@ impl Analysis {
     }
 
     /// The servers of `editor`'s document: its main one, then its
-    /// companions (D-519).
-    fn servers_of(&self, editor: WidgetId) -> Vec<usize> {
+    /// companions (D-519); Language Services' "Running on Current File"
+    /// (D-1120).
+    pub fn servers_of(&self, editor: WidgetId) -> Vec<usize> {
         self.docs
             .get(&self.primary(editor))
             .map_or_else(Vec::new, |d| {
@@ -4356,8 +4404,16 @@ impl Analysis {
                     && restart_after_crash(&mut server.crashes, Instant::now())
                 {
                     let name = server.name.clone();
-                    self.notices
-                        .push(format!("{name} stopped unexpectedly: it was started again"));
+                    server
+                        .log
+                        .error("It stopped unexpectedly: starting it again");
+                    self.server_notices.push((
+                        s,
+                        format!(
+                            "{name} stopped unexpectedly: it was started again{}",
+                            last_words(&server.log)
+                        ),
+                    ));
                     self.restart(s, &w);
                     // The new one's crash history goes on.
                     return;
@@ -4370,15 +4426,37 @@ impl Analysis {
                         let advice = self.specs[server.spec]
                             .companion
                             .and_then(|c| c.when_stopping);
-                        self.notices.push(keeps_stopping(&name, advice));
+                        server.log.error(&format!(
+                            "It stopped {MAX_CRASHES} times in {} minutes: not started again",
+                            CRASH_WINDOW.as_secs() / 60
+                        ));
+                        self.server_notices.push((s, keeps_stopping(&name, advice)));
+                    } else if !server.stopped {
+                        server.log.error("It stopped unexpectedly");
+                        self.server_notices.push((
+                            s,
+                            format!("{name} stopped unexpectedly{}", last_words(&server.log)),
+                        ));
                     }
                     server.progress = Some("exited".into());
                 }
                 self.servers[s].work.clear();
             }
+            // What it wants the user to see (D-1120): errors and warnings
+            // as notices, with its log a click away; the rest is logged.
+            LspEvent::Message { level, text } => {
+                if level <= 2 && !text.trim().is_empty() {
+                    let name = self.servers[s].name.clone();
+                    self.server_notices
+                        .push((s, format!("{name}: {}", text.trim())));
+                }
+            }
             // It refused to start (D-370): failed, saying why, not
             // "Starting…" for ever.
             LspEvent::InitializeFailed { message } => {
+                self.servers[s]
+                    .log
+                    .error(&format!("It refused to start: {message}"));
                 self.servers[s].progress = Some(format!("failed: {message}"));
                 self.servers[s].work.clear();
             }
@@ -4408,6 +4486,10 @@ impl Analysis {
             .iter()
             .map(|s| {
                 let (state, detail) = match (&s.client, s.progress.as_deref()) {
+                    (None, _) if s.stopped => (ServerState::Stopped, "Stopped".into()),
+                    // Declined (a download, a plugin's server): the user's
+                    // choice, not a fault.
+                    (None, Some("not allowed")) => (ServerState::Stopped, "Not allowed".into()),
                     (None, p) => (ServerState::Failed, p.unwrap_or("Not running").to_string()),
                     (_, Some("exited")) => (ServerState::Failed, "Exited".into()),
                     (_, Some(p)) if p.starts_with("failed: ") => {
@@ -4436,14 +4518,67 @@ impl Analysis {
                     ),
                     _ => (ServerState::Working, "Working…".into()),
                 };
+                let spec = &self.specs[s.spec];
+                let recent = s
+                    .crashes
+                    .iter()
+                    .filter(|t| t.elapsed() < CRASH_WINDOW)
+                    .count();
+                let problem = match state {
+                    ServerState::Failed => Some(format!("{}: {detail}", s.name)),
+                    _ if recent > 0 => Some(format!(
+                        "{} stopped unexpectedly {} in the last {} minutes",
+                        s.name,
+                        if recent == 1 {
+                            "once".to_string()
+                        } else {
+                            format!("{recent} times")
+                        },
+                        CRASH_WINDOW.as_secs() / 60
+                    )),
+                    _ => None,
+                };
                 ServerInfo {
                     name: s.name.clone(),
                     root: s.root.clone(),
                     state,
                     detail,
+                    command: spec.command.clone(),
+                    language: spec.language_id,
+                    extensions: spec.extensions.clone(),
+                    problem,
+                    log: s.log.clone(),
                 }
             })
             .collect()
+    }
+
+    /// Server `i`'s process id, while it runs as a process of its own.
+    pub fn server_pid(&self, i: usize) -> Option<u32> {
+        self.servers.get(i)?.client.as_ref()?.pid()
+    }
+
+    /// Stop server `i` (Language Services' Stop, D-1120): shut down on a
+    /// thread, not started again until Restart. Its documents wait.
+    pub fn stop(&mut self, i: usize) {
+        let Some(server) = self.servers.get_mut(i) else {
+            return;
+        };
+        server.stopped = true;
+        server
+            .log
+            .push(oxide_lsp::LogKind::Ide, "Stopped from Language Services");
+        if let Some(old) = server.client.take() {
+            let _ = std::thread::Builder::new()
+                .name("lsp-shutdown".into())
+                .spawn(move || drop(old));
+        }
+        server.progress = Some("stopped".into());
+        server.work.clear();
+        server.quiescent = false;
+        server.legend = None;
+        server.captures.clear();
+        self.forget_requests(i);
     }
 
     /// New server specs (settings changed them, D-160): servers whose
@@ -4501,8 +4636,9 @@ impl Analysis {
         let spec = &self.specs[server.spec];
         let w = waker.clone();
         let init = crate::language::init_options_at(spec, &server.root);
+        server.stopped = false;
         server.client = match &init {
-            Ok(init) => LspClient::spawn_with(
+            Ok(init) => LspClient::spawn_logged(
                 &with_env(
                     &self.env,
                     crate::language::server_command(spec, &server.root),
@@ -4510,6 +4646,7 @@ impl Analysis {
                 &server.root,
                 crate::language::settings_at(spec, &server.root),
                 init.clone(),
+                server.log.clone(),
                 move || w.wake(),
             )
             .ok()
@@ -4522,6 +4659,11 @@ impl Analysis {
             (None, Err(why)) => why.clone(),
             (None, Ok(_)) => format!("{} not found", spec.command),
         });
+        if server.client.is_none()
+            && let Some(why) = &server.progress
+        {
+            server.log.error(&format!("Not started: {why}"));
+        }
         server.work.clear();
         server.quiescent = false;
         server.started = Instant::now();
@@ -4529,6 +4671,13 @@ impl Analysis {
         server.legend = None;
         server.captures.clear();
         self.watch_start();
+        self.forget_requests(i);
+    }
+
+    /// Forget what server `i` had (its documents, opened on it again by
+    /// `sync`) and was asked (answered with nothing): it was restarted or
+    /// stopped.
+    fn forget_requests(&mut self, i: usize) {
         self.docs.retain(|_, d| d.server != i);
         // Documents it had as a companion: opened on it again by `sync`.
         for d in self.docs.values_mut() {

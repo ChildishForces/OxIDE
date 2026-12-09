@@ -260,6 +260,8 @@ struct Ui {
     message_clicked: RefCell<Option<String>>,
     /// A table's row chosen.
     row_chosen: Cell<Option<usize>>,
+    /// What the tree says when it's empty.
+    empty_text: RefCell<String>,
 }
 
 /// A tab shown: its widget, and the console it follows (a log).
@@ -350,8 +352,16 @@ fn node(name: &str, parent: u32, depth: u16, is_dir: bool) -> Node {
 
 impl Services {
     pub fn new() -> Self {
+        Self::with_empty_text("No services: tools you install that OxIDE works with show here")
+    }
+
+    /// A window of its own kind (Language Services, D-1120), saying
+    /// `empty` while it has nothing.
+    pub fn with_empty_text(empty: &str) -> Self {
+        let ui = Rc::new(Ui::default());
+        *ui.empty_text.borrow_mut() = empty.to_string();
         Self {
-            ui: Rc::default(),
+            ui,
             providers: Vec::new(),
             roots: Vec::new(),
             keys: Vec::new(),
@@ -383,6 +393,42 @@ impl Services {
             title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _| content(tree, &ui)),
+        }
+    }
+
+    /// The tool window as another kind (D-1120): its id, title, icon,
+    /// stripe label and where it docks; no keys.
+    pub fn tool_window_as(
+        &self,
+        id: &str,
+        title: &str,
+        icon: &oxide_render::Icon,
+        stripe_label: &str,
+        anchor: Anchor,
+    ) -> ToolWindow {
+        let mut w = self.tool_window();
+        w.id = id.into();
+        w.title = title.into();
+        w.icon = Some(icon.clone());
+        w.stripe_label = stripe_label.into();
+        w.anchor = anchor;
+        w.keys = None;
+        w
+    }
+
+    /// Select provider `p`'s node `key`, as a click does (D-1120: a
+    /// server's log shown from the status bar).
+    pub fn select(&mut self, tree: &mut WidgetTree, p: usize, key: &str) {
+        let sel = (p, key.to_string());
+        if let Some(list) = self.ui.tree.get()
+            && let Some(n) = self.keys.iter().position(|k| k.as_ref() == Some(&sel))
+            && let Some(v) = tree.get_mut::<TreeView>(list)
+        {
+            v.select_node(n as u32);
+        }
+        if self.selected.as_ref() != Some(&sel) {
+            self.selected = Some(sel);
+            self.load_details(tree);
         }
     }
 
@@ -952,7 +998,7 @@ fn content(tree: &mut WidgetTree, ui: &Rc<Ui>) -> WidgetId {
     ui.toolbar.set(Some(bar));
     let empty = tree.add_child(
         left,
-        Label::new("No services: tools you install that OxIDE works with show here")
+        Label::new(ui.empty_text.borrow().clone())
             .color(theme::TEXT_MUTED)
             .with_style(Style {
                 margin: oxide_ui::kit::taffy::Rect {

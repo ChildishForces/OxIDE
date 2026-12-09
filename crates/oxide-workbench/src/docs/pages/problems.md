@@ -72,5 +72,5 @@ Some problems involve more than one place: the language server names the others,
 
 ## Tips
 
-- If problems stop updating, the language server may have stopped or be busy. Click the `{}` button in the status bar (or choose **Window ▸ Show Language Services**) to see each server's state, and use **Restart** there, or {{action:ide.restartLanguageServers}}, if one is stuck.
+- If problems stop updating, the language server may have stopped or be busy. Click the language services button in the status bar (or choose **Window ▸ Show Language Services**) to see each server's state, and use **Restart** there, or {{action:ide.restartLanguageServers}}, if one is stuck. Its log, in the Language Services tool window, says what went wrong (see [Language Services](doc:languages-and-profiles#language-services)).
 - To fix a problem, select it and click the light bulb, or put the caret on it in the editor and press {{action:editor.showIntentionActions}}, to see the fixes the language server offers. See [Code actions](doc:code-actions).
