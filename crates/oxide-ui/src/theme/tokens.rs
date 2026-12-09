@@ -68,6 +68,10 @@ tokens! {
     ICON_PRESSED = "ui.icon_pressed";
     /// A table's header row in documentation.
     TABLE_HEADER = "ui.table_header";
+    /// A data table's column header and row numbers (kit `Table`: CSV
+    /// files, query results), and the lines between its cells.
+    TABLE_GRID_HEADER = "ui.table_grid_header";
+    TABLE_GRID = "ui.table_grid";
     /// An image viewer's checkerboard behind transparent pixels (D-532):
     /// its light and dark squares.
     CHECKER_LIGHT = "ui.checker_light";

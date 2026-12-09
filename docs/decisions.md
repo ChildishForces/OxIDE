@@ -14138,3 +14138,10 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Why in the tree:** every dropdown had the bug unless it worked around it itself (the background tasks' and services' lists check whether their popup was just dismissed; the find bar's menus toggle by hand). One rule fixes them all, `PopUpButton` among them, and new ones can't have it.
 - **Checked:** `a_click_on_it_closes_its_open_list` (a `PopUpButton`: open, closed by the second click with nothing opened, open again on the third); it fails without the change.
 - **Revisit:** if a dropdown anchored to something larger than its button (a whole bar) appears, it should anchor to its button, or a click anywhere on that bar would only close it.
+
+### D-1135 · Data tables' header and grid get tokens of their own, dimmer in Dark
+- **Decided (user asked):** the table view's (`TableView`: CSV files and others) column header and row numbers were filled with `ui.fill` (#313338), too bright against Dark's #121314 editor, and its grid lines were `ui.border` (#515658). They now draw with two new tokens: `ui.table_grid_header` (Dark: `rgba(255, 255, 255, 0.05)`, about #1e1f20 over the background) and `ui.table_grid` (Dark: #383b3f). A selected row's or column's tint over them is unchanged.
+- **Why tokens of their own:** `ui.fill` and `ui.border` are used across the IDE; dimming them for the table would have changed chips, tracks, dialogs and lists too. The header is translucent so it sits over whatever background a theme gives the table.
+- **Other themes:** Light, Darcula and High Contrast point the tokens at their own `ui.fill` and `ui.border`, so they draw as before (Darcula and High Contrast extend Dark and would otherwise have taken Dark's new values; High Contrast keeps its white grid).
+- **Checked:** snapshots before and after of a CSV file in Dark; the table-view documentation screenshot retaken (its Light picture unchanged).
+- **Revisit:** if Light's header should be lighter in the same way.
