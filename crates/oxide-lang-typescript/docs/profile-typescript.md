@@ -93,6 +93,10 @@ OxIDE chooses the server like this:
 3. **TypeScript 7 or later serves itself.** TypeScript 7 (the native version, npm's `typescript` 7 or `@typescript/native-preview`) is a language server on its own. OxIDE runs its native binary directly, from its platform package, so it works even when OxIDE was started from the Dock or Finder and `node` isn't on the path. If the platform package is missing, it runs TypeScript's own `bin` script instead, which needs `node`.
 4. **TypeScript 6 and earlier go through `typescript-language-server`.** If the TypeScript found is older than 7, or there's none at all, OxIDE runs `typescript-language-server --stdio`, which uses the project's TypeScript itself. OxIDE looks for it in the project's `node_modules/.bin` (or one above it), then on the path and in the usual folders.
 
+**Installs and configuration changes are picked up while it runs.** Installing or updating packages (`npm install` and the like, in the terminal or elsewhere), adding files and editing `tsconfig.json` all reach the server: TypeScript 7 is told of the files that change, those in `node_modules` included, and TypeScript 6 and earlier watch them themselves. A module that couldn't be found stops being an error once it's installed, without restarting the server.
+
+**Completion shows types.** The lookup shows each item's parameters after its name and its type on the right (`makeUser(id: number, name: string)` … `User`), with an icon for what it is, and the documentation of the selected item beside it. TypeScript sends these only when they're asked for, so they're filled in for the rows showing as the lookup opens and as you move through it.
+
 Because the project's TypeScript comes first, a project pinned to TypeScript 5 uses `typescript-language-server` even if TypeScript 7 is installed globally. The same goes for a project that has TypeScript 5 and installs `@typescript/native-preview` to try it: its `typescript` still decides. To use the preview there, choose it under **TypeScript package** in the settings.
 
 ### TypeScript installed under another name

@@ -31,7 +31,10 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::completion::Completion;
-use crate::language::LanguageServer;
+use crate::language::{FileWatch, LanguageServer};
+
+/// Changes on disk for a server that registered watchers (D-1122).
+type FileJob = (Vec<oxide_lsp::FileNotifier>, crate::watch::Changes);
 use crate::profile::TaskProgress;
 use crate::syntax_theme::{Highlight, capture_style};
 
@@ -895,6 +898,12 @@ pub struct Analysis {
     /// what severity, and which are suppressed.
     pub resolver: std::rc::Rc<crate::inspections::Resolver>,
     specs: Vec<LanguageServer>,
+    /// Matches and sends file changes to servers that registered watchers,
+    /// in order (D-1122); started with the first.
+    file_jobs: std::sync::OnceLock<std::sync::mpsc::Sender<FileJob>>,
+    /// Each server's watchers' generation when their folders were last
+    /// shared with the project's watcher (`None`: not running).
+    watched_generations: Vec<Option<u64>>,
     /// Safe Mode (D-750): no server starts until the project is trusted
     /// (they run its build scripts and macros, or tools it names).
     on_hold: bool,
@@ -932,6 +941,9 @@ pub struct Analysis {
         std::sync::mpsc::Receiver<SourceDone>,
     ),
     source_asked: Option<(WidgetId, u64, usize, Option<bool>)>,
+    /// Lookup rows being resolved for their type and documentation
+    /// (D-1123): (server, request) → (the lookup's generation, item).
+    describing: HashMap<(usize, RequestId), (u64, usize)>,
     #[allow(clippy::type_complexity)]
     held_lookup: Option<(
         WidgetId,
@@ -1170,6 +1182,8 @@ impl Analysis {
             on_hold: false,
             env: Vec::new(),
             specs,
+            file_jobs: std::sync::OnceLock::new(),
+            watched_generations: Vec::new(),
             held: Vec::new(),
             pushed_at: None,
             held_timer: false,
@@ -1184,6 +1198,7 @@ impl Analysis {
             source_done: std::sync::mpsc::channel(),
             source_asked: None,
             held_lookup: None,
+            describing: HashMap::new(),
             source_adds: false,
             saves: 0,
             source_entries: None,
@@ -1793,6 +1808,20 @@ impl Analysis {
             {
                 let id = c.resolve_completion(&item);
                 self.resolving = Some((doc.server, id, editor, version, start));
+            }
+        }
+        // The lookup's rows whose types come only when asked (D-1123).
+        if let Some((editor, generation, items)) = self.completion.rows_to_describe(tree)
+            && let Some(doc) = self.docs.get(&self.primary(editor))
+            && let Some(c) = &self.servers[doc.server].client
+        {
+            if self.describing.len() > 200 {
+                // Answers that never came.
+                self.describing.clear();
+            }
+            for (i, item) in items {
+                let id = c.resolve_completion(&item);
+                self.describing.insert((doc.server, id), (generation, i));
             }
         }
         // Profiles' completion answered (D-720).
@@ -2576,24 +2605,89 @@ impl Analysis {
         sent
     }
 
-    /// Files other apps changed on disk (the watcher's batch, D-117): told
-    /// to running servers that ask for them (`LanguageServer::watch_files`,
-    /// D-478), those in each one's project.
-    pub fn files_changed(&self, paths: &[PathBuf]) {
+    /// Files other apps changed on disk (the watcher's batches, D-117):
+    /// told to running servers that want them (`LanguageServer::watch_files`):
+    /// every change in its project to one that's told of all (D-478); to
+    /// one that registered watchers, those they match, excluded folders'
+    /// included where it named them, matched and sent on a worker in the
+    /// order they came (an install brings tens of thousands; D-1122).
+    pub fn files_changed(&self, changes: crate::watch::Changes) {
+        let mut registered = Vec::new();
         for server in &self.servers {
             let Some(c) = &server.client else { continue };
-            if !self.specs.get(server.spec).is_some_and(|s| s.watch_files) {
+            let Some(spec) = self.specs.get(server.spec) else {
                 continue;
-            }
-            let changes: Vec<(String, bool)> = paths
-                .iter()
-                .filter(|p| p.starts_with(&server.root))
-                .map(|p| (path_to_uri(p), !p.exists()))
-                .collect();
-            if !changes.is_empty() {
-                c.did_change_files(&changes);
+            };
+            match spec.watch_files {
+                FileWatch::Own => {}
+                FileWatch::Project => {
+                    let ours: Vec<(String, oxide_lsp::DiskChange)> = changes
+                        .paths
+                        .iter()
+                        .filter(|p| p.starts_with(&server.root))
+                        // Changed or deleted, as it always was (D-478).
+                        .map(|p| {
+                            let gone = changes.kind(p) == oxide_lsp::DiskChange::Deleted;
+                            let kind = if gone {
+                                oxide_lsp::DiskChange::Deleted
+                            } else {
+                                oxide_lsp::DiskChange::Changed
+                            };
+                            (path_to_uri(p), kind)
+                        })
+                        .collect();
+                    if !ours.is_empty() {
+                        c.did_change_files(&ours);
+                    }
+                }
+                FileWatch::Registered if c.watches_files() => {
+                    registered.push(c.file_notifier());
+                }
+                FileWatch::Registered => {}
             }
         }
+        if registered.is_empty() || (changes.paths.is_empty() && changes.hidden.is_empty()) {
+            return;
+        }
+        let jobs = self.file_jobs.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<FileJob>();
+            let _ = std::thread::Builder::new()
+                .name("lsp-file-changes".into())
+                .spawn(move || {
+                    for (notifiers, changes) in rx {
+                        let all = changes.all();
+                        for n in notifiers {
+                            n.send(&all);
+                        }
+                    }
+                });
+            tx
+        });
+        let _ = jobs.send((registered, changes));
+    }
+
+    /// The folders running servers asked to have watched (D-1122), shared
+    /// with the project's watcher when they change, so it collects what
+    /// they want from excluded folders.
+    pub fn share_watched_folders(&mut self, wanted: &crate::watch::Wanted) {
+        let generations: Vec<Option<u64>> = self
+            .servers
+            .iter()
+            .map(|s| s.client.as_ref().map(LspClient::watchers_generation))
+            .collect();
+        if self.watched_generations == generations {
+            return;
+        }
+        self.watched_generations = generations;
+        let mut folders: Vec<PathBuf> = self
+            .servers
+            .iter()
+            .filter_map(|s| s.client.as_ref())
+            .flat_map(|c| c.watched_folders())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        *wanted.write().unwrap_or_else(|e| e.into_inner()) = folders;
     }
 
     /// Files or folders moved, (from, to) (D-248): told to every running
@@ -3856,7 +3950,27 @@ impl Analysis {
                 self.completion
                     .present(tree, editor_id, start, entries, selected);
             }
-            LspEvent::CompletionResolved { id, additional } => {
+            LspEvent::CompletionResolved {
+                id,
+                additional,
+                detail,
+                documentation,
+            } => {
+                // A row's type and documentation (D-1123).
+                if let Some((generation, item)) = self.describing.remove(&(s, id)) {
+                    // As its language reads the detail, else its first line.
+                    let full = detail.clone().unwrap_or_default();
+                    let row = match self.specs[self.servers[s].spec].completion_detail {
+                        Some(read) => read(&full),
+                        None => crate::language::CompletionRow {
+                            detail: full.lines().next().unwrap_or_default().trim().to_string(),
+                            ..Default::default()
+                        },
+                    };
+                    self.completion
+                        .describe(tree, generation, item, row, detail, documentation);
+                    return;
+                }
                 let Some((server, want, editor_id, version, start)) = self.resolving else {
                     return;
                 };
@@ -4702,6 +4816,7 @@ impl Analysis {
         if mine(&self.resolving) {
             self.resolving = None;
         }
+        self.describing.retain(|(s, _), _| *s != i);
         for p in [
             &mut self.goto_pending,
             &mut self.probe_pending,

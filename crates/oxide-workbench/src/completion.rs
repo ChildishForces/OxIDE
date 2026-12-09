@@ -86,7 +86,22 @@ pub struct Completion {
     doc: Option<(WidgetId, usize)>,
     /// The document's language (its code blocks' fence), e.g. `rust`.
     pub language: String,
+    /// Each shown item as its server sent it, where its type is still to
+    /// come (D-1123: TypeScript 7 gives a type and documentation only
+    /// on `completionItem/resolve`); taken once asked for.
+    describe: Vec<Option<serde_json::Value>>,
+    /// Each shown item's detail and documentation, as they stand.
+    details: Vec<(String, Option<String>)>,
+    /// Bumped by each [`present`](Self::present): answers for an earlier
+    /// list are dropped.
+    generation: u64,
+    /// The editor the lookup is for.
+    editor: Option<WidgetId>,
 }
+
+/// Rows of the lookup to fill in: its editor, its generation, and each
+/// item (index, as its server sent it).
+pub type Describe = (WidgetId, u64, Vec<(usize, serde_json::Value)>);
 
 impl Completion {
     pub fn close(&mut self, tree: &mut WidgetTree) {
@@ -127,6 +142,78 @@ impl Completion {
         };
         let doc = doc_popup::show_passive(tree, md, Some(styler), popup);
         self.doc = Some((doc, selected));
+    }
+
+    /// The rows showing (and the selected one) whose type and
+    /// documentation are still to be asked for (D-1123), marked asked.
+    pub fn rows_to_describe(&mut self, tree: &mut WidgetTree) -> Option<Describe> {
+        let (popup, list) = self.open?;
+        if !tree.is_overlay(popup) || self.describe.iter().all(Option::is_none) {
+            return None;
+        }
+        let l = tree.get_mut_quiet::<PopupList>(list)?;
+        let mut rows = l.shown_items();
+        rows.extend(l.selected_item());
+        let items: Vec<(usize, serde_json::Value)> = rows
+            .into_iter()
+            .filter_map(|i| Some((i, self.describe.get_mut(i)?.take()?)))
+            .collect();
+        let editor = self.editor?;
+        (!items.is_empty()).then_some((editor, self.generation, items))
+    }
+
+    /// An item's type and documentation, resolved (D-1123): `row` on its
+    /// row (as its language reads the detail), the detail and the
+    /// documentation beside the lookup. Dropped if the lookup has changed
+    /// since.
+    pub fn describe(
+        &mut self,
+        tree: &mut WidgetTree,
+        generation: u64,
+        item: usize,
+        row: crate::language::CompletionRow,
+        detail: Option<String>,
+        documentation: Option<String>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        let Some((popup, list)) = self.open else {
+            return;
+        };
+        let Some((d, docs)) = self.details.get_mut(item) else {
+            return;
+        };
+        if d.is_empty()
+            && let Some(detail) = detail.filter(|t| !t.trim().is_empty())
+        {
+            *d = detail;
+        }
+        if docs.is_none() {
+            *docs = documentation.filter(|t| !t.trim().is_empty());
+        }
+        self.docs[item] = doc_markdown(&self.language, d, docs.as_deref());
+        if tree.is_overlay(popup)
+            && let Some(l) = tree.get_mut::<PopupList>(list)
+        {
+            l.update_item(item, |it| {
+                if it.detail.is_empty() {
+                    it.detail = row.detail.clone();
+                }
+                if it.label_detail.is_empty()
+                    && let Some(ld) = &row.label_detail
+                {
+                    it.label_detail = ld.clone();
+                }
+                if let Some(k) = row.kind {
+                    it.badge = Some(kind_badge(k));
+                }
+            });
+        }
+        if self.doc.is_some_and(|(_, i)| i == item) {
+            // Shown again with what came (`sync_docs`).
+            self.close_doc(tree);
+        }
     }
 
     /// The item chosen in the lookup, while it shows.
@@ -206,16 +293,25 @@ impl Completion {
             return;
         }
         *self.shown.borrow_mut() = entries.iter().map(|e| e.choice.clone()).collect();
-        self.docs = entries
+        self.generation += 1;
+        self.editor = Some(editor_id);
+        self.describe = entries
             .iter()
             .map(|e| {
-                let docs = e.documentation.as_ref().filter(|d| !d.trim().is_empty())?;
-                Some(if e.detail.is_empty() {
-                    docs.clone()
-                } else {
-                    format!("```{}\n{}\n```\n\n{docs}", self.language, e.detail)
-                })
+                e.choice
+                    .resolve
+                    .clone()
+                    .filter(|_| e.detail.is_empty() || e.documentation.is_none())
             })
+            .collect();
+        self.details = entries
+            .iter()
+            .map(|e| (e.detail.clone(), e.documentation.clone()))
+            .collect();
+        self.docs = self
+            .details
+            .iter()
+            .map(|(detail, docs)| doc_markdown(&self.language, detail, docs.as_deref()))
             .collect();
         // New items: the preview follows the selection afresh.
         self.close_doc(tree);
@@ -301,6 +397,17 @@ impl Completion {
 }
 
 /// A badge for an LSP `CompletionItemKind`.
+/// The documentation beside the lookup: the item's documentation, with
+/// its detail (its signature) as code on top; none without documentation.
+fn doc_markdown(language: &str, detail: &str, docs: Option<&str>) -> Option<String> {
+    let docs = docs.filter(|d| !d.trim().is_empty())?;
+    Some(if detail.is_empty() {
+        docs.to_string()
+    } else {
+        format!("```{language}\n{detail}\n```\n\n{docs}")
+    })
+}
+
 pub fn kind_badge(kind: u32) -> (char, Color) {
     let purple = theme::syntax_fg("constant");
     match kind {
@@ -370,5 +477,76 @@ mod tests {
         assert_eq!(c.take_retrigger(), Some(editor));
         assert_eq!(c.take_retrigger(), None);
         assert_eq!(c.take_accepted_call(), None);
+    }
+
+    /// Rows whose type comes only on resolve (TypeScript 7's, D-1123):
+    /// those showing are asked for once, and what comes fills their row
+    /// and the documentation beside the lookup; a newer list drops it.
+    #[test]
+    fn rows_without_types_are_described_once_resolved() {
+        let mut tree = WidgetTree::new();
+        let editor = tree.add(EditorView::new("u.", None, Box::new(|_| Vec::new())));
+        tree.set_root(editor);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((600.0, 400.0), 1.0, &mut text);
+        tree.set_focus(Some(editor));
+        let mut c = Completion {
+            language: "zedlang".into(),
+            ..Completion::default()
+        };
+        let entry = |label: &str, detail: &str, data: bool| Entry {
+            label: label.into(),
+            matches: Vec::new(),
+            label_detail: String::new(),
+            detail: detail.into(),
+            kind: Some(10),
+            documentation: None,
+            choice: Choice {
+                range: 2..2,
+                text: label.into(),
+                snippet: false,
+                others: Vec::new(),
+                resolve: data.then(|| serde_json::json!({ "label": label, "data": 1 })),
+                retrigger: false,
+                files: Vec::new(),
+            },
+            deprecated: false,
+        };
+        let mut entries: Vec<Entry> = (0..30).map(|i| entry(&format!("p{i}"), "", true)).collect();
+        entries.push(entry("typed", "number", false));
+        c.present(&mut tree, editor, 2, entries, 0);
+        let (ed, generation, asked) = c.rows_to_describe(&mut tree).expect("rows to describe");
+        assert_eq!(ed, editor);
+        let rows: Vec<usize> = asked.iter().map(|(i, _)| *i).collect();
+        assert_eq!(rows, (0..10).collect::<Vec<_>>(), "the rows showing");
+        assert_eq!(asked[0].1["label"], "p0");
+        assert!(c.rows_to_describe(&mut tree).is_none(), "asked once");
+
+        let row = crate::language::CompletionRow {
+            label_detail: None,
+            detail: "number".into(),
+            kind: Some(10),
+        };
+        c.describe(
+            &mut tree,
+            generation,
+            0,
+            row.clone(),
+            Some("(property) User.p0: number".into()),
+            Some("The first.".into()),
+        );
+        let list = c.open.unwrap().1;
+        let l = tree.get_mut::<PopupList>(list).unwrap();
+        assert_eq!(l.items()[0].detail, "number", "as the language reads it");
+        assert_eq!(
+            c.docs[0].as_deref(),
+            Some("```zedlang\n(property) User.p0: number\n```\n\nThe first.")
+        );
+
+        // A newer list: an answer for the old one is dropped.
+        c.present(&mut tree, editor, 2, vec![entry("q", "", true)], 0);
+        c.describe(&mut tree, generation, 0, row, Some("old".into()), None);
+        let l = tree.get_mut::<PopupList>(list).unwrap();
+        assert_eq!(l.items()[0].detail, "");
     }
 }

@@ -123,7 +123,7 @@ impl Language for Markdown {
                 runtime_download: None,
                 // Told of files changed on disk: it keeps what it read
                 // (D-688).
-                watch_files: true,
+                watch_files: oxide_workbench::language::FileWatch::Project,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
@@ -132,6 +132,7 @@ impl Language for Markdown {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],

@@ -224,7 +224,7 @@ fn base(
         settings: json!({}),
         on_start: None,
         runtime_download: None,
-        watch_files: false,
+        watch_files: oxide_workbench::language::FileWatch::Own,
         download: None,
         env: Vec::new(),
         reports_status: false,
@@ -233,6 +233,7 @@ fn base(
         consent: None,
         companion: Some(companion),
         settings_for: None,
+        completion_detail: None,
         library_symbols: None,
         wanted: Some(wanted),
     }

@@ -39,6 +39,48 @@ fn trace() -> bool {
     *ON.get_or_init(|| std::env::var_os("OXIDE_LSP_TRACE").is_some())
 }
 
+/// LSP's semantic token types (3.17), offered to servers: some keep
+/// their legend to what the client names.
+const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "class",
+    "enum",
+    "interface",
+    "struct",
+    "typeParameter",
+    "parameter",
+    "variable",
+    "property",
+    "enumMember",
+    "event",
+    "function",
+    "method",
+    "macro",
+    "keyword",
+    "modifier",
+    "comment",
+    "string",
+    "number",
+    "regexp",
+    "operator",
+    "decorator",
+];
+
+/// LSP's semantic token modifiers (3.17).
+const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[
+    "declaration",
+    "definition",
+    "readonly",
+    "static",
+    "deprecated",
+    "abstract",
+    "async",
+    "modification",
+    "documentation",
+    "defaultLibrary",
+];
+
 /// A request we're waiting on.
 pub type RequestId = i64;
 
@@ -729,10 +771,13 @@ pub enum LspEvent {
     /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
     SemanticTokensRefresh,
     /// The result of [`LspClient::resolve_completion`]: the item's other
-    /// edits (e.g. an import).
+    /// edits (e.g. an import), and its detail and documentation (a server
+    /// may send them only now; D-1123).
     CompletionResolved {
         id: RequestId,
         additional: Vec<(Range, String)>,
+        detail: Option<String>,
+        documentation: Option<String>,
     },
     /// The result of [`LspClient::signature_help`]: empty when the caret
     /// isn't in a call.
@@ -912,15 +957,56 @@ struct Shared {
     indents: Mutex<HashMap<String, (u32, bool)>>,
     /// What it said and what became of it (D-1120).
     log: ServerLog,
+    /// Files the server asked us to watch for it, by registration id
+    /// (D-1122).
+    watchers: Mutex<Vec<(String, watch::Watcher)>>,
+    /// Bumped when they change.
+    watchers_changed: std::sync::atomic::AtomicU64,
 }
 
 /// How to start a server: the program, its arguments, and environment
-/// variables (D-329).
+/// variables (D-329); and whether it's offered to have files watched
+/// for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerCommand {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Offer `workspace/didChangeWatchedFiles` registrations (D-1122): the
+    /// server says which files it wants to hear about, and the client
+    /// tells it ([`LspClient::watches`]). Offered only to servers that
+    /// need it: one offered it may stop watching the disk itself.
+    pub client_watches: bool,
+}
+
+/// [`LspClient::file_notifier`]'s: sends `workspace/didChangeWatchedFiles`
+/// for the changes the server's watchers match.
+#[derive(Clone)]
+pub struct FileNotifier {
+    shared: Arc<Shared>,
+    out: Sender<Value>,
+}
+
+impl FileNotifier {
+    /// Tell the server of `changes` its watchers match; how many.
+    pub fn send(&self, changes: &[(PathBuf, DiskChange)]) -> usize {
+        let matched: Vec<(String, DiskChange)> = {
+            let watchers = self.shared.watchers.lock().unwrap();
+            changes
+                .iter()
+                .filter(|(p, c)| watchers.iter().any(|(_, w)| w.matches(p, *c)))
+                .map(|(p, c)| (path_to_uri(p), *c))
+                .collect()
+        };
+        if !matched.is_empty() {
+            let _ = self.out.send(json!({
+                "jsonrpc": "2.0",
+                "method": "workspace/didChangeWatchedFiles",
+                "params": file_changes_json(&matched),
+            }));
+        }
+        matched.len()
+    }
 }
 
 pub struct LspClient {
@@ -991,12 +1077,62 @@ pub fn in_process(command: &str) -> Option<InProcessServer> {
 /// `FileRename`s: `oldUri`, `newUri`.
 /// `didChangeWatchedFiles`' parameters: each file changed (2), or deleted
 /// (3) where it's gone.
-fn file_changes_json(changes: &[(String, bool)]) -> Value {
+fn file_changes_json(changes: &[(String, DiskChange)]) -> Value {
     let changes: Vec<Value> = changes
         .iter()
-        .map(|(uri, gone)| json!({ "uri": uri, "type": if *gone { 3 } else { 2 } }))
+        .map(|(uri, change)| json!({ "uri": uri, "type": change.code() }))
         .collect();
     json!({ "changes": changes })
+}
+
+/// A completion item's `documentation`: a string or `MarkupContent`.
+fn documentation_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => o.get("value").and_then(|v| v.as_str()).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// `client/registerCapability`'s file watchers (D-1122), kept by
+/// registration id.
+fn register_watchers(shared: &Shared, params: &Value) {
+    let mut added = false;
+    let mut watchers = shared.watchers.lock().unwrap();
+    for r in params["registrations"].as_array().into_iter().flatten() {
+        if r["method"] != "workspace/didChangeWatchedFiles" {
+            continue;
+        }
+        let id = r["id"].as_str().unwrap_or_default().to_string();
+        for w in r["registerOptions"]["watchers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(w) = watch::Watcher::parse(w) {
+                watchers.push((id.clone(), w));
+                added = true;
+            }
+        }
+    }
+    if added {
+        shared.watchers_changed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `client/unregisterCapability` (`unregisterations`, as LSP spells it):
+/// its file watchers dropped.
+fn unregister_watchers(shared: &Shared, params: &Value) {
+    let mut watchers = shared.watchers.lock().unwrap();
+    let before = watchers.len();
+    for u in params["unregisterations"].as_array().into_iter().flatten() {
+        if u["method"] == "workspace/didChangeWatchedFiles" {
+            watchers.retain(|(id, _)| u["id"].as_str() != Some(id));
+        }
+    }
+    if watchers.len() != before {
+        shared.watchers_changed.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn rename_files_json(files: &[(String, String)]) -> Value {
@@ -1161,11 +1297,7 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
                 ),
                 None => (i["insertText"].as_str().unwrap_or(&label).to_string(), None),
             };
-            let documentation = match &i["documentation"] {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(o) => o.get("value").and_then(|v| v.as_str()).map(str::to_string),
-                _ => None,
-            };
+            let documentation = documentation_text(&i["documentation"]);
             // `labelDetails`: `detail` follows the label (`(…)`, an import),
             // `description` (a type) goes right, unless `detail` says more.
             let ld = &i["labelDetails"];
@@ -1230,8 +1362,7 @@ impl LspClient {
     ) -> io::Result<Self> {
         let cmd = ServerCommand {
             program: command.to_string(),
-            args: Vec::new(),
-            env: Vec::new(),
+            ..ServerCommand::default()
         };
         Self::spawn_with(&cmd, root, settings, None, wake)
     }
@@ -1352,6 +1483,8 @@ impl LspClient {
             answered: std::sync::atomic::AtomicBool::new(false),
             indents: Mutex::new(HashMap::new()),
             log: log.clone(),
+            watchers: Mutex::new(Vec::new()),
+            watchers_changed: std::sync::atomic::AtomicU64::new(0),
         });
 
         // Writer: owns stdin, so callers never block on the pipe. Until the
@@ -1485,6 +1618,12 @@ impl LspClient {
                         // Renamed and moved files (D-248): the server's
                         // edits first (a module's `mod` line), then told.
                         "fileOperations": { "willRename": true, "didRename": true },
+                        // Files watched for the server, where it wants
+                        // that (D-1122).
+                        "didChangeWatchedFiles": {
+                            "dynamicRegistration": cmd.client_watches,
+                            "relativePatternSupport": cmd.client_watches,
+                        },
                         "workspaceEdit": {
                             "documentChanges": true,
                             "snippetEditSupport": true,
@@ -1555,12 +1694,15 @@ impl LspClient {
                         "declaration": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
-                        // (ADR 0005). We accept any type the server names.
+                        // (ADR 0005). We accept any type the server names,
+                        // but list LSP's own: a server may keep its legend
+                        // to the client's, and an empty list leaves
+                        // TypeScript 7 with none at all.
                         "semanticTokens": {
                             "dynamicRegistration": false,
                             "requests": { "full": true },
-                            "tokenTypes": [],
-                            "tokenModifiers": [],
+                            "tokenTypes": SEMANTIC_TOKEN_TYPES,
+                            "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS,
                             "formats": ["relative"],
                             "overlappingTokenSupport": false,
                             "multilineTokenSupport": false,
@@ -1673,6 +1815,43 @@ impl LspClient {
             .unwrap()
             .as_ref()
             .is_none_or(|c| offers(&c[provider]))
+    }
+
+    /// Tells the server of files changed on disk that it asked to hear
+    /// about (D-1122), from any thread: an install brings tens of
+    /// thousands, matched off the UI thread.
+    pub fn file_notifier(&self) -> FileNotifier {
+        FileNotifier {
+            shared: self.shared.clone(),
+            out: self.out.clone(),
+        }
+    }
+
+    /// Whether it has asked for any files to be watched for it.
+    pub fn watches_files(&self) -> bool {
+        !self.shared.watchers.lock().unwrap().is_empty()
+    }
+
+    /// The folders its watchers start from (`…/node_modules` for
+    /// `…/node_modules/**/*`): where it wants changes even in folders
+    /// the project excludes. Compare with [`path_within`].
+    pub fn watched_folders(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self
+            .shared
+            .watchers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, w)| w.base().map(Path::to_path_buf))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// A count that changes whenever its watchers do.
+    pub fn watchers_generation(&self) -> u64 {
+        self.shared.watchers_changed.load(Ordering::Relaxed)
     }
 
     /// The server takes only whole documents: send them with
@@ -1947,9 +2126,9 @@ impl LspClient {
         );
     }
 
-    /// Files changed on disk (D-478), by URI: changed, or deleted where
-    /// `gone`. For a server that doesn't watch the disk itself.
-    pub fn did_change_files(&self, changes: &[(String, bool)]) {
+    /// Files changed on disk (D-478, D-1122), by URI: created, changed or
+    /// deleted. For a server that doesn't watch the disk itself.
+    pub fn did_change_files(&self, changes: &[(String, DiskChange)]) {
         self.notify(
             "workspace/didChangeWatchedFiles",
             file_changes_json(changes),
@@ -2284,6 +2463,11 @@ fn handle(
                     text: text.to_string(),
                 });
             }
+            match method {
+                "client/registerCapability" => register_watchers(shared, &msg["params"]),
+                "client/unregisterCapability" => unregister_watchers(shared, &msg["params"]),
+                _ => {}
+            }
             let result = match method {
                 // Each item's section from the settings when they have it
                 // (`yaml`, `http`; D-329), else the settings whole (a
@@ -2569,6 +2753,8 @@ fn handle(
                 }),
                 Pending::Resolve => Some(LspEvent::CompletionResolved {
                     id,
+                    detail: result["detail"].as_str().map(str::to_string),
+                    documentation: documentation_text(&result["documentation"]),
                     additional: result["additionalTextEdits"].as_array().map_or_else(
                         Vec::new,
                         |a| {
@@ -2684,3 +2870,6 @@ pub fn available(command: &str) -> bool {
 mod tests;
 
 pub mod log;
+mod watch;
+
+pub use watch::{DiskChange, path_within};

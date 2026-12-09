@@ -2569,11 +2569,8 @@ pub struct LanguageServer {
     /// `None` when there's one; asked about and fetched like `download`,
     /// after it.
     pub runtime_download: Option<fn() -> Option<ServerDownload>>,
-    /// Told of the project's files that changed on disk (each as changed,
-    /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
-    /// registering for them): for a server that doesn't watch the disk
-    /// itself (D-478). Excluded folders aren't reported.
-    pub watch_files: bool,
+    /// How it learns of files changing on disk (D-478, D-1122).
+    pub watch_files: FileWatch,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into
     /// its cache (IntelliJ's platform for Java, kotlin-lsp). `launch_for`
@@ -2612,6 +2609,12 @@ pub struct LanguageServer {
     /// non-project items" (D-904), for a server that leaves libraries out
     /// unless asked (rust-analyzer's `searchScope`). `None`: asked as
     /// usual, and whatever it gives outside the project is shown.
+    /// A completion item's detail as resolved, turned into what its row
+    /// shows (D-1123): a server whose detail is its whole hover line
+    /// (TypeScript's `(alias) function f(a: A): R`) gives the parameters
+    /// after the label, the type on the right and the kind for its icon.
+    /// `None`: the detail's first line on the right.
+    pub completion_detail: Option<fn(&str) -> CompletionRow>,
     pub library_symbols: Option<serde_json::Value>,
     /// Whether to start it for a project's folder at all (D-910: a linter
     /// or formatter only where the project uses it, by its package or
@@ -2820,6 +2823,7 @@ pub fn settings_at(s: &LanguageServer, root: &Path) -> serde_json::Value {
 
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
     let mut cmd = server_command_bare(s, root);
+    cmd.client_watches = s.watch_files == FileWatch::Registered;
     cmd.env
         .extend(s.env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     cmd
@@ -2831,6 +2835,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program,
             args,
             env: Vec::new(),
+            ..Default::default()
         };
     }
     if let Some(program) = s.program_for.and_then(|f| f(&s.command, root)) {
@@ -2838,6 +2843,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program,
             args: s.args.iter().map(|a| a.to_string()).collect(),
             env: Vec::new(),
+            ..Default::default()
         };
     }
     let args: Vec<String> = s.args.iter().map(|a| a.to_string()).collect();
@@ -2855,6 +2861,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
                 program: c.program,
                 args: c.args,
                 env: c.env,
+                ..Default::default()
             };
         }
     }
@@ -2864,6 +2871,7 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             program: p.to_string_lossy().into_owned(),
             args,
             env: Vec::new(),
+            ..Default::default()
         };
     }
     // Found where agents are, or in the server's own folders (an app
@@ -2878,7 +2886,39 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
         program,
         args,
         env: Vec::new(),
+        ..Default::default()
     }
+}
+
+/// A completion row as a language reads its server's detail
+/// ([`LanguageServer::completion_detail`], D-1123).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionRow {
+    /// After the label, muted (`(a: A)`).
+    pub label_detail: Option<String>,
+    /// Right-aligned (a type); empty for none.
+    pub detail: String,
+    /// LSP's `CompletionItemKind`, if the detail says better than the item.
+    pub kind: Option<u32>,
+}
+
+/// How a language server learns of files changing on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileWatch {
+    /// It watches the disk itself (most servers do, when the client
+    /// doesn't offer to).
+    #[default]
+    Own,
+    /// It's told of every project file that changes, without asking
+    /// (`workspace/didChangeWatchedFiles`; D-478: a server that doesn't
+    /// watch the disk). Excluded folders aren't reported.
+    Project,
+    /// It's offered to register the files it wants watched, and told of
+    /// changes that match them (D-1122: TypeScript 7, whose own watcher
+    /// misses packages installed after it started). Changes inside an
+    /// excluded folder (`node_modules`) reach it where a registration
+    /// names that folder.
+    Registered,
 }
 
 /// Captures for LSP's standard semantic token types and modifiers (LSP
@@ -3246,7 +3286,7 @@ mod tests {
             init_options: None,
             on_start: None,
             runtime_download: None,
-            watch_files: false,
+            watch_files: crate::language::FileWatch::Own,
             download: None,
             env: Vec::new(),
             reports_status: false,
@@ -3256,6 +3296,7 @@ mod tests {
             consent: None,
             companion: None,
             settings_for: None,
+            completion_detail: None,
             library_symbols: None,
             wanted: None,
         }];

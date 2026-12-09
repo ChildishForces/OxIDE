@@ -2610,6 +2610,9 @@ pub struct Workbench {
     /// Changes on disk from other apps (D-117); started on the first
     /// frame, leaving out `excluded` folders.
     watch: Option<watch::Watch>,
+    /// Folders language servers asked to have watched (D-1122), read by
+    /// the watcher's thread.
+    watch_wanted: watch::Wanted,
     excluded: Vec<String>,
     /// Go to declaration, Back/Forward (D-082).
     nav: navigation::Navigation,
@@ -5072,6 +5075,7 @@ impl Workbench {
             syntax: Syntax::new(Vec::new()),
             search: search::Search::new(root_dir_for_search),
             watch: None,
+            watch_wanted: watch::Wanted::default(),
             conflicts: Vec::new(),
             conflict: None,
             excluded: Vec::new(),
@@ -6892,6 +6896,7 @@ impl Workbench {
             self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
+        self.analysis.share_watched_folders(&self.watch_wanted);
         self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
@@ -22823,8 +22828,16 @@ impl Workbench {
     /// profiles.
     fn run_watch(&mut self, tree: &mut WidgetTree) {
         let Some(watch) = &self.watch else { return };
-        let batches = watch.take();
+        let mut batches = watch.take();
         if batches.is_empty() {
+            return;
+        }
+        // For language servers: what changed, and how (D-1122).
+        let changes = watch::Changes::take(&mut batches);
+        // Only changes in excluded folders that a language server asked
+        // for: for it alone.
+        if batches.iter().all(|b| b.hidden_only) {
+            self.analysis.files_changed(changes);
             return;
         }
         let mut paths = Vec::new();
@@ -22863,7 +22876,7 @@ impl Workbench {
             self.endpoints_due =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
         }
-        self.analysis.files_changed(&paths);
+        self.analysis.files_changed(changes);
         // Build files: the project reloaded, or Load Changes shown (S22).
         self.reload_files_changed(tree, &paths);
         // Rerun Automatically (D-625).
@@ -23227,6 +23240,7 @@ impl Workbench {
                 &self.root_dir,
                 self.excluded.clone(),
                 self.folders.rules(),
+                self.watch_wanted.clone(),
                 move || ww.wake(),
             ) {
                 Ok(watch) => self.watch = Some(watch),
@@ -37714,6 +37728,7 @@ impl WindowDelegate for Workbench {
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        self.analysis.share_watched_folders(&self.watch_wanted);
         self.poll_external_format(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.

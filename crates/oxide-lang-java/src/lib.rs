@@ -208,7 +208,7 @@ impl Language for Java {
                 // Without a JDK 25+, JetBrains Runtime (D-477).
                 runtime_download: Some(server::runtime_download),
                 // Headless, IntelliJ runs no file watcher (D-478).
-                watch_files: true,
+                watch_files: oxide_workbench::language::FileWatch::Project,
                 download: Some(server::platform()),
                 env: Vec::new(),
                 init_options: None,
@@ -219,6 +219,7 @@ impl Language for Java {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                completion_detail: None,
                 library_symbols: None,
                 wanted: None,
             }],
