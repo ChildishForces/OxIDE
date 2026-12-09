@@ -800,6 +800,12 @@ impl TextSystem {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, scale, true);
+        // Words and line breaks in scripts without spaces (D-1144).
+        if crate::dictionaries::needed(text) {
+            builder.set_dictionary_provider(
+                crate::dictionaries::get().map(|d| d as &dyn parley::DictionaryProvider),
+            );
+        }
         builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
             style.family.clone(),
         )));
@@ -1427,6 +1433,44 @@ mod tests {
                     .all(|(a, b)| a.id == b.id && a.x == b.x && a.y == b.y)
             );
             assert_eq!((wrapped.width, wrapped.height), (fresh.width, fresh.height));
+        }
+    }
+
+    /// Thai, written without spaces, wraps between its words (D-1144): the
+    /// dictionaries are read from the file the build wrote. Without them
+    /// the sentence has no break opportunity and stays on one row.
+    #[test]
+    fn thai_wraps_between_words() {
+        let words = [
+            "ภาษา",
+            "ไทย",
+            "ไม่",
+            "มี",
+            "การ",
+            "เว้น",
+            "วรรค",
+            "ระหว่าง",
+            "คำ",
+        ];
+        let text = words.concat();
+        let starts: Vec<u32> = words
+            .iter()
+            .scan(0, |at, w| {
+                let s = *at;
+                *at += w.len() as u32;
+                Some(s)
+            })
+            .collect();
+        let mut ts = TextSystem::new();
+        let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+        let whole = ts.shape_line(&text, &[], white, &style(), 1.0);
+        let wrapped = ts.shape_block(&text, &[], white, &style(), 1.0, whole.width / 2.5);
+        assert!(wrapped.row_count() >= 3, "{} rows", wrapped.row_count());
+        for (start, _, _) in &wrapped.rows {
+            assert!(
+                starts.contains(start),
+                "a row starts at byte {start}, inside a word"
+            );
         }
     }
 
