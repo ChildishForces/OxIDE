@@ -1,6 +1,6 @@
 # OxIDE: working rules
 
-OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. What it is and how it's built is in [`README.md`](README.md); what's still to come, and the direction, is in [`ROADMAP.md`](ROADMAP.md). Phase 0 (its results: [`docs/phase0-report.md`](docs/phase0-report.md)), Phase 1 and most of the stages closing the gaps to RustRover are done; work goes on on the `phase-5` branch, on what `ROADMAP.md` has. Every language-specific feature lives in its language's crate (D-070, ADR 0021).
+OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. What it is and how it's built is in [`README.md`](README.md); what's still to come, and the direction, is in [`ROADMAP.md`](ROADMAP.md). Phase 0 (its results: [`docs/phase0-report.md`](docs/phase0-report.md)), Phase 1 and most of the stages closing the gaps to RustRover are done; work goes on in pull requests to `main`, one per piece of work, on what `ROADMAP.md` has. Every language-specific feature lives in its language's crate (D-070, ADR 0021).
 
 These rules apply to anyone (human or agent) working in this repo.
 
@@ -16,7 +16,12 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Git
 
-- Work on the current phase branch (`phase-5`, D-1099; `phase-0`, `phase-1` and `phase-4` are kept as they ended, and `main` has everything up to `phase-4`'s end). **Commit at each working milestone. Never push.**
+- **Every change reaches `main` through a pull request, and each distinct piece of work is its own PR (user, D-1145).** A piece of work is anything a release's notes would list on its own: a feature, a fix, a small change. Release notes are made from the PRs, so a PR that bundles unrelated work hides it.
+- **Split as you go.** When one session deals with several things, each gets its own branch and PR; don't pile them onto one branch. Finish and commit one piece on its branch before starting the next on a new branch. Something found along the way that is a separate fix gets its own branch too, not a line in the current PR. Work that needs an unmerged PR branches from that PR's branch, and its PR says so.
+- **Branch from the latest `main`:** `git fetch origin && git switch -c <short-name> origin/main`, named for the work (`tool-window-sizes`, `fix-thai-wrapping`). Commit at each working milestone on it.
+- **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title reads as a release note (what a user gets, as commit subjects do); the body says what changed and why, what was checked and measured, what wasn't, and the decisions' `D-NNN`. A follow-up to an open PR is a commit on its branch.
+- **Never commit or push to `main`, never merge a PR, and never force-push a branch with an open PR** without being asked: Chris reviews and merges. The phase branches (`phase-0`, `phase-1`, `phase-4`, `phase-5`) are kept as they ended.
+- **Decision numbers in parallel PRs:** take the next `D-NNN` on `main`; if a PR merged first took it, renumber yours on your branch before it merges.
 - Do not end commit messages with the co-author line from your harness instructions.
 - **Before every commit:**
   ```sh
