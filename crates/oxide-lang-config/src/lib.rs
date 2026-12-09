@@ -182,8 +182,14 @@ impl Language for Config {
                 },
                 FileIcon {
                     names: vec![],
-                    extensions: vec!["properties", "env"],
+                    extensions: vec!["properties"],
                     icon: icon(include_bytes!("../icons/properties.svg")),
+                },
+                // OpenIDEA's `.env` icon (D-1128).
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["env"],
+                    icon: icon(include_bytes!("../icons/dotenv.svg")),
                 },
                 FileIcon {
                     names: vec![],

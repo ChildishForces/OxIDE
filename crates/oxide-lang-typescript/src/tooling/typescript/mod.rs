@@ -40,6 +40,16 @@ const MARKERS: &[&str] = &[
 
 pub struct TypeScriptProfile;
 
+/// A bundled icon for files with these names (our own SVGs: parsing can't
+/// fail at run time).
+fn project_icon(names: &[&'static str], svg: &[u8]) -> oxide_workbench::language::FileIcon {
+    oxide_workbench::language::FileIcon {
+        names: names.to_vec(),
+        extensions: Vec::new(),
+        icon: oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG"),
+    }
+}
+
 /// The setting reaches the language's run configurations (as Swift's
 /// toolchain does: its server's configuration is applied when settings
 /// change).
@@ -111,6 +121,16 @@ impl LanguageProfile for TypeScriptProfile {
             // check on saving ask first. The package's manifest (its scripts) and the engine's settings.
             build_files: vec!["package.json", ".npmrc", "bunfig.toml", "deno.json", "deno.jsonc"],
             excluded_dirs: vec!["node_modules"],
+            // Project files' icons, OpenIDEA's (D-1128): the manifest,
+            // Bun's settings, and lock files not named `*.lock`.
+            file_icons: vec![
+                project_icon(&["package.json"], include_bytes!("../../../icons/npm.svg")),
+                project_icon(&["bunfig.toml"], include_bytes!("../../../icons/bun.svg")),
+                project_icon(
+                    &["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"],
+                    include_bytes!("../../../icons/lock.svg"),
+                ),
+            ],
             folder_kinds: vec![folder_kind],
             settings: vec![
                 SettingDef::choice(

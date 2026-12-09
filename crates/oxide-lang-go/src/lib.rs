@@ -242,11 +242,34 @@ impl Language for Go {
                 block: Some(("/*", "*/")),
                 line_wrap: None,
             }],
-            file_icons: vec![FileIcon {
-                names: vec![],
-                extensions: ALL.to_vec(),
-                icon: icon(),
-            }],
+            // OpenIDEA's go.mod, go.work, test and lock icons (D-1128).
+            file_icons: vec![
+                FileIcon {
+                    names: vec!["*_test.go"],
+                    extensions: vec![],
+                    icon: bundled(include_bytes!("../icons/goTest.svg")),
+                },
+                FileIcon {
+                    names: vec!["go.work.sum"],
+                    extensions: vec!["gosum"],
+                    icon: bundled(include_bytes!("../icons/lock.svg")),
+                },
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["gomod"],
+                    icon: bundled(include_bytes!("../icons/goMod.svg")),
+                },
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["gowork"],
+                    icon: bundled(include_bytes!("../icons/goWork.svg")),
+                },
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["go"],
+                    icon: icon(),
+                },
+            ],
             runnables: vec![RunnablesContribution {
                 language: "go",
                 extensions: vec!["go"],
@@ -327,8 +350,12 @@ impl Language for Go {
 }
 
 fn icon() -> oxide_render::Icon {
-    oxide_render::Icon::from_svg(include_bytes!("../icons/go.svg"))
-        .expect("bundled icon is valid SVG")
+    bundled(include_bytes!("../icons/go.svg"))
+}
+
+/// A bundled icon (our own SVGs: parsing can't fail at run time).
+fn bundled(svg: &[u8]) -> oxide_render::Icon {
+    oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG")
 }
 
 pub(crate) fn grammar() -> Result<oxide_syntax::Grammar, String> {

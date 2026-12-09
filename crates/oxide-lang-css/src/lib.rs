@@ -28,6 +28,16 @@ use serde_json::{Value, json};
 
 const PAGE: &str = "Languages & Frameworks/Style Sheets";
 
+/// A bundled icon for files with `extension` (our own SVGs: parsing can't
+/// fail at run time).
+fn file_icon(extension: &'static str, svg: &[u8]) -> oxide_workbench::language::FileIcon {
+    oxide_workbench::language::FileIcon {
+        names: Vec::new(),
+        extensions: vec![extension],
+        icon: oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG"),
+    }
+}
+
 /// Each dialect's section (the server asks for `css`, `scss`, `less`).
 fn dialect(validate: bool) -> Value {
     json!({
@@ -246,6 +256,13 @@ impl Language for Css {
             highlighters: vec![
                 (vec!["sass"], || indented::highlighter(false)),
                 (vec!["styl", "stylus"], || indented::highlighter(true)),
+            ],
+            // OpenIDEA's SCSS, Sass and LESS icons (D-1128); CSS keeps
+            // the platform's.
+            file_icons: vec![
+                file_icon("scss", include_bytes!("../icons/scss.svg")),
+                file_icon("sass", include_bytes!("../icons/sass.svg")),
+                file_icon("less", include_bytes!("../icons/less.svg")),
             ],
             ..Default::default()
         }

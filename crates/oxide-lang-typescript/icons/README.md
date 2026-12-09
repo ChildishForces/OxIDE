@@ -20,3 +20,12 @@
   (`shared/src/main/resources/icons/`). MIT License (`LICENSE-oxc.txt`).
   **Modified:** renamed; contents unchanged. oxlint's and oxfmt's
   language servers' icon (Language Services).
+
+## From OpenIDEA (D-1128)
+
+`npm.svg` (`package.json`), `bun.svg` (`bunfig.toml`) and `lock.svg` (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`), the JavaScript and TypeScript profile's project files: OpenIDEA's file-type icons, from
+[`src/ui/openidea/fileTypes`](https://github.com/l0ng-ai/openidea/tree/main/src/ui/openidea/fileTypes)
+at commit `edda9621897375c78131f50f4facaa5a90ff7b80`, OpenIDEA's own drawings
+in IntelliJ's New UI style; `lock` reuses the page outline of IntelliJ's expui `fileTypes/h.svg`, as OpenIDEA modified it. Apache License 2.0 (`LICENSE-openidea.txt`, with
+OpenIDEA's `NOTICE-openidea.txt`). **Modified:** renamed (the `_dark`
+suffix dropped; each file is the dark variant); contents unchanged.

@@ -70,7 +70,7 @@ The window's title is a menu (**Project ▾**): choose what the tree shows from 
 
 ## File icons and colors
 
-Each file has its type's icon: languages and profiles supply icons for their own files (source files, a build tool's project files), and other files get a generic icon for their kind.
+Each file has its type's icon: languages and profiles supply icons for their own files (source files, a build tool's project files), and other files get a generic icon for their kind. Some files are known by their name whatever their extension: a license (`LICENSE`, `LICENSE-MIT`, `COPYING`), a readme without a markup extension, and lock files have icons of their own.
 
 In a Git repository, file names are colored by their status, as in IntelliJ: modified files blue, new files green, untracked files red, and files with merge conflicts in their own red. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Color file names by their status**.
 

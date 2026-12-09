@@ -2395,11 +2395,18 @@ pub fn interpreter(first_line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// The icon for a file named `name`: a language's, else the generic one
-/// for its kind, a file type's files by their type (D-396).
+/// The icon for a file named `name`: a language's for its name, else the
+/// platform's for a file known by its name (a license, a lock file;
+/// D-1128), else a language's for its extension, else the generic one for
+/// its kind. A file type's files go by their type (D-396), but its names
+/// are matched as the file is named (`flake.lock`, not `flake.lock.json`).
 pub fn icon_for_name(icons: &[FileIcon], name: &str) -> oxide_render::Icon {
-    let name = typed_name(name);
-    file_icon(icons, &name).unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
+    let typed = typed_name(name);
+    named_icon(icons, name)
+        .or_else(|| (typed != name).then(|| named_icon(icons, &typed)).flatten())
+        .or_else(|| oxide_ui::icons::for_file_name(name).cloned())
+        .or_else(|| extension_icon(icons, &typed))
+        .unwrap_or_else(|| oxide_ui::icons::for_file(&typed).clone())
 }
 
 /// The icon for the file at `path`: as [`icon_for_name`], and a file
@@ -2477,9 +2484,11 @@ pub fn comment_tokens(
         .unwrap_or_default()
 }
 
-/// An icon for files with these exact names or extensions.
+/// An icon for files with these names or extensions.
 #[derive(Clone)]
 pub struct FileIcon {
+    /// File names; one `*` matches any run of characters (`*_test.go`),
+    /// as file types' names do.
     pub names: Vec<&'static str>,
     pub extensions: Vec<&'static str>,
     pub icon: oxide_render::Icon,
@@ -2488,15 +2497,23 @@ pub struct FileIcon {
 /// The contributed icon for a file named `name`, if any: exact names
 /// first, then extensions.
 pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
-    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    named_icon(icons, name).or_else(|| extension_icon(icons, name))
+}
+
+/// The contributed icon for files named `name`, by name alone.
+fn named_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
     icons
         .iter()
-        .find(|i| i.names.contains(&name))
-        .or_else(|| {
-            icons
-                .iter()
-                .find(|i| ext.is_some_and(|e| i.extensions.contains(&e)))
-        })
+        .find(|i| i.names.iter().any(|p| name_matches(p, name)))
+        .map(|i| i.icon.clone())
+}
+
+/// The contributed icon for `name`'s extension.
+fn extension_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e)?;
+    icons
+        .iter()
+        .find(|i| i.extensions.contains(&ext))
         .map(|i| i.icon.clone())
 }
 
@@ -3239,6 +3256,66 @@ mod tests {
         assert!(!name_matches("tsc.*.json", "tsc.json"));
         assert!(name_matches(".env*", ".env"));
         assert_eq!(typed_name("main.rs"), "main.rs");
+    }
+
+    /// Icons (D-1128): a language's names first, matched as the file is
+    /// named (with `*`) even when a file type gives it another extension;
+    /// then the platform's for files known by name; then extensions.
+    #[test]
+    fn icons_by_name_then_known_names_then_extension() {
+        register_file_types(vec![FileTypeContribution {
+            extension: "jsonish",
+            names: vec!["seeds.lock", "other.lock"],
+            interpreters: vec![],
+        }]);
+        let svg = |c: &str| {
+            oxide_render::Icon::from_svg(
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="{c}"/></svg>"#)
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let (seeds, test, ext, rst) = (svg("#f00"), svg("#0f0"), svg("#00f"), svg("#ff0"));
+        let icons = vec![
+            FileIcon {
+                names: vec!["seeds.lock"],
+                extensions: vec![],
+                icon: seeds.clone(),
+            },
+            FileIcon {
+                names: vec!["*_test.go"],
+                extensions: vec![],
+                icon: test.clone(),
+            },
+            FileIcon {
+                names: vec![],
+                extensions: vec!["go", "jsonish"],
+                icon: ext.clone(),
+            },
+            FileIcon {
+                names: vec![],
+                extensions: vec!["rst"],
+                icon: rst.clone(),
+            },
+        ];
+        assert_eq!(icon_for_name(&icons, "seeds.lock"), seeds);
+        assert_eq!(icon_for_name(&icons, "parse_test.go"), test);
+        assert_eq!(icon_for_name(&icons, "parse.go"), ext);
+        // Typed by name, but a lock file: the platform's lock.
+        assert_eq!(
+            &icon_for_name(&icons, "other.lock"),
+            oxide_ui::icons::file_lock()
+        );
+        // A license whatever its extension's language.
+        assert_eq!(
+            &icon_for_name(&icons, "LICENSE.rst"),
+            oxide_ui::icons::file_license()
+        );
+        assert_eq!(icon_for_name(&icons, "guide.rst"), rst);
+        assert_eq!(
+            &icon_for_name(&icons, "LICENSE"),
+            oxide_ui::icons::file_license()
+        );
     }
 
     /// A language's Code Style page (S23): three settings on its page,

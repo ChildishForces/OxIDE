@@ -19,6 +19,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("oxide-workbench/src/agents/log.rs", "cancelled"),
     // File names agents' logs recognise.
     ("oxide-workbench/src/agents/log.rs", "licence"),
+    // File names the license icon recognizes (D-1128).
+    ("oxide-ui/src/icons.rs", "licence"),
     // Names a shader's or a preview's colours go by.
     ("oxide-workbench/src/shader_pane.rs", "colour"),
     ("oxide-lang-shaders/src/glsl_es.rs", "colour"),

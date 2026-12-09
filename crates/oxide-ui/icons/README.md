@@ -93,3 +93,18 @@ For font files (D-547): IntelliJ's expui `fileTypes/font`, as `font.svg` (the da
 `endpoint.svg` and `toolWindowEndpoints.svg` (a globe: a web endpoint in the gutter, and the Endpoints tool window, D-914) are OxIDE's own, in the same style.
 
 `sortAlphabetically.svg` and `showFields.svg` are OxIDE's own drawings (S23), not IntelliJ's.
+
+`fileTypes/` holds OpenIDEA's file-type icons (D-1128), from
+[`src/ui/openidea/fileTypes`](https://github.com/l0ng-ai/openidea/tree/main/src/ui/openidea/fileTypes)
+at commit `edda9621897375c78131f50f4facaa5a90ff7b80`: `license`, `readme`,
+`lock`, `log`, `pdf` and `word` (files known by their name, and documents),
+and `asciidoc`, `clojure`, `cmake`, `d`, `elixir`, `erlang`, `freemarker`,
+`fsharp`, `gdscript`, `gdshader`, `godot`, `gherkin`, `haskell`, `jsp`,
+`julia`, `latex`, `objectiveC`, `objectiveCpp`, `ocaml`, `odin`, `prisma`,
+`r`, `razor`, `slint` and `typst` (languages with no OxIDE language crate
+yet, by extension). OpenIDEA's own drawings in the expui style; the
+page-with-a-badge ones (`license`, `readme`, `lock`) reuse the page outline
+of IntelliJ's expui `fileTypes/h.svg`, as OpenIDEA modified it. Apache
+License 2.0 (`fileTypes/LICENSE-openidea.txt`, with OpenIDEA's
+`NOTICE-openidea.txt`). **Modified:** renamed (the `_dark` suffix dropped;
+each file is the dark variant); contents unchanged.
