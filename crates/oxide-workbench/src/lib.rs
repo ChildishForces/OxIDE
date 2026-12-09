@@ -1209,6 +1209,10 @@ pub(crate) enum CtxAct {
     AgentGenerateSession(Option<PathBuf>, String, agents::Ask),
     /// New Session with an agent (its index, D-262); the agents' settings.
     AgentNew(usize),
+    /// New Session with an agent in another project (its folder; D-1116),
+    /// and that project opened (Agent Sessions' project menu).
+    AgentNewIn(PathBuf, usize),
+    OpenProjectFolder(PathBuf),
     /// A preset's new session (S26), by its index; save the shown
     /// session's setup as one; Ask Agent….
     AgentPreset(usize),
@@ -9501,6 +9505,12 @@ impl Workbench {
                     self.agent_effect(tree, e);
                 }
             }
+            CtxAct::AgentNewIn(root, i) => {
+                for e in self.agents.new_session_in(tree, Some(&root), Some(i)) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::OpenProjectFolder(root) => self.open_project(&root),
             CtxAct::AgentPreset(i) => {
                 for e in self.agents.new_session_with_preset(tree, i) {
                     self.agent_effect(tree, e);
@@ -18507,6 +18517,9 @@ impl Workbench {
                         .push(MenuRow::new("Show Changes in Local History", acts.len() - 1).into());
                 }
                 self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::ProjectMenu { project, at } => {
+                self.show_agents_project_menu(tree, project.clone(), *at);
             }
             agents::Effect::TerminalSession { title, argv, label } => {
                 if let Some(l) = label {
@@ -29236,6 +29249,65 @@ impl Workbench {
         );
         acts.push(CtxAct::AgentSettings);
         entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// A project's menu in Agent Sessions (D-1116): New Session there
+    /// with each agent (in this project's Terminal too); another
+    /// project's also opens in its own window.
+    fn show_agents_project_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        project: Option<PathBuf>,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        for (i, name, why) in self.agents.menu_agents() {
+            acts.push(match &project {
+                Some(root) => CtxAct::AgentNewIn(root.clone(), i),
+                None => CtxAct::AgentNew(i),
+            });
+            let title = match &why {
+                Some(w) => format!("New {name} Session ({w})"),
+                None => format!("New {name} Session"),
+            };
+            entries.push(
+                MenuRow::new(title, acts.len() - 1)
+                    .enabled(why.is_none())
+                    .into(),
+            );
+        }
+        match &project {
+            // In the agent's own interface: this window's Terminal works
+            // in this project.
+            None => {
+                for (i, name, why) in self.agents.terminal_agents() {
+                    acts.push(CtxAct::AgentTerminal(i));
+                    let title = match &why {
+                        Some(w) => format!("New {name} Session in Terminal ({w})"),
+                        None => format!("New {name} Session in Terminal"),
+                    };
+                    entries.push(
+                        MenuRow::new(title, acts.len() - 1)
+                            .enabled(why.is_none())
+                            .into(),
+                    );
+                }
+            }
+            Some(root) => {
+                if !entries.is_empty() {
+                    entries.push(MenuEntry::Separator);
+                }
+                acts.push(CtxAct::OpenProjectFolder(root.clone()));
+                entries.push(MenuRow::new("Open Project", acts.len() - 1).into());
+            }
+        }
+        if entries.is_empty() {
+            acts.push(CtxAct::AgentSettings);
+            entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
+        }
         self.show_ctx_menu(tree, entries, acts, at);
     }
 

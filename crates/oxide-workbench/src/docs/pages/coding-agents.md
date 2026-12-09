@@ -61,6 +61,8 @@ Under each session are the files it changed, colored by what happened to them (a
 
 Right-click a session for **Rename…** and **Delete…** (deleting asks first), and **Generate Summary** (see [Summaries and commit messages](#summaries-and-commit-messages)); this project's sessions also have **Generate Commit Message**. Another project's session has **Open** (in this window) and **Open in** its project, which opens that project's window (opening the project if it isn't open, where **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in** says).
 
+Right-click a project to start a session there: **New *agent* Session** for each agent that's on. This project's also has **New *agent* Session in Terminal**, for agents with an interface of their own. Another project's session starts in this window, working in that project (see [Another project's session in this window](#another-projects-session-in-this-window)); that project's menu also has **Open Project**, which opens its window.
+
 ![The Agent Sessions tool window: New Session, and the sessions of this project](screenshot:agent-sessions)
 
 An open session's icon shows what it's doing, whichever window it's open in: a spinner in its place while the agent starts, loads or works on it, and an orange dot on its corner while it waits for you to answer a question, review a plan or allow something. Rest the pointer on the icon to read the state (**Starting**, **Working** or **Needs input**). Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
@@ -71,7 +73,7 @@ Sessions are remembered for the project in OxIDE's own state, never in the proje
 
 ### Another project's session in this window
 
-A session of another project opened here works in its own project, as it would in that project's window:
+A session of another project opened or started here works in its own project, as it would in that project's window:
 
 - Its agent runs in that project's folder, and may read and write files only there. Its header shows that project and its branch, and its files are named from that project's folder.
 - It's remembered with that project's sessions, so its project's window lists it too, with its state while it's open here.

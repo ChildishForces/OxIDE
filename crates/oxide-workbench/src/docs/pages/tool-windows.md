@@ -7,18 +7,7 @@ summary: What tool windows are, the stripes, showing and hiding them, moving the
 ---
 Tool windows are the panels around the editor: the Project view, the terminal, Problems, Git, the Run and Debug consoles and so on. They work as IntelliJ's do in its New UI, with the same keys.
 
-```text
-┌──┬───────────┬──────────────────────────┬───────────┬──┐
-│  │           │ editor tabs              │           │  │
-│s │  left     │ editor                   │  right    │s │
-│t │  tool     │                          │  tool     │t │
-│r │  windows  │                          │  windows  │r │
-│i ├───────────┴──────────────────────────┴───────────┤i │
-│p │ bottom tool windows                              │p │
-├──┴──────────────────────────────────────────────────┴──┤
-│ status bar                                              │
-└─────────────────────────────────────────────────────────┘
-```
+![OxIDE's window: the stripes down its left and right edges, the left tool windows (here the Project view), the editor and its tabs, the right tool windows (Notifications), the bottom tool windows (the Terminal) across beneath them, and the status bar along the foot](screenshot:tool-windows-layout)
 
 ## The tool windows
 
