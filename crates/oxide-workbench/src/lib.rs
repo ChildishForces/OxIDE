@@ -26660,9 +26660,14 @@ impl Workbench {
                             self.apply_annotations(tree, e);
                         }
                     }
+                    // Only blame asked for (Annotate) says why it failed:
+                    // the author hints' own asking, for every file shown,
+                    // stays quiet (a new file has no blame yet, D-1126).
                     Err(e) => {
-                        self.notice = Some(format!("Can't annotate: {e}"));
-                        self.annotate.retain(|_, p| *p != path);
+                        if self.annotate.values().any(|p| *p == path) {
+                            self.notice = Some(format!("Can't annotate: {}", first_line(&e)));
+                            self.annotate.retain(|_, p| *p != path);
+                        }
                     }
                 },
                 git::Done::GitHubShared(r) => match r {
@@ -28777,6 +28782,16 @@ impl Workbench {
     }
 
     /// Annotate with Git Blame (D-156): toggle the active editor's.
+    /// Whether `path` has a history to blame: not a file that isn't in a
+    /// commit yet (added, untracked or ignored), as IntelliJ's Annotate is
+    /// off for those (`AnnotateLocalFileAction`, D-1126).
+    fn blamable(&self, path: &Path) -> bool {
+        !matches!(
+            self.git.status.get(path),
+            Some(oxide_git::StatusKind::Added | oxide_git::StatusKind::Untracked)
+        ) && !self.git_ignored(path)
+    }
+
     fn toggle_annotate(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.editors.active() else {
             return;
@@ -36729,7 +36744,10 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == GIT_ANNOTATE
                 && self.git.repo.is_some()
-                && self.editors.active().is_some())
+                && self
+                    .editors
+                    .active()
+                    .is_some_and(|d| self.blamable(&d.path)))
             || (*action == GIT_SHOW_DIFF
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())
@@ -41196,6 +41214,74 @@ pub(crate) mod tests {
             wb.annotation_label(&c, None),
             format!("{} AKL", &first[..8])
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file in no commit (D-1126): the author hints' blame of it fails
+    /// quietly, and Annotate with Git Blame is off for it; it fails aloud
+    /// only when Annotate asked.
+    #[test]
+    fn blame_of_untracked_file_is_quiet() {
+        let dir = std::env::temp_dir().join(format!("oxide-blame-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "ada@example.com"]);
+        g(&["config", "user.name", "Ada"]);
+        let old = dir.join("a.txt");
+        std::fs::write(&old, "value\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "first"]);
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        let new = dir.join("new/b.txt");
+        std::fs::write(&new, "fresh\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.git.repo.is_some() && wb.git.status.contains_key(&new)
+        });
+        wb.open(&mut tree, &new).unwrap();
+        assert!(!wb.validate_action(&GIT_ANNOTATE));
+        // The hints ask for both; the old file's blame comes after the new
+        // one's has failed.
+        wb.notice = None;
+        assert!(wb.git.blame(&new));
+        assert!(wb.git.blame(&old));
+        wait(&mut wb, &mut tree, &|wb| wb.blames.contains_key(&old));
+        assert_eq!(wb.notice, None);
+        // Asked for by Annotate (an author's click), it says why.
+        let editor = wb.editors.active().unwrap().editor;
+        wb.annotate.insert(editor, new.clone());
+        assert!(wb.git.blame(&new));
+        wait(&mut wb, &mut tree, &|wb| wb.notice.is_some());
+        assert!(
+            wb.notice
+                .as_deref()
+                .unwrap()
+                .starts_with("Can't annotate: ")
+        );
+        assert!(!wb.annotate.contains_key(&editor));
+        wb.open(&mut tree, &old).unwrap();
+        assert!(wb.validate_action(&GIT_ANNOTATE));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

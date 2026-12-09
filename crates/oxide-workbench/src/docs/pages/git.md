@@ -609,7 +609,7 @@ After resolving, finish the operation from the notification, the Branches popup 
 
 ## Annotate with Git Blame
 
-{{action:git.annotate}} (in the Git menu and the editor's right-click menu under **Git**) slides open a column before the line numbers showing, for each line, the date and author of the commit that last changed it, in the line numbers' size. Lines you've changed since the last commit show nothing. The column follows your edits; choose the command again to hide it.
+{{action:git.annotate}} (in the Git menu and the editor's right-click menu under **Git**) slides open a column before the line numbers showing, for each line, the date and author of the commit that last changed it, in the line numbers' size. Lines you've changed since the last commit show nothing. The column follows your edits; choose the command again to hide it. A file that isn't in a commit yet (new, added or ignored) has no history to show, so the command is off for it.
 
 ![Annotate with Git Blame: each line's date and author beside the editor](screenshot:blame)
 
