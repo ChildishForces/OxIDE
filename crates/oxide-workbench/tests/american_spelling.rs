@@ -21,6 +21,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("oxide-workbench/src/agents/log.rs", "licence"),
     // Names a shader's or a preview's colours go by.
     ("oxide-workbench/src/shader_pane.rs", "colour"),
+    ("oxide-lang-shaders/src/glsl_es.rs", "colour"),
     ("oxide-workbench/src/preview_look.rs", "grey"),
     // Theme keys.
     ("oxide-ui/src/theme/tokens.rs", "console.grey"),

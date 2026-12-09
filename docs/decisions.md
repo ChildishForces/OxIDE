@@ -13931,3 +13931,52 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - Unit tests: a real process that writes to stderr and exits 3, with its log and exit code read before `Exited`; log and show messages logged; the popup's sections, keys and buttons; the provider's log following, tracing, clearing and asks.
   - A snapshot of the axum fixture's copy with a fake `vscode-json-language-server` on `PATH` that writes a Node error and exits 1: restarted three times, then the popup's red ⓘ; clicking it opened the log with the error, `Exited (exit code 1)` and "not started again".
 - **Not done:** no screenshot in the documentation shows this yet (none showed the old popup); one could be added to `languages-and-profiles` with the documentation's shots.
+
+### D-1121 · Shader previews: WebGL's and Three.js's GLSL ES, textures and switches
+
+- **Why:** Chris: the shader preview didn't work for the website's shaders (`oxide-site/src/shaders`: `art-grid` and `mesh-gradient`, eight files). Every one failed: they're WebGL 1 GLSL ES, some written for Three.js's `ShaderMaterial`, and D-554's rewrite took only a Book of Shaders fragment shader. What was missing, each now done:
+  - **GLSL ES vertex shaders, `attribute` and `varying`** (both stages), and uniforms shared by a pair.
+  - **Three.js's built-ins,** which `ShaderMaterial` declares before a shader's own: `position`, `normal`, `uv`, `color`, `projectionMatrix`, `modelViewMatrix`, `modelMatrix`, `viewMatrix`, `normalMatrix`, `cameraPosition`.
+  - **Textures** (`sampler2D`, `texture2D`): the renderer bound only uniform buffers.
+  - **Switches** (`#ifdef FINAL`, which Three.js's `defines` set).
+  - **More built-in names:** `u_res`, `u_dpr`.
+  - **A colour attribute** (`a_color`).
+  - **A vertex shader whose fragment shader has another name** (`quad.vert` serves three).
+- **The rewrite (`oxide-lang-shaders::glsl_es`)** replaces `book_of_shaders`. GLSL ES (no `#version`, or `100`) becomes GLSL 450, each of the shader's lines where it was (comments blanked):
+  - **Uniforms:** both stages' loose uniforms go into one block, the same in each, so a pair links. Three.js's uniforms are added when a stage uses one without declaring it.
+  - **Attributes** go onto the mesh's by name (position, normal, uv, color at 0 to 3). Anything else is an error that names them.
+  - **Varyings** get one location per name, shared by both stages. `uv`, `normal` and `color` (`vUv`, `v_normal`, …) go at 0, 1 and 2, where OxIDE's vertex stage puts them, so a lone fragment shader can read them. A lone fragment's other varyings are errors that say why.
+  - **Samplers:** `uniform sampler2D s` becomes a `texture2D` and a `sampler` (bindings `1 + 2i` and `2 + 2i` of set 0). `texture2D(s, uv)` becomes `textureLod(sampler2D(s, oxide_sampler_s), uv, 0.0)`: naga rejects implicit-derivative sampling outside uniform control flow, and `blur.frag` samples in a loop that `break`s. The preview's pictures have one level, so level 0 is the same picture. `samplerCube` is an error.
+  - **Inserted lines** are mapped back through `Inserted { at, n }`. GLSL 450 gets its switches after its `#version` line, mapped back the same way.
+- **The renderer (`oxide_render::shader_preview`):**
+  - **Textures:** `Program::textures` (2D float textures by name, group, binding) and `samplers` (one linear sampler, clamped to the edge). `ShaderPreview::set_image(name, Option<Image>)` gives a texture a picture, kept through programs; otherwise it shows the sample picture (a gradient, soft blobs, a grid with dots: so blur, refraction and tone all show). The bind groups are made again when an image changes.
+  - **Image orientation:** an image's top row is at `v` = 0, WebGL's default (`UNPACK_FLIP_Y` off), which `art.frag` assumes. Three.js flips its image textures, and GL render targets are bottom-up, so a Three.js pass that samples another pass's output (`frost`, `glass`, `blur`) sees the sample picture upside down. There's no way to tell those apart from the source; the picture works either way.
+  - **Meshes:** a colour attribute at location 3 (four corners blended); OxIDE's vertex stage (WGSL and Metal) passes it on at 2. Each mesh is also uploaded with `v` from the bottom, used for a `y_up` (GLSL ES) program, as GL's meshes have it.
+  - **Built-ins:** `res`, `pixelRatio`/`dpr` (the view's new `scale`), `modelView`, `normalMatrix` (the model-view's rotation; a `mat3` takes its corner) and `cameraPosition`.
+  - **`OXIDE_FRAGMENT`:** a fragment stage for a vertex shader with no fragment shader beside it: flat, with a 24 px grid. It replaces D-554's error ("put `lit.frag` beside it"): `quad.vert` is shared by three passes with other names, and drawing it shows what it does with the mesh.
+- **Switches:** `Program::defines` lists the names a source tests and doesn't define, leaving out `GL_*` and `__*`. `ShaderPreviewContribution::prepare` now takes the ones turned on.
+  - **GLSL:** `#define NAME 1` before the shader's lines.
+  - **Metal:** the same, then `#line 1`, so Metal's errors keep their lines.
+  - **WGSL** has no preprocessor.
+- **Metal textures,** for parity: `texture2d<float|half> name [[texture(n)]]` and `sampler name [[sampler(n)]]`. wgpu-hal's Metal backend counts textures and samplers apart, in the layout's order (as buffers, D-556), so slot *n* is binding 500 + *n* (textures) or 700 + *n* (samplers). A skipped slot gets a nameless texture, which has no row in the panel.
+- **The pane:**
+  - **A texture's row:** its picture's name ("Sample picture" until one's chosen, or why it couldn't be read), then Choose Image…. That opens the system's open panel (`choose_files`); the picture is read on a thread (`read_image`, the `image` crate, scaled to 4,096 px at most) and comes back through a queue and a wake.
+  - **A switch's row:** a checkbox (`#define NAME`); checking it compiles again.
+  - **Reset** also puts back the pictures and switches.
+- **Not done:** GLSL ES 3.0 (`#version 300 es`) isn't rewritten; it's another dialect (`in`/`out`, `texture`), which none of these shaders use. Revisit when a shader needs it.
+- **Checked:**
+  - All eight site shaders, through `prepare` and the renderer's thread, with `FINAL` off and on: each compiled and drew a frame, with no uncaptured GPU errors.
+  - Snapshots of the copies:
+    - `glass.frag` and `blur.frag` on the sample picture, with their uniforms, `u_src`'s row and `blur`'s `FINAL` checkbox;
+    - `mesh.vert`'s colour gradient;
+    - `art.frag`: white with every uniform at 1 (`u_cover` of 1 × 1 samples the picture's corner), as expected until it's set.
+  - A switch: a two-colour shader whose snapshot turned from blue to red when its `RED` box was clicked.
+  - New fixtures (`webgl.vert`/`.frag`, `three.vert`/`.frag`) in snapshots: Three.js's stripes lit on the sphere, WebGL's blur with its `u_img` row and `GRAIN` switch. A Metal shader sampling `[[texture(1)]]` drew the sample picture.
+  - Tests:
+    - the rewrite's pieces (switches, names to places, texture calls, mapped lines);
+    - the fixtures' programs;
+    - errors placed on their lines;
+    - a texture taking an image by name and back;
+    - Metal's switch (an error on its line with it on) and texture;
+    - reading a picture, a large one scaled, a bad one's message.
+- **Not checked live:** Choose Image… itself. The open panel needs a person, and snapshots can't drive it. Reading a picture and handing an image to the renderer are each tested.

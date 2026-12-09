@@ -21,6 +21,7 @@
 /// The documentation's screenshots of this crate's pages (D-1045).
 #[path = "../docs/shots.rs"]
 pub mod doc_shots;
+mod glsl_es;
 mod metal;
 pub mod preview;
 

@@ -1,18 +1,29 @@
-//! The shader preview's language side (D-554):
+//! The shader preview's language side (D-554, D-1121):
 //! a shader file's text turned into the WGSL [`Program`] the preview's
-//! renderer draws, its uniforms found, or its errors where they are.
+//! renderer draws, its uniforms and textures found, or its errors where
+//! they are.
 //!
 //! - **WGSL** is parsed and checked by naga, and drawn as it is.
 //! - **GLSL 450** (Vulkan-style) is read by naga and written out as WGSL. A
 //!   vertex shader and its fragment shader are paired by name (`lit.vert`
-//!   with `lit.frag`): either opens the pair.
-//! - **The Book of Shaders' style** (GLSL ES: no `#version`, loose
-//!   `uniform`s, `gl_FragColor`) is rewritten into GLSL 450 first: the
-//!   uniforms gathered into a block, `gl_FragColor` an output, and
-//!   `gl_FragCoord` measured from the bottom, as WebGL's is.
-//! - **Uniforms** come from naga's module: every `var<uniform>` (a block in
-//!   GLSL), its group, binding and size, and its fields' names, offsets and
-//!   types, as naga lays them out.
+//!   with `lit.frag`): either opens the pair. A vertex shader with no
+//!   fragment shader beside it is drawn with the preview's own
+//!   ([`OXIDE_FRAGMENT`]).
+//! - **GLSL ES 1.0** (WebGL's and Three.js's: no `#version`, loose
+//!   `uniform`s, `attribute`, `varying`, `gl_FragColor`, `texture2D`) is
+//!   rewritten into GLSL 450 first ([`es`]): the uniforms of both stages
+//!   gathered into one block, attributes onto the mesh's by name, varyings
+//!   paired by name, samplers split into a texture and a sampler,
+//!   `gl_FragCoord` measured from the bottom, and Three.js's built-ins
+//!   (`position`, `uv`, `projectionMatrix`, `modelViewMatrix`, …) declared
+//!   where a shader uses them without declaring them.
+//! - **Switches:** the names a shader tests with `#ifdef` (and doesn't
+//!   define) are the program's `defines`; the ones turned on are defined
+//!   before the shader's own lines.
+//! - **Uniforms and textures** come from naga's module: every
+//!   `var<uniform>` (a block in GLSL), its group, binding and size, and its
+//!   fields' names, offsets and types, as naga lays them out; every 2D
+//!   texture and sampler.
 //!
 //! - **Metal** is read for its entry points and uniforms and compiled by
 //!   macOS's own Metal (`crate::metal`, D-556).
@@ -20,19 +31,21 @@
 use std::path::Path;
 
 use oxide_render::shader_preview::{
-    CompileError, Field, FieldKind, Program, Scalar, Stage, UniformBuffer,
+    CompileError, Field, FieldKind, OXIDE_FRAGMENT, Program, Scalar, Stage, TextureSlot,
+    UniformBuffer,
 };
 
-/// A shader file as a preview's program, or why it can't be one.
-pub fn prepare(path: &Path, text: &str) -> Result<Program, Vec<CompileError>> {
+/// A shader file as a preview's program, or why it can't be one; `defines`
+/// are the switches turned on (of those a program found, `Program::defines`).
+pub fn prepare(path: &Path, text: &str, defines: &[String]) -> Result<Program, Vec<CompileError>> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
         "wgsl" => wgsl(text),
-        "metal" => crate::metal::prepare(text),
-        _ => glsl(path, &ext, text),
+        "metal" => crate::metal::prepare(text, defines),
+        _ => glsl(path, &ext, text, defines),
     }
 }
 
@@ -47,17 +60,6 @@ fn wgsl(text: &str) -> Result<Program, Vec<CompileError>> {
         vec![error(at, message(e.message(), label.as_deref()))]
     })?;
     validate(&module, text)?;
-    from_module(&module, text, text, false)
-}
-
-/// The program for a checked module whose WGSL is `vertex_wgsl` and
-/// `fragment_wgsl` (one file's, or a pair's).
-fn from_module(
-    module: &naga::Module,
-    vertex_wgsl: &str,
-    fragment_wgsl: &str,
-    y_up: bool,
-) -> Result<Program, Vec<CompileError>> {
     let entry = |stage| {
         module
             .entry_points
@@ -71,33 +73,82 @@ fn from_module(
         )]);
     };
     let vertex = entry(naga::ShaderStage::Vertex).map(|entry| Stage {
-        source: vertex_wgsl.to_string(),
+        source: text.to_string(),
         entry,
     });
-    let uniforms = uniforms(module);
-    check_groups(&uniforms, vertex.is_some())?;
-    Ok(Program {
+    let mut program = Program {
         vertex,
         fragment: Stage {
-            source: fragment_wgsl.to_string(),
+            source: text.to_string(),
             entry: fragment,
         },
-        uniforms,
-        y_up,
-        native: false,
-    })
+        ..Default::default()
+    };
+    add_resources(&mut program, &module)?;
+    check_groups(&program)?;
+    Ok(program)
+}
+
+/// A module's uniform buffers, textures and samplers added to `program`'s
+/// (a pair's stages share theirs: one per group and binding, and two that
+/// differ there are an error).
+fn add_resources(program: &mut Program, module: &naga::Module) -> Result<(), Vec<CompileError>> {
+    let clash = |a: &str, b: &str, group: u32, binding: u32| {
+        vec![CompileError::general(format!(
+            "`{a}` and `{b}` share set {group} binding {binding} but differ."
+        ))]
+    };
+    for u in uniforms(module) {
+        match program
+            .uniforms
+            .iter()
+            .find(|x| (x.group, x.binding) == (u.group, u.binding))
+        {
+            Some(x) if *x != u => return Err(clash(&x.name, &u.name, u.group, u.binding)),
+            Some(_) => {}
+            None => program.uniforms.push(u),
+        }
+    }
+    let (textures, samplers) = images(module)?;
+    for t in textures {
+        match program
+            .textures
+            .iter()
+            .find(|x| (x.group, x.binding) == (t.group, t.binding))
+        {
+            Some(x) if *x != t => return Err(clash(&x.name, &t.name, t.group, t.binding)),
+            Some(_) => {}
+            None => program.textures.push(t),
+        }
+    }
+    for s in samplers {
+        if !program.samplers.contains(&s) {
+            program.samplers.push(s);
+        }
+    }
+    Ok(())
 }
 
 /// OxIDE's vertex stage uses bind group 3 (D-553): a fragment shader on its
 /// own keeps to groups 0 to 2.
-fn check_groups(uniforms: &[UniformBuffer], own_vertex: bool) -> Result<(), Vec<CompileError>> {
-    let too_high: Vec<_> = uniforms
+fn check_groups(program: &Program) -> Result<(), Vec<CompileError>> {
+    let own_vertex = program.vertex.is_none();
+    let bindings = program
+        .uniforms
         .iter()
-        .filter(|u| u.group > 3 || (u.group == 3 && !own_vertex))
-        .map(|u| {
+        .map(|u| (u.name.clone(), u.group))
+        .chain(program.textures.iter().map(|t| (t.name.clone(), t.group)))
+        .chain(
+            program
+                .samplers
+                .iter()
+                .map(|&(g, b)| (format!("sampler {b}"), g)),
+        );
+    let too_high: Vec<_> = bindings
+        .filter(|&(_, group)| group > 3 || (group == 3 && own_vertex))
+        .map(|(name, group)| {
             CompileError::general(format!(
-                "`{}` is in bind group {}: the preview's own vertex stage uses group 3, so a fragment shader's uniforms use groups 0 to 2.",
-                u.name, u.group
+                "`{name}` is in bind group {group}: the preview's own vertex stage uses group 3, so a fragment shader's uniforms use groups 0 to 2."
             ))
         })
         .collect();
@@ -285,10 +336,60 @@ fn kind(inner: &naga::TypeInner) -> Option<FieldKind> {
     }
 }
 
+/// Textures, and samplers by group and binding.
+type Images = (Vec<TextureSlot>, Vec<(u32, u32)>);
+
+/// Every 2D texture and sampler the module declares: the textures by name,
+/// the samplers by group and binding. Other kinds of texture (cubes,
+/// arrays, depth, integers) and comparison samplers are errors: the preview
+/// has only 2D pictures and one sampler.
+fn images(module: &naga::Module) -> Result<Images, Vec<CompileError>> {
+    let mut textures = Vec::new();
+    let mut samplers = Vec::new();
+    for (_, var) in module.global_variables.iter() {
+        let (naga::AddressSpace::Handle, Some(binding)) = (var.space, &var.binding) else {
+            continue;
+        };
+        let name = var
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("texture{}", binding.binding));
+        match &module.types[var.ty].inner {
+            naga::TypeInner::Image {
+                dim: naga::ImageDimension::D2,
+                arrayed: false,
+                class:
+                    naga::ImageClass::Sampled {
+                        kind: naga::ScalarKind::Float,
+                        multi: false,
+                    },
+            } => textures.push(TextureSlot {
+                name,
+                group: binding.group,
+                binding: binding.binding,
+            }),
+            naga::TypeInner::Sampler { comparison: false } => {
+                samplers.push((binding.group, binding.binding));
+            }
+            _ => {
+                return Err(vec![CompileError::general(format!(
+                    "`{name}`: the preview gives 2D float textures and their samplers only."
+                ))]);
+            }
+        }
+    }
+    Ok((textures, samplers))
+}
+
 // ── GLSL ─────────────────────────────────────────────────────────────────
 
 /// A GLSL file (and its pair) as WGSL.
-fn glsl(path: &Path, ext: &str, text: &str) -> Result<Program, Vec<CompileError>> {
+fn glsl(
+    path: &Path,
+    ext: &str,
+    text: &str,
+    defines: &[String],
+) -> Result<Program, Vec<CompileError>> {
     let stage = match ext {
         "vert" | "vs" => naga::ShaderStage::Vertex,
         "frag" | "fs" => naga::ShaderStage::Fragment,
@@ -300,106 +401,127 @@ fn glsl(path: &Path, ext: &str, text: &str) -> Result<Program, Vec<CompileError>
             ))]);
         }
     };
-    let (this, y_up) = glsl_module(text, stage)?;
-    // Its pair, by name: a vertex shader needs its fragment shader.
-    let pair_ext = match stage {
-        naga::ShaderStage::Vertex => ["frag", "fs"],
-        _ => ["vert", "vs"],
+    let vertex_first = stage == naga::ShaderStage::Vertex;
+    // Its pair, by name: `lit.vert` with `lit.frag`.
+    let pair_ext = if vertex_first {
+        ["frag", "fs"]
+    } else {
+        ["vert", "vs"]
     };
-    let pair = pair_ext
+    let pair = match pair_ext
         .iter()
         .map(|e| path.with_extension(e))
-        .find(|p| p.is_file());
-    let other = match &pair {
+        .find(|p| p.is_file())
+    {
         Some(p) => {
-            let src = std::fs::read_to_string(p)
+            let src = std::fs::read_to_string(&p)
                 .map_err(|e| vec![CompileError::general(format!("{}: {e}", p.display()))])?;
-            let other_stage = match stage {
-                naga::ShaderStage::Vertex => naga::ShaderStage::Fragment,
-                _ => naga::ShaderStage::Vertex,
-            };
-            let name = p.file_name().map(|n| n.to_string_lossy().to_string());
-            let (m, _) = glsl_module(&src, other_stage).map_err(|errs| {
-                errs.into_iter()
-                    .map(|mut e| {
-                        e.message = format!(
-                            "{} (line {}): {}",
-                            name.as_deref().unwrap_or("its pair"),
-                            e.line + 1,
-                            e.message
-                        );
-                        e.line = 0;
-                        e.column = 0;
-                        e.length = 0;
-                        e
-                    })
-                    .collect::<Vec<_>>()
-            })?;
-            Some(m)
-        }
-        None if stage == naga::ShaderStage::Vertex => {
-            return Err(vec![CompileError::general(format!(
-                "A vertex shader is drawn with its fragment shader: put `{}` beside it.",
-                path.with_extension("frag")
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            ))]);
+            let name = p
+                .file_name()
+                .map_or_else(|| "its pair".into(), |n| n.to_string_lossy().to_string());
+            Some((name, src))
         }
         None => None,
     };
-    let (vertex, fragment) = match stage {
-        naga::ShaderStage::Vertex => (Some(this), other.expect("a pair")),
-        _ => (other, this),
+    let pair_text = pair.as_ref().map(|(_, t)| t.as_str());
+    let (vertex_text, fragment_text) = if vertex_first {
+        (Some(text), pair_text)
+    } else {
+        (pair_text, Some(text))
     };
-    let fragment_wgsl = to_wgsl(&fragment)?;
-    let mut program = from_module(&fragment, &fragment_wgsl, &fragment_wgsl, y_up)?;
-    if let Some(v) = vertex {
-        let entry = v
-            .entry_points
-            .iter()
-            .find(|e| e.stage == naga::ShaderStage::Vertex)
-            .map(|e| e.name.clone())
-            .unwrap_or_else(|| "main".into());
-        program.vertex = Some(Stage {
-            source: to_wgsl(&v)?,
-            entry,
-        });
-        // Both stages' uniforms, one buffer per group and binding.
-        for u in uniforms(&v) {
-            match program
-                .uniforms
-                .iter()
-                .find(|x| (x.group, x.binding) == (u.group, u.binding))
-            {
-                Some(x) if *x != u => {
-                    return Err(vec![CompileError::general(format!(
-                        "`{}` and `{}` share set {} binding {} but differ.",
-                        x.name, u.name, u.group, u.binding
-                    ))]);
-                }
-                Some(_) => {}
-                None => program.uniforms.push(u),
+    // The pair's errors are put at this file's start, naming the pair.
+    let in_pair = |errs: Vec<CompileError>| -> Vec<CompileError> {
+        let name = pair.as_ref().map_or("its pair", |(n, _)| n.as_str());
+        errs.into_iter()
+            .map(|e| CompileError::general(format!("{name} (line {}): {}", e.line + 1, e.message)))
+            .collect()
+    };
+    // The switches either stage tests; those turned on are defined in both.
+    let mut found = Vec::new();
+    for t in [vertex_text, fragment_text].into_iter().flatten() {
+        for s in crate::glsl_es::switches(t) {
+            if !found.contains(&s) {
+                found.push(s);
             }
         }
     }
+    let on: Vec<String> = found
+        .iter()
+        .filter(|s| defines.contains(s))
+        .cloned()
+        .collect();
+    let shared = crate::glsl_es::Shared::new(vertex_text, fragment_text);
+    let compile = |src: &str, st: naga::ShaderStage| {
+        let this = (st == naga::ShaderStage::Vertex) == vertex_first;
+        glsl_module(src, st, &shared, &on).map_err(|e| if this { e } else { in_pair(e) })
+    };
+    let vertex = vertex_text
+        .map(|t| compile(t, naga::ShaderStage::Vertex))
+        .transpose()?;
+    let fragment = fragment_text
+        .map(|t| compile(t, naga::ShaderStage::Fragment))
+        .transpose()?;
+    // GLSL ES's `y` runs up: its fragment shader's, or a lone vertex
+    // shader's.
+    let y_up = fragment_text
+        .or(vertex_text)
+        .is_some_and(crate::glsl_es::is_es);
+    let mut program = Program {
+        y_up,
+        defines: found,
+        ..Default::default()
+    };
+    match &fragment {
+        Some(f) => {
+            program.fragment = Stage {
+                source: to_wgsl(f)?,
+                entry: entry_name(f, naga::ShaderStage::Fragment),
+            };
+            add_resources(&mut program, f)?;
+        }
+        // A vertex shader alone: drawn with the preview's fragment stage.
+        None => {
+            program.fragment = Stage {
+                source: OXIDE_FRAGMENT.to_string(),
+                entry: "oxide_fragment".into(),
+            };
+        }
+    }
+    if let Some(v) = &vertex {
+        program.vertex = Some(Stage {
+            source: to_wgsl(v)?,
+            entry: entry_name(v, naga::ShaderStage::Vertex),
+        });
+        add_resources(&mut program, v)?;
+    }
+    check_groups(&program)?;
     Ok(program)
 }
 
-/// A GLSL stage as a checked naga module, and whether it was the Book of
-/// Shaders' style (rewritten, its `y` up).
+fn entry_name(module: &naga::Module, stage: naga::ShaderStage) -> String {
+    module
+        .entry_points
+        .iter()
+        .find(|e| e.stage == stage)
+        .map_or_else(|| "main".into(), |e| e.name.clone())
+}
+
+/// A GLSL stage as a checked naga module: GLSL ES rewritten into GLSL 450
+/// first (`crate::glsl_es`), the switches turned on defined, and errors put
+/// back on the shader's own lines.
 fn glsl_module(
     text: &str,
     stage: naga::ShaderStage,
-) -> Result<(naga::Module, bool), Vec<CompileError>> {
-    let es = !text.lines().any(|l| l.trim_start().starts_with("#version"));
-    let (source, shift) = if es && stage == naga::ShaderStage::Fragment {
-        book_of_shaders(text)
+    shared: &crate::glsl_es::Shared,
+    defines: &[String],
+) -> Result<naga::Module, Vec<CompileError>> {
+    let (source, inserted) = if crate::glsl_es::is_es(text) {
+        crate::glsl_es::rewrite(text, stage == naga::ShaderStage::Vertex, shared, defines)?
     } else {
-        (text.to_string(), 0)
+        crate::glsl_es::with_defines(text, defines)
     };
     let back = |e: CompileError| CompileError {
-        line: e.line.saturating_sub(shift),
+        line: inserted.back(e.line),
         ..e
     };
     let module = naga::front::glsl::Frontend::default()
@@ -414,7 +536,7 @@ fn glsl_module(
                 .collect::<Vec<_>>()
         })?;
     validate(&module, &source).map_err(|v| v.into_iter().map(back).collect::<Vec<_>>())?;
-    Ok((module, es))
+    Ok(module)
 }
 
 fn to_wgsl(module: &naga::Module) -> Result<String, Vec<CompileError>> {
@@ -426,72 +548,6 @@ fn to_wgsl(module: &naga::Module) -> Result<String, Vec<CompileError>> {
     .map_err(|e| vec![CompileError::general(e.as_inner().to_string())])?;
     naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
         .map_err(|e| vec![CompileError::general(format!("as WGSL: {e}"))])
-}
-
-/// The Book of Shaders' GLSL ES as GLSL 450, and how many lines it put
-/// before the shader's own (to put errors back where they were):
-///
-/// - `#version 450` first, then one line of declarations: the loose
-///   `uniform`s gathered into a block (with `u_resolution`, which
-///   `gl_FragCoord` needs, if the shader has none), the output for
-///   `gl_FragColor`, and `oxide_frag_coord()`, `gl_FragCoord` from the
-///   bottom;
-/// - the shader's own lines after, each where it was: `precision`
-///   statements and `#ifdef GL_ES … #endif` blocks blanked, loose uniforms
-///   blanked (they're in the block), `gl_FragColor` and `gl_FragCoord`
-///   renamed.
-fn book_of_shaders(text: &str) -> (String, usize) {
-    let mut fields = Vec::new();
-    let mut body = Vec::new();
-    let mut in_es = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("#ifdef GL_ES") {
-            in_es = true;
-            body.push(String::new());
-            continue;
-        }
-        if in_es {
-            if t.starts_with("#endif") {
-                in_es = false;
-            }
-            body.push(String::new());
-            continue;
-        }
-        if t.starts_with("precision ") {
-            body.push(String::new());
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("uniform ")
-            && !rest.contains('{')
-            && !rest.contains("sampler")
-        {
-            // `uniform vec2 u_resolution;` (or with a precision first).
-            let decl = rest
-                .trim_end_matches(';')
-                .split_whitespace()
-                .filter(|w| !matches!(*w, "lowp" | "mediump" | "highp"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            fields.push(format!("{decl};"));
-            body.push(String::new());
-            continue;
-        }
-        body.push(
-            line.replace("gl_FragColor", "oxide_frag_color")
-                .replace("gl_FragCoord", "oxide_frag_coord()"),
-        );
-    }
-    if !fields.iter().any(|f| f.ends_with(" u_resolution;")) {
-        fields.push("vec2 u_resolution;".into());
-    }
-    let header = format!(
-        "layout(set = 0, binding = 0) uniform OxideUniforms {{ {} }}; \
-         layout(location = 0) out vec4 oxide_frag_color; \
-         vec4 oxide_frag_coord() {{ return vec4(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y, gl_FragCoord.z, gl_FragCoord.w); }}",
-        fields.join(" ")
-    );
-    (format!("#version 450\n{header}\n{}\n", body.join("\n")), 2)
 }
 
 #[cfg(test)]
@@ -510,7 +566,7 @@ mod tests {
 
     fn program(name: &str) -> Program {
         let (path, text) = fixture(name);
-        prepare(&path, &text).unwrap_or_else(|e| panic!("{name}: {e:?}"))
+        prepare(&path, &text, &[]).unwrap_or_else(|e| panic!("{name}: {e:?}"))
     }
 
     fn user_fields(p: &Program) -> Vec<(String, FieldKind)> {
@@ -559,7 +615,7 @@ mod tests {
     #[test]
     fn errors_are_placed() {
         let (path, text) = fixture("broken.wgsl");
-        let errs = prepare(&path, &text).unwrap_err();
+        let errs = prepare(&path, &text, &[]).unwrap_err();
         let line = text
             .lines()
             .position(|l| l.contains("return vec3f"))
@@ -567,7 +623,7 @@ mod tests {
         assert_eq!(errs[0].line, line, "{errs:?}");
         eprintln!("BROKEN: {}", errs[0].message);
         assert!(!errs[0].message.contains("naga::"), "{}", errs[0].message);
-        let errs = prepare(Path::new("x.wgsl"), "fn f() -> i32 { return 1.5 }").unwrap_err();
+        let errs = prepare(Path::new("x.wgsl"), "fn f() -> i32 { return 1.5 }", &[]).unwrap_err();
         assert_eq!(errs[0].line, 0, "{errs:?}");
         assert!(!errs[0].message.is_empty());
     }
@@ -590,12 +646,15 @@ mod tests {
             assert_eq!(fields, ["albedo", "light_dir", "twist"], "{name}");
             assert_eq!(p.uniforms.len(), 2, "{name}");
         }
+        // A vertex shader alone: the preview's fragment stage draws it.
         let lone = prepare(
             Path::new("/nowhere/lone.vert"),
             "#version 450\nvoid main() { gl_Position = vec4(0.0); }",
+            &[],
         )
-        .unwrap_err();
-        assert!(lone[0].message.contains("lone.frag"), "{lone:?}");
+        .unwrap();
+        assert!(lone.vertex.is_some());
+        assert_eq!(lone.fragment.entry, "oxide_fragment");
     }
 
     #[test]
@@ -613,8 +672,91 @@ mod tests {
         assert_eq!(p.user_fields().count(), 0, "all three are built-ins");
         // An error is put back on the shader's own line.
         let text = "uniform float u_time;\nvoid main() {\n    gl_FragColor = vec4(u_tme);\n}\n";
-        let errs = prepare(Path::new("e.frag"), text).unwrap_err();
+        let errs = prepare(Path::new("e.frag"), text, &[]).unwrap_err();
         assert_eq!(errs[0].line, 2, "{errs:?}");
+    }
+
+    /// WebGL's GLSL ES pair: the attribute on the mesh's position, the
+    /// varying in both stages, the sampler a texture, `u_res` and `u_dpr`
+    /// built-ins, and `GRAIN` a switch, defined only when it's on.
+    #[test]
+    fn webgl_pairs_are_rewritten() {
+        for name in ["webgl.vert", "webgl.frag"] {
+            let p = program(name);
+            assert!(p.y_up && p.vertex.is_some(), "{name}");
+            assert_eq!(p.textures.len(), 1, "{name}");
+            assert_eq!(p.textures[0].name, "u_img");
+            assert_eq!(p.samplers.len(), 1);
+            assert_eq!(p.defines, ["GRAIN"]);
+            let fields: Vec<_> = user_fields(&p).into_iter().map(|f| f.0).collect();
+            assert_eq!(fields, ["u_radius"], "{name}");
+        }
+        let (path, text) = fixture("webgl.frag");
+        let off = prepare(&path, &text, &[]).unwrap();
+        let on = prepare(&path, &text, &["GRAIN".into()]).unwrap();
+        assert_ne!(off.fragment.source, on.fragment.source, "GRAIN defined");
+        assert!(on.fragment.source.contains("sin("));
+    }
+
+    /// Three.js's built-ins declared where they're used, filled in by the
+    /// preview; its uniforms in the panel.
+    #[test]
+    fn three_js_built_ins_are_declared() {
+        let p = program("three.vert");
+        let names: Vec<_> = p.uniforms[0]
+            .fields
+            .iter()
+            .map(|f| f.name.clone())
+            .collect();
+        for n in [
+            "projectionMatrix",
+            "modelViewMatrix",
+            "normalMatrix",
+            "uTime",
+        ] {
+            assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+        }
+        assert!(p.animated());
+        let fields: Vec<_> = user_fields(&p).into_iter().map(|f| f.0).collect();
+        assert_eq!(fields, ["uColor", "uStripes"]);
+    }
+
+    /// GLSL ES's mistakes the preview can name, on their lines: an
+    /// attribute the mesh hasn't, a varying only a vertex shader could
+    /// give, a cube texture.
+    #[test]
+    fn glsl_es_errors_are_placed() {
+        let err = |path: &str, text: &str| prepare(Path::new(path), text, &[]).unwrap_err();
+        let e = err(
+            "/nowhere/a.vert",
+            "attribute vec3 position;\nattribute float a_weight;\nvoid main() { gl_Position = vec4(position * a_weight, 1.0); }",
+        );
+        assert_eq!(e[0].line, 1, "{e:?}");
+        let e = err(
+            "/nowhere/b.frag",
+            "varying vec3 v_world;\nvoid main() { gl_FragColor = vec4(v_world, 1.0); }",
+        );
+        assert_eq!(e[0].line, 0, "{e:?}");
+        assert!(e[0].message.contains("vertex shader"), "{e:?}");
+        let e = err(
+            "/nowhere/c.frag",
+            "\nuniform samplerCube u_sky;\nvoid main() { gl_FragColor = vec4(1.0); }",
+        );
+        assert_eq!(e[0].line, 1, "{e:?}");
+        // A lone fragment shader's `vUv` is the preview's `uv`, from the
+        // bottom; a naga error after the inserted lines is on its own line.
+        let ok = prepare(
+            Path::new("/nowhere/d.frag"),
+            "varying vec2 vUv;\nvoid main() { gl_FragColor = vec4(vUv, 0.0, 1.0); }",
+            &[],
+        )
+        .unwrap();
+        assert!(ok.vertex.is_none() && ok.y_up);
+        let e = err(
+            "/nowhere/e.frag",
+            "#define X 1\nvoid main() {\n  gl_FragColor = vec4(nope);\n}",
+        );
+        assert_eq!(e[0].line, 2, "{e:?}");
     }
 
     /// The renderer draws what this makes: each fixture's program
@@ -631,6 +773,8 @@ mod tests {
             "checker.frag",
             "lit.vert",
             "book-of-shaders.frag",
+            "webgl.vert",
+            "three.frag",
         ];
         for name in names {
             preview.set_program(program(name));

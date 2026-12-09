@@ -582,17 +582,24 @@ pub type TemplateDetails =
 #[derive(Clone)]
 pub struct ShaderPreviewContribution {
     pub extensions: Vec<&'static str>,
-    pub prepare: fn(
-        &std::path::Path,
-        &str,
-    ) -> Result<
-        oxide_render::shader_preview::Program,
-        Vec<oxide_render::shader_preview::CompileError>,
-    >,
+    /// The file's path and text, and the switches turned on (of the
+    /// program's `defines`).
+    pub prepare: ShaderPrepare,
     /// The language's part of the header's info line (D-1112), as
     /// `PreviewContribution::info`.
     pub info: Option<fn(&std::path::Path, &str) -> String>,
 }
+
+/// A shader file's path and text, and the switches turned on, as the
+/// preview's program or its errors (`ShaderPreviewContribution::prepare`).
+pub type ShaderPrepare = fn(
+    &std::path::Path,
+    &str,
+    &[String],
+) -> Result<
+    oxide_render::shader_preview::Program,
+    Vec<oxide_render::shader_preview::CompileError>,
+>;
 
 #[derive(Clone)]
 pub struct PreviewContribution {

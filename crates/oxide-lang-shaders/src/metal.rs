@@ -5,26 +5,42 @@
 //! - **the entry points:** the first `fragment` function, and a `vertex`
 //!   function if there is one; without one, OxIDE's is added to the source
 //!   (`oxide_vertex`: the mesh's position, normal and uv at
-//!   `[[attribute(0..2)]]`; out `uv` at `[[user(locn0)]]` and the normal at
-//!   `[[user(locn1)]]`), its matrices in a buffer after the shader's own;
+//!   `[[attribute(0..2)]]`, its colour at `(3)`; out `uv` at
+//!   `[[user(locn0)]]`, the normal at `(locn1)` and the colour at `(locn2)`), its matrices in a buffer after the shader's own;
 //! - **the uniforms:** each entry point's `constant T &name [[buffer(n)]]`
 //!   (or `constant T *name`), and struct `T`'s fields laid out by Metal's
 //!   rules (a `float3` takes 16 bytes, a matrix columns of vectors).
 //!
+//! - **the textures and samplers:** each `texture2d<float> name
+//!   [[texture(n)]]` and `sampler name [[sampler(n)]]` (D-1121);
+//! - **the switches** it tests (`#ifdef NAME`), those turned on defined
+//!   before its first line, then `#line 1`.
+//!
 //! Each buffer slot becomes binding `n` of group 0 (the renderer's layout
 //! gives group 0's bindings slots in order), gaps filled with small empty
-//! buffers, so slot `n` is what the shader reads. Off macOS, Metal isn't
+//! buffers, so slot `n` is what the shader reads. Textures and samplers
+//! are counted apart, so theirs are bindings 500 + `n` and 700 + `n`. Off macOS, Metal isn't
 //! there to compile them: the preview says so.
 
 use std::collections::BTreeMap;
 
 use oxide_render::shader_preview::{
-    CompileError, Field, FieldKind, Program, Scalar, Stage, UniformBuffer,
+    CompileError, Field, FieldKind, Program, Scalar, Stage, TextureSlot, UniformBuffer,
 };
+
+/// Texture slot `n` is group 0's binding `TEXTURE_BINDING + n`, sampler
+/// slot `n` `SAMPLER_BINDING + n`: after the buffers, each kind in slot
+/// order, as wgpu-hal's Metal backend counts each kind's slots in the
+/// layout's order.
+const TEXTURE_BINDING: u32 = 500;
+const SAMPLER_BINDING: u32 = 700;
 use regex::Regex;
 
-/// A Metal file as a native program, or why not.
-pub fn prepare(text: &str) -> Result<Program, Vec<CompileError>> {
+/// A Metal file as a native program, or why not; `defines`: the switches
+/// turned on (of those it tests, `crate::glsl_es::switches`), defined
+/// before its first line, a `#line 1` after them so Metal's errors keep
+/// their lines.
+pub fn prepare(text: &str, defines: &[String]) -> Result<Program, Vec<CompileError>> {
     if !cfg!(target_os = "macos") {
         return Err(vec![CompileError::general(
             "Metal shaders are drawn with macOS's own Metal compiler: open this on a Mac to see it.",
@@ -62,6 +78,20 @@ pub fn prepare(text: &str) -> Result<Program, Vec<CompileError>> {
     add(fragment_at)?;
     if let Some((_, at)) = &vertex {
         add(*at)?;
+    }
+    // Its textures and samplers, by slot.
+    let mut textures: BTreeMap<u32, String> = BTreeMap::new();
+    let mut samplers: Vec<u32> = Vec::new();
+    for at in std::iter::once(fragment_at).chain(vertex.as_ref().map(|v| v.1)) {
+        let (t, s) = images(&code, at)?;
+        for (slot, name) in t {
+            textures.entry(slot).or_insert(name);
+        }
+        for slot in s {
+            if !samplers.contains(&slot) {
+                samplers.push(slot);
+            }
+        }
     }
     let structs = structs(&code);
     let mut uniforms = Vec::new();
@@ -138,6 +168,16 @@ pub fn prepare(text: &str) -> Result<Program, Vec<CompileError>> {
         }
     };
     uniforms.sort_by_key(|u| u.binding);
+    let found = crate::glsl_es::switches(text);
+    let mut prefix: String = found
+        .iter()
+        .filter(|s| defines.contains(s))
+        .map(|s| format!("#define {s} 1\n"))
+        .collect();
+    if !prefix.is_empty() {
+        prefix.push_str("#line 1\n");
+    }
+    let source = prefix + &source;
     Ok(Program {
         vertex: Some(Stage {
             source: source.clone(),
@@ -148,8 +188,21 @@ pub fn prepare(text: &str) -> Result<Program, Vec<CompileError>> {
             entry: fragment,
         },
         uniforms,
-        y_up: false,
         native: true,
+        defines: found,
+        // Every slot up to the last (a skipped one gets the sample
+        // picture, nameless, so the panel has no row for it).
+        textures: (0..textures.keys().next_back().map_or(0, |n| n + 1))
+            .map(|slot| TextureSlot {
+                name: textures.get(&slot).cloned().unwrap_or_default(),
+                group: 0,
+                binding: TEXTURE_BINDING + slot,
+            })
+            .collect(),
+        samplers: (0..samplers.iter().max().map_or(0, |n| n + 1))
+            .map(|slot| (0, SAMPLER_BINDING + slot))
+            .collect(),
+        ..Default::default()
     })
 }
 
@@ -157,13 +210,14 @@ pub fn prepare(text: &str) -> Result<Program, Vec<CompileError>> {
 fn oxide_vertex(slot: u32) -> String {
     format!(
         "\n// OxIDE's vertex function (the shader preview's, D-556).\n\
-struct OxideVertexIn {{ float3 position [[attribute(0)]]; float3 normal [[attribute(1)]]; float2 uv [[attribute(2)]]; }};\n\
-struct OxideVertexOut {{ float4 position [[position]]; float2 uv [[user(locn0)]]; float3 normal [[user(locn1)]]; }};\n\
+struct OxideVertexIn {{ float3 position [[attribute(0)]]; float3 normal [[attribute(1)]]; float2 uv [[attribute(2)]]; float3 color [[attribute(3)]]; }};\n\
+struct OxideVertexOut {{ float4 position [[position]]; float2 uv [[user(locn0)]]; float3 normal [[user(locn1)]]; float3 color [[user(locn2)]]; }};\n\
 struct OxideView {{ float4x4 mvp; float4x4 model; }};\n\
 vertex OxideVertexOut oxide_vertex(OxideVertexIn in [[stage_in]], constant OxideView &oxide_view [[buffer({slot})]]) {{\n\
     OxideVertexOut out;\n\
     out.position = oxide_view.mvp * float4(in.position, 1.0);\n\
     out.uv = in.uv;\n\
+    out.color = in.color;\n\
     out.normal = (oxide_view.model * float4(in.normal, 0.0)).xyz;\n\
     return out;\n\
 }}\n"
@@ -171,7 +225,7 @@ vertex OxideVertexOut oxide_vertex(OxideVertexIn in [[stage_in]], constant Oxide
 }
 
 /// The text with its comments blanked (same length, so places hold).
-fn without_comments(text: &str) -> String {
+pub(crate) fn without_comments(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -202,6 +256,50 @@ fn without_comments(text: &str) -> String {
 /// The `constant` buffers in the parameter list that starts at `at` (just
 /// after its `(`): slot, type, name.
 fn buffers(code: &str, at: usize) -> Vec<(u32, String, String)> {
+    let params = params(code, at);
+    let re =
+        Regex::new(r"constant\s+([\w:]+)\s*[&*]\s*(\w+)\s*\[\[\s*buffer\s*\(\s*(\d+)\s*\)\s*\]\]")
+            .unwrap();
+    re.captures_iter(params)
+        .filter_map(|c| Some((c[3].parse().ok()?, c[1].to_string(), c[2].to_string())))
+        .collect()
+}
+
+/// The textures and samplers in the parameter list that starts at `at`:
+/// each `texture2d<float> name [[texture(n)]]` (or `half`) by slot, and
+/// each `sampler name [[sampler(n)]]`'s slot. Other textures are errors:
+/// the preview has only 2D pictures.
+fn images(code: &str, at: usize) -> Result<Images, Vec<CompileError>> {
+    let params = params(code, at);
+    let texture =
+        Regex::new(r"\b(\w+)\s*(?:<([^>]*)>)?\s+(\w+)\s*\[\[\s*texture\s*\(\s*(\d+)\s*\)\s*\]\]")
+            .unwrap();
+    let sampler = Regex::new(r"\bsampler\s+\w+\s*\[\[\s*sampler\s*\(\s*(\d+)\s*\)\s*\]\]").unwrap();
+    let mut textures = Vec::new();
+    for c in texture.captures_iter(params) {
+        let args = c.get(2).map_or("", |m| m.as_str());
+        let kind = args.split(',').next().unwrap_or("").trim();
+        if &c[1] != "texture2d" || !matches!(kind, "float" | "half") {
+            return Err(vec![CompileError::general(format!(
+                "`{}` is a `{}`: the preview gives 2D float textures (`texture2d<float>`) only.",
+                &c[3],
+                c[0].split_whitespace().next().unwrap_or("")
+            ))]);
+        }
+        textures.push((c[4].parse().unwrap_or(0), c[3].to_string()));
+    }
+    let samplers = sampler
+        .captures_iter(params)
+        .filter_map(|c| c[1].parse().ok())
+        .collect();
+    Ok((textures, samplers))
+}
+
+/// Textures by slot and name, and samplers' slots.
+type Images = (Vec<(u32, String)>, Vec<u32>);
+
+/// The parameter list that starts at `at` (just after its `(`).
+fn params(code: &str, at: usize) -> &str {
     let mut depth = 1;
     let end = code[at..]
         .char_indices()
@@ -214,13 +312,7 @@ fn buffers(code: &str, at: usize) -> Vec<(u32, String, String)> {
             depth == 0
         })
         .map_or(code.len(), |(i, _)| at + i);
-    let params = &code[at..end];
-    let re =
-        Regex::new(r"constant\s+([\w:]+)\s*[&*]\s*(\w+)\s*\[\[\s*buffer\s*\(\s*(\d+)\s*\)\s*\]\]")
-            .unwrap();
-    re.captures_iter(params)
-        .filter_map(|c| Some((c[3].parse().ok()?, c[1].to_string(), c[2].to_string())))
-        .collect()
+    &code[at..end]
 }
 
 /// The structs: their members' types, names and array lengths, in order.
@@ -363,7 +455,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn fragment_alone_gets_oxides_vertex() {
-        let p = prepare(&fixture("rings.metal")).unwrap();
+        let p = prepare(&fixture("rings.metal"), &[]).unwrap();
         assert!(p.native);
         assert_eq!(p.fragment.entry, "fragment_main");
         assert_eq!(p.vertex.as_ref().unwrap().entry, "oxide_vertex");
@@ -384,7 +476,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn vertex_and_fragment() {
-        let p = prepare(&fixture("twist.metal")).unwrap();
+        let p = prepare(&fixture("twist.metal"), &[]).unwrap();
         assert_eq!(p.vertex.as_ref().unwrap().entry, "vertex_main");
         assert_eq!(p.uniforms.len(), 1);
         let u = &p.uniforms[0];
@@ -406,7 +498,7 @@ mod tests {
         use std::sync::Arc;
         let preview = ShaderPreview::new(Arc::new(|| {}));
         for name in ["rings.metal", "twist.metal"] {
-            preview.set_program(prepare(&fixture(name)).unwrap());
+            preview.set_program(prepare(&fixture(name), &[]).unwrap());
             preview.render(View {
                 mesh: Mesh::Sphere,
                 size: (64, 64),
@@ -437,7 +529,7 @@ mod tests {
             );
         }
         // A mistake is Metal's error, not a crash.
-        let mut broken = prepare(&fixture("rings.metal")).unwrap();
+        let mut broken = prepare(&fixture("rings.metal"), &[]).unwrap();
         broken.fragment.source = broken
             .fragment
             .source
@@ -457,5 +549,63 @@ mod tests {
                 if e[0].message.contains("nope") && e[0].line > 0),
             "{events:?}"
         );
+        // A texture and a sampler at slots 1 (slot 0 skipped) and 0,
+        // drawn with the sample picture.
+        let text = "#include <metal_stdlib>\nusing namespace metal;\nstruct V { float4 p [[position]]; float2 uv [[user(locn0)]]; };\nfragment float4 frag(V in [[stage_in]], texture2d<float> pic [[texture(1)]], sampler smp [[sampler(0)]]) {\n    return pic.sample(smp, in.uv);\n}\n";
+        let p = prepare(text, &[]).unwrap();
+        let names: Vec<_> = p.textures.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["", "pic"]);
+        assert_eq!(p.samplers, [(0, SAMPLER_BINDING)]);
+        preview.set_program(p);
+        preview.render(View {
+            size: (32, 32),
+            ..Default::default()
+        });
+        let mut events = Vec::new();
+        for _ in 0..2000 {
+            events.extend(preview.take_events());
+            if events.len() >= 2 || matches!(events.first(), Some(PreviewEvent::Compiled(Err(_)))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            events.first(),
+            Some(&PreviewEvent::Compiled(Ok(()))),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events.get(1), Some(PreviewEvent::Frame { .. })),
+            "{events:?}"
+        );
+        assert!(
+            prepare(&text.replace("texture2d<float>", "texturecube<float>"), &[]).is_err(),
+            "a cube texture"
+        );
+        // A switch: found, defined when on, Metal's errors still on the
+        // shader's own lines (`#line 1` after the definitions).
+        let text = "#include <metal_stdlib>\nusing namespace metal;\nfragment float4 frag() {\n#ifdef RED\n    return float4(1.0) + nope;\n#else\n    return float4(0.0, 0.0, 1.0, 1.0);\n#endif\n}\n";
+        for (on, ok) in [(false, true), (true, false)] {
+            let defines = if on { vec!["RED".to_string()] } else { vec![] };
+            let p = prepare(text, &defines).unwrap();
+            assert_eq!(p.defines, ["RED"]);
+            preview.set_program(p);
+            let mut events = Vec::new();
+            for _ in 0..2000 {
+                events.extend(preview.take_events());
+                if !events.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            match &events[0] {
+                PreviewEvent::Compiled(Ok(())) => assert!(ok, "RED on: {events:?}"),
+                PreviewEvent::Compiled(Err(e)) => {
+                    assert!(!ok, "RED off: {e:?}");
+                    assert_eq!(e[0].line, 4, "{e:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }
