@@ -1,0 +1,3 @@
+[alias]
+# OxIDE's build and release tasks (xtask/, D-1130): `cargo xtask help`.
+xtask = "run --quiet --package xtask --"

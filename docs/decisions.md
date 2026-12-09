@@ -14061,3 +14061,47 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Roadmap:** S20's single item is replaced by the ADR's items.
 - **Blocked on Chris:** the storage account, the domain, CI's credentials and the signing key. Everything but publishing can be built and tested against a local feed (`OXIDE_UPDATE_FEED`).
 - **Revisit:** an administrator prompt for apps in folders the user can't write; Windows and Linux installs with their ports; plugin updates sharing the feed's format.
+
+### D-1130 · `cargo xtask`: build and release tasks in Rust; `make-app.sh` and the notices script ported; `oxide-update`'s feed (user)
+
+- **What (Chris):** "Let's create a tooling crate for doing things in CI, etc." Asked, he chose:
+  - the `xtask` convention: `xtask/` at the root, run as `cargo xtask <task>` through an alias in `.cargo/config.toml`;
+  - ADR 0024's new tasks **and** ports of `tools/make-app.sh` and `tools/third-party-notices.sh`, one language for all tooling. This supersedes D-1103's choice of shell for the notices.
+- **The tasks** (`cargo xtask help`):
+  - `app [--build N] [--no-notarize] [STEP…]`: `make-app.sh`'s steps, the same names and order, plus `archive`, run after `notarize-app`. That step writes `dist/OxIDE-<version>-macos-aarch64.tar.gz`, the update's download, unpacks it again with the crates the updater will use (`tar`, `flate2`), and checks the copy with `codesign --verify --strict --deep`. `--no-notarize` leaves `archive` out as well, since only notarized archives are published. The archive is deterministic: no owners or times, symlinks kept, executables' modes kept.
+  - `notices [OUT]`: the third-party notices.
+  - `version`, and `set-version VERSION`: what the workflows' `perl` and `sed` lines did, now shared by both. It drops a leading `v` and spaces, checks the version and prints it.
+  - `update-key generate OUT`: an Ed25519 key, the private half base64 PKCS#8 in a new file readable by its owner alone, the public half printed. It won't overwrite a file.
+  - `feed add`, `feed sign` and `feed verify`, on a channel's feed (ADR 0024):
+    - `add` puts a release's full download or patch in the feed (made if missing), computing the size and SHA-256 itself; a release already there keeps its other downloads;
+    - `sign` refuses a feed that doesn't read, checks its own signature, and warns when the app doesn't hold the key;
+    - `verify` checks against the app's keys unless given others.
+  - On GitHub Actions, failures print as `::error::` annotations.
+- **`oxide-update`** (a platform crate, in `profile_boundary`'s list), the roadmap's first S20 item:
+  - **Its contents:** the feed's types (`Feed`, `Release`, `Artifact`, `Channel`, `Kind`), `verify` and `Feed::update`. `verify` checks the signature against every held key before reading anything, then the channel, so another channel's feed served in this one's place is refused. `Feed::update` gives the newest release newer than the running app and than an ignored one, with a full download for the platform, and its patch from the running version.
+  - **Stable** refuses and skips prereleases.
+  - **Rules:** a feed keeps twenty releases. `sha256` and `Artifact::check_file` check downloads.
+  - **Two details differ from ADR 0024's text, which now says so:**
+    - `min_os` is per artifact, since each platform has its own;
+    - key rotation is a list of keys the app accepts (`PUBLIC_KEYS`), not a feed naming its next key.
+  - `PUBLIC_KEYS` is empty until Chris makes the key, so every feed is refused until then.
+- **What moved:**
+  - `.oxide/run.toml`'s two pipelines run `cargo xtask app <step>`;
+  - the workflows run `cargo xtask set-version`/`version` and `cargo xtask app`. The toolchain step now comes before the version step, which needs it. The DMG workflow's artifact also holds the archive;
+  - the two scripts are removed;
+  - README, NOTICE, CLAUDE.md (also: new CI and release tasks go in xtask), `workbench.md`, ADR 0024 and the roadmap follow.
+- **A bug found and fixed:** the app's `build` step run from xtask rebuilt the whole app (71 s, 480 s of CPU), and so did `make-app.sh` after it, each time. `cargo -v` named the cause: ring's build script tracks `CARGO_MANIFEST_DIR`, which `cargo run` sets to xtask's folder. Every cargo that xtask starts now drops the variables cargo sets for the package it runs (`CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`, `CARGO_PKG_*`, `CARGO_CRATE_NAME`, `CARGO_BIN_NAME`, `CARGO_PRIMARY_PACKAGE`). After one rebuild, xtask's and the shell's builds were no-ops in either order (0.4 to 1.1 s).
+- **Checked:**
+  - **Notices:** the script's output and `cargo xtask notices`, on this tree, are identical byte for byte except the header line naming the generator: 1,118 crates, 82 bundled folders, 486 texts, 1,507 KiB. The script took 6.3 s, the task 1.9 s.
+  - **The app:** with `dist/` backed up, `make-app.sh build icon assemble`, then `cargo xtask app build icon assemble`. `diff -r` of the two apps differs only in the notices' header and `Assets.car`, which `actool` writes differently on every run (two runs of the script's own icon step differ too).
+  - **Signing and the DMG:** `cargo xtask app sign archive dmg check` signed with the Developer ID. The archive was 77.4 MB (the DMG 84.5 MB), packed in 3.4 s and unpacked in 0.5 s, and its copy verified. The DMG holds the app, the Applications link, `Read Me.txt` and `License.txt`. Gatekeeper rejected both as unnotarized, as it should.
+  - **Restored:** `dist/` was put back and is identical to the backup. That was a signed, unnotarized build from 15:39.
+  - **Tests:** unit tests of both crates: signing round trips, tampering, the wrong key or channel, update choice, patches, the feed's format, file checks, version parsing and setting, globbing as a shell sorts, the notices' text rules, the archive's round trip and determinism, and the tasks end to end (key, add, sign, verify). The workflows parse, with their steps in order.
+  - **A clean build of xtask** takes 6.8 s (41 s of CPU) here; CI pays it once per run, since `target/debug` isn't cached.
+- **Not checked:**
+  - **Notarizing** through xtask: it would submit to Apple. The command line is the script's.
+  - **A run on GitHub:** nothing is pushed.
+  - **The workflows' keychain steps** stay in YAML: they need the secrets and change the keychain search list, so they can't be tried here, and they've been debugged on CI (D-1107, D-1108).
+- **Revisit:**
+  - the keychain steps, if they're to move into xtask too;
+  - `hdiutil`'s deprecation (as D-1104), now in `xtask/src/app.rs`.

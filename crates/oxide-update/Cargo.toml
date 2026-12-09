@@ -1,0 +1,16 @@
+[package]
+name = "oxide-update"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "OxIDE's updates: the signed feed, its releases and the update to offer (ADR 0024)"
+
+[dependencies]
+# Ed25519 and SHA-256: the ring rustls already uses (oxide-net, D-767).
+ring = "0.17"
+base64 = "0.22"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

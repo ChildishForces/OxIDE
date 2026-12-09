@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "spikes/*"]
+members = ["crates/*", "spikes/*", "xtask"]
 # Plugins build for wasm32-wasip2 in their own workspaces; fixtures are
 # sample projects for measurements.
 # grammar-wasm-spike: its own workspace (tree-sitter's `wasm` feature, D-373).
@@ -78,6 +78,7 @@ oxide-git = { path = "crates/oxide-git" }
 oxide-dap = { path = "crates/oxide-dap" }
 oxide-index = { path = "crates/oxide-index" }
 oxide-net = { path = "crates/oxide-net" }
+oxide-update = { path = "crates/oxide-update" }
 core-spike = { path = "spikes/core-spike" }
 wgpu = "30"
 # The shader preview's compiler (D-552): wgpu's own, at its version.

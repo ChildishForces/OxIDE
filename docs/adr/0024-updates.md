@@ -49,11 +49,11 @@ IntelliJ's behavior, which is the reference:
 
 - **Where:** `https://<host>/updates/<channel>.json`, one file per channel (`stable`, `eap`), with its signature beside it (`<channel>.json.sig`). The host is compiled in. `OXIDE_UPDATE_FEED` overrides it for tests and verifiers.
 - **What's in it:** the newest releases first, newest twenty kept. For each release:
-  - `version` (semver, with a prerelease for EAP), the date, `min_os`;
+  - `version` (semver, with a prerelease for EAP), the date;
   - `notes`: the release notes as Markdown;
-  - `artifacts`: one per platform (`macos-aarch64`, later `windows-x86_64` and `linux-x86_64`). Each has `kind` (`full`, or `patch` with `from`), `url`, `size` and `sha256`.
+  - `artifacts`: one per platform (`macos-aarch64`, later `windows-x86_64` and `linux-x86_64`). Each has `kind` (`full`, or `patch` with `from`), `url`, `size`, `sha256` and `min_os` (the oldest OS version it runs on; per artifact, as each platform has its own, D-1130).
 - **Signature:** the feed is signed with Ed25519, using a key of OxIDE's. The public key is compiled into the app, and `ring` (already a dependency) verifies the signature. Each archive's SHA-256 is inside the signed feed, so the feed's signature covers every download.
-- **Key rotation:** a feed may name the next public key, signed by the current one. A client then accepts either key until the old one is dropped.
+- **Key rotation:** the app holds a list of public keys (`oxide_update::PUBLIC_KEYS`) and accepts a feed signed by any of them. A new key is added beside the old one for a release or more before the feeds are signed with it, then the old one is dropped (D-1130: simpler than a feed naming its next key, and as safe).
 
 ### Checking
 
@@ -80,7 +80,7 @@ IntelliJ's behavior, which is the reference:
 ### Installing on macOS
 
 1. **Download** into `~/Library/Caches/OxIDE/updates/<version>/`, resumable, then check the size and the SHA-256 against the signed feed.
-2. **Archive:** the notarized and stapled `OxIDE.app`, as `.tar.gz`. The `tar` and `flate2` crates (both already dependencies, `flate2` on the pure-Rust `miniz_oxide`) unpack it, keeping symlinks and modes. Whether `.tar.xz` is worth its unpacking time gets measured when this is built.
+2. **Archive:** the notarized and stapled `OxIDE.app`, as `.tar.gz`. The `tar` and `flate2` crates (both already dependencies, `flate2` on the pure-Rust `miniz_oxide`) unpack it, keeping symlinks and modes. Measured on 0.2.1 (D-1130): 77.4 MB (the DMG is 84.5 MB), packed in 3.4 s, unpacked in 0.5 s. Whether `.tar.xz` is worth its unpacking time gets measured with the installer.
 3. **Stage:** unpack into a hidden folder beside the installed app (`/Applications/.OxIDE-update-<version>/`), on the same volume, so the swap is a rename.
 4. **Verify the staged app:**
    - its code signature is valid (`SecStaticCodeCheckValidity`, through the Security framework's bindings);
@@ -110,18 +110,18 @@ IntelliJ's behavior, which is the reference:
 
 - **Release notes:** `docs/releases/<version>.md`, written with each release. CI fails a release that has none. A release candidate uses its version's file, which may still be a draft.
 - **`macos-dmg.yml`:** after notarizing, it also:
-  - makes `OxIDE-<version>-macos-aarch64.tar.gz` from the stapled app;
+  - makes `OxIDE-<version>-macos-aarch64.tar.gz` from the stapled app (`cargo xtask app`'s `archive` step, D-1130, which unpacks it again and checks the copy's signature);
   - uploads it to the host;
   - adds the release to `stable.json` and `eap.json` (read from the host, the new release put first, the newest twenty kept);
   - signs both feeds and uploads them, the signature first, then the feed.
 - **`macos-rc.yml`:** notarizes and publishes to `eap.json` only.
-- **Signing:** a small binary, `oxide-update`'s `sign-feed`, signs the feeds with the key in the `UPDATE_SIGNING_KEY` secret.
+- **Adding and signing:** `cargo xtask feed add` adds a release's download to a feed, and `cargo xtask feed sign` signs it with the key in the `UPDATE_SIGNING_KEY` secret (D-1130).
 - **The other secrets:** the storage's credentials.
-- **The key:** made once by Chris (`sign-feed --generate`), kept in his password manager and in the secret. Its public half goes into the source.
+- **The key:** made once by Chris (`cargo xtask update-key generate`), kept in his password manager and in the secret. Its public half goes into the source.
 
 ### Where the code lives
 
-- **`oxide-update`, a new platform crate:** the feed's format, signature checking, version comparison, downloading (through `oxide-net`), unpacking, staging, verifying, and the platform's swap behind `cfg` (a `platform` module, with no-ops elsewhere). It names no language or tool.
+- **`oxide-update`, a new platform crate:** the feed's format, signature checking, version comparison (these three done, D-1130), downloading (through `oxide-net`), unpacking, staging, verifying, and the platform's swap behind `cfg` (a `platform` module, with no-ops elsewhere). It names no language or tool.
 - **`oxide-workbench`:** the settings page, the actions, the notification, the dialog and the What's New tab.
 - **`oxide-app`:** `--finish-update`, the relaunch, and deleting the old bundle.
 

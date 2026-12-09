@@ -1,6 +1,7 @@
 # The macOS DMG (D-1104): OxIDE.app for Apple Silicon, signed with the
 # Developer ID certificate, notarized and stapled, in a signed, notarized DMG,
-# built by tools/make-app.sh as it is locally (D-375).
+# built by `cargo xtask app` as it is locally (D-375, D-1130), with the
+# update's archive beside it (OxIDE-<version>-macos-aarch64.tar.gz, ADR 0024).
 #
 # Runs when a GitHub Release is published (D-1110): its tag (v0.2.0) sets
 # the version the app is built as (D-1115), and the DMG is attached to that
@@ -66,6 +67,10 @@ jobs:
             exit 1
           fi
 
+      # xtask (D-1130) runs on the runner's own toolchain, before the cache:
+      # it builds into target/debug, which isn't cached.
+      - uses: dtolnay/rust-toolchain@stable
+
       # A release's tag is the version (D-1115): v0.3.0 builds 0.3.0, written
       # into the workspace's version, which every crate inherits and the app
       # reads (its About box, Info.plist, the DMG's name). Cargo.lock follows
@@ -76,28 +81,17 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = release ]; then
-            version=${TAG#v}
-            if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
-              echo "::error::The release's tag $TAG isn't a version: name it v1.2.3 (or v1.2.3-beta.1)"
-              exit 1
-            fi
-            perl -0pi -e 's/(\[workspace\.package\]\nversion = )"[^"]*"/$1"'"$version"'"/' Cargo.toml
-            if [ "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" != "$version" ]; then
-              echo "::error::Couldn't set the workspace's version in Cargo.toml"
-              exit 1
-            fi
+            version=$(cargo xtask set-version "$TAG")
           else
-            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            version=$(cargo xtask version)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           echo "OxIDE $version, build ${{ github.run_number }}"
 
-      - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
         with:
-          # make-app.sh builds into target/app.
+          # `cargo xtask app` builds the app into target/app.
           workspaces: ". -> target/app"
           cache-on-failure: true
 
@@ -174,12 +168,14 @@ jobs:
           rm -f "$RUNNER_TEMP/notary.p8"
 
       - name: Build, sign and notarize
-        run: tools/make-app.sh --build ${{ github.run_number }}
+        run: cargo xtask app --build ${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: OxIDE-${{ steps.version.outputs.version }}-${{ github.run_number }}
-          path: dist/OxIDE-${{ steps.version.outputs.version }}.dmg
+          path: |
+            dist/OxIDE-${{ steps.version.outputs.version }}.dmg
+            dist/OxIDE-${{ steps.version.outputs.version }}-macos-aarch64.tar.gz
           if-no-files-found: error
 
       - name: Attach the DMG to the release
