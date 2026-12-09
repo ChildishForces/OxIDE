@@ -142,6 +142,8 @@ impl Language for Go {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // How statements end, for Complete Current Statement (D-587).
             statements: vec![oxide_workbench::language::StatementsContribution {
                 extensions: vec!["go"],

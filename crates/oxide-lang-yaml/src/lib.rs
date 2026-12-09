@@ -54,6 +54,8 @@ impl Language for Yaml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // What types in pairs (D-583).
             pairs: vec![
                 oxide_workbench::language::PairsContribution::quotes(vec!["yaml", "yml"], &['"', '\'']),

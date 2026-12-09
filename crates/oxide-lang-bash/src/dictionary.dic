@@ -1,0 +1,14 @@
+# Shell scripts' words for the spellchecker and the Grammar inspection (D-723, D-1127).
+bash
+bashrc
+bats
+busybox
+coreutils
+esac
+getopts
+heredoc
+heredocs
+shebang
+shellcheck
+shfmt
+zshrc

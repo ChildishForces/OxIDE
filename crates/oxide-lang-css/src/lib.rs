@@ -100,6 +100,8 @@ impl Language for Css {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // Emmet (S23).
             abbreviations: vec![emmet::contribution(vec!["css", "scss", "less"])],
             // External Documentation: MDN's page (S25).

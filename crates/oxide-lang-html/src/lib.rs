@@ -36,6 +36,8 @@ impl Language for Html {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // Emmet (S23).
             abbreviations: vec![emmet::contribution(EXTENSIONS.to_vec())],
             // External Documentation: MDN's page (S25).

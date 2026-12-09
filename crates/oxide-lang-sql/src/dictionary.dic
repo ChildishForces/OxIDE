@@ -1,0 +1,21 @@
+# SQL's words for the spellchecker and the Grammar inspection (D-723, D-1127).
+autoincrement
+cte
+ctes
+dbeaver
+ddl
+dml
+mariadb
+mssql
+mysql
+pgadmin
+pgsql
+plsql
+postgresql
+psql
+sproc
+sprocs
+sql
+sqlfluff
+sqlite
+tsql

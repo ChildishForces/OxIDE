@@ -103,6 +103,8 @@ impl Language for Web {
     fn contributions(&self) -> LanguageContributions {
         let all = vec!["vue", "svelte", "astro"];
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // Emmet in templates (S23), HTML's.
             abbreviations: vec![oxide_lang_html::emmet::contribution(all.clone())],
             // What types in pairs (D-583).

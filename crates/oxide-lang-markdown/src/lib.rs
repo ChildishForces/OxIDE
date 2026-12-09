@@ -105,6 +105,8 @@ impl Language for Markdown {
         // Its server is OxIDE's own, run in process (D-671).
         oxide_lsp::register_in_process(server::COMMAND, server::serve);
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             language_servers: vec![oxide_workbench::language::LanguageServer {
                 language_id: "markdown",
                 extensions: EXTENSIONS.to_vec(),

@@ -1,0 +1,24 @@
+# Go's words for the spellchecker and the Grammar inspection (D-723, D-1127).
+cgo
+chan
+chans
+dlv
+errgroup
+gofmt
+goimports
+golang
+golint
+gomod
+gopath
+gopls
+gorm
+goroot
+goroutine
+goroutines
+govet
+iota
+mockgen
+nolint
+staticcheck
+testify
+tinygo

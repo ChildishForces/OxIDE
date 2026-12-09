@@ -1,0 +1,23 @@
+# Ruby's words for the spellchecker and the Grammar inspection (D-723, D-1127).
+activerecord
+chruby
+elsif
+erb
+gemfile
+gemspec
+haml
+irb
+jruby
+minitest
+rakefile
+rbenv
+rbs
+rspec
+rubocop
+rubygems
+rvm
+sidekiq
+sinatra
+sorbet
+truffleruby
+yjit

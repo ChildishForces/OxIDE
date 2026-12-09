@@ -1,0 +1,19 @@
+# Kotlin's words for the spellchecker and the Grammar inspection (D-723, D-1127).
+detekt
+dokka
+jetpack
+kapt
+kmm
+kmp
+koin
+kotlin
+kotlinc
+ksp
+ktlint
+ktor
+kts
+lateinit
+reified
+typealias
+vararg
+varargs

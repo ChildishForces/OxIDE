@@ -24,6 +24,8 @@ impl Language for Diff {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // A patch's lines are typed as they are (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::none(
                 EXTENSIONS.to_vec(),

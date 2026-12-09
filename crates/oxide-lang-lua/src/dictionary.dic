@@ -1,0 +1,12 @@
+# Lua's words for the spellchecker and the Grammar inspection (D-723, D-1127).
+elseif
+ipairs
+lua
+luacheck
+luajit
+luarocks
+metatable
+metatables
+pcall
+stylua
+xpcall

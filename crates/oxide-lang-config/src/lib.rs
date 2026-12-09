@@ -100,6 +100,8 @@ impl Language for Config {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // D-583: quotes in properties and `.env`; ignore files' patterns as typed.
             pairs: vec![
                 oxide_workbench::language::PairsContribution::quotes(

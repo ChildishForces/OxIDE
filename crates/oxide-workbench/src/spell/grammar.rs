@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use harper_core::linting::{LintGroup, Linter, Suggestion};
+use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
 use harper_core::spell::FstDictionary;
 use harper_core::{Dialect, Document};
 
@@ -131,9 +131,12 @@ pub fn blank_markers(text: &str) -> String {
     out
 }
 
-/// What Harper finds in `text` (Markdown), in the dialect chosen.
+/// What Harper finds in `text` (Markdown), in the dialect chosen,
+/// leaving OxIDE's programming words as written.
 pub fn check(text: &str) -> Vec<Problem> {
-    check_as(text, true)
+    check_as(text, true, &|w| {
+        super::programming().contains(&w.to_lowercase())
+    })
 }
 
 /// `text` without suppression comments (`noinspection …`): same bytes,
@@ -152,7 +155,10 @@ fn without_suppressions(text: &str) -> String {
 }
 
 /// What Harper finds in `text`, read as Markdown or as plain English.
-pub fn check_as(text: &str, markdown: bool) -> Vec<Problem> {
+/// A lint on a single word `technical` knows (a programming word: `sql`,
+/// `glsl`, `ctor`) is dropped: Harper's own dictionary would capitalize
+/// it, split it or expand it (D-1127). A repeated word is still one.
+pub fn check_as(text: &str, markdown: bool, technical: &dyn Fn(&str) -> bool) -> Vec<Problem> {
     let owned = without_suppressions(text);
     let text = owned.as_str();
     if text.trim().is_empty() {
@@ -189,6 +195,13 @@ pub fn check_as(text: &str, markdown: bool) -> Vec<Problem> {
     };
     let mut out: Vec<Problem> = lints
         .into_iter()
+        .filter(|lint| {
+            let word = &text[at(lint.span.start)..at(lint.span.end)];
+            lint.lint_kind == LintKind::Repetition
+                || word.is_empty()
+                || word.contains(|c: char| c.is_whitespace())
+                || !technical(word)
+        })
         .map(|lint| {
             let range = at(lint.span.start)..at(lint.span.end);
             let fixes = lint
@@ -273,7 +286,7 @@ pub fn inspect(spelling: &Spelling, req: &LocalRequest) -> Vec<Found> {
         } else {
             part.to_string()
         };
-        for p in check_as(&part, !plain) {
+        for p in check_as(&part, !plain, &|w| spelling.technical(w)) {
             let shift = |r: &Range<usize>| range.start + r.start..range.start + r.end;
             out.push(Found {
                 range: shift(&p.range),
@@ -319,7 +332,7 @@ mod tests {
         assert!(check("A sentense with a typo in it.").is_empty());
         // Code spans aren't prose, nor suppression comments.
         assert!(check("Call `an test the the` here.").is_empty());
-        let left = check_as("# noinspection shout\nalpha and beta\n", false);
+        let left = check_as("# noinspection shout\nalpha and beta\n", false, &|_| false);
         assert!(left.is_empty(), "{left:?}");
     }
 
@@ -334,6 +347,35 @@ mod tests {
         let found = check("This is an test.");
         assert!(
             found.iter().any(|p| p.fixes.iter().any(|f| f.1 == "a")),
+            "{found:?}"
+        );
+    }
+
+    /// Programming words are left as written (D-1127): Harper's own
+    /// dictionary would make `sql` "SQL", `numpy` "NumPy", `ctor` "ct or"
+    /// and `config` "configuration". A word only the user's list knows
+    /// counts too; grammar around them, and a repeated one, still count.
+    #[test]
+    fn programming_words_are_left_as_written() {
+        set_dialect("american", crate::spell::English::American);
+        let text = "We keep the rows in a sql db, read the json config and the toml.";
+        let found = check(text);
+        assert!(found.is_empty(), "{found:?}");
+        let text = "The impl block holds the ctor of the vtable.";
+        assert!(check(text).is_empty(), "{:?}", check(text));
+        // Unknown to the platform's list: Harper's capitalization stands
+        // until a list (a language's, the user's) knows it.
+        let text = "The arrays come from numpy here.";
+        assert!(!check_as(text, true, &|_| false).is_empty());
+        assert!(check_as(text, true, &|w| w == "numpy").is_empty());
+        // Grammar is still checked, and a repeated word is still one.
+        let found = check("This is an test of the sql sql query.");
+        assert!(
+            found.iter().any(|p| p.fixes.iter().any(|f| f.1 == "a")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.message.contains("repeat")),
             "{found:?}"
         );
     }

@@ -1,3 +1,14 @@
 # Docker's words for the spellchecker (D-723).
+buildkit
+buildx
+containerd
+distroless
 docker
 dockerfile
+dockerignore
+entrypoint
+helm
+kubectl
+kubernetes
+kustomize
+podman

@@ -62,6 +62,8 @@ impl Language for Shaders {
             .copied()
             .collect();
         LanguageContributions {
+            // Its words for the spellchecker and the Grammar inspection (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {
