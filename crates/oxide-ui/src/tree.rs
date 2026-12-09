@@ -2759,6 +2759,21 @@ impl TreeView {
 }
 
 impl Widget for TreeView {
+    /// The selected row (D-1141): the tree keeps it in its own view; laid
+    /// out whole in a scroll view, that view follows it.
+    fn selection_rect(&self) -> Option<Rect> {
+        if self.rows.is_empty() || self.bounds.w <= 0.0 {
+            return None;
+        }
+        let r = self.rows_rect();
+        Some(Rect::new(
+            0.0,
+            r.y - self.bounds.y + self.lead() + self.selected as f32 * row_height() - self.scroll,
+            r.w,
+            row_height(),
+        ))
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.labels.clear();
@@ -4117,6 +4132,95 @@ mod tests {
             nodes,
             mounts: Vec::new(),
         })
+    }
+
+    /// A tree in a taller page that scrolls (D-1141): the keys move the
+    /// selection past the page's view, and the page follows it; a
+    /// command that doesn't move it (Expand All) doesn't scroll back.
+    #[test]
+    fn a_page_scrolls_to_the_row_the_keys_select() {
+        use crate::kit::actions::*;
+        use crate::kit::widgets::{Panel, ScrollView, scroll_view};
+        let mut nodes = vec![Node {
+            name: "root".into(),
+            parent: 0,
+            children: (1..=60).collect(),
+            is_dir: true,
+            depth: 0,
+            kind: None,
+            unloaded: false,
+            member: None,
+            nested: false,
+        }];
+        for i in 1..=60 {
+            nodes.push(Node {
+                name: format!("f{i}.rs").into(),
+                parent: 0,
+                children: Vec::new(),
+                is_dir: false,
+                depth: 1,
+                kind: None,
+                unloaded: false,
+                member: None,
+                nested: false,
+            });
+        }
+        let view = TreeView::new(FileTree {
+            root: PathBuf::from("root"),
+            nodes,
+            mounts: Vec::new(),
+        });
+        let mut tree = crate::kit::WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style::default()));
+        tree.set_root(root);
+        let (scroll, doc) = scroll_view(&mut tree, root, taffy::Style::default());
+        if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
+            v.style.size.height = taffy::Dimension::length(200.0);
+            v.style.size.width = taffy::Dimension::length(300.0);
+        }
+        let page = tree.add_child(
+            doc,
+            Panel::new(taffy::Style {
+                size: taffy::Size {
+                    width: taffy::Dimension::percent(1.0),
+                    height: taffy::Dimension::length(1000.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let id = tree.add_child(page, view);
+        tree.set_focus(Some(id));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 300.0), 1.0, &mut text);
+        let offset = |tree: &mut crate::kit::WidgetTree| {
+            tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1
+        };
+        assert_eq!(offset(&mut tree), 0.0);
+        for _ in 0..20 {
+            tree.perform_action(&MOVE_DOWN);
+            tree.layout((300.0, 300.0), 1.0, &mut text);
+        }
+        let local = tree
+            .get_mut_quiet::<TreeView>(id)
+            .unwrap()
+            .selection_rect()
+            .unwrap();
+        let f = tree.frame(id);
+        let sel = Rect::new(f.x + local.x, f.y + local.y, local.w, local.h);
+        let sf = tree.frame(scroll);
+        assert!(offset(&mut tree) > 0.0, "the page scrolled");
+        assert!(
+            sel.y >= sf.y - 0.5 && sel.y + sel.h <= sf.y + sf.h + 0.5,
+            "the row shows: {sel:?} in {sf:?}"
+        );
+        // Scrolled back to the top by hand, a command that leaves the
+        // selection where it is doesn't bring it back.
+        tree.get_mut::<ScrollView>(scroll)
+            .unwrap()
+            .set_offset_y(0.0);
+        tree.layout((300.0, 300.0), 1.0, &mut text);
+        tree.perform_action(&EXPAND_ALL);
+        assert_eq!(offset(&mut tree), 0.0);
     }
 
     /// A header and a footer over the view (D-223): rows start below the

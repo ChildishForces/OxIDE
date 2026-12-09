@@ -211,6 +211,9 @@ pub struct PopupList {
     pub selected: usize,
     first: usize,
     max_rows: usize,
+    /// Its frame when it last drew or moved its selection (window px):
+    /// for `selection_rect`.
+    bounds: Rect,
     width: f32,
     on_accept: Option<OnAccept>,
     on_accept_by: Option<OnAcceptBy>,
@@ -261,6 +264,7 @@ impl PopupList {
             selected: 0,
             first: 0,
             max_rows: 10,
+            bounds: Rect::default(),
             width: 0.0,
             on_accept: None,
             on_accept_by: None,
@@ -852,6 +856,7 @@ impl Widget for PopupList {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
+        self.bounds = b;
         let s = cx.scale;
         self.shape(cx.text, s);
         self.draw_thumb(cx, b);
@@ -1084,18 +1089,22 @@ impl Widget for PopupList {
         }
     }
 
+    /// The selected row, when every row is laid out (in a scroll view,
+    /// which then shows the row the keys moved to; D-1140, D-1141).
+    fn selection_rect(&self) -> Option<Rect> {
+        let b = Rect::new(0.0, 0.0, self.bounds.w, self.bounds.h);
+        (self.scroll_len() <= self.max_rows && b.w > 0.0)
+            .then(|| self.selected_row().map(|r| self.row_rect(b, r)))
+            .flatten()
+    }
+
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if self.items.is_empty() {
             return false;
         }
         if let Some(row) = self.target(action) {
+            self.bounds = cx.bounds();
             self.select(cx, row);
-            // Every row laid out (in a scroll view, D-1140): the scroll
-            // view brings the row the keys moved to into view.
-            if self.scroll_len() <= self.max_rows {
-                let b = cx.bounds();
-                cx.reveal_rect(self.row_rect(b, self.selected));
-            }
         } else if *action == actions::INSERT_NEWLINE {
             self.accept(cx, Accepted::Enter);
         } else if *action == actions::INSERT_TAB {

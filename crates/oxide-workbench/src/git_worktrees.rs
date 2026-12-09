@@ -164,6 +164,13 @@ pub fn columns(w: &Listed) -> [String; 3] {
 }
 
 impl Widget for WorktreeList {
+    /// The selected row, for the scroll view it's laid out in to follow
+    /// the keys (D-1141).
+    fn selection_rect(&self) -> Option<oxide_render::Rect> {
+        self.selected
+            .map(|i| oxide_render::Rect::new(0.0, i as f32 * ROW, 1.0, ROW))
+    }
+
     fn theme_changed(&mut self) {
         self.shaped = vec![None; self.items.len()];
     }

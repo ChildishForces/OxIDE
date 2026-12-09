@@ -73,6 +73,8 @@ struct Shared {
     footer: bool,
     close: bool,
     now: i64,
+    /// The list, whose scroll view follows the keys (D-1141).
+    list: Option<WidgetId>,
 }
 
 /// The box: OpenIDEA's surface, and the keys.
@@ -135,6 +137,14 @@ impl Widget for CommitsBox {
                 let d = if *action == actions::MOVE_DOWN { 1 } else { -1 };
                 let to = at.map_or(0, |a| (a as i32 + d).rem_euclid(n));
                 s.active = Some(sel[to as usize]);
+                // The row shown in the list's scroll view (D-1141).
+                if let Some(list) = s.list
+                    && let Some(f) = cx.widget_frame(list)
+                {
+                    let h = row_h();
+                    let y = f.y + sel[to as usize] as f32 * h;
+                    cx.reveal_rect_in(list, Rect::new(f.x, y, 1.0, h));
+                }
             }
         } else if *action == actions::INSERT_NEWLINE {
             s.chosen = s.active;
@@ -460,6 +470,7 @@ impl CommitsPopup {
                 },
             ))
         };
+        shared.borrow_mut().list = list;
         if let Some(f) = footer {
             tree.add_child(overlay, Hairline(BORDER.into()));
             let row = tree.add_child(

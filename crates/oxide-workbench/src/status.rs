@@ -295,6 +295,13 @@ type SearchParts = (WidgetId, WidgetId, Rc<Cell<Option<SearchIds>>>);
 /// The popup, its rows' values, and the row chosen.
 type OpenChoices<T> = (WidgetId, Vec<T>, Rc<Cell<Option<usize>>>);
 
+impl<T> Choices<T> {
+    /// The open popup's overlay, if one's open.
+    pub fn popup(&self) -> Option<WidgetId> {
+        self.open.as_ref().map(|o| o.0)
+    }
+}
+
 impl<T> Default for Choices<T> {
     fn default() -> Self {
         Self {

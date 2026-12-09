@@ -828,6 +828,15 @@ pub trait Widget: Any {
         None
     }
 
+    /// The selected row or item, from its frame's top left (logical px),
+    /// for a widget that moves a selection with the keys (a tree, a list;
+    /// D-1141). After an action or key it handled moves it, the scroll
+    /// views above it scroll to show it, as `reveal_rect` would. `None`:
+    /// nothing selected, or no selection (the default).
+    fn selection_rect(&self) -> Option<Rect> {
+        None
+    }
+
     /// Shown as an overlay, scale in from the corner it opens from as it
     /// fades in, and out again as it closes (menus, D-1139;
     /// `WidgetTree::animate_overlay` does it for any overlay).

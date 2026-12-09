@@ -68,6 +68,10 @@ struct Overlay {
     /// point worked out from its button, D-1140): the corner it grows
     /// from lines up with it.
     trigger: Option<Rect>,
+    /// Lined up with its anchor's right edge rather than its left (the
+    /// title bar's right-hand menus, D-1141); at a point, the point is its
+    /// top right.
+    align_end: bool,
 }
 
 /// An overlay's appearance (D-1139): a spring from 0 (gone) to 100 (shown)
@@ -850,6 +854,7 @@ impl WidgetTree {
             appear: None,
             animated: false,
             trigger: None,
+            align_end: false,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
@@ -1064,6 +1069,19 @@ impl WidgetTree {
             self.remove(id);
         }
         self.overlays_moving()
+    }
+
+    /// Line overlay `id` up with its anchor's right edge rather than its
+    /// left (D-1141): a dropdown under a button at the window's right
+    /// ends level with it; one shown at a point has its top right there.
+    /// Kept in the window as ever.
+    pub fn align_overlay_end(&mut self, id: WidgetId) {
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id)
+            && !o.align_end
+        {
+            o.align_end = true;
+            self.needs_layout = true;
+        }
     }
 
     /// What opened overlay `id` (`trigger`), when that isn't its anchor
@@ -1342,9 +1360,9 @@ impl WidgetTree {
     /// anchors. Changed overlays repaint their old and new areas.
     fn layout_overlays(&mut self, text: &mut TextSystem, scale: f32) {
         for i in 0..self.overlays.len() {
-            let (id, anchor, options, host) = {
+            let (id, anchor, options, host, end) = {
                 let o = &self.overlays[i];
-                (o.id, o.anchor, o.options, o.host)
+                (o.id, o.anchor, o.options, o.host, o.align_end)
             };
             // Where it may go (window px): the window, or for an overlay
             // in its own native window the screen around it (D-427).
@@ -1483,7 +1501,14 @@ impl WidgetTree {
                             .clamp(ay, (wh - h).max(ay)),
                     )
                 } else {
-                    (anchor.x.min(ww - w).max(ax), anchor.y.min(wh - h).max(ay))
+                    // Its top right at the point when aligned to the end
+                    // (D-1141).
+                    let left = if end {
+                        anchor.x + anchor.w - w
+                    } else {
+                        anchor.x
+                    };
+                    (left.min(ww - w).max(ax), anchor.y.min(wh - h).max(ay))
                 };
                 let old = self.overdraw_rect(id);
                 if self.place_subtree(id, x, y) {
@@ -1511,7 +1536,13 @@ impl WidgetTree {
                     unreachable!()
                 }
             };
-            let x = clamp_x(anchor.x);
+            // Under its button's right edge when aligned to the end
+            // (D-1141), else its left.
+            let x = clamp_x(if end {
+                anchor.x + anchor.w - w
+            } else {
+                anchor.x
+            });
             let old = self.overdraw_rect(id);
             let moved = self.place_subtree(id, x, y);
             if moved {
@@ -2599,10 +2630,7 @@ impl WidgetTree {
         }
         let mut cur = self.focus.or(self.root);
         while let Some(id) = cur {
-            if self
-                .call(id, |w, cx| w.perform(cx, action))
-                .is_some_and(|(h, f)| h || f)
-            {
+            if self.perform_on(id, action) {
                 self.apply_focus();
                 return Some(id);
             }
@@ -2618,9 +2646,41 @@ impl WidgetTree {
                 return Some(h);
             }
         }
-        self.call(id, |w, cx| w.perform(cx, action))
-            .is_some_and(|(h, f)| h || f)
-            .then_some(id)
+        self.perform_on(id, action).then_some(id)
+    }
+
+    /// `id` performs `action`; whether it handled it. A selection it moved
+    /// is shown in the scroll views above it (D-1141).
+    fn perform_on(&mut self, id: WidgetId, action: &Action) -> bool {
+        let before = self.selection_of(id);
+        let handled = self
+            .call(id, |w, cx| w.perform(cx, action))
+            .is_some_and(|(h, f)| h || f);
+        if handled {
+            self.reveal_moved_selection(id, before);
+        }
+        handled
+    }
+
+    /// A widget's selection (`Widget::selection_rect`), from its frame's
+    /// top left.
+    fn selection_of(&self, id: WidgetId) -> Option<Rect> {
+        self.node(id)
+            .and_then(|n| n.widget.as_ref())
+            .and_then(|w| w.selection_rect())
+    }
+
+    /// After `id` handled an action or key: if its selection moved (it was
+    /// `before`), every scroll view above it shows it (D-1141). Only when
+    /// it moved, so a command on a selection scrolled away (Copy) leaves
+    /// the view where it is.
+    fn reveal_moved_selection(&mut self, id: WidgetId, before: Option<Rect>) {
+        if let Some(r) = self.selection_of(id)
+            && Some(r) != before
+        {
+            let f = self.frame(id);
+            self.reveal_rect(id, Rect::new(f.x + r.x, f.y + r.y, r.w, r.h));
+        }
     }
 
     /// Who would handle `action` right now, walking the same chain
@@ -2689,7 +2749,14 @@ impl WidgetTree {
         let Some(focus) = self.focus.or(self.root) else {
             return false;
         };
-        let handled = self.bubble(focus, event).is_some();
+        // A key that moves the selection (a speed search's match, D-1141):
+        // shown in the scroll views above.
+        let before = self.selection_of(focus);
+        let by = self.bubble(focus, event);
+        if by == Some(focus) {
+            self.reveal_moved_selection(focus, before);
+        }
+        let handled = by.is_some();
         self.apply_focus();
         self.apply_pending_close();
         handled

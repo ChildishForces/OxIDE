@@ -15589,6 +15589,11 @@ impl Workbench {
             self.run_menu
                 .show_items(tree, anchor, rows, selected, below);
         }
+        // At the title bar's right: its right edge with the button's,
+        // growing from its top right (D-1141).
+        if let Some(p) = self.run_menu.popup() {
+            tree.align_overlay_end(p);
+        }
     }
 
     /// Is this configuration running, or being debugged (D-641)?
@@ -29494,10 +29499,10 @@ impl Workbench {
             return;
         }
         // Under it, its right edge with the gear's (kept in the window),
-        // growing from its top right (D-1140).
-        self.show_gear_menu(tree, (r.x + r.w - 220.0, r.y + r.h + 4.0));
+        // growing from its top right (D-1140, D-1141).
+        self.show_gear_menu(tree, (r.x + r.w, r.y + r.h + 4.0));
         if let Some((o, _)) = &self.gear_menu {
-            tree.set_overlay_trigger(*o, r);
+            tree.align_overlay_end(*o);
         }
     }
 

@@ -184,6 +184,14 @@ impl Model {
 }
 
 impl Widget for RebaseList {
+    /// The selected row, for the scroll view it's laid out in to follow
+    /// the keys (D-1141).
+    fn selection_rect(&self) -> Option<oxide_render::Rect> {
+        let m = self.model.borrow();
+        (!m.rows.is_empty())
+            .then(|| oxide_render::Rect::new(0.0, m.selected as f32 * ROW, 1.0, ROW))
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {

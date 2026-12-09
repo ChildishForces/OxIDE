@@ -3222,6 +3222,13 @@ fn frame_label(f: &StackFrame) -> (String, String) {
 }
 
 impl Widget for Frames {
+    /// The selected row, for the scroll view it's laid out in to follow
+    /// the keys (D-1141).
+    fn selection_rect(&self) -> Option<oxide_render::Rect> {
+        (!self.frames.is_empty())
+            .then(|| oxide_render::Rect::new(0.0, self.selected as f32 * ROW, 1.0, ROW))
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -3357,6 +3364,9 @@ impl Widget for Frames {
         } else {
             return false;
         };
+        // Selected at once (the owner selects it too as it switches
+        // frames), so the scroll view follows the keys (D-1141).
+        self.selected = to;
         self.requests.borrow_mut().push(Request::Frame(to));
         true
     }
@@ -3376,6 +3386,13 @@ impl Widget for Frames {
 }
 
 impl Widget for Vars {
+    /// The selected row, for the scroll view it's laid out in to follow
+    /// the keys (D-1141).
+    fn selection_rect(&self) -> Option<oxide_render::Rect> {
+        self.selected
+            .map(|i| oxide_render::Rect::new(0.0, i as f32 * ROW, 1.0, ROW))
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {

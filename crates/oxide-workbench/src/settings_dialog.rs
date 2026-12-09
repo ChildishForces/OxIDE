@@ -2290,6 +2290,11 @@ impl SettingsDialog {
         }
         // What the window's widgets asked.
         let reqs = std::mem::take(&mut *o.reqs.borrow_mut());
+        // The keys moved the selection: the tree's scroll view follows
+        // (D-1141).
+        let stepped = reqs
+            .iter()
+            .any(|r| matches!(r, Req::Step(_) | Req::Home | Req::End));
         for r in reqs {
             let rows = {
                 let s = o.draft.0.borrow();
@@ -2430,12 +2435,19 @@ impl SettingsDialog {
                 .cloned()
                 .collect()
         });
+        let mut shown = None;
         if let Some(v) = tree.get_mut::<PageTree>(o.tree_view) {
             v.selected = rows.iter().position(|r| r.path == o.current);
             v.rows = rows;
             if let Some(d) = dirty {
                 v.dirty = d;
             }
+            shown = v.selected;
+        }
+        if stepped && let Some(i) = shown {
+            let f = tree.frame(o.tree_view);
+            let h = tree_row_h();
+            tree.reveal_rect(o.tree_view, Rect::new(f.x, f.y + i as f32 * h, 1.0, h));
         }
         // The header.
         let page_edited = o.draft.0.borrow().page_differs(&o.original, &o.current)
