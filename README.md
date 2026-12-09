@@ -252,6 +252,8 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization.
 
+`.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`make-app.sh --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
+
 ## License
 
 Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `tools/third-party-notices.sh` writes as the app is packaged (D-1102, D-1106); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).

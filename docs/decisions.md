@@ -13883,3 +13883,14 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Not done:** terminal sessions in another project, and worktree sessions there. A terminal session would be listed in that project but run in this window's Terminal, and D-1084 starts worktree sessions from the project's own window; both are reached through **Open Project**.
 - **Revisit:** if a project's menu should also offer presets, or a worktree session for another project.
 
+
+### D-1118 · A release candidate workflow: versioned, built and signed, not notarized (user)
+
+- **What (Chris):** "build a release candidate workflow that versions, builds and signs an app, but does not notarise, that can be called with manual dispatch, provided with a version number."
+- **How:** `.github/workflows/macos-rc.yml`, `workflow_dispatch` only, with a required `version` input.
+  - The version (whitespace and a leading `v` dropped) must be `X.Y.Z` with an optional pre-release, as D-1115's tags; it's written into `Cargo.toml`'s `[workspace.package] version` for the build and not committed back.
+  - It imports only the Developer ID certificate (the same secrets and intermediates as the DMG's, D-1107) and runs `tools/make-app.sh --build <run number> --no-notarize`: build, icon, assemble, sign, a signed DMG, and Gatekeeper's check (which reports the missing notarization without failing).
+  - The DMG is the run's artifact (`OxIDE-<version>-<run>-unnotarized`); it isn't attached to a release. Reading the repository is the only permission it has.
+  - Its own workflow rather than an input on `macos-dmg.yml`: that one always notarizes (D-1104), and a release's DMG shouldn't be one switch away from going out unnotarized.
+- **Verified:** the version step locally on a copy of `Cargo.toml` (`0.3.0-rc.1`, `v0.3.0`, ` 1.2.3 ` accepted; `v0.3`, `0.3.0.1` rejected), and the file parses as YAML. Not run on GitHub: that needs a push and the secrets. The certificate import and `make-app.sh` steps are the DMG workflow's, which runs.
+- **Revisit:** if candidates should be attached to a pre-release, or notarized after all (then they'd be `macos-dmg.yml` runs).
