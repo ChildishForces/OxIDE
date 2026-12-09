@@ -13894,3 +13894,9 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
   - Its own workflow rather than an input on `macos-dmg.yml`: that one always notarizes (D-1104), and a release's DMG shouldn't be one switch away from going out unnotarized.
 - **Verified:** the version step locally on a copy of `Cargo.toml` (`0.3.0-rc.1`, `v0.3.0`, ` 1.2.3 ` accepted; `v0.3`, `0.3.0.1` rejected), and the file parses as YAML. Not run on GitHub: that needs a push and the secrets. The certificate import and `make-app.sh` steps are the DMG workflow's, which runs.
 - **Revisit:** if candidates should be attached to a pre-release, or notarized after all (then they'd be `macos-dmg.yml` runs).
+
+### D-1119 · `bun.lock` opens as JSON5 (user)
+
+- **What:** Bun's text lockfile, `bun.lock`, is one of JSON's files known by name (D-396), as JSON5: highlighted, folded and in Structure as JSON is, and not sent to the JSON server. `bun.lockb`, Bun's older binary lockfile, isn't text and stays unmapped.
+- **Why JSON5, not JSON or JSON with comments:** Bun writes a trailing comma after every entry. The JSON server makes those errors in JSON and warnings in JSON with comments, so either would mark the whole file; JSON5 allows them and our grammar reads them as JSON.
+- **Revisit:** if the JSON server learns to accept trailing commas for a file (a schema with `allowTrailingCommas` for `bun.lock` in SchemaStore's catalog), `bun.lock` could go to the server as JSON with comments.

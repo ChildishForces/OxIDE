@@ -12,6 +12,7 @@ OxIDE edits JSON (`.json`), JSON with comments (`.jsonc`) and JSON5 (`.json5`: c
 Besides `.json`, `.jsonc` and `.json5`, these open as JSON without the extension saying so:
 
 - **JSON:** `.babelrc`, `.eslintrc`, `.prettierrc`, `.stylelintrc`, `.jshintrc`, `.swcrc`, `.watchmanconfig`, and lock files (`Package.resolved`, `composer.lock`, `Pipfile.lock`, `flake.lock`, `deno.lock`).
+- **JSON5:** Bun's lockfile, `bun.lock` (JSON with trailing commas, which plain JSON would flag).
 - **JSON with comments** (comments aren't errors in these): `tsconfig.json` and its variants (`tsconfig.base.json`, `tsconfig.app.json`, `tsconfig.node.json`, `tsconfig.lib.json`, `tsconfig.spec.json`, `tsconfig.build.json`), `jsconfig.json`, `devcontainer.json` and `.devcontainer.json`, `deno.json` and `biome.json`.
 
 Jupyter notebooks (`.ipynb`) open as their JSON.
