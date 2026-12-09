@@ -14105,3 +14105,26 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Revisit:**
   - the keychain steps, if they're to move into xtask too;
   - `hdiutil`'s deprecation (as D-1104), now in `xtask/src/app.rs`.
+
+### D-1131 · A release's run commits its version back to the release's branch, `[skip ci]` (user)
+
+- **What (Chris):** "Let's add a skip-ci commit on versioning in CI release." Until now, a release's tag set the version only for the build (D-1115), and the README said to bump `Cargo.toml` by hand to keep the repository in step.
+- **How:**
+  - **`cargo xtask commit-version VERSION --branch BRANCH [--remote origin]`:**
+    - fetches the branch's newest commit, with `--depth=1` only in a shallow checkout (CI's), so a full clone is never made shallow;
+    - sets the version there in a git worktree of its own, so the checkout it runs in, the release's tag on CI, is never touched;
+    - commits `Cargo.toml` and `Cargo.lock` as `Version X, set by its release [skip ci]` and pushes;
+    - if the push is refused (the branch moved meanwhile), starts again from a new fetch, three times in all;
+    - commits nothing when the branch has the version already;
+    - on GitHub Actions, commits as `github-actions[bot]`; elsewhere, as whoever runs it.
+  - **A release made from a commit:** its `target_commitish` is a SHA, not a branch. That's an error that says so.
+  - **`set-version` now updates `Cargo.lock` too:** it runs `cargo update --workspace`, which changes only the workspace's own crates, so the committed lock matches.
+  - **`macos-dmg.yml`:** a **Commit the version** step on releases, after the DMG is attached, so a failure there can't stop the DMG reaching the release. It pushes with the workflow's token (`contents: write`, as checkout leaves it). Pushes with that token start no workflow anyway; `[skip ci]` also covers anything else watching the branch.
+  - **The release candidate workflow** still commits nothing (D-1118).
+- **Checked:**
+  - **A test with a bare remote and two clones:** the version is committed on top of a commit pushed after the release's clone was made, with `[skip ci]` and both files, the lock's own entry at the new version. A second run adds nothing. The clone keeps its files and history, with no worktree left. A branch that doesn't exist fails.
+  - **`set-version` on a scratch worktree of this repository:** `Cargo.lock`'s 77 changed lines are all the workspace's own crates; `cargo update --workspace` took 0.5 s.
+  - **The workflow:** it parses, and its steps are in order.
+- **Not checked:**
+  - **A push on GitHub,** for the same reason as D-1104: nothing is pushed from here.
+  - **A protected branch:** if the release's branch is protected so the workflow's token can't push, the step fails after three tries and says so. A rule allowing `github-actions[bot]` (or a deploy key) would be needed.

@@ -46,7 +46,13 @@ cargo xtask version
     Print the workspace's version.
 cargo xtask set-version VERSION
     Set the workspace's version (a release's tag: v0.3.0, 0.3.0-rc.1; a
-    leading v dropped) and print it (D-1115).
+    leading v dropped), its crates' entries in Cargo.lock too, and print it
+    (D-1115).
+cargo xtask commit-version VERSION --branch BRANCH [--remote REMOTE]
+    Commit the version to BRANCH's newest commit on REMOTE (default origin),
+    with [skip ci], and push it; the release's run does (D-1131). Works in a
+    worktree of its own: the checkout it runs in is left alone. Nothing is
+    committed when the branch has the version already.
 
 cargo xtask update-key generate OUT
     Make the update feeds' signing key (ADR 0024): its private half, base64
@@ -76,6 +82,7 @@ fn main() -> ExitCode {
         "notices" => notices::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),
+        "commit-version" => version::commit(rest),
         "update-key" => update::key(rest),
         "feed" => update::feed(rest),
         "help" | "--help" | "-h" => {

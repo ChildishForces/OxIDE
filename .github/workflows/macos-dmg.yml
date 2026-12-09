@@ -4,10 +4,11 @@
 # update's archive beside it (OxIDE-<version>-macos-aarch64.tar.gz, ADR 0024).
 #
 # Runs when a GitHub Release is published (D-1110): its tag (v0.2.0) sets
-# the version the app is built as (D-1115), and the DMG is attached to that
-# release when it's built. A draft doesn't start it (GitHub doesn't run
-# workflows for drafts); publishing the draft does. It also runs by hand from the Actions
-# tab, for a DMG without a release. Every run keeps the DMG as the run's
+# the version the app is built as (D-1115); the DMG is attached to that
+# release when it's built, and the version is then committed back to the
+# release's branch with "[skip ci]" (D-1131). A draft doesn't start it
+# (GitHub doesn't run workflows for drafts); publishing the draft does. It
+# also runs by hand from the Actions tab, for a DMG without a release. Every run keeps the DMG as the run's
 # artifact.
 #
 # Repository secrets it needs (Settings > Secrets and variables > Actions):
@@ -185,6 +186,17 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: gh release upload "$TAG" "dist/OxIDE-$VERSION.dmg" --clobber
+
+      # The release's version committed back to the branch the release was
+      # made from (D-1131), once the DMG is built and attached: Cargo.toml and
+      # Cargo.lock stay in step with what's released. "[skip ci]" in the
+      # message, so the commit starts no workflow.
+      - name: Commit the version
+        if: github.event_name == 'release'
+        env:
+          BRANCH: ${{ github.event.release.target_commitish }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: cargo xtask commit-version "$VERSION" --branch "$BRANCH"
 
       - name: Remove the keychain
         if: always()
