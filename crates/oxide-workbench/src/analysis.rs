@@ -879,6 +879,8 @@ pub struct ServerInfo {
     /// its icon, and its settings page.
     pub language: &'static str,
     pub extensions: Vec<&'static str>,
+    /// Its own icon, an SVG (`LanguageServer::icon`, D-1125).
+    pub icon: Option<&'static [u8]>,
     /// Something wrong (D-1120): it failed, or stopped by itself lately.
     /// The popup's problem button, which opens its log.
     pub problem: Option<String>,
@@ -4660,6 +4662,7 @@ impl Analysis {
                     command: spec.command.clone(),
                     language: spec.language_id,
                     extensions: spec.extensions.clone(),
+                    icon: spec.icon,
                     problem,
                     log: s.log.clone(),
                 }

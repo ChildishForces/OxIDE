@@ -417,6 +417,7 @@ mod tests {
             command: "ty".into(),
             language: "python",
             extensions: vec!["py"],
+            icon: None,
             problem: Some("ty: Exited".into()),
             log: log.clone(),
         }

@@ -34020,7 +34020,7 @@ impl Workbench {
         }
     }
 
-    /// A language server's icon: its language's files'.
+    /// A language server's icon: its own, else its language's files'.
     fn server_icon(&self, s: &analysis::ServerInfo) -> oxide_render::Icon {
         server_icon_from(&self.file_icons.borrow(), s)
     }
@@ -34075,8 +34075,12 @@ impl Workbench {
     }
 }
 
-/// A language server's icon (D-1120): its language's files'.
+/// A language server's icon (D-1120): its own (D-1125), else its
+/// language's files'.
 fn server_icon_from(icons: &[language::FileIcon], s: &analysis::ServerInfo) -> oxide_render::Icon {
+    if let Some(icon) = s.icon.and_then(oxide_render::Icon::from_svg) {
+        return icon;
+    }
     let ext = s.extensions.first().copied().unwrap_or("txt");
     language::icon_for_name(icons, &format!("file.{ext}"))
 }

@@ -2615,6 +2615,11 @@ pub struct LanguageServer {
     /// after the label, the type on the right and the kind for its icon.
     /// `None`: the detail's first line on the right.
     pub completion_detail: Option<fn(&str) -> CompletionRow>,
+    /// Its icon (an SVG) where Language Services list it (D-1125), when
+    /// its language's file icon doesn't say what it is: TypeScript's for
+    /// TypeScript's servers, which also serve JavaScript; a linter's own.
+    /// `None`: the icon of the first file type it serves.
+    pub icon: Option<&'static [u8]>,
     pub library_symbols: Option<serde_json::Value>,
     /// Whether to start it for a project's folder at all (D-910: a linter
     /// or formatter only where the project uses it, by its package or
@@ -3296,6 +3301,7 @@ mod tests {
             consent: None,
             companion: None,
             settings_for: None,
+            icon: None,
             completion_detail: None,
             library_symbols: None,
             wanted: None,

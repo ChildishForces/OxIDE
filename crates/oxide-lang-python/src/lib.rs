@@ -119,6 +119,7 @@ impl Language for Python {
                     companion: None,
                     // The project's interpreter, so pyright finds its packages (D-523).
                     settings_for: Some(pyright_settings),
+                    icon: None,
                     completion_detail: None,
                     library_symbols: None,
                     wanted: None,
@@ -153,6 +154,7 @@ impl Language for Python {
                     consent: None,
                     companion: Some(Companion::plain(true)),
                     settings_for: None,
+                    icon: None,
                     completion_detail: None,
                     library_symbols: None,
                     wanted: None,

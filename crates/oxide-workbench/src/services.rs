@@ -776,7 +776,7 @@ impl Services {
                 || servers
                     .iter()
                     .zip(&self.shown)
-                    .any(|(a, b)| a.extensions != b.extensions)
+                    .any(|(a, b)| a.extensions != b.extensions || a.icon != b.icon)
             {
                 self.icons = servers.iter().map(&icon).collect();
             }
@@ -878,6 +878,7 @@ mod tests {
             command: "server".into(),
             language: "x",
             extensions: vec!["x"],
+            icon: None,
             problem: (state == ServerState::Failed).then(|| "server: not found".into()),
             log: oxide_lsp::ServerLog::new(),
         }

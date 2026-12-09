@@ -14,3 +14,9 @@
   strokes, and for JSX and TSX an atom of three orbits (components in
   markup) on JavaScript's yellow and TypeScript's blue. IntelliJ
   Community has no TypeScript or JSX icons (WebStorm's are WebStorm's).
+
+- `oxc.svg`: the oxc project's round logo, `oxcRound.svg` from
+  [oxc-intellij-plugin](https://github.com/oxc-project/oxc-intellij-plugin/blob/main/shared/src/main/resources/icons/oxcRound.svg)
+  (`shared/src/main/resources/icons/`). MIT License (`LICENSE-oxc.txt`).
+  **Modified:** renamed; contents unchanged. oxlint's and oxfmt's
+  language servers' icon (Language Services).

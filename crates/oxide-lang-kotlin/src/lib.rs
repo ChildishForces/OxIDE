@@ -141,6 +141,7 @@ impl Language for Kotlin {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                icon: None,
                 completion_detail: None,
                 library_symbols: None,
                 wanted: None,

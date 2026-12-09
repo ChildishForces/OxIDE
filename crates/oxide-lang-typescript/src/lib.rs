@@ -276,6 +276,8 @@ impl Language for TypeScript {
                     companion: None,
                     settings_for: None,
                     // Its whole hover line, read into the lookup's row (D-1123).
+                    // TypeScript's, though it serves JavaScript too (D-1125).
+                    icon: Some(include_bytes!("../icons/typeScript.svg")),
                     completion_detail: Some(completion_detail::completion_row),
                     library_symbols: None,
                     wanted: None,
@@ -319,6 +321,8 @@ impl Language for TypeScript {
                         "TypeScript 6 may need more memory for this project: raise Settings › Languages & Frameworks › TypeScript › Memory for the service, then restart it",
                     )),
                     settings_for: None,
+                    // TypeScript's, though it serves JavaScript too (D-1125).
+                    icon: Some(include_bytes!("../icons/typeScript.svg")),
                     completion_detail: None,
                     library_symbols: None,
                     wanted: None,

@@ -14007,3 +14007,9 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Decided:** list LSP 3.17's standard types and modifiers (`SEMANTIC_TOKEN_TYPES`, `SEMANTIC_TOKEN_MODIFIERS`); a server's own legend is still taken whole, so servers that send their own types (rust-analyzer's) are unchanged.
 - **Verified:** snapshot of a TypeScript file: parameters in italics, types and properties coloured by the server; workspace tests.
 
+### D-1125 · Language servers' own icons: TypeScript's, and oxc's for oxlint and oxfmt (user)
+
+- **What (Chris):** "use appropriate icons for the TS, and oxc language servers": oxc's round logo for oxc's, TypeScript's icon for TypeScript's. Language Services (D-1120) showed each server with the file icon of the first extension it serves, `js` for TypeScript's servers, oxlint and oxfmt alike, so all three had JavaScript's.
+- **Decided:** `LanguageServer::icon` (an SVG, `None` by default): Language Services' button, popup and tool window show it in place of the file icon (`ServerInfo::icon`, `server_icon_from`). TypeScript's main server and TypeScript 6 beside it have `typeScript.svg` (D-460's); oxlint's and oxfmt's have oxc's `oxcRound.svg`, from the oxc IntelliJ plugin, MIT, bundled as `oxide-lang-typescript/icons/oxc.svg` with its license beside it (`LICENSE-oxc.txt`; the third-party notices find it). ESLint's and Biome's servers keep JavaScript's: not asked for, and they'd want their projects' own logos.
+- **Verified:** snapshot of Language Services over a scratch project with TypeScript 7.0.2, oxlint 1.58.0 and oxfmt 0.43.0 running: TypeScript's icon on `typescript-go`, oxc's logo (its blurred highlights drawn) on oxlint and oxfmt, in the tool window and the status bar's button; workspace tests.
+
