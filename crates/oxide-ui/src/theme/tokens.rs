@@ -91,9 +91,9 @@ tokens! {
     SEPARATOR = "ui.separator";
     /// Cards' and frames' borders, a selected tab's border.
     BORDER_STRONG = "ui.border_strong";
-    /// Popups' borders.
+    /// Outlined buttons' and notifications' borders.
     POPUP_BORDER = "ui.popup_border";
-    /// Menus' borders.
+    /// Menus' and popups' borders and the dividers inside them (D-1138).
     MENU_BORDER = "ui.menu_border";
     /// Lines in tooltips, icon bars and documentation popups.
     LINE = "ui.line";

@@ -817,7 +817,7 @@ impl Widget for ColorWell {
                         ..Default::default()
                     })
                     .background(theme::POPUP)
-                    .border(1.0, theme::POPUP_BORDER)
+                    .border(1.0, theme::MENU_BORDER)
                     .rounded(8.0)
                     .labeled(format!("{} picker", self.label)),
                     cx.bounds(),

@@ -5805,7 +5805,7 @@ impl EditorView {
         cx.scene.quad(
             Quad::fill(r, theme::BG.get())
                 .rounded(6.0)
-                .border(1.0, theme::POPUP_BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
         cx.scene
             .push_clip(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0));

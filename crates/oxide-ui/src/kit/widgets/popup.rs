@@ -28,19 +28,19 @@ pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
     scene.quad(
         Quad::fill(b, theme::POPUP.get())
             .rounded(RADIUS)
-            .border(1.0, theme::BORDER.get()),
+            .border(1.0, theme::MENU_BORDER.get()),
     );
 }
 
 /// A popup in a window of its own (ADR 0013), as IntelliJ's popup windows
-/// look: 8 px corners and a lighter 1 px edge (D-202). macOS draws the
+/// look: 8 px corners and a 1 px edge (menus', D-202, D-1138). macOS draws the
 /// dark outline round the window and its shadow from this shape (D-201).
 /// Content goes 1 px in.
 pub fn draw_framed_popup(scene: &mut oxide_render::Scene, b: Rect) {
     scene.quad(
         Quad::fill(b, theme::POPUP.get())
             .rounded(FRAMED_RADIUS)
-            .border(1.0, theme::POPUP_BORDER.get()),
+            .border(1.0, theme::MENU_BORDER.get()),
     );
 }
 

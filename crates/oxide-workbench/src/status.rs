@@ -622,7 +622,7 @@ impl<T: Clone> Choices<T> {
         let (scroll, doc) = scroll_view(tree, popup, Style::default());
         if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
             v.set_top_hairline(true);
-            v.set_top_hairline_color(theme::BORDER);
+            v.set_top_hairline_color(theme::MENU_BORDER);
             v.style.flex_grow = 0.0;
             v.style.flex_shrink = 0.0;
             v.style.size.height = Dimension::length(list_height(main.len()));
@@ -661,7 +661,7 @@ impl<T: Clone> Choices<T> {
                 },
                 ..Default::default()
             })
-            .background(theme::BORDER),
+            .background(theme::MENU_BORDER),
         );
         let (c, i) = (chosen.clone(), ids.clone());
         let mut foot = PopupList::new(pinned.to_vec(), 0)

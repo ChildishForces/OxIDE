@@ -241,7 +241,7 @@ impl Widget for FindAction {
         cx.scene.quad(
             Quad::fill(b, theme::POPUP.get())
                 .rounded(10.0)
-                .border(1.0, theme::BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
 
         // Search field.
@@ -249,7 +249,7 @@ impl Widget for FindAction {
         let field = Rect::new(b.x, b.y, b.w, INPUT_H);
         cx.scene.quad(Quad::fill(
             Rect::new(field.x + 1.0, field.y + INPUT_H - 1.0, field.w - 2.0, 1.0),
-            theme::BORDER.get(),
+            theme::MENU_BORDER.get(),
         ));
         let ty = field.y + 11.0;
         if self.input.text.is_empty() && self.input.preedit.is_none() {

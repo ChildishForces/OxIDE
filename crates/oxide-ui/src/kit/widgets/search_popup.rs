@@ -704,7 +704,7 @@ impl Widget for SearchPopup {
         cx.scene.quad(
             Quad::fill(b, theme::POPUP.get())
                 .rounded(10.0)
-                .border(1.0, theme::BORDER.get()),
+                .border(1.0, theme::MENU_BORDER.get()),
         );
 
         // Tabs.
@@ -771,7 +771,7 @@ impl Widget for SearchPopup {
         }
         cx.scene.quad(Quad::fill(
             Rect::new(b.x + 1.0, b.y + TABS_H - 1.0, b.w - 2.0, 1.0),
-            theme::BORDER.get(),
+            theme::MENU_BORDER.get(),
         ));
 
         // The field's buttons (S23).
@@ -829,7 +829,7 @@ impl Widget for SearchPopup {
         }
         cx.scene.quad(Quad::fill(
             Rect::new(b.x + 1.0, field.y + FIELD_H - 1.0, b.w - 2.0, 1.0),
-            theme::BORDER.get(),
+            theme::MENU_BORDER.get(),
         ));
 
         // Results.
@@ -861,7 +861,7 @@ impl Widget for SearchPopup {
                         let lx = r.x + 18.0 + t.width / s;
                         cx.scene.quad(Quad::fill(
                             Rect::new(lx, r.y + HEADER / 2.0 + 1.0, r.x + r.w - 10.0 - lx, 1.0),
-                            theme::BORDER.get(),
+                            theme::MENU_BORDER.get(),
                         ));
                     }
                 }

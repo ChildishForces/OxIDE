@@ -587,7 +587,7 @@ impl Widget for ContextMenu {
             ));
             cx.scene.quad(Quad::fill(
                 Rect::new(b.x + 8.0, snap(b.y + SEARCH_H), b.w - 16.0, 1.0),
-                theme::BORDER.get(),
+                theme::MENU_BORDER.get(),
             ));
         }
         for i in 0..self.entries.len() {
@@ -597,7 +597,7 @@ impl Widget for ContextMenu {
                 MenuEntry::Separator => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(b.x + INSET, snap(r.y + SEP_H / 2.0), b.w - 2.0 * INSET, 1.0),
-                        theme::BORDER.get(),
+                        theme::MENU_BORDER.get(),
                     ));
                 }
                 MenuEntry::Item(row) => {

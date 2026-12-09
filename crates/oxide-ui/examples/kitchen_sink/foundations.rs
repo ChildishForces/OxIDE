@@ -302,7 +302,8 @@ const COLOURS: &[(&str, &str, Swatches)] = &[
             BORDER: "Hairlines, panels",
             BORDER_STRONG: "Cards and frames",
             CONTROL_BORDER: "A control at rest",
-            POPUP_BORDER: "Popups",
+            MENU_BORDER: "Menus' and popups' edges and dividers",
+            POPUP_BORDER: "Outlined buttons, notifications",
         ],
     ),
     (
