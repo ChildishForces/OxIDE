@@ -22117,9 +22117,9 @@ impl Workbench {
     /// A group left empty slides out.
     fn drag_tab(&mut self, tree: &mut WidgetTree, drag: oxide_ui::kit::widgets::TabDrag) {
         use oxide_ui::kit::widgets::{TabBar, TabDrag};
-        let (from, pos, dropped) = match drag {
-            TabDrag::Move { from, pos } => (from, pos, false),
-            TabDrag::Drop { from, pos } => (from, pos, true),
+        let (from, pos, dropped, shown) = match drag {
+            TabDrag::Move { from, pos } => (from, pos, false, None),
+            TabDrag::Drop { from, pos, slot } => (from, pos, true, slot),
         };
         let width = tree
             .get_mut_quiet::<TabBar>(self.editors.tab_bar)
@@ -22136,11 +22136,16 @@ impl Workbench {
             } else {
                 &self.other_groups[g - 1]
             };
-            let shown = !tree.is_hidden(group.tab_bar);
-            let on_bar = tree
-                .get_mut_quiet::<TabBar>(group.tab_bar)
-                .filter(|b| shown && b.over(pos))
-                .map(|b| b.slot_at_pos(pos));
+            let visible = !tree.is_hidden(group.tab_bar);
+            // Dropped on its own bar: where the target was shown (the bar
+            // has let go of the drag by now, D-1136).
+            let on_bar = if g == 0 && dropped {
+                shown
+            } else {
+                tree.get_mut_quiet::<TabBar>(group.tab_bar)
+                    .filter(|b| visible && b.over(pos))
+                    .map(|b| b.slot_at_pos(pos))
+            };
             if let Some(slot) = on_bar {
                 target = Some((g, slot));
                 break;
@@ -48538,6 +48543,7 @@ pub(crate) mod tests {
         let left = wb.other_groups[0].tab_bar;
         let l = tree.frame(left);
         let end = (l.x + l.w - 60.0, l.y + l.h / 2.0);
+                slot: Some(0),
         wb.drag_tab(&mut tree, TabDrag::Move { from: 2, pos: end });
         layout(&mut tree);
         let room = |tree: &mut WidgetTree, id| {
@@ -48548,7 +48554,14 @@ pub(crate) mod tests {
         };
         assert_eq!(room(&mut tree, left), Some(1), "after its tab");
         assert_eq!(room(&mut tree, bar), None, "not in its own");
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 2, pos: end });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 2,
+                pos: end,
+                slot: None,
+            },
+        );
         assert_eq!(
             names(&wb.editors),
             ["a.txt", "b.txt"],
@@ -48563,7 +48576,14 @@ pub(crate) mod tests {
         layout(&mut tree);
         let l = tree.frame(wb.other_groups[0].tab_bar);
         let on = (l.x + 10.0, l.y + l.h / 2.0);
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 1, pos: on });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 1,
+                pos: on,
+                slot: None,
+            },
+        );
         assert_eq!(names(&wb.editors), ["a.txt", "b.txt"]);
         assert_eq!(wb.editors.selected, Some(0));
         perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
@@ -48572,7 +48592,14 @@ pub(crate) mod tests {
         // Dropped on the other group's text: at its end.
         let island = tree.frame(wb.other_groups[0].container);
         let mid = (island.x + island.w / 2.0, island.y + island.h / 2.0);
-        wb.drag_tab(&mut tree, TabDrag::Drop { from: 0, pos: mid });
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 0,
+                pos: mid,
+                slot: None,
+            },
+        );
         assert_eq!(names(&wb.editors), ["a.txt", "b.txt", "c.txt"]);
         assert!(wb.other_groups.is_empty(), "the emptied group went");
         assert!(!wb.group_order(&tree).contains(&right));
@@ -48588,6 +48615,60 @@ pub(crate) mod tests {
         let text =
             |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
         let status = |tree: &mut WidgetTree, wb: &Workbench| {
+    /// A tab dragged with the mouse and let go lands where its target was
+    /// shown, though the bar's own drop is handled later, from a queue,
+    /// when the bar has let go of the drag (D-1136): dragged left over a
+    /// tab, the target moves before it once the pointer is three quarters
+    /// of the way back across it, short of its middle.
+    #[test]
+    fn an_editor_tab_dropped_lands_where_its_target_was_shown() {
+        use oxide_ui::kit::widgets::TabBar;
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |tree: &mut WidgetTree| {
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, &mut text);
+        };
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(f)).unwrap();
+        }
+        for _ in 0..200 {
+            layout(&mut tree);
+            if !tree.update(1.0 / 60.0) {
+                break;
+            }
+        }
+        layout(&mut tree);
+        let bar = wb.editors.tab_bar;
+        let (b, c) = {
+            let t = tree.get_mut_quiet::<TabBar>(bar).unwrap();
+            (t.tab_rect(1), t.tab_rect(2))
+        };
+        let y = c.y + c.h / 2.0;
+        // Past b.txt's middle, short of its three quarters.
+        let x = b.x + b.w * 0.7;
+        tree.mouse_down((c.x + 10.0, y), MouseButton::Left, 1);
+        wb.run_open_queues(&mut tree);
+        for _ in 0..3 {
+            tree.mouse_moved((x, y));
+            wb.run_open_queues(&mut tree);
+        }
+        let shown = tree.get_mut_quiet::<TabBar>(bar).unwrap().drop_slot();
+        assert_eq!(shown.map(|(s, _)| s), Some(1), "the target before b.txt");
+        tree.mouse_up((x, y), MouseButton::Left);
+        wb.run_open_queues(&mut tree);
+        let names: Vec<String> = wb
+            .editors
+            .docs
+            .iter()
+            .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.txt", "c.txt", "b.txt"], "dropped where shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
             tree.get_mut::<Label>(wb.status_left)
                 .unwrap()
                 .text()

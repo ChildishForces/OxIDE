@@ -14165,3 +14165,10 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Other themes:** Light, Darcula and High Contrast point the tokens at their own `ui.fill` and `ui.border`, so they draw as before (Darcula and High Contrast extend Dark and would otherwise have taken Dark's new values; High Contrast keeps its white grid).
 - **Checked:** snapshots before and after of a CSV file in Dark; the table-view documentation screenshot retaken (its Light picture unchanged).
 - **Revisit:** if Light's header should be lighter in the same way.
+
+### D-1136 · A tab let go lands where its drop target was shown
+- **Bug (user reported):** an editor tab dragged left over its neighbour showed its drop target before that tab, but on release went back to where it was.
+- **Why:** the editor tabs' and the terminal's tab bars report drags to the workbench through a queue (`on_drag`). By the time the drop was handled, the bar had let go of the drag (no dragged tab, no drop slot), and the workbench worked out the slot again with `slot_at_pos`: counting the dragged tab among the others, and with the plain "past its middle" rule instead of the quarter rule the target follows (D-358). Dragged left, the target moves at three quarters of the way back across a tab; let go short of its middle, the drop worked out "no move".
+- **Decided:** `TabDrag::Drop` carries `slot`, the bar's own drop target at release, and a drop on the bar it came from goes there (`Workbench::drag_tab`, the terminal's `run_drags`). Drops on other bars and groups are unchanged: their bars still hold their targets when the drop is handled, so working them out again agrees.
+- **Checked:** `an_editor_tab_dropped_lands_where_its_target_was_shown` (real mouse events through the queue, let go past b.txt's middle and short of its three quarters): it fails without the fix (`[a, b, c]`) and passes with it (`[a, c, b]`).
+- **Not checked live:** the terminal's tabs (the same fix, no test of its own).

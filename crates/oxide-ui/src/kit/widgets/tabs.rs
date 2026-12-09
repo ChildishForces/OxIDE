@@ -154,8 +154,16 @@ pub type CloseAllCallback = Box<dyn FnMut(&mut EventCx)>;
 pub enum TabDrag {
     /// Tab `from` is dragged, the mouse now at `pos`.
     Move { from: usize, pos: (f32, f32) },
-    /// Released at `pos`.
-    Drop { from: usize, pos: (f32, f32) },
+    /// Released at `pos`. `slot`: where this bar showed the drop target
+    /// then (its own slot, if it was over it), which is where the tab goes
+    /// in this bar: by the time a queued drop is handled, the bar has
+    /// forgotten the drag, and the slot worked out again would differ
+    /// (D-1136).
+    Drop {
+        from: usize,
+        pos: (f32, f32),
+        slot: Option<usize>,
+    },
 }
 
 pub type TabDragCallback = Box<dyn FnMut(&mut EventCx, TabDrag)>;
@@ -1841,7 +1849,15 @@ impl Widget for TabBar {
                     return press.is_some();
                 };
                 if let Some(f) = &mut self.on_drag {
-                    f(cx, TabDrag::Drop { from, pos: *pos });
+                    let slot = self.drop_slot.map(|(s, _)| s);
+                    f(
+                        cx,
+                        TabDrag::Drop {
+                            from,
+                            pos: *pos,
+                            slot,
+                        },
+                    );
                 } else if let Some((to, _)) = self.drop_slot
                     && to != from
                     && let Some(f) = &mut self.on_reorder
