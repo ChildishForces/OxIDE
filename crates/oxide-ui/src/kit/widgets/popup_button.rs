@@ -573,6 +573,40 @@ mod tests {
         assert!(tree.has_damage(), "repainted unlit");
     }
 
+    /// A click on it while its list is open closes the list, and it stays
+    /// closed (D-1132): the click isn't an outside click that closes it
+    /// and then a press that opens it again. The next click opens it.
+    #[test]
+    fn a_click_on_it_closes_its_open_list() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let b = tree.add_child(
+            root,
+            PopUpButton::new(vec!["Opus".into(), "Sonnet".into()], 0),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        let open = |tree: &mut WidgetTree| tree.get_mut_quiet::<PopUpButton>(b).unwrap().open;
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let list = open(&mut tree).expect("the first click opens it");
+        assert!(
+            tree.mouse_down(at, MouseButton::Left, 1),
+            "the click is taken"
+        );
+        tree.mouse_up(at, MouseButton::Left);
+        assert!(!tree.is_overlay(list));
+        assert_eq!(open(&mut tree), None, "the second click closes it");
+        assert!(tree.overlays().is_empty(), "and opens nothing");
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        assert!(open(&mut tree).is_some(), "the third opens it again");
+    }
+
     /// In its open list, the row under the mouse is highlighted (it
     /// becomes the selection, as a menu's), and a click there chooses it.
     #[test]

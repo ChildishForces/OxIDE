@@ -87,6 +87,9 @@ pub struct WidgetTree {
     capture: Option<WidgetId>,
     /// The widget under the last mouse press, until taken (D-1113).
     last_press: Option<WidgetId>,
+    /// A press that closed a dropdown by clicking the button that opened
+    /// it was taken (D-1132): its release is taken too.
+    swallow_up: bool,
     pub(crate) needs_layout: bool,
     /// Dirty rects since the last paint (logical px), merged when they
     /// overlap, like AppKit's `getRectsBeingDrawn`.
@@ -255,6 +258,7 @@ impl WidgetTree {
             hover: None,
             capture: None,
             last_press: None,
+            swallow_up: false,
             needs_layout: true,
             damage: Vec::new(),
             full_redraw: true,
@@ -839,7 +843,8 @@ impl WidgetTree {
     /// Record `opener` as the widget that opened overlay `id` (D-274).
     /// An opener inside another overlay (a pop-up button in a popover)
     /// makes that one its owner (D-572): choosing in it doesn't dismiss
-    /// the popover, and closing the popover closes it.
+    /// the popover, and closing the popover closes it. A dropdown's opener
+    /// is its button: a click on it only closes it (D-1132).
     pub(crate) fn set_overlay_opener(&mut self, id: WidgetId, opener: WidgetId) {
         let within = self.overlay_of(opener).filter(|&o| o != id);
         if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
@@ -1929,8 +1934,18 @@ impl WidgetTree {
             .filter(|o| o.options.dismiss_on_outside_click && !keep.contains(&o.id))
             .map(|o| o.id)
             .collect();
+        // A click on the button that opened a dropdown only closes it
+        // (D-1132): delivered, it would open it again at once.
+        let toggled = self
+            .hit_test(pos)
+            .is_some_and(|h| dismiss.iter().any(|&o| self.toggles_overlay(h, o)));
         for id in dismiss {
             self.close_overlay(id);
+        }
+        if toggled {
+            self.capture = None;
+            self.swallow_up = true;
+            return true;
         }
         let hit = self.hit_test(pos);
         self.last_press = hit;
@@ -1982,6 +1997,45 @@ impl WidgetTree {
         self.capture.is_some()
     }
 
+    /// Whether a press on `hit` is a press on the button that opened
+    /// dropdown `overlay` (D-1132): `hit` is in the widget that opened it,
+    /// or in the one it hangs below or above (its anchor is that widget's
+    /// frame), and isn't in a text field (a click there places the caret).
+    fn toggles_overlay(&self, hit: WidgetId, overlay: WidgetId) -> bool {
+        let Some(o) = self.overlays.iter().find(|o| o.id == overlay) else {
+            return false;
+        };
+        let a = o.anchor;
+        // Only a dropdown: a context menu at a point stays out of it, though
+        // the list it was opened from is its opener.
+        if !matches!(o.options.placement, Placement::Below | Placement::Above) {
+            return false;
+        }
+        let same = |f: Rect| {
+            a.w > 0.0
+                && a.h > 0.0
+                && (f.x - a.x).abs() < 0.5
+                && (f.y - a.y).abs() < 0.5
+                && (f.w - a.w).abs() < 0.5
+                && (f.h - a.h).abs() < 0.5
+        };
+        let mut cur = Some(hit);
+        while let Some(id) = cur {
+            if self
+                .node(id)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| w.accepts_text_input())
+            {
+                return false;
+            }
+            if o.opener == Some(id) || same(self.frame(id)) {
+                return true;
+            }
+            cur = self.parent(id);
+        }
+        false
+    }
+
     /// The widget under the last mouse press since the last call (D-1113):
     /// where the user last interacted, whether or not it took the focus
     /// (a preview, a viewer, a header).
@@ -1990,6 +2044,9 @@ impl WidgetTree {
     }
 
     pub fn mouse_up(&mut self, pos: (f32, f32), button: MouseButton) -> bool {
+        if std::mem::take(&mut self.swallow_up) {
+            return true;
+        }
         let target = self.capture.take().or_else(|| self.hit_test(pos));
         let handled = target.is_some_and(|t| self.send(t, &Event::MouseUp { pos, button }));
         self.apply_focus();

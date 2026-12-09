@@ -14128,3 +14128,13 @@ Chris: "I think it might be time to merge phase-4 into main. First please create
 - **Not checked:**
   - **A push on GitHub,** for the same reason as D-1104: nothing is pushed from here.
   - **A protected branch:** if the release's branch is protected so the workflow's token can't push, the step fails after three tries and says so. A rule allowing `github-actions[bot]` (or a deploy key) would be needed.
+
+### D-1132 · A click on a dropdown's button closes it, and only closes it
+- **What (Chris):** opening a dropdown and clicking its button again should close it. It closed and opened again at once: the press was an outside click, which closed the dropdown, and then went on to the button, which opened it.
+- **How:** in `WidgetTree::mouse_down`, before overlays are dismissed: if the press is on the button of a dropdown it dismisses, the dropdown closes and the press and its release are taken (no widget gets them, the focus stays). A dropdown's button is:
+  - **for a `Placement::Below` or `Above` overlay only:** context menus at a point, completion lookups, in-place editors and dialogs keep the old behaviour, the click going on to what's underneath (IntelliJ's);
+  - **the widget whose frame is its anchor** (the usual case: the workbench's toolbar widgets and pop-up lists open under `tree.frame(widget)`), or **the widget that opened it** (`EventCx::show_overlay`'s opener, D-274), or anything inside either;
+  - **never inside a text field:** a click there closes its suggestions and places the caret.
+- **Why in the tree:** every dropdown had the bug unless it worked around it itself (the background tasks' and services' lists check whether their popup was just dismissed; the find bar's menus toggle by hand). One rule fixes them all, `PopUpButton` among them, and new ones can't have it.
+- **Checked:** `a_click_on_it_closes_its_open_list` (a `PopUpButton`: open, closed by the second click with nothing opened, open again on the third); it fails without the change.
+- **Revisit:** if a dropdown anchored to something larger than its button (a whole bar) appears, it should anchor to its button, or a click anywhere on that bar would only close it.
