@@ -132,6 +132,8 @@ pub struct FilesUi {
     cards: Vec<(String, WidgetId)>,
     /// What the sticky header shows: the file, viewed, folded.
     sticky_shows: Option<(String, bool)>,
+    /// How far the card's end has pushed it up (≤ 0).
+    sticky_shift: f32,
     seen_offset: Option<f32>,
     current: Option<String>,
 }
@@ -237,10 +239,12 @@ impl FilesState {
         // The files, the header of the one at the top laid over them.
         let col = tree.add_child(
             body,
+            // Clipping: the sticky header pushed up goes out of sight.
             Panel::new(Style {
                 position: Position::Relative,
                 ..grow(column_style(0.0))
-            }),
+            })
+            .clipping(),
         );
         let scroll = tree.add_child(col, ScrollView::new().pinned_top(HEAD));
         let doc = tree.add_child(
@@ -299,6 +303,7 @@ impl FilesState {
             tree_key: None,
             cards: Vec::new(),
             sticky_shows: None,
+            sticky_shift: 0.0,
             seen_offset: None,
             current: None,
         });
@@ -517,14 +522,28 @@ impl FilesState {
                 tree.invalidate(f);
             }
         }
+        // As CSS's `position: sticky`: held at the top while its card
+        // runs under it, then pushed up and out by the card's end, so it
+        // never covers the next card.
+        let mut shift = 0.0;
         let sticky = under.and_then(|(p, c)| {
             let f = tree.frame(*c);
-            (f.y < view.y && f.y + f.h > view.y + HEAD).then(|| p.clone())
+            shift = (f.y + f.h - (view.y + HEAD)).min(0.0);
+            (f.y < view.y && f.y + f.h > view.y).then(|| p.clone())
         });
         let file = sticky
             .as_ref()
             .and_then(|p| self.files.iter().flatten().find(|f| f.path == *p).cloned());
         let Some(ui) = &mut self.ui else { return };
+        let shift = if file.is_some() { shift.round() } else { 0.0 };
+        if shift != ui.sticky_shift {
+            let before = b.tree.frame(ui.sticky);
+            ui.sticky_shift = shift;
+            if let Some(p) = b.tree.get_mut::<Panel>(ui.sticky) {
+                p.style.inset.top = LengthPercentageAuto::length(shift);
+            }
+            b.tree.invalidate(before);
+        }
         let shows = file.as_ref().map(|f| (f.path.clone(), f.viewed));
         if shows == ui.sticky_shows {
             return;
@@ -1925,8 +1944,12 @@ mod tests {
     }
 
     fn lay_out(tree: &mut WidgetTree) {
+        lay_out_at(tree, 900.0);
+    }
+
+    fn lay_out_at(tree: &mut WidgetTree, h: f32) {
         let mut text = oxide_render::TextSystem::new();
-        tree.layout((1400.0, 900.0), 1.0, &mut text);
+        tree.layout((1400.0, h), 1.0, &mut text);
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
     }
@@ -2029,6 +2052,48 @@ mod tests {
         );
         assert_eq!(p.files.ui.as_ref().unwrap().cards.len(), 3);
         lay_out(&mut tree);
+    }
+
+    /// The sticky header (D-1150), as CSS's `position: sticky`: shown once
+    /// its card's own header is above the top, pushed up by the card's
+    /// end, gone with the card.
+    #[test]
+    fn the_sticky_header_stays_within_its_card() {
+        let mut tree = WidgetTree::new();
+        let shared: Rc<RefCell<Shared>> = Rc::default();
+        let mut p = super::super::tests::page(&mut tree, &shared);
+        let env = super::super::tests::test_env();
+        p.ask(&mut tree, PageAsk::Tab(Tab::Files), &shared, &env);
+        p.set_files(&mut tree, fixture_files(), &shared, &env);
+        // Short, so the first card's end can scroll to the top.
+        lay_out_at(&mut tree, 400.0);
+        let (scroll, sticky, card, doc) = {
+            let ui = p.files.ui.as_ref().unwrap();
+            (ui.scroll, ui.sticky, ui.cards[0].1, ui.doc)
+        };
+        let at = |tree: &mut WidgetTree, p: &mut Page, y: f32| {
+            ScrollView::scroll_to_y(tree, scroll, y);
+            p.frame(tree, &shared, &env);
+            lay_out_at(tree, 400.0);
+        };
+        let top = tree.frame(scroll).y;
+        let end = {
+            let (c, d) = (tree.frame(card), tree.frame(doc));
+            c.y + c.h - d.y
+        };
+        at(&mut tree, &mut p, 0.0);
+        assert!(tree.is_hidden(sticky), "its own header shows");
+        at(&mut tree, &mut p, 60.0);
+        assert!(!tree.is_hidden(sticky));
+        assert_eq!(tree.frame(sticky).y, top);
+        // 10 px of the card left under the top: pushed up, its foot on
+        // the card's.
+        at(&mut tree, &mut p, end - 10.0);
+        assert!(!tree.is_hidden(sticky));
+        let f = tree.frame(sticky);
+        assert_eq!(f.y + f.h, top + 10.0);
+        at(&mut tree, &mut p, end + 5.0);
+        assert!(tree.is_hidden(sticky), "gone with its card");
     }
 
     #[test]
