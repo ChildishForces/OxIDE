@@ -809,6 +809,17 @@ pub fn mark_ready(api: &str, token: &str, pr: &Pr) -> Result<String, String> {
     .map(|_| format!("#{} is ready for review", pr.number))
 }
 
+/// Back to a draft (GitHub's Convert to draft).
+pub fn convert_to_draft(api: &str, token: &str, pr: &Pr) -> Result<String, String> {
+    graphql(
+        api,
+        token,
+        "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){clientMutationId}}",
+        serde_json::json!({ "id": pr.node_id }),
+    )
+    .map(|_| format!("#{} is a draft again", pr.number))
+}
+
 /// Add your reaction to a comment (the description, a comment, a review),
 /// or take it back.
 pub fn toggle_reaction(

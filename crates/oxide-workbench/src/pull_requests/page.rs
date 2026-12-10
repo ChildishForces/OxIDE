@@ -21,12 +21,13 @@ use oxide_ui::kit::taffy::{
 };
 use oxide_ui::kit::widgets::doc_popup::DocPopup;
 use oxide_ui::kit::widgets::{
-    Avatar, Button, ButtonSize, CodeStyler, DocImage, Hairline, ImageLoader, Label, Link, Panel,
-    ScrollView, SegmentedControl, Spinner, TabBar, TabItem, TextField, ui_style,
+    Avatar, Button, ButtonSize, CodeStyler, DocImage, Hairline, IconBar, ImageLoader, Label, Link,
+    Panel, ScrollView, Spinner, TabBar, TabItem, TextField, ui_style,
 };
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme::{self, Paint, Token};
 
+use super::format::{self, Format};
 use super::{MenuItem, PrAsk, Shared};
 use crate::github_pr::{
     self, CheckState, Comment, Event as PrEvent, Item, PageThread, Person, PrPage,
@@ -80,11 +81,13 @@ pub enum PageAsk {
     Reply(Option<String>),
     /// A comment quoted in the comment box (Quote Reply).
     Quote(String),
+    /// A formatting toolbar's button, on its field's selection.
+    Format(Field, Format),
 }
 
 /// The page's text fields, which keep the focus through a rebuild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
+pub enum Field {
     Composer,
     Editor,
     Reply,
@@ -265,6 +268,23 @@ impl Page {
         shared: &Rc<RefCell<Shared>>,
         env: &Env,
     ) {
+        if let PageAsk::Format(field, f) = ask {
+            // In place, not rebuilt: the field keeps its caret and undo.
+            let (id, text) = match field {
+                Field::Composer => (self.composer, &self.draft),
+                Field::Editor => (self.editor, &self.edit_text),
+                Field::Reply => (self.replier, &self.reply_text),
+            };
+            if let Some(id) = id
+                && let Some(tf) = tree.get_mut::<TextField>(id)
+            {
+                let e = format::apply(f, tf.text(), tf.selection());
+                tf.replace(e.range, &e.text, e.select);
+                *text.borrow_mut() = tf.text().to_string();
+                tree.set_focus(Some(id));
+            }
+            return;
+        }
         match ask {
             PageAsk::Tab(t) => self.tab = t,
             PageAsk::Preview(p) => self.preview = p,
@@ -324,6 +344,7 @@ impl Page {
                 self.focus_next = id.is_some().then_some(Field::Reply);
                 self.replying = id;
             }
+            PageAsk::Format(..) => unreachable!("handled above"),
             PageAsk::Quote(body) => {
                 let quoted: String = body
                     .trim_end()
@@ -458,8 +479,11 @@ impl Page {
                         ..Default::default()
                     }),
                 );
-                let main = b.tree.add_child(row, Rail::new());
-                b.conversation(main, self);
+                // The timeline down its rail, ending at the merge box;
+                // the comment box under it, off the rail (GitHub's).
+                let main = b.tree.add_child(row, Panel::new(grow(column_style(16.0))));
+                let rail = b.tree.add_child(main, Rail::new());
+                b.conversation(rail, main, self);
                 let side = b.tree.add_child(
                     row,
                     Panel::new(Style {
@@ -934,7 +958,7 @@ impl Builder<'_> {
 
     // ── The conversation ──
 
-    fn conversation(&mut self, main: WidgetId, page: &Page) {
+    fn conversation(&mut self, main: WidgetId, below: WidgetId, page: &Page) {
         let d = &page.data;
         self.comment_row(main, &d.description, page, "opened this pull request");
         let mut commits: Vec<&github_pr::Commit> = Vec::new();
@@ -957,7 +981,21 @@ impl Builder<'_> {
             self.commit_group(main, &commits);
         }
         self.merge_box(main, page);
-        self.composer(main, page);
+        let pr = &d.pr;
+        if pr.state == "open" && !pr.draft && d.can_update {
+            // GitHub's line under the merge box.
+            let row = self.panel(below, {
+                let mut s = row_style(4.0);
+                s.justify_content = JustifyContent::FLEX_END;
+                s
+            });
+            self.add(row, muted("Still in progress?"));
+            self.add(
+                row,
+                Link::new("Convert to draft").on_click(self.asker(PrAsk::ToDraft(pr.clone()))),
+            );
+        }
+        self.composer(below, page);
     }
 
     /// A comment beside its author: their avatar, a card with who and
@@ -1052,6 +1090,7 @@ impl Builder<'_> {
         }
         let text = page.edit_text.clone();
         let t2 = text.clone();
+        self.md_toolbar_row(parent, n, Field::Editor);
         let mut field = TextField::new("Leave a comment")
             .max_lines(16)
             .min_lines(4)
@@ -1518,6 +1557,7 @@ impl Builder<'_> {
         if t.can_reply && page.replying.as_deref() == Some(t.id.as_str()) {
             let text = page.reply_text.clone();
             let t2 = text.clone();
+            self.md_toolbar_row(list, n, Field::Reply);
             let mut field = TextField::new("Reply\u{2026}")
                 .max_lines(12)
                 .min_lines(3)
@@ -1926,48 +1966,78 @@ impl Builder<'_> {
         }
     }
 
+    /// GitHub's formatting toolbar for one of the page's fields.
+    fn md_toolbar(&mut self, parent: WidgetId, n: u64, field: Field) {
+        let s = self.shared.clone();
+        self.add(
+            parent,
+            IconBar::new(
+                Format::ALL
+                    .iter()
+                    .map(|(f, name)| (f.icon().clone(), (*name).to_string()))
+                    .collect(),
+            )
+            .groups(&Format::GROUPS)
+            .small_hover()
+            .on_click(move |_, i| {
+                s.borrow_mut()
+                    .asks
+                    .push(PrAsk::Page(n, PageAsk::Format(field, Format::ALL[i].0)));
+            }),
+        );
+    }
+
+    /// A field's toolbar on a row of its own, at the right (a comment
+    /// being edited, a reply).
+    fn md_toolbar_row(&mut self, parent: WidgetId, n: u64, field: Field) {
+        let row = self.panel(parent, {
+            let mut s = row_style(0.0);
+            s.justify_content = JustifyContent::FLEX_END;
+            s
+        });
+        self.md_toolbar(row, n, field);
+    }
+
     // ── The comment box ──
 
     fn composer(&mut self, parent: WidgetId, page: &Page) {
         let d = &page.data;
         let pr = &d.pr;
-        self.add(parent, Hairline(theme::BORDER.into()));
+        let n = pr.number;
+        // As GitHub's: your avatar, then "Add a comment" over a box whose
+        // header has Write and Preview and the formatting toolbar, the
+        // field, "Markdown is supported"; the buttons under the box.
         let row = self.panel(parent, {
             let mut s = row_style(GUTTER);
             s.align_items = AlignItems::FLEX_START;
             s
         });
         self.avatar(row, &d.viewer, AVATAR);
-        let card = self.card(row, theme::BORDER);
+        let col = self.panel(row, grow(column_style(8.0)));
+        self.add(col, Label::new("Add a comment").size(16.0).bold());
+        let card = self.card(col, theme::BORDER);
         let head = self.card_header(card, false);
         let s = self.shared.clone();
-        let n = pr.number;
-        // The switch at a fixed width (it fills what it's given).
-        let switch = self.panel(
-            head,
-            Style {
-                flex_shrink: 0.0,
-                size: Size {
-                    width: Dimension::length(180.0),
-                    height: Dimension::auto(),
-                },
-                ..Default::default()
-            },
+        let mut tabs = TabBar::new().inline().small().on_select(move |_, i| {
+            s.borrow_mut()
+                .asks
+                .push(PrAsk::Page(n, PageAsk::Preview(i == 1)));
+        });
+        tabs.set_tabs(
+            ["Write", "Preview"]
+                .into_iter()
+                .map(|t| TabItem {
+                    title: t.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            Some(usize::from(page.preview)),
         );
-        self.add(
-            switch,
-            SegmentedControl::new(
-                vec!["Write".into(), "Preview".into()],
-                usize::from(page.preview),
-            )
-            .on_change(move |_, i| {
-                s.borrow_mut()
-                    .asks
-                    .push(PrAsk::Page(n, PageAsk::Preview(i == 1)));
-            }),
-        );
+        self.add(head, tabs);
         self.add(head, spacer());
-        self.add(head, muted("Markdown is supported"));
+        if !page.preview {
+            self.md_toolbar(head, n, Field::Composer);
+        }
         let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
         let draft = page.draft.clone();
         if page.preview {
@@ -1982,14 +2052,15 @@ impl Builder<'_> {
             );
         } else {
             let d2 = draft.clone();
-            let mut field = TextField::new("Add a comment")
+            let mut field = TextField::new("Add your comment here\u{2026}")
                 .max_lines(16)
                 .min_lines(4)
                 .on_change(move |_, s| *d2.borrow_mut() = s.to_string());
             field.set_text(draft.borrow().clone());
             self.composer = Some(self.add(body, field));
         }
-        let buttons = self.panel(body, {
+        self.add(body, muted("Markdown is supported"));
+        let buttons = self.panel(col, {
             let mut s = row_style(8.0);
             s.justify_content = JustifyContent::FLEX_END;
             s
@@ -2003,6 +2074,7 @@ impl Builder<'_> {
                 } else {
                     "Close with Comment"
                 })
+                .icon(oxide_ui::icons::tool_window_pull_requests().clone())
                 .outlined()
                 .on_click(move |_| {
                     let text = std::mem::take(&mut *dr.borrow_mut());
@@ -2784,6 +2856,38 @@ mod tests {
     /// the focus through a rebuild, and Update shows the new text at once.
     /// Quote Reply quotes into the comment box; a thread's Reply… opens a
     /// field of its own.
+    #[test]
+    fn the_toolbar_formats_the_field_in_place() {
+        let mut tree = WidgetTree::new();
+        let shared: Rc<RefCell<Shared>> = Rc::default();
+        let mut p = page(&mut tree, &shared);
+        let env = Env {
+            styler: Rc::new(|_: &str, _: &str| Vec::new()),
+            images: Rc::new(|_: &str| None),
+            now: 0,
+        };
+        let c = p.composer.expect("the comment box");
+        {
+            let f = tree.get_mut::<TextField>(c).unwrap();
+            f.set_text("make this loud");
+            f.select(5..9);
+        }
+        p.ask(
+            &mut tree,
+            PageAsk::Format(Field::Composer, Format::Bold),
+            &shared,
+            &env,
+        );
+        // The same field (not rebuilt), its text and the draft changed,
+        // the word still selected, the focus in it.
+        assert_eq!(p.composer, Some(c));
+        let f = tree.get_mut::<TextField>(c).unwrap();
+        assert_eq!(f.text(), "make **this** loud");
+        assert_eq!(f.selection(), 7..11);
+        assert_eq!(*p.draft.borrow(), "make **this** loud");
+        assert_eq!(tree.focused(), Some(c));
+    }
+
     #[test]
     fn comments_edit_in_place_and_threads_take_replies() {
         let mut tree = WidgetTree::new();

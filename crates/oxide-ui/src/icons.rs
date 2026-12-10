@@ -36,6 +36,20 @@ icon!(chevron_up, "chevronUp.svg");
 icon!(doc_read, "docRead.svg");
 icon!(doc_edit, "docEdit.svg");
 icon!(edit, "edit.svg");
+// A Markdown field's formatting toolbar (a pull request's comment box,
+// D-1148), OxIDE's own, after GitHub's: heading, bold, italic, quote, code,
+// link; numbered, bulleted and task lists; mention and reference.
+icon!(md_heading, "mdHeading.svg");
+icon!(md_bold, "mdBold.svg");
+icon!(md_italic, "mdItalic.svg");
+icon!(md_quote, "mdQuote.svg");
+icon!(md_code, "mdCode.svg");
+icon!(md_link, "mdLink.svg");
+icon!(md_list_numbered, "mdListNumbered.svg");
+icon!(md_list_bulleted, "mdListBulleted.svg");
+icon!(md_list_task, "mdListTask.svg");
+icon!(md_mention, "mdMention.svg");
+icon!(md_reference, "mdReference.svg");
 // A page and a pencil: Scratches and Consoles (S12), OxIDE's own.
 icon!(scratches, "scratches.svg");
 icon!(attach, "attach.svg");
