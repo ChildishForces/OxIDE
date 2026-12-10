@@ -510,7 +510,7 @@ pub fn stories() -> Vec<Story> {
             group: "Navigation",
             name: "Tabs",
             icon: icons::tool_window_project,
-            lead: "Tab bars: open documents in the editor, views in a tool window. Icons, modified and working marks, a dot when one waits for you, close buttons; drag to reorder.",
+            lead: "Tab bars: open documents in the editor, views in a tool window or a page. Icons, modified and working marks, a dot when one waits for you, a count, close buttons; drag to reorder (only bars given on_reorder or on_drag).",
             api: "kit::widgets::TabBar",
             refs: &["D-358", "D-369", "D-474"],
             knobs: &[
@@ -2160,6 +2160,29 @@ fn tabs(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     tab_bar(tree, b, &cx.requests, true, false, tab_items(6, true));
     let b = section(tree, doc, "Every close button shown (always_show_close)");
     tab_bar(tree, b, &cx.requests, false, true, tab_items(6, true));
+    // Views of one thing, each with a count (a pull request's page):
+    // no closing, no dragging (neither `on_close` nor `on_reorder`).
+    let b = section(tree, doc, "Counts (badge), not closable or draggable");
+    let holder = tree.add_child(b, Panel::new(sized(560.0, 40.0)));
+    let r1 = cx.requests.clone();
+    let mut bar = TabBar::new().on_select(move |_, i| log(&r1, format!("Tab {i} selected")));
+    bar.set_tabs(
+        [
+            ("Conversation", 4),
+            ("Commits", 2),
+            ("Checks", 4),
+            ("Files changed", 12),
+        ]
+        .into_iter()
+        .map(|(t, n)| TabItem {
+            title: t.into(),
+            badge: Some(n.to_string()),
+            ..Default::default()
+        })
+        .collect(),
+        Some(0),
+    );
+    tree.add_child(holder, bar);
 }
 
 // ── List ───────────────────────────────────────────────────────────────

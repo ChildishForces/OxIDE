@@ -69,6 +69,14 @@ const ANIM_FRAME: std::time::Duration = crate::theme::motion::FRAME;
 const SPIN_FRAME: std::time::Duration = crate::theme::motion::FRAME_60;
 /// A tab waiting for you: its dot's size (D-474).
 const NEEDS_DOT: f32 = 8.0;
+/// A count's bubble after the title: its height and side padding.
+const BADGE_H: f32 = 18.0;
+const BADGE_PAD: f32 = 6.0;
+
+/// A count's bubble's width for its text's.
+fn badge_width(text: f32) -> f32 {
+    (text + 2.0 * BADGE_PAD).max(BADGE_H)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabItem {
@@ -97,6 +105,9 @@ pub struct TabItem {
     /// Its file's colour (D-736, IntelliJ's file colours by scope): the
     /// tab's background when it isn't selected.
     pub tint: Option<crate::theme::Paint>,
+    /// A count after the title, in a bubble (a pull request's tabs:
+    /// "Commits 5"; D-1148).
+    pub badge: Option<String>,
 }
 
 /// Called with the tab index.
@@ -242,6 +253,8 @@ pub struct TabBar {
     /// and the shaped title; computed when drawn.
     layout: Vec<(f32, f32)>,
     shaped: Vec<Option<(f32, ShapedLine)>>,
+    /// Each tab's count, shaped with its title.
+    badges: Vec<Option<ShapedLine>>,
     bounds: Rect,
     on_select: Option<TabCallback>,
     on_close: Option<TabCallback>,
@@ -328,6 +341,7 @@ impl TabBar {
             scroll: 0.0,
             layout: Vec::new(),
             shaped: Vec::new(),
+            badges: Vec::new(),
             bounds: Rect::default(),
             on_select: None,
             on_close: None,
@@ -1304,6 +1318,9 @@ impl TabBar {
         let style = ui_style(theme::UI_FONT_SIZE);
         let pad = self.pad();
         self.natural.clear();
+        self.badges.clear();
+        let mut small = ui_style(theme::UI_FONT_SIZE - 1.0);
+        small.weight = 600.0;
         for (i, tab) in self.tabs.iter().enumerate() {
             let line = match &self.shaped[i] {
                 Some((s, l)) if *s == scale => l.clone(),
@@ -1329,6 +1346,14 @@ impl TabBar {
                 }
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
+            let badge = tab
+                .badge
+                .as_ref()
+                .map(|b| text.shape_line(b, &[], theme::TEXT_MUTED.get(), &small, scale));
+            let badge_w = badge
+                .as_ref()
+                .map_or(0.0, |l| GAP + badge_width(l.width / scale));
+            self.badges.push(badge);
             let spinner = if tab.working || tab.needs_input {
                 GAP + SPINNER
             } else {
@@ -1341,8 +1366,10 @@ impl TabBar {
             } else {
                 0.0
             };
-            self.natural
-                .push((pad + icon + line.width / scale + spinner + pad, room));
+            self.natural.push((
+                pad + icon + line.width / scale + badge_w + spinner + pad,
+                room,
+            ));
         }
         if self.reveal.len() != self.tabs.len() {
             self.step_reveal();
@@ -1630,6 +1657,25 @@ impl Widget for TabBar {
                     ((x * scale).round() / scale, y),
                     alpha,
                 );
+                // Its count, in a bubble after the title.
+                if let Some(Some(n)) = self.badges.get(i) {
+                    let n = n.clone();
+                    let bx = x + line.width / scale + GAP;
+                    let bw = badge_width(n.width / scale);
+                    let by = pill.y + (pill.h - BADGE_H) / 2.0;
+                    cx.scene.quad(
+                        Quad::fill(Rect::new(bx, by, bw, BADGE_H), theme::FILL.get())
+                            .rounded(BADGE_H / 2.0),
+                    );
+                    let ny = by + (BADGE_H - n.height / scale) / 2.0;
+                    let nx = bx + (bw - n.width / scale) / 2.0;
+                    cx.text.paint_line_with_opacity(
+                        cx.scene,
+                        &n,
+                        ((nx * scale).round() / scale, (ny * scale).round() / scale),
+                        alpha,
+                    );
+                }
             }
             cx.scene.pop_clip();
             if self.tabs[i].needs_input {
@@ -1914,6 +1960,8 @@ impl Widget for TabBar {
             let mut n = accesskit::Node::new(accesskit::Role::Tab);
             if tab.needs_input {
                 n.set_label(format!("{} (needs input)", tab.title));
+            } else if let Some(b) = &tab.badge {
+                n.set_label(format!("{} ({b})", tab.title));
             } else {
                 n.set_label(tab.title.as_str());
             }

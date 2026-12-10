@@ -21,8 +21,8 @@ use oxide_ui::kit::taffy::{
 };
 use oxide_ui::kit::widgets::doc_popup::DocPopup;
 use oxide_ui::kit::widgets::{
-    Avatar, Button, CodeStyler, DocImage, Hairline, ImageLoader, Label, Link, Panel, ScrollView,
-    SegmentedControl, Spinner, TextField, ui_style,
+    Avatar, Button, ButtonSize, CodeStyler, DocImage, Hairline, ImageLoader, Label, Link, Panel,
+    ScrollView, SegmentedControl, Spinner, TabBar, TabItem, TextField, ui_style,
 };
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme::{self, Paint, Token};
@@ -103,6 +103,10 @@ pub struct Env {
 pub struct Page {
     pub data: PrPage,
     pub host: WidgetId,
+    /// The viewers' header (D-1112) over the page: its row (the actions
+    /// at the right) and its info line.
+    bar: WidgetId,
+    info: WidgetId,
     doc: WidgetId,
     /// The timeline and the sidebar, side by side or stacked.
     row: Option<(WidgetId, WidgetId)>,
@@ -165,6 +169,9 @@ impl Page {
             })
             .background(theme::BG),
         );
+        // The viewers' header, fixed over the scrolling page: what it is
+        // at the left, Checkout and Open in Browser at the right.
+        let (bar, info) = crate::viewers::header(tree, host, "");
         // A column at most 1280 px wide, centred, as Agents' log (D-271).
         let scroll = tree.add_child(host, ScrollView::new());
         let doc = tree.add_child(scroll, Panel::new(page_style()));
@@ -172,6 +179,8 @@ impl Page {
         let mut page = Self {
             data,
             host,
+            bar,
+            info,
             doc,
             row: None,
             narrow: None,
@@ -420,6 +429,15 @@ impl Page {
             editor: None,
             replier: None,
         };
+        if let Some(l) = b.tree.get_mut::<Label>(self.info) {
+            l.set_text(info_line(&self.data, env.now));
+        }
+        for c in b.tree.children(self.bar).to_vec() {
+            if c != self.info {
+                b.tree.remove(c);
+            }
+        }
+        b.actions(self.bar, &self.data);
         b.header(self.doc, &self.data);
         b.tabs(self.doc, &self.data, self.tab);
         match self.tab {
@@ -490,6 +508,20 @@ impl Page {
         }
         tree.set_needs_layout();
     }
+}
+
+/// The header's info line: the repository and number, the state, and
+/// when it last changed ("octo/hello #7 · Open · updated 3 hours ago").
+fn info_line(d: &PrPage, now: i64) -> String {
+    let pr = &d.pr;
+    let mut s = format!("{} #{} \u{b7} {}", repo_of(&pr.url), pr.number, pr.status());
+    if !pr.updated.is_empty() {
+        s.push_str(&format!(
+            " \u{b7} updated {}",
+            github_pr::ago(&pr.updated, now)
+        ));
+    }
+    s
 }
 
 /// The method chosen if GitHub allows it here, else the first it allows.
@@ -758,12 +790,7 @@ impl Builder<'_> {
 
     fn header(&mut self, parent: WidgetId, d: &PrPage) {
         let pr = &d.pr;
-        let top = self.panel(parent, {
-            let mut s = row_style(12.0);
-            s.align_items = AlignItems::FLEX_START;
-            s
-        });
-        let title = self.panel(top, grow(column_style(8.0)));
+        let title = self.panel(parent, column_style(8.0));
         let line = self.panel(title, wrap_style(8.0));
         self.add(line, Label::new(pr.title.clone()).size(26.0));
         self.add(
@@ -771,27 +798,6 @@ impl Builder<'_> {
             Label::new(format!("#{}", pr.number))
                 .size(26.0)
                 .color(theme::TEXT_MUTED),
-        );
-        let actions = self.panel(top, row_style(8.0));
-        if pr.state == "open" {
-            let menu = self.menu(vec![
-                ("Checkout".into(), PrAsk::Checkout(pr.clone())),
-                (
-                    "Checkout in Worktree".into(),
-                    PrAsk::CheckoutWorktree(pr.clone()),
-                ),
-            ]);
-            self.add(
-                actions,
-                Button::new("Checkout")
-                    .on_click(self.asker(PrAsk::Checkout(pr.clone())))
-                    .menu(menu)
-                    .menu_titled("Checkout options"),
-            );
-        }
-        self.add(
-            actions,
-            Button::new("Open in Browser").on_click(self.asker(PrAsk::Browser(pr.clone()))),
         );
         let sub = self.panel(title, wrap_style(6.0));
         let (state, fill) = match pr.status() {
@@ -835,6 +841,35 @@ impl Builder<'_> {
         self.branch(sub, &head);
     }
 
+    /// The header's actions (at its right): Checkout ▾ while it's open,
+    /// and Open in Browser.
+    fn actions(&mut self, bar: WidgetId, d: &PrPage) {
+        let pr = &d.pr;
+        if pr.state == "open" {
+            let menu = self.menu(vec![
+                ("Checkout".into(), PrAsk::Checkout(pr.clone())),
+                (
+                    "Checkout in Worktree".into(),
+                    PrAsk::CheckoutWorktree(pr.clone()),
+                ),
+            ]);
+            self.add(
+                bar,
+                Button::new("Checkout")
+                    .size(ButtonSize::Compact)
+                    .on_click(self.asker(PrAsk::Checkout(pr.clone())))
+                    .menu(menu)
+                    .menu_titled("Checkout options"),
+            );
+        }
+        self.add(
+            bar,
+            Button::new("Open in Browser")
+                .size(ButtonSize::Compact)
+                .on_click(self.asker(PrAsk::Browser(pr.clone()))),
+        );
+    }
+
     /// A branch's name: copied when clicked.
     fn branch(&mut self, parent: WidgetId, name: &str) {
         let copy = name.to_string();
@@ -865,18 +900,26 @@ impl Builder<'_> {
         };
         let s = self.shared.clone();
         let pr = d.pr.clone();
-        self.add(
-            row,
-            PageTabs::new(items, selected).on_select(move |i| {
-                let ask = match i {
-                    0 => PrAsk::Page(n, PageAsk::Tab(Tab::Conversation)),
-                    1 => PrAsk::Page(n, PageAsk::Tab(Tab::Commits)),
-                    2 => PrAsk::Page(n, PageAsk::Tab(Tab::Checks)),
-                    _ => PrAsk::Review(pr.clone()),
-                };
-                s.borrow_mut().asks.push(ask);
-            }),
-        );
+        // The kit's tab bar (no closing, no dragging), each with its count.
+        let items = items
+            .into_iter()
+            .map(|(title, n)| TabItem {
+                title,
+                badge: Some(n.to_string()),
+                ..Default::default()
+            })
+            .collect();
+        let mut bar = TabBar::new().inline().on_select(move |_, i| {
+            let ask = match i {
+                0 => PrAsk::Page(n, PageAsk::Tab(Tab::Conversation)),
+                1 => PrAsk::Page(n, PageAsk::Tab(Tab::Commits)),
+                2 => PrAsk::Page(n, PageAsk::Tab(Tab::Checks)),
+                _ => PrAsk::Review(pr.clone()),
+            };
+            s.borrow_mut().asks.push(ask);
+        });
+        bar.set_tabs(items, Some(selected));
+        self.add(row, bar);
         self.add(row, spacer());
         self.add(
             row,
@@ -1116,11 +1159,12 @@ impl Builder<'_> {
     fn card(&mut self, parent: WidgetId, edge: Token) -> WidgetId {
         self.tree.add_child(
             parent,
+            // An island on the page: its header strip and merge footer
+            // stay inside the rounded outline, the border drawn over them.
             Panel::new(grow(column_style(0.0)))
                 .background(theme::BG)
                 .border(1.0, edge)
-                .rounded(6.0)
-                .clipping(),
+                .island(6.0, theme::BG),
         )
     }
 
@@ -2641,177 +2685,6 @@ impl Widget for Rail {
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::List);
         cx.node.set_label("Conversation");
-    }
-    oxide_ui::impl_as_any!();
-}
-
-/// GitHub's page tabs: a title and a count each, the chosen one
-/// underlined.
-pub struct PageTabs {
-    items: Vec<(String, usize)>,
-    selected: usize,
-    hover: Option<usize>,
-    on_select: Option<Box<dyn FnMut(usize)>>,
-    /// Each tab's left and width, from the last draw or measure.
-    spans: Vec<(f32, f32)>,
-}
-
-const TAB_H: f32 = 40.0;
-const TAB_PAD: f32 = 12.0;
-
-impl PageTabs {
-    fn new(items: Vec<(String, usize)>, selected: usize) -> Self {
-        Self {
-            items,
-            selected,
-            hover: None,
-            on_select: None,
-            spans: Vec::new(),
-        }
-    }
-    fn on_select(mut self, f: impl FnMut(usize) + 'static) -> Self {
-        self.on_select = Some(Box::new(f));
-        self
-    }
-    fn lines(
-        &self,
-        text: &mut oxide_render::TextSystem,
-        scale: f32,
-    ) -> Vec<(ShapedLine, ShapedLine)> {
-        let style = ui_style(theme::UI_FONT_SIZE);
-        let mut small = ui_style(theme::UI_FONT_SIZE - 1.0);
-        small.weight = 600.0;
-        self.items
-            .iter()
-            .enumerate()
-            .map(|(i, (t, n))| {
-                let mut st = style.clone();
-                if i == self.selected {
-                    st.weight = 600.0;
-                }
-                (
-                    text.shape_line(t, &[], theme::TEXT.get(), &st, scale),
-                    text.shape_line(&n.to_string(), &[], theme::TEXT_MUTED.get(), &small, scale),
-                )
-            })
-            .collect()
-    }
-    fn layout(&mut self, lines: &[(ShapedLine, ShapedLine)], scale: f32) -> f32 {
-        let mut x = 0.0;
-        self.spans.clear();
-        for (t, n) in lines {
-            let w = TAB_PAD * 2.0 + t.width / scale + 6.0 + n.width / scale + 12.0;
-            self.spans.push((x, w));
-            x += w;
-        }
-        x
-    }
-    fn at(&self, x: f32) -> Option<usize> {
-        self.spans.iter().position(|(l, w)| x >= *l && x < l + w)
-    }
-}
-
-impl Widget for PageTabs {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 1.0,
-            min_size: Size {
-                width: LengthPercentageAuto::length(0.0),
-                height: LengthPercentageAuto::auto(),
-            },
-            ..Default::default()
-        }
-    }
-    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        let lines = self.lines(cx.text, cx.scale);
-        (self.layout(&lines, cx.scale), TAB_H)
-    }
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        let s = cx.scale;
-        let lines = self.lines(cx.text, s);
-        self.layout(&lines, s);
-        cx.scene.push_clip(b);
-        for (i, (t, n)) in lines.iter().enumerate() {
-            let (l, w) = self.spans[i];
-            let x0 = b.x + l;
-            if self.hover == Some(i) {
-                cx.scene.quad(
-                    Quad::fill(
-                        Rect::new(x0 + 2.0, b.y + 4.0, w - 4.0, b.h - 10.0),
-                        theme::HOVER.get(),
-                    )
-                    .rounded(6.0),
-                );
-            }
-            let ty = ((b.y + (b.h - 3.0 - t.height / s) / 2.0) * s).round() / s;
-            let tx = ((x0 + TAB_PAD) * s).round() / s;
-            cx.text.paint_line(cx.scene, t, (tx, ty));
-            // The count in a bubble.
-            let nx = tx + t.width / s + 6.0;
-            let nw = n.width / s + 12.0;
-            let bh = 18.0;
-            let by = b.y + (b.h - 3.0 - bh) / 2.0;
-            cx.scene
-                .quad(Quad::fill(Rect::new(nx, by, nw, bh), theme::FILL.get()).rounded(bh / 2.0));
-            let ny = ((by + (bh - n.height / s) / 2.0) * s).round() / s;
-            cx.text
-                .paint_line(cx.scene, n, (((nx + 6.0) * s).round() / s, ny));
-            if i == self.selected {
-                cx.scene.quad(
-                    Quad::fill(
-                        Rect::new(x0 + 4.0, b.y + b.h - 2.0, w - 8.0, 2.0),
-                        theme::ACCENT.get(),
-                    )
-                    .rounded(1.0),
-                );
-            }
-        }
-        cx.scene.pop_clip();
-    }
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        match event {
-            Event::MouseMoved { pos, .. } => {
-                let h = self.at(pos.0 - cx.bounds().x);
-                if h != self.hover {
-                    self.hover = h;
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseExited => {
-                if self.hover.take().is_some() {
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseDown { pos, .. } => {
-                if let Some(i) = self.at(pos.0 - cx.bounds().x)
-                    && let Some(f) = &mut self.on_select
-                {
-                    f(i);
-                }
-                true
-            }
-            Event::MouseUp { .. } => true,
-            _ => false,
-        }
-    }
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::TabList);
-        let names: Vec<String> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, (t, n))| {
-                if i == self.selected {
-                    format!("{t} ({n}, selected)")
-                } else {
-                    format!("{t} ({n})")
-                }
-            })
-            .collect();
-        cx.node.set_label(names.join(", "));
     }
     oxide_ui::impl_as_any!();
 }

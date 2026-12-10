@@ -172,7 +172,9 @@ impl Panel {
     }
 
     /// An island (IntelliJ's New UI "Islands"): rounded by `radius`, its
-    /// children clipped to that shape, on a background of `outside`.
+    /// children clipped to that shape, on a background of `outside`. Its
+    /// border, if it has one, is drawn over the children (a card whose
+    /// header strip fills its top edge keeps its outline and corners).
     pub fn island(mut self, radius: f32, outside: impl Into<Paint>) -> Self {
         self.radius = radius;
         self.island = Some(outside.into());
@@ -288,13 +290,15 @@ impl Widget for Panel {
             focus.draw(cx, b, self.radius, rest);
             return;
         }
+        // An island's border goes over its children (`draw_over`).
+        let border = self.border.filter(|_| self.island.is_none());
         if let Some(bg) = self.background {
             let mut q = Quad::fill(b, bg.get()).rounded(self.radius);
-            if let Some((w, c)) = self.border {
+            if let Some((w, c)) = border {
                 q = q.border(w, c.get());
             }
             cx.scene.quad(q);
-        } else if let Some((w, c)) = self.border {
+        } else if let Some((w, c)) = border {
             cx.scene.quad(
                 Quad::fill(b, Color::TRANSPARENT)
                     .rounded(self.radius)
@@ -326,6 +330,13 @@ impl Widget for Panel {
                 .rounded(2.0 * r)
                 .border(r, outside.get()),
             );
+            if let Some((w, c)) = self.border {
+                cx.scene.quad(
+                    Quad::fill(b, Color::TRANSPARENT)
+                        .rounded(r)
+                        .border(w, c.get()),
+                );
+            }
         }
     }
 
