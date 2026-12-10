@@ -784,6 +784,26 @@ pub struct NewComment {
     pub line: usize,
     pub side: String,
     pub body: String,
+    /// A comment on several lines: the first (on the same side; D-1150).
+    pub start_line: Option<usize>,
+}
+
+impl NewComment {
+    /// As the API takes it: the line, its side, and the first line of a
+    /// range.
+    fn json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "path": self.path,
+            "line": self.line,
+            "side": self.side,
+            "body": self.body,
+        });
+        if let Some(s) = self.start_line.filter(|s| *s < self.line) {
+            v["start_line"] = s.into();
+            v["start_side"] = self.side.clone().into();
+        }
+        v
+    }
 }
 
 /// Add Single Comment: a comment on a line, posted now.
@@ -799,13 +819,11 @@ pub fn comment_line(
         token,
         "POST",
         &format!("repos/{}/pulls/{}/comments", repo.full(), pr.number),
-        Some(&serde_json::json!({
-            "body": c.body,
-            "commit_id": pr.head_sha,
-            "path": c.path,
-            "line": c.line,
-            "side": c.side,
-        })),
+        Some(&{
+            let mut v = c.json();
+            v["commit_id"] = pr.head_sha.clone().into();
+            v
+        }),
     )
     .map(|_| String::new())
 }
@@ -896,10 +914,7 @@ pub fn submit_review(
     body: &str,
     comments: &[NewComment],
 ) -> Result<String, String> {
-    let comments: Vec<Value> = comments
-        .iter()
-        .map(|c| serde_json::json!({ "path": c.path, "line": c.line, "side": c.side, "body": c.body }))
-        .collect();
+    let comments: Vec<Value> = comments.iter().map(NewComment::json).collect();
     call(
         api,
         token,

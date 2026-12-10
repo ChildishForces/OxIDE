@@ -233,6 +233,20 @@ settle = 4
 OXIDE_PR_PAGE = "$REPO/crates/oxide-workbench/src/github_pr_fixture.json"
 
 [[shot]]
+name = "pull-request-files"
+page = "git"
+section = "files-changed"
+size = "1400x900"
+crop = [306, 44, 1094, 820]
+open = []
+settle = 5
+input = "click:715,244;wait:1500"
+[shot.env]
+# Its Files changed, from REST's answer in a file too (D-1150).
+OXIDE_PR_PAGE = "$REPO/crates/oxide-workbench/src/github_pr_fixture.json"
+OXIDE_PR_FILES = "$REPO/crates/oxide-workbench/src/github_pr_files_fixture.json"
+
+[[shot]]
 name = "branches-popup"
 crop = [0, 0, 640, 360]
 page = "git"

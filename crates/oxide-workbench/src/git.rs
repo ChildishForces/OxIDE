@@ -218,6 +218,15 @@ pub enum Done {
     PrOp(Result<String, String>),
     /// A pull request's page (D-1148), or why not.
     PrPage(Result<Box<crate::github_pr::PrPage>, String>),
+    /// A page's changed files (D-1150), or why not.
+    PrFiles(u64, Result<Vec<crate::pr_files::ChangedFile>, String>),
+    /// A file's versions (base, head) for a page, or why not.
+    PrFileText(u64, String, Result<(String, String), String>),
+    /// Done quietly (a file marked viewed): only a failure is said.
+    PrQuiet(Result<String, String>),
+    /// A page's review submitted (its comments kept went with it), or why
+    /// not.
+    PageReviewed(u64, Result<String, String>),
     /// What a pull request's labels or assignees (the field) may be, and
     /// what they are (D-1148).
     PrChoices(
