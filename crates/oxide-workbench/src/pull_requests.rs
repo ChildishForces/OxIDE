@@ -98,13 +98,14 @@ pub enum PrAsk {
         content: String,
         add: bool,
     },
-    /// Choose the labels or assignees (those it has now).
-    Labels(Pr, Vec<String>),
-    Assignees(Pr, Vec<String>),
+    /// Choose the labels, assignees or reviewers (those it has now) in a
+    /// menu under (x, y), ticked as they're chosen (D-1150).
+    Labels(Pr, Vec<String>, (f32, f32)),
+    Assignees(Pr, Vec<String>, (f32, f32)),
+    Reviewers(Pr, Vec<String>, (f32, f32)),
     /// A commit (its hash and page): in the Git log if it's here, else
     /// on GitHub.
     OpenCommit(String, String),
-    Reviewers(Pr),
     /// Its tab: its details and conversation.
     Timeline(Pr),
     /// Review it: its files, their diffs and threads.

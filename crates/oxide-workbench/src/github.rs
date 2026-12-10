@@ -610,6 +610,24 @@ pub fn request_reviewers(
     .map(|_| String::new())
 }
 
+/// Ask `logins` not to review after all (their requests withdrawn).
+pub fn remove_reviewers(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    logins: &[String],
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "DELETE",
+        &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
+        Some(&serde_json::json!({ "reviewers": logins })),
+    )
+    .map(|_| String::new())
+}
+
 /// Comment on a pull request's conversation.
 pub fn comment(api: &str, token: &str, repo: &Repo, n: u64, body: &str) -> Result<String, String> {
     call(

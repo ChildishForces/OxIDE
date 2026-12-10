@@ -105,6 +105,9 @@ pub enum Field {
 }
 
 /// A file's icon by its name.
+/// What a control asks for, given where its menu goes.
+type AskAt = Box<dyn Fn((f32, f32)) -> PrAsk>;
+
 pub type IconFor = Rc<dyn Fn(&str) -> Icon>;
 
 /// What the page needs from the workbench to draw: how code is coloured
@@ -2344,7 +2347,9 @@ impl Builder<'_> {
 
     // ── The sidebar ──
 
-    fn side_heading(&mut self, parent: WidgetId, title: &str, edit: Option<PrAsk>) -> WidgetId {
+    /// A sidebar section's heading, with a gear (when it can be changed)
+    /// asking for its menu under the gear (D-1150).
+    fn side_heading(&mut self, parent: WidgetId, title: &str, edit: Option<AskAt>) -> WidgetId {
         let head = self.panel(parent, row_style(6.0));
         self.add(
             head,
@@ -2355,11 +2360,18 @@ impl Builder<'_> {
         );
         self.add(head, spacer());
         if let Some(ask) = edit {
+            let s = self.shared.clone();
             self.add(
                 head,
                 Glyph::new(oxide_ui::icons::general_settings().clone(), 16.0)
                     .named("Edit")
-                    .on_click(self.asker(ask)),
+                    .on_click(move |cx| {
+                        // The menu's right edge under the gear's.
+                        let b = cx.bounds();
+                        s.borrow_mut()
+                            .asks
+                            .push(ask((b.x + b.w - 260.0, b.y + b.h + 4.0)));
+                    }),
             );
         }
         head
@@ -2370,7 +2382,15 @@ impl Builder<'_> {
         let can = d.can_update && pr.state == "open";
         // Reviewers.
         let sec = self.panel(side, column_style(8.0));
-        self.side_heading(sec, "Reviewers", can.then(|| PrAsk::Reviewers(pr.clone())));
+        let asked = pr.reviewers.clone();
+        let p = pr.clone();
+        self.side_heading(
+            sec,
+            "Reviewers",
+            can.then(|| -> AskAt {
+                Box::new(move |at| PrAsk::Reviewers(p.clone(), asked.clone(), at))
+            }),
+        );
         if d.reviewers.is_empty() {
             self.add(sec, muted("No reviews"));
         }
@@ -2391,10 +2411,13 @@ impl Builder<'_> {
         // Assignees.
         let sec = self.panel(side, column_style(8.0));
         let names: Vec<String> = d.assignees.iter().map(|p| p.login.clone()).collect();
+        let p = pr.clone();
         self.side_heading(
             sec,
             "Assignees",
-            d.can_update.then(|| PrAsk::Assignees(pr.clone(), names)),
+            d.can_update.then(|| -> AskAt {
+                Box::new(move |at| PrAsk::Assignees(p.clone(), names.clone(), at))
+            }),
         );
         if d.assignees.is_empty() {
             self.add(sec, muted("No one assigned"));
@@ -2408,10 +2431,13 @@ impl Builder<'_> {
         // Labels.
         let sec = self.panel(side, column_style(8.0));
         let names: Vec<String> = d.labels.iter().map(|l| l.name.clone()).collect();
+        let p = pr.clone();
         self.side_heading(
             sec,
             "Labels",
-            d.can_update.then(|| PrAsk::Labels(pr.clone(), names)),
+            d.can_update.then(|| -> AskAt {
+                Box::new(move |at| PrAsk::Labels(p.clone(), names.clone(), at))
+            }),
         );
         if d.labels.is_empty() {
             self.add(sec, muted("None yet"));

@@ -1956,11 +1956,36 @@ fn review_texts(
     Ok((old, new))
 }
 
+/// A pull request's labels, assignees or reviewers (the field) ticked in
+/// a menu that stays open (D-1150): applied when it closes.
+struct PrPick {
+    menu: WidgetId,
+    chosen: Rc<std::cell::Cell<Option<usize>>>,
+    pr: github::Pr,
+    field: &'static str,
+    /// Each row's name, by its id.
+    names: Vec<String>,
+    /// What's ticked now, and what was when it opened.
+    on: Vec<String>,
+    was: Vec<String>,
+}
+
+/// A label's colour as a dot for a menu row (`rrggbb`).
+fn color_dot(hex: &str) -> Option<oxide_render::Icon> {
+    let hex = hex.trim_start_matches('#');
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    oxide_render::Icon::from_svg(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5.5" fill="#{hex}"/></svg>"##
+        )
+        .as_bytes(),
+    )
+}
+
 /// The Pull Requests window's dialogs (S15).
 enum PrDialog {
-    Reviewers(github_dialogs::ReviewersDialog, github::Pr),
-    /// A pull request's labels or assignees (the field) to tick (D-1148).
-    Choices(github_dialogs::ReviewersDialog, github::Pr, &'static str),
     /// Create Pull Request, for the branch.
     Create(github_dialogs::CreatePrDialog, String),
     /// Asked first (deleting a comment): the dialog, its answer, and what
@@ -3218,6 +3243,9 @@ pub struct Workbench {
     pull_requests: pull_requests::PullRequests,
     prs_listed: bool,
     pr_dialog: Option<PrDialog>,
+    /// A pull request's labels, assignees or reviewers being ticked in a
+    /// menu (D-1150).
+    pr_pick: Option<PrPick>,
     /// The pull requests' pages know how to colour code and wake the UI.
     pr_env_set: bool,
     /// `OXIDE_PR_PAGE`'s page shown (or there's none).
@@ -5361,6 +5389,7 @@ impl Workbench {
             pull_requests,
             prs_listed: false,
             pr_dialog: None,
+            pr_pick: None,
             pr_env_set: false,
             pr_page_file_shown: false,
             reviews: Vec::new(),
@@ -7932,6 +7961,7 @@ impl Workbench {
     /// the handle) and the editors' open theirs; a row chosen is done; a
     /// name asked for or a deletion confirmed is acted on.
     fn run_context_menus(&mut self, tree: &mut WidgetTree) {
+        self.run_pr_pick(tree);
         let requests: Vec<(PathBuf, (f32, f32))> =
             self.handle.menu_queue.borrow_mut().drain(..).collect();
         if let Some((path, at)) = requests.into_iter().last() {
@@ -27106,33 +27136,8 @@ impl Workbench {
                     Ok(page) => self.show_pr_page(tree, *page),
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
-                git::Done::PrChoices(pr, field, on, r) => match r {
-                    Ok(mut all) => {
-                        for o in &on {
-                            if !all.contains(o) {
-                                all.push(o.clone());
-                            }
-                        }
-                        let rows = all
-                            .into_iter()
-                            .map(|a| {
-                                let ticked = on.contains(&a);
-                                (a, ticked)
-                            })
-                            .collect();
-                        let (title, list) = if field == "labels" {
-                            ("Labels", "Labels")
-                        } else {
-                            ("Assignees", "Assignees")
-                        };
-                        self.pr_dialog = Some(PrDialog::Choices(
-                            github_dialogs::ReviewersDialog::show_titled(
-                                tree, title, list, "Apply", rows,
-                            ),
-                            pr,
-                            field,
-                        ));
-                    }
+                git::Done::PrPick(pr, field, on, at, r) => match r {
+                    Ok(all) => self.show_pr_pick(tree, pr, field, on, at, all),
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
                 git::Done::PrMilestones(pr, on, at, r) => match r {
@@ -27175,22 +27180,6 @@ impl Workbench {
                         oxide_ui::open_url(&url);
                     }
                 }
-                git::Done::PrCollaborators(pr, r) => match r {
-                    Ok(people) => {
-                        let rows = people
-                            .into_iter()
-                            .map(|p| {
-                                let on = pr.reviewers.contains(&p);
-                                (p, on)
-                            })
-                            .collect();
-                        self.pr_dialog = Some(PrDialog::Reviewers(
-                            github_dialogs::ReviewersDialog::show(tree, rows),
-                            pr,
-                        ));
-                    }
-                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
-                },
                 git::Done::PrReview(pr, r) => match r {
                     Ok((files, threads)) => self.review_read(tree, pr, files, threads),
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
@@ -32296,14 +32285,20 @@ impl Workbench {
                     api, token, &subject, &content, add,
                 ))
             }),
-            PrAsk::Labels(pr, on) => self.with_github(move |_, api, token, repo, _| {
+            PrAsk::Labels(pr, on, at) => self.with_github(move |_, api, token, repo, _| {
                 let r = github_pr::repo_labels(api, token, repo)
-                    .map(|all| all.into_iter().map(|t| t.name).collect());
-                git::Done::PrChoices(pr, "labels", on, r)
+                    .map(|all| all.into_iter().map(|t| (t.name, Some(t.color))).collect());
+                git::Done::PrPick(pr, "labels", on, at, r)
             }),
-            PrAsk::Assignees(pr, on) => self.with_github(move |_, api, token, repo, _| {
-                let r = github::collaborators(api, token, repo);
-                git::Done::PrChoices(pr, "assignees", on, r)
+            PrAsk::Assignees(pr, on, at) => self.with_github(move |_, api, token, repo, _| {
+                let r = github::collaborators(api, token, repo)
+                    .map(|all| all.into_iter().map(|p| (p, None)).collect());
+                git::Done::PrPick(pr, "assignees", on, at, r)
+            }),
+            PrAsk::Reviewers(pr, on, at) => self.with_github(move |_, api, token, repo, _| {
+                let r = github::collaborators(api, token, repo)
+                    .map(|all| all.into_iter().map(|p| (p, None)).collect());
+                git::Done::PrPick(pr, "reviewers", on, at, r)
             }),
             PrAsk::OpenCommit(oid, url) => {
                 let (o, u) = (oid.clone(), url.clone());
@@ -32314,10 +32309,6 @@ impl Workbench {
                     git::Done::PrCommit(o, u, here)
                 });
             }
-            PrAsk::Reviewers(pr) => self.with_github(move |_, api, token, repo, _| {
-                let r = github::collaborators(api, token, repo);
-                git::Done::PrCollaborators(pr, r)
-            }),
             PrAsk::DeleteBranch(pr) => {
                 let ours = self
                     .github_repo
@@ -32380,37 +32371,140 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// A menu ticking a pull request's labels, assignees or reviewers
+    /// (D-1150), as GitHub's: a heading, a filter, each row ticked if it's
+    /// on (a label with its colour); it stays open as rows are ticked.
+    fn show_pr_pick(
+        &mut self,
+        tree: &mut WidgetTree,
+        pr: github::Pr,
+        field: &'static str,
+        on: Vec<String>,
+        at: (f32, f32),
+        mut all: Vec<(String, Option<String>)>,
+    ) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        for o in &on {
+            if !all.iter().any(|(n, _)| n == o) {
+                all.push((o.clone(), None));
+            }
+        }
+        // Its author can't review it.
+        if field == "reviewers" {
+            all.retain(|(n, _)| *n != pr.author);
+        }
+        let tick = oxide_ui::icons::actions_checked();
+        let entries: Vec<MenuEntry> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (name, color))| {
+                let mut row = MenuRow::new(name.clone(), i);
+                if on.contains(name) {
+                    row = row.icon(tick);
+                }
+                if let Some(dot) = color.as_deref().and_then(color_dot) {
+                    row = row.mark(dot);
+                }
+                row.into()
+            })
+            .collect();
+        let (heading, filter) = match field {
+            "labels" => ("Apply labels to this pull request", "Filter labels"),
+            "assignees" => (
+                "Assign people to this pull request",
+                "Type or choose a user",
+            ),
+            _ => ("Request reviewers", "Type or choose a user"),
+        };
+        if let Some(p) = self.pr_pick.take() {
+            tree.close_overlay(p.menu);
+        }
+        if let Some((m, ..)) = self.ctx_menu.take() {
+            tree.close_overlay(m);
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::new(entries, chosen.clone())
+            .heading(heading)
+            .searchable(filter)
+            .ticking(tick);
+        let menu = ContextMenu::show_menu(tree, menu, at);
+        self.pr_pick = Some(PrPick {
+            menu,
+            chosen,
+            pr,
+            field,
+            names: all.into_iter().map(|(n, _)| n).collect(),
+            was: on.clone(),
+            on,
+        });
+    }
+
+    /// Each frame: a pick's rows ticked or unticked (the menu ticks them
+    /// itself), and once it's closed, the change made on GitHub.
+    fn run_pr_pick(&mut self, tree: &mut WidgetTree) {
+        let Some(p) = &mut self.pr_pick else { return };
+        if let Some(id) = p.chosen.take() {
+            if let Some(name) = p.names.get(id) {
+                match p.on.iter().position(|n| n == name) {
+                    Some(i) => {
+                        p.on.remove(i);
+                    }
+                    None => p.on.push(name.clone()),
+                }
+            }
+            return;
+        }
+        if tree.is_overlay(p.menu) {
+            return;
+        }
+        let Some(p) = self.pr_pick.take() else { return };
+        let (mut was, mut on) = (p.was.clone(), p.on.clone());
+        was.sort();
+        on.sort();
+        if was == on {
+            return;
+        }
+        let (pr, field) = (p.pr, p.field);
+        if field == "reviewers" {
+            let add: Vec<String> =
+                p.on.iter()
+                    .filter(|n| !p.was.contains(n))
+                    .cloned()
+                    .collect();
+            let drop: Vec<String> = p
+                .was
+                .iter()
+                .filter(|n| !p.on.contains(n))
+                .cloned()
+                .collect();
+            self.with_github(move |_, api, token, repo, _| {
+                let mut r = Ok(String::new());
+                if !add.is_empty() {
+                    r = github::request_reviewers(api, token, repo, pr.number, &add)
+                        .map(|_| format!("Asked {} to review", add.join(", ")));
+                }
+                if r.is_ok() && !drop.is_empty() {
+                    r = github::remove_reviewers(api, token, repo, pr.number, &drop)
+                        .map(|_| format!("Withdrew the review request of {}", drop.join(", ")));
+                }
+                git::Done::PrOp(r)
+            });
+        } else {
+            let names = p.on;
+            self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github_pr::set_issue_list(
+                    api, token, repo, pr.number, field, &names,
+                ))
+            });
+        }
+    }
+
     /// The Pull Requests window's dialogs.
     fn run_pr_dialog(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.pr_dialog.as_mut() else {
             return;
         };
         match d {
-            PrDialog::Reviewers(r, pr) => {
-                let Some(answer) = r.sync(tree) else { return };
-                let pr = pr.clone();
-                self.pr_dialog = None;
-                if let Some(logins) = answer.filter(|l| !l.is_empty()) {
-                    self.with_github(move |_, api, token, repo, _| {
-                        git::Done::PrOp(
-                            github::request_reviewers(api, token, repo, pr.number, &logins)
-                                .map(|_| format!("Asked {} to review", logins.join(", "))),
-                        )
-                    });
-                }
-            }
-            PrDialog::Choices(r, pr, field) => {
-                let Some(answer) = r.sync(tree) else { return };
-                let (pr, field) = (pr.clone(), *field);
-                self.pr_dialog = None;
-                if let Some(names) = answer {
-                    self.with_github(move |_, api, token, repo, _| {
-                        git::Done::PrOp(github_pr::set_issue_list(
-                            api, token, repo, pr.number, field, &names,
-                        ))
-                    });
-                }
-            }
             PrDialog::Confirm(overlay, choice, ask) => {
                 let Some(c) = choice.get() else {
                     if !tree.is_overlay(*overlay) {
@@ -40922,6 +41016,12 @@ pub(crate) mod tests {
                 r#"[{"login":"bob"}]"#.into(),
             ),
             (
+                "DELETE",
+                "/repos/octo/hello/pulls/7/requested_reviewers",
+                200,
+                "{}".into(),
+            ),
+            (
                 "POST",
                 "/repos/octo/hello/pulls/7/requested_reviewers",
                 201,
@@ -40964,6 +41064,7 @@ pub(crate) mod tests {
             |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
                 for _ in 0..500 {
                     wb.run_git(tree);
+                    wb.run_pr_pick(tree);
                     if done(wb) {
                         return;
                     }
@@ -40999,15 +41100,46 @@ pub(crate) mod tests {
             asked(r#"PUT /repos/octo/hello/pulls/7/merge {"merge_method":"squash"}"#)
         });
         // Request Reviews: bob.
-        wb.pr_ask(&mut tree, pull_requests::PrAsk::Reviewers(pr7.clone()));
+        // Its gear's menu (D-1150): bob ticked, then the menu closed.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::Reviewers(pr7.clone(), Vec::new(), (10.0, 10.0)),
+        );
+        wait(&mut wb, &mut tree, &|wb| wb.pr_pick.is_some());
+        let (menu, bob) = {
+            let p = wb.pr_pick.as_ref().unwrap();
+            let i = p
+                .names
+                .iter()
+                .position(|n| n == "bob")
+                .expect("bob offered");
+            p.chosen.set(Some(i));
+            (p.menu, i)
+        };
         wait(&mut wb, &mut tree, &|wb| {
-            matches!(wb.pr_dialog, Some(PrDialog::Reviewers(..)))
+            wb.pr_pick.as_ref().is_some_and(|p| p.on == ["bob"])
         });
-        if let Some(PrDialog::Reviewers(d, _)) = &wb.pr_dialog {
-            d.tick_for_tests("bob");
-        }
+        tree.close_overlay(menu);
         wait(&mut wb, &mut tree, &|_| {
             asked(r#"requested_reviewers {"reviewers":["bob"]}"#)
+        });
+        // Unticked again: the request withdrawn.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::Reviewers(pr7.clone(), vec!["bob".into()], (10.0, 10.0)),
+        );
+        wait(&mut wb, &mut tree, &|wb| wb.pr_pick.is_some());
+        let menu = {
+            let p = wb.pr_pick.as_ref().unwrap();
+            p.chosen.set(Some(bob));
+            p.menu
+        };
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.pr_pick.as_ref().is_some_and(|p| p.on.is_empty())
+        });
+        tree.close_overlay(menu);
+        wait(&mut wb, &mut tree, &|_| {
+            asked(r#"DELETE /repos/octo/hello/pulls/7/requested_reviewers {"reviewers":["bob"]}"#)
         });
         // Timeline: a tab.
         wb.pr_ask(&mut tree, pull_requests::PrAsk::Timeline(pr7.clone()));

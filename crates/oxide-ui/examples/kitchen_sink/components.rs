@@ -852,6 +852,7 @@ pub fn stories() -> Vec<Story> {
             knobs: &[
                 Knob::Choice("Show", &["Menu", "List", "Tooltip"], 0),
                 Knob::Toggle("Menu footer", false),
+                Knob::Toggle("Picker (ticking)", false),
                 Knob::Text("Tooltip", "Run 'All Tests'  ⌃R"),
             ],
             play: Some(play_popups),
@@ -3229,6 +3230,27 @@ pub fn menu_entries() -> Vec<MenuEntry> {
     ]
 }
 
+/// A label picker's rows: each label's colour as a dot, the first ticked.
+fn picker_entries() -> Vec<MenuEntry> {
+    [("bug", "d73a4a"), ("enhancement", "a2eeef"), ("documentation", "0075ca")]
+        .iter()
+        .enumerate()
+        .map(|(i, (name, hex))| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5.5" fill="#{hex}"/></svg>"##
+            );
+            let mut row = MenuRow::new(*name, i);
+            if let Some(dot) = oxide_render::Icon::from_svg(svg.as_bytes()) {
+                row = row.mark(dot);
+            }
+            if i == 0 {
+                row = row.icon(icons::actions_checked());
+            }
+            MenuEntry::Item(row)
+        })
+        .collect()
+}
+
 fn popup_items() -> Vec<PopupItem> {
     ["Button", "ButtonGroup", "ButtonStyle", "Buttons"]
         .iter()
@@ -3243,8 +3265,17 @@ fn popup_items() -> Vec<PopupItem> {
 fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     match k.pick("Show") {
         0 => {
-            let menu = tree.add_child(at, Panel::new(sized(220.0, 250.0)));
-            let mut m = ContextMenu::new(menu_entries(), Rc::default());
+            let menu = tree.add_child(at, Panel::new(sized(260.0, 250.0)));
+            let mut m = if k.on("Picker (ticking)") {
+                // A picker (D-1150): a heading, a filter, rows with a
+                // colour mark, ticked as they're chosen; it stays open.
+                ContextMenu::new(picker_entries(), Rc::default())
+                    .heading("Apply labels to this pull request")
+                    .searchable("Filter labels")
+                    .ticking(icons::actions_checked())
+            } else {
+                ContextMenu::new(menu_entries(), Rc::default())
+            };
             if k.on("Menu footer") {
                 m = m.footer("Press ⌫ to clear the filter").on_delete(99);
             }
@@ -3267,6 +3298,7 @@ fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
 
 fn code_popups(k: &Knobs) -> String {
     match k.pick("Show") {
+        0 if k.on("Picker (ticking)") => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nlet menu = ContextMenu::new(entries, chosen.clone())\n    // A title over the filter and rows (D-1150).\n    .heading(\"Apply labels to this pull request\")\n    .searchable(\"Filter labels\")\n    // Rows tick as they're chosen; the menu stays open.\n    .ticking(icons::actions_checked());\n// Each row: MenuRow::new(name, i).mark(colour_dot)\nContextMenu::show_menu(tree, menu, at);\n// Read each choice from `chosen`; act once it's closed.".into(),
         0 if k.on("Menu footer") => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nlet menu = ContextMenu::new(entries, chosen.clone())\n    // A hint under the rows; ⌫ or ⌦ chooses 99 (D-436).\n    .footer(\"Press ⌫ to clear the filter\")\n    .on_delete(99);\nContextMenu::show_menu(tree, menu, at);".into(),
         0 => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nContextMenu::show(tree, vec![\n    MenuEntry::Item(MenuRow::new(\"Copy\", 0).icon(icons::general_copy()).keys(\"⌘C\")),\n    MenuEntry::Item(MenuRow::new(\"Paste\", 1).keys(\"⌘V\")),\n    MenuEntry::Separator,\n    MenuEntry::Item(MenuRow::new(\"Delete\", 5).danger()),\n], at, chosen.clone());\n// Read `chosen` on the next frame.".into(),
         1 => "PopupList::new(items, 1)\n    .on_accept(|cx, i| { /* insert item i */ })".into(),
