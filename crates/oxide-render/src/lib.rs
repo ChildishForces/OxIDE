@@ -8,6 +8,7 @@
 //! The full walkthrough is in `docs/rendering.md`.
 
 mod atlas;
+pub mod dictionaries;
 mod gpu;
 mod icon;
 pub mod remote;

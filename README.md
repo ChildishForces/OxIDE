@@ -192,7 +192,7 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 
 The working rules are in [`CLAUDE.md`](CLAUDE.md) (`AGENTS.md` points there), and they apply to people and agents alike. The essentials:
 
-- **Branch:** work on the current phase branch, and commit at each working milestone.
+- **Pull requests:** every change reaches `main` through a pull request, one per distinct piece of work (a feature, a fix, a small change), on a branch from `main`; release notes are made from them.
 - **Decisions:** log each non-trivial decision in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN`. Big, hard-to-reverse choices get an ADR in [`docs/adr/`](docs/adr/).
 - **Docs:** keep the how-it-works docs and the user documentation current, and retake screenshots a change shows.
 

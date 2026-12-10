@@ -25,6 +25,9 @@ const STEPS: [&str; 9] = [
 const NOTARIZED_ONLY: [&str; 3] = ["notarize-app", "archive", "notarize-dmg"];
 /// The platform the app is built for, as the update feed names it.
 const PLATFORM: &str = "macos-aarch64";
+/// The renderer's word-break dictionaries (D-1144): written by its build
+/// script, loaded from the app's resources.
+const DICTIONARIES: &str = "segmenter-dictionaries.bin";
 
 struct App {
     root: PathBuf,
@@ -154,7 +157,9 @@ impl App {
             "Building {} ({}) for Apple Silicon, macOS 14+",
             self.version, self.build
         ));
-        run_cmd(
+        // Cargo's messages on stdout, for where build scripts wrote their
+        // files; its progress and diagnostics still show on stderr.
+        let messages = output(
             cargo()
                 .current_dir(&self.root)
                 .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
@@ -166,8 +171,19 @@ impl App {
                     "oxide-app",
                     "--target",
                     "aarch64-apple-darwin",
+                    "--message-format=json-render-diagnostics",
                 ]),
-        )
+        )?;
+        // The word-break dictionaries the renderer reads from the app's
+        // resources (D-1144), kept beside the binary for `assemble`.
+        let out = out_dir(&messages, "oxide-render")
+            .ok_or("cargo didn't say where oxide-render's build script wrote")?;
+        copy(&out.join(DICTIONARIES), &self.dictionaries())
+    }
+
+    /// The renderer's dictionaries, as `build` leaves them.
+    fn dictionaries(&self) -> PathBuf {
+        self.bin.with_file_name(DICTIONARIES)
     }
 
     fn icon(&self) -> Result {
@@ -223,6 +239,8 @@ impl App {
             copy(&from, &resources.join(from.file_name().unwrap()))?;
         }
         crate::notices::write(&self.root, &resources.join("THIRD-PARTY-NOTICES.txt"))?;
+        need(&self.dictionaries(), "build")?;
+        copy(&self.dictionaries(), &resources.join(DICTIONARIES))?;
         let template = self.root.join("packaging/macos/Info.plist");
         let plist = std::fs::read_to_string(&template)
             .map_err(io(&template))?
@@ -386,6 +404,29 @@ impl App {
     }
 }
 
+/// Where `package`'s build script wrote its files (`OUT_DIR`), from cargo's
+/// JSON messages: its `build-script-executed` line's `out_dir`.
+fn out_dir(messages: &str, package: &str) -> Option<PathBuf> {
+    let id = format!("/{package}#");
+    let line = messages.lines().find(|l| {
+        l.contains("\"reason\":\"build-script-executed\"")
+            && l.split("\"package_id\":\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .is_some_and(|p| p.contains(&id))
+    })?;
+    let rest = line.split("\"out_dir\":\"").nth(1)?;
+    let (mut path, mut chars) = (String::new(), rest.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(PathBuf::from(path)),
+            '\\' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+    None
+}
+
 /// Writes `app` (a bundle) into a `.tar.gz` at `out`, as `<name>.app/…`:
 /// symlinks kept as links, no owners or times (the same bytes for the same
 /// app), executables' modes kept.
@@ -408,6 +449,26 @@ fn write_archive(app: &Path, out: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A package's `OUT_DIR` from cargo's messages, as cargo prints them,
+    /// not another package's whose name it ends with.
+    #[test]
+    fn out_dir_is_read_from_cargo_messages() {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/oxide-render#0.2.1"}"#,
+            "\n",
+            r#"{"reason":"build-script-executed","package_id":"path+file:///w/crates/not-oxide-render#0.2.1","out_dir":"/wrong"}"#,
+            "\n",
+            r#"{"reason":"build-script-executed","package_id":"path+file:///w/crates/oxide-render#0.2.1","linked_libs":[],"env":[],"out_dir":"/w/target/release/build/oxide-render/b9\"x/out"}"#,
+        );
+        assert_eq!(
+            out_dir(messages, "oxide-render"),
+            Some(PathBuf::from(
+                "/w/target/release/build/oxide-render/b9\"x/out"
+            ))
+        );
+        assert_eq!(out_dir(messages, "oxide-ui"), None);
+    }
 
     /// A bundle with an executable, a plain file and a symlink comes back
     /// as it went in.

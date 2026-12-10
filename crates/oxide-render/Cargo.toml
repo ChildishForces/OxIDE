@@ -10,6 +10,11 @@ license.workspace = true
 wgpu.workspace = true
 parley.workspace = true
 swash.workspace = true
+# Word-break dictionaries for parley, loaded from a file when text needs
+# them (D-1144): the versions parley uses.
+icu_provider = { version = "2.3", default-features = false }
+icu_segmenter = { version = "~2.3.0", default-features = false }
+zerovec = { version = "0.11", default-features = false }
 etagere.workspace = true
 bytemuck.workspace = true
 # The shader preview's thread waits on its own device (D-552).
@@ -25,6 +30,11 @@ resvg = { version = "0.50", default-features = false, features = ["text"] }
 # D-556). The versions wgpu-hal uses.
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLLibrary"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
+
+[build-dependencies]
+# build.rs writes the dictionaries ICU bakes in to a file (D-1144).
+icu_provider = { version = "2.3", default-features = false }
+icu_segmenter = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 # GPU tests (backdrop blur, D-138) need a device; blocking is fine there.
