@@ -11,7 +11,12 @@
 # also runs by hand from the Actions tab, for a DMG without a release. Every run keeps the DMG as the run's
 # artifact.
 #
-# Repository secrets it needs (Settings > Secrets and variables > Actions):
+# Its job runs in the `release` environment (D-1158): each run waits for a
+# maintainer's approval (Actions ▸ the run ▸ Review deployments), and only
+# `main` and `v*` tags may use it. The signing secrets are that environment's
+# (Settings > Environments > release), so no other workflow can read them.
+#
+# Secrets it needs (Settings > Environments > release > Environment secrets):
 #   MACOS_CERTIFICATE_P12       the "Developer ID Application" certificate with
 #                               its private key, exported from Keychain Access
 #                               as .p12, base64: `base64 -i cert.p12 | pbcopy`
@@ -23,6 +28,11 @@
 #   NOTARY_KEY_ID               that key's ID (the XXXX in AuthKey_XXXX.p8)
 #   NOTARY_ISSUER_ID            the Issuer ID shown above the Team Keys (none
 #                               for an Individual key: leave it empty)
+#   RELEASE_DEPLOY_KEY          the private half of a deploy key with write
+#                               access (Settings > Deploy keys), which `main`'s
+#                               ruleset lets bypass pull requests: the version
+#                               commit (D-1131) is pushed with it. Only a
+#                               release's run needs it.
 name: macOS DMG
 
 on:
@@ -41,13 +51,19 @@ jobs:
   dmg:
     # Apple Silicon, with Xcode 26 (actool compiles the Icon Composer icon).
     runs-on: macos-26
+    # Waits for a maintainer's approval; holds the signing secrets (D-1158).
+    environment: release
     timeout-minutes: 150
     env:
       CARGO_TERM_COLOR: always
       KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
       OXIDE_NOTARY_KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
     steps:
+      # With the deploy key, so the version commit can reach `main` past its
+      # ruleset (D-1158); without one, checkout uses the run's token.
       - uses: actions/checkout@v5
+        with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Check the secrets
         env:
@@ -196,7 +212,13 @@ jobs:
         env:
           BRANCH: ${{ github.event.release.target_commitish }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: cargo xtask commit-version "$VERSION" --branch "$BRANCH"
+          HAS_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::RELEASE_DEPLOY_KEY isn't set in the release environment, so the version commit can't reach $BRANCH past its ruleset (see the top of macos-dmg.yml). The DMG is attached; commit the version with \`cargo xtask commit-version $VERSION --branch $BRANCH\` from a maintainer's machine."
+            exit 1
+          fi
+          cargo xtask commit-version "$VERSION" --branch "$BRANCH"
 
       - name: Remove the keychain
         if: always()
