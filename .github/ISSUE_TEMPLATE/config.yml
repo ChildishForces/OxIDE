@@ -1,0 +1,7 @@
+# Blank issues stay enabled: Help ▸ Submit a Bug Report… and Submit
+# Feedback… open a new issue with its body filled in (D-1157).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ChildishForces/OxIDE/security/advisories/new
+    about: Privately, so it can be fixed before it's public (see SECURITY.md).
