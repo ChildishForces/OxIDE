@@ -1009,6 +1009,9 @@ impl BranchesPopup {
                     }
                     let o =
                         ContextMenu::show(tree, rows, (at.x, at.y + at.h + 2.0), chosen.clone());
+                    // The popup's own: a click in it doesn't dismiss the
+                    // popup (which would drop the choice).
+                    tree.set_overlay_owner(o, self.overlay);
                     self.options = Some((o, chosen));
                 }
             }
@@ -1161,6 +1164,9 @@ impl BranchesPopup {
             (pf.x + pf.w + 2.0, rect.y - 4.0),
             chosen.clone(),
         );
+        // The popup's own: a click in it doesn't dismiss the popup, which
+        // would leave the submenu open and drop its choice.
+        tree.set_overlay_owner(o, self.overlay);
         self.submenu = Some((o, chosen, ops));
     }
 }
@@ -1181,6 +1187,7 @@ fn key_of(r: &Row) -> String {
 mod tests {
     use super::*;
     use oxide_git::refs::BranchRef;
+    use winit::event::MouseButton;
 
     fn branches() -> oxide_git::Branches {
         let local = |n: &str| BranchRef {
@@ -1259,5 +1266,70 @@ mod tests {
         tree.perform_action(&actions::CANCEL);
         p.sync(&mut tree, &b, &mut memory, false);
         assert!(!p.is_open(&tree));
+    }
+
+    /// Clicked: a branch's row opens its submenu, and a click on Update
+    /// in it keeps the popup open until its choice is read (the submenu
+    /// is the popup's own), then closes both and updates.
+    #[test]
+    fn clicks_choose_in_a_branchs_submenu() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        // A frame: laid out and drawn (where the list learns its bounds).
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            tree.paint(&mut scene, &mut text);
+        };
+        let mut memory = Memory::default();
+        let b = branches();
+        let mut p = BranchesPopup::open(&mut tree, Rect::new(10.0, 10.0, 100.0, 30.0), &memory);
+        frame(&mut tree);
+        p.sync(&mut tree, &b, &mut memory, false);
+        frame(&mut tree);
+        let i = p
+            .shared
+            .borrow()
+            .rows
+            .iter()
+            .position(|r| matches!(&r.kind, RowKind::Branch { name, .. } if name == "main"))
+            .expect("main's row");
+        let r = p.rect_of(&mut tree, i);
+        let click = |tree: &mut WidgetTree, at: (f32, f32)| {
+            tree.mouse_down(at, MouseButton::Left, 1);
+            tree.mouse_up(at, MouseButton::Left);
+        };
+        click(&mut tree, (r.x + r.w / 2.0, r.y + r.h / 2.0));
+        p.sync(&mut tree, &b, &mut memory, false);
+        frame(&mut tree);
+        let menu = p.submenu.as_ref().expect("main's submenu").0;
+        // Update's row: the menu's padding, then the rows above it.
+        let kind = p.shared.borrow().rows[i].kind.clone();
+        let mut y = 6.0;
+        for m in model::menu(&kind, &b, &memory) {
+            match m {
+                MenuItem::Separator => y += 9.0,
+                MenuItem::Item {
+                    op: Op::Update { .. },
+                    ..
+                } => break,
+                MenuItem::Item { .. } => y += 24.0,
+            }
+        }
+        let f = tree.frame(menu);
+        click(&mut tree, (f.x + f.w / 2.0, f.y + y + 12.0));
+        assert!(p.is_open(&tree), "a click in the submenu keeps the popup");
+        let out = p.sync(&mut tree, &b, &mut memory, false);
+        assert_eq!(
+            out,
+            [Outcome::Op(Op::Update {
+                name: "main".into(),
+                current: true
+            })]
+        );
+        assert!(!p.is_open(&tree));
+        assert!(!tree.is_overlay(menu), "the submenu closed with it");
     }
 }
