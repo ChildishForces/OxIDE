@@ -9,6 +9,8 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 
 ## The tools
 
+Each tool's parameters, what it answers, and whether it asks you first are in the [MCP tools reference](doc:reference-mcp-tools).
+
 | Tool | What it does |
 |---|---|
 | `get_file_problems`, `lint_files` | A file's errors and warnings from its language server, as the editor and the [Problems window](doc:problems) show them, with each one's line, column and the line's text. A file that isn't open is opened out of sight so its server analyzes it. |

@@ -325,6 +325,252 @@ pub fn run_types(types: &[ConfigType]) -> DocPage {
     )
 }
 
+/// The MCP tools' groups, in the page's order: each one's heading, what
+/// it's for (prose), and its tools, in the order they're listed.
+pub(crate) const MCP_GROUPS: &[(&str, &str, &[&str])] = &[
+    (
+        "Code intelligence",
+        "What the editor knows about the code, from the file's language server: the problems it shows, a symbol's documentation and declaration, declarations by name, a function's callers and callees. A file no editor has open is opened out of sight so its server analyzes it, so these work on any file in the project. An agent checks its work with `get_file_problems` (or `lint_files` for several files) after changing code, instead of guessing whether it compiles. `rename_refactoring`, `reformat_file` and `optimize_imports` change code as the IDE's own commands do, and save the files they change.",
+        &[
+            "get_file_problems",
+            "lint_files",
+            "get_symbol_info",
+            "search_symbol",
+            "analyze_calls",
+            "rename_refactoring",
+            "reformat_file",
+            "optimize_imports",
+        ],
+    ),
+    (
+        "Building and running",
+        "The project as its build tool sees it, and running things in it. `build_project` builds as **Build ▸ Build Project** does and answers with the compiler's errors and warnings; `execute_run_configuration` runs one of the project's [run configurations](doc:run-configurations) (or a file's run point, its gutter's ▶) in the Run window; `execute_terminal_command` runs a shell command in a [Terminal](doc:terminal) tab. Each waits until what it started ends, or its time is up, and answers with the exit code and output. Running and building ask you first, unless brave mode is on, and wait for your trust in Safe Mode (see [Running things: brave mode](doc:mcp-server#running-things-brave-mode)).",
+        &[
+            "build_project",
+            "get_project_modules",
+            "get_project_dependencies",
+            "get_run_configurations",
+            "execute_run_configuration",
+            "execute_terminal_command",
+        ],
+    ),
+    (
+        "Files and the editor",
+        "Reading and changing the project's files as the editor has them: text you haven't saved is what these read, and changes go through your open editors, so you see them as they're made and can undo them. [Local History](doc:local-history) keeps what each file was. Paths are absolute or relative to the project; the tools read only the project's files (and files you have open), and write only inside the project. `get_all_open_file_paths` and `open_file_in_editor` show and change what you're looking at.",
+        &[
+            "read_file",
+            "create_new_file",
+            "replace_text_in_file",
+            "apply_patch",
+            "list_directory_tree",
+            "get_all_open_file_paths",
+            "open_file_in_editor",
+        ],
+    ),
+    (
+        "Search",
+        "The project's files searched through Find in Files' index, including text you haven't saved: by text, by regular expression, and files by name.",
+        &["search_text", "search_regex", "search_file"],
+    ),
+    (
+        "Version control",
+        "The repository's state, and publishing work from it. `get_repositories` and `git_status` only read. `push_branch` and `create_pull_request` publish, so they ask you first (**Publish on the Agent's Behalf?**, showing the branch, where it goes, the commits and the pull request's text) unless brave mode is on. `create_pull_request` and `list_pull_requests` use the GitHub account you've logged in to OxIDE with (**Git ▸ Manage GitHub Accounts…**). A usual round: commit on a branch of its own, `create_pull_request` with a title that says what the change gives (it pushes the branch first), then `push_branch` for each follow-up commit; `list_pull_requests` with the branch's name finds its pull request again.",
+        &[
+            "get_repositories",
+            "git_status",
+            "push_branch",
+            "create_pull_request",
+            "list_pull_requests",
+        ],
+    ),
+    (
+        "Debugger",
+        "The [debugger](doc:debugger), driven as you would drive it, with everything showing in the Debug window as it happens: breakpoints in the editor's gutter, a configuration debugged (asked first, as a run is), the stopped program's stack and variables, expressions evaluated in a frame, and stepping. Calls that let the program run wait until it stops again or ends.",
+        &[
+            "xdebug_list_breakpoints",
+            "xdebug_add_breakpoint",
+            "xdebug_remove_breakpoint",
+            "xdebug_start_debug_session",
+            "xdebug_get_state",
+            "xdebug_evaluate",
+            "xdebug_control",
+        ],
+    ),
+    (
+        "Preview",
+        "The Preview tool window, which renders a source file's previews (the preview blocks a language's UI framework defines) live, on a device or the computer itself. After changing a view, an agent shows its preview to check that it builds and renders; you see it update as the agent works.",
+        &[
+            "preview_list",
+            "preview_show",
+            "preview_configure",
+            "preview_refresh",
+            "preview_status",
+        ],
+    ),
+    (
+        "Documentation",
+        "This documentation, with your own shortcuts in it, so an agent answers questions about OxIDE from what it says rather than from memory (see [Ask your agent about OxIDE](doc:agents-and-docs)). They work even when OxIDE isn't running: `oxide mcp` serves them on its own then.",
+        &["docs_search", "docs_read", "docs_list"],
+    ),
+    (
+        "Router mode",
+        "With **Router mode: list only the most used tools** on (**Settings ▸ Tools ▸ MCP Server**), clients are offered only the tools agents reach for most, and these two, which find the others and call them. Every tool's description takes room in a client's context; router mode saves it. Tools you've turned off stay out of `find_tools` too.",
+        &["find_tools", "call_tool"],
+    ),
+];
+
+/// Every MCP tool (D-1147): how to call them, then each group's tools
+/// with what each does, its parameters, and whether it only reads, asks
+/// first, or waits for trust in Safe Mode. `tools` are the tools'
+/// descriptions as `tools/list` gives them.
+pub fn mcp_tools(tools: &[serde_json::Value]) -> DocPage {
+    let mut body = String::from(
+        "Every tool OxIDE's [MCP server](doc:mcp-server) offers coding agents, inside OxIDE and to MCP clients outside it: what each does, what it answers, and its parameters. Agents read the same descriptions from the server; this page is made from them, so it lists what this OxIDE has.\n\
+         \n\
+         ## Calling the tools\n\
+         \n\
+         Clients call a tool with MCP's `tools/call`, giving its name and its arguments as a JSON object:\n\
+         \n\
+         ```json\n\
+         {\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\",\n \"params\": {\"name\": \"search_text\", \"arguments\": {\"q\": \"TODO\"}}}\n\
+         ```\n\
+         \n\
+         - **Answers** are text (often JSON in the text), marked as an error when the call failed, with what went wrong: a file that isn't in the project, a symbol that wasn't found, a run you didn't allow.\n\
+         - **Paths** are absolute, or relative to the project's folder. **Lines and columns** count from 1, and columns are characters.\n\
+         - **Clients outside OxIDE** can pass `projectPath` to any tool, naming the open project it's for; it's needed only when the client doesn't run in an open project's folder and several projects are open.\n\
+         - **Long calls** (a build, a run, a language server still starting) answer when they're done or their time is up. Most take a `timeout` in milliseconds.\n\
+         - **Asking first:** tools marked *asks you first* show what they would do and wait for you to allow it, unless brave mode is on; tools marked *waits for trust in Safe Mode* wait until you trust a project opened in [Safe Mode](doc:project-security#safe-mode). See [Running things: brave mode](doc:mcp-server#running-things-brave-mode).\n\
+         - **Turned off** tools (**Settings ▸ Tools ▸ MCP Server**) aren't offered, and calling one is refused. In **router mode** clients see only the most used tools, plus `find_tools` and `call_tool` (below) to reach the rest.\n",
+    );
+    let name = |t: &serde_json::Value| t["name"].as_str().unwrap_or("").to_string();
+    let mut groups: Vec<(&str, &str, Vec<&serde_json::Value>)> = MCP_GROUPS
+        .iter()
+        .map(|(h, about, names)| {
+            let mut ts: Vec<&serde_json::Value> = tools
+                .iter()
+                .filter(|t| names.contains(&name(t).as_str()))
+                .collect();
+            ts.sort_by_key(|t| names.iter().position(|n| *n == name(t)));
+            (*h, *about, ts)
+        })
+        .collect();
+    let placed: Vec<String> = groups
+        .iter()
+        .flat_map(|g| g.2.iter().map(|t| name(t)))
+        .collect();
+    let rest: Vec<&serde_json::Value> = tools
+        .iter()
+        .filter(|t| !placed.contains(&name(t)))
+        .collect();
+    if !rest.is_empty() {
+        groups.push(("Other tools", "", rest));
+    }
+    for (heading, about, ts) in groups {
+        if ts.is_empty() {
+            continue;
+        }
+        body += &format!("\n## {heading}\n\n");
+        if !about.is_empty() {
+            body += &format!("{about}\n");
+        }
+        for t in ts {
+            body += &mcp_tool(t);
+        }
+    }
+    DocPage::new(
+        "reference-mcp-tools",
+        "Reference",
+        204,
+        "MCP tools",
+        "Every tool the MCP server offers coding agents: what it does, what it answers, its parameters, and whether it asks you first.",
+        body,
+    )
+}
+
+/// One tool's section.
+fn mcp_tool(t: &serde_json::Value) -> String {
+    let name = t["name"].as_str().unwrap_or("");
+    let mut s = format!("\n### {name}\n\n");
+    s += t["description"].as_str().unwrap_or("").trim();
+    s += "\n\n";
+    let mut marks = Vec::new();
+    if t["annotations"]["readOnlyHint"].as_bool() == Some(true) {
+        marks.push("only reads");
+    }
+    if crate::ide_tools::ASKS_FIRST.contains(&name) {
+        marks.push("asks you first (unless brave mode is on)");
+    }
+    if crate::safe_mode::held_tool(name) {
+        marks.push("waits for trust in Safe Mode");
+    }
+    if !marks.is_empty() {
+        let mut m = marks.join("; ");
+        if let Some(first) = m.get(..1) {
+            m = first.to_uppercase() + &m[1..];
+        }
+        s += &format!("*{m}.*\n\n");
+    }
+    let schema = &t["inputSchema"];
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let Some(props) = schema["properties"].as_object().filter(|p| !p.is_empty()) else {
+        s += "No parameters.\n";
+        return s;
+    };
+    // Required ones first, then the rest, each in the schema's order.
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort_by_key(|k| !required.contains(&k.as_str()));
+    s += "| Parameter | Type | Required | About |\n|---|---|---|---|\n";
+    for k in keys {
+        let p = &props[k];
+        let mut about = p["description"].as_str().unwrap_or("").trim().to_string();
+        if let Some(values) = p["enum"].as_array() {
+            let values: Vec<String> = values
+                .iter()
+                .map(|v| format!("`{}`", v.as_str().map_or(v.to_string(), str::to_string)))
+                .collect();
+            if !about.is_empty() && !about.ends_with('.') {
+                about.push('.');
+            }
+            if !about.is_empty() {
+                about.push(' ');
+            }
+            about += &format!("One of {}.", values.join(", "));
+        }
+        s += &format!(
+            "| `{k}` | {} | {} | {} |\n",
+            schema_type(p),
+            if required.contains(&k.as_str()) {
+                "Yes"
+            } else {
+                "No"
+            },
+            cell(if about.is_empty() { "—" } else { &about }),
+        );
+    }
+    s
+}
+
+/// A parameter's type as the page says it: "string", "array of strings",
+/// "object".
+fn schema_type(p: &serde_json::Value) -> String {
+    // Several types: "string or integer".
+    if let Some(tys) = p["type"].as_array() {
+        let tys: Vec<&str> = tys.iter().filter_map(|t| t.as_str()).collect();
+        return tys.join(" or ");
+    }
+    let ty = p["type"].as_str().unwrap_or("any");
+    match ty {
+        "array" => match p["items"]["type"].as_str() {
+            Some(item) => format!("array of {item}s"),
+            None => "array".into(),
+        },
+        _ => ty.to_string(),
+    }
+}
+
 /// Text for a table's cell: no `|` or line breaks.
 fn cell(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")

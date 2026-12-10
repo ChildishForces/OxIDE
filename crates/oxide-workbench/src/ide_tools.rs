@@ -139,7 +139,7 @@ pub fn tools() -> Vec<Value> {
             json!({
                 "pathInProject": file(),
                 "symbolName": { "type": "string", "description": "The symbol's current name, declared or used in this file." },
-                "newName": { "type": "string" },
+                "newName": { "type": "string", "description": "The name to give it." },
                 "line": int_arg("The line it's on, when the name is in the file more than once (optional)."),
             }),
             &["pathInProject", "symbolName", "newName"],
@@ -185,12 +185,12 @@ pub fn tools() -> Vec<Value> {
             "execute_run_configuration",
             "Run a run configuration (by name, or a file's run point by filePath and line) in the Run window, wait for it to end, and answer with its exit code and output. Arguments, environment variables and the folder can be changed for this run only.",
             json!({
-                "configurationName": { "type": "string" },
+                "configurationName": { "type": "string", "description": "The run configuration's name, as get_run_configurations lists it (or give filePath and line instead)." },
                 "filePath": file_arg("A file with a run point (with line), instead of a name."),
                 "line": int_arg("The run point's 1-based line."),
                 "programArguments": { "type": "string", "description": "Arguments added for this run." },
                 "envs": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables for this run." },
-                "workingDirectory": { "type": "string" },
+                "workingDirectory": { "type": "string", "description": "The folder to run in for this run: one of the project's, absolute or relative to it." },
                 "timeout": int_arg("Milliseconds to wait for it to end (default 120000); it goes on running after."),
                 "maxLinesCount": int_arg("At most this many lines of output, the last ones (default 1000)."),
             }),
@@ -201,7 +201,7 @@ pub fn tools() -> Vec<Value> {
             "execute_terminal_command",
             "Run a shell command in a tab of the IDE's Terminal, in the project's folder, wait for it to end and answer with its exit code and output.",
             json!({
-                "command": { "type": "string" },
+                "command": { "type": "string", "description": "The shell command, as you would type it in the Terminal." },
                 "timeout": int_arg("Milliseconds to wait (default 120000); it goes on running after."),
                 "maxLinesCount": int_arg("At most this many lines of output (default 1000)."),
                 "truncateMode": { "type": "string", "enum": ["START", "END", "MIDDLE", "NONE"], "description": "Which lines to drop when there are too many (default START: keep the end)." },
@@ -235,7 +235,7 @@ pub fn tools() -> Vec<Value> {
             "search_text",
             "Find text in the project's files through the IDE's index (unsaved editor text included): each match's file, line, column and line.",
             json!({
-                "q": { "type": "string" },
+                "q": { "type": "string", "description": "The text to find." },
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "Globs the files must match (e.g. \"src/**/*.rs\"); `!` before one leaves files out." },
                 "caseSensitive": { "type": "boolean", "description": "Default true." },
                 "limit": int_arg("At most this many matches (default 200)."),
@@ -248,8 +248,8 @@ pub fn tools() -> Vec<Value> {
             "Find a regular expression in the project's files through the IDE's index: each match's file, line, column and line.",
             json!({
                 "q": { "type": "string", "description": "The expression (Rust's regex syntax)." },
-                "paths": { "type": "array", "items": { "type": "string" } },
-                "caseSensitive": { "type": "boolean" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Globs the files must match (e.g. \"src/**/*.rs\"); `!` before one leaves files out." },
+                "caseSensitive": { "type": "boolean", "description": "Default true." },
                 "limit": int_arg("At most this many matches (default 200)."),
             }),
             &["q"],
@@ -259,8 +259,8 @@ pub fn tools() -> Vec<Value> {
             "search_file",
             "Find the project's files by a glob on their paths (\"**/*.toml\") or a part of their names.",
             json!({
-                "q": { "type": "string" },
-                "paths": { "type": "array", "items": { "type": "string" } },
+                "q": { "type": "string", "description": "A glob on the files' paths relative to the project (\"**/*.toml\"), or a part of their names (any case)." },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Globs the files must match (e.g. \"src/**/*.rs\"); `!` before one leaves files out." },
                 "limit": int_arg("At most this many (default 200)."),
             }),
             &["q"],
@@ -280,7 +280,11 @@ pub fn tools() -> Vec<Value> {
         tool(
             "create_new_file",
             "Create a file in the project with the given text (folders made as needed). Fails if it exists unless overwrite is true.",
-            json!({ "pathInProject": file(), "text": { "type": "string" }, "overwrite": { "type": "boolean" } }),
+            json!({
+                "pathInProject": file(),
+                "text": { "type": "string", "description": "The file's text (default: empty)." },
+                "overwrite": { "type": "boolean", "description": "Replace the file if it exists (default false: fail)." },
+            }),
             &["pathInProject"],
             false,
         ),
@@ -289,8 +293,8 @@ pub fn tools() -> Vec<Value> {
             "Replace text in a file (open editors take the change; Local History keeps the old text).",
             json!({
                 "pathInProject": file(),
-                "oldText": { "type": "string" },
-                "newText": { "type": "string" },
+                "oldText": { "type": "string", "description": "The text to replace, exactly as it is in the file (line breaks included)." },
+                "newText": { "type": "string", "description": "The text to put in its place." },
                 "replaceAll": { "type": "boolean", "description": "Every occurrence (default true), else the first." },
                 "caseSensitive": { "type": "boolean", "description": "Default true." },
             }),
@@ -300,7 +304,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "apply_patch",
             "Apply a unified diff (as `git diff` makes, one or more files; new and deleted files too) to the project's files, as they are in the editor.",
-            json!({ "patch": { "type": "string" } }),
+            json!({ "patch": { "type": "string", "description": "The diff: `--- a/path` and `+++ b/path` lines (`/dev/null` for a new or deleted file), then its hunks. Paths are relative to the project." } }),
             &["patch"],
             false,
         ),
@@ -324,6 +328,17 @@ pub fn tools() -> Vec<Value> {
     .chain(crate::ide_tools_debug::tools())
     .collect()
 }
+
+/// The tools that ask the user first (D-700, D-1146), unless brave mode
+/// is on: they run the project's code or publish.
+pub const ASKS_FIRST: &[&str] = &[
+    "build_project",
+    "execute_run_configuration",
+    "execute_terminal_command",
+    "xdebug_start_debug_session",
+    "push_branch",
+    "create_pull_request",
+];
 
 /// How a run's (or command's) output is cut to `max` lines.
 pub fn truncate_lines(text: &str, max: usize, mode: &str) -> String {
