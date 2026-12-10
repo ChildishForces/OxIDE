@@ -1,0 +1,36 @@
+# A pull request's title is a Conventional Commit's header (D-1153):
+# `type(scope)!: what a user gets`, checked by `cargo xtask pr-title`, the
+# same check as locally. Its own workflow, so retitling a pull request
+# reruns this alone, not the build and tests (pr-checks.yml).
+name: PR Title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Conventional title
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
+      - name: Check the title
+        env:
+          # Through the environment, never pasted into the script: a title
+          # is anyone's text.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: cargo xtask pr-title "$TITLE"

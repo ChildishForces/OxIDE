@@ -253,6 +253,11 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization.
 
+Every pull request to `main` is checked by two more workflows (D-1153), whose results show on the pull request:
+
+- **PR Checks** (`pr-checks.yml`): formatting (`cargo fmt --all --check`, on Linux), then on `macos-26` runners, side by side, Clippy (`cargo clippy --workspace --release --all-targets -- -D warnings`: zero warnings) and the tests (`cargo test --workspace`). It runs again on each push, canceling the run before it, and can run by hand.
+- **PR Title** (`pr-title.yml`): the title is a [Conventional Commit](https://www.conventionalcommits.org/)'s header, `type(scope)!: what a user gets` (the scope and `!` optional), the type one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. It runs again when the title is edited. `cargo xtask pr-title "…"` is the same check locally.
+
 `.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`cargo xtask app --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
 
 ## License

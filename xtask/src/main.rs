@@ -3,6 +3,7 @@
 
 mod app;
 mod notices;
+mod pr_title;
 mod update;
 mod version;
 
@@ -42,6 +43,10 @@ cargo xtask notices [OUT]
     the licenses of the crates the app links, of the HTTP Client's script
     engine, and of the files bundled under crates/ (D-1102).
 
+cargo xtask pr-title TITLE
+    Check that a pull request's title is a Conventional Commit's header,
+    `type(scope)!: description` (D-1153); the PR Title workflow runs it.
+
 cargo xtask version
     Print the workspace's version.
 cargo xtask set-version VERSION
@@ -80,6 +85,7 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "app" => app::run(rest),
         "notices" => notices::run(rest),
+        "pr-title" => pr_title::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),
         "commit-version" => version::commit(rest),

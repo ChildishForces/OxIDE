@@ -1,0 +1,66 @@
+# The checks every pull request to main passes before it's merged (D-1153),
+# the ones CLAUDE.md asks for before every commit:
+#   cargo fmt --all --check
+#   cargo clippy --workspace --release --all-targets   (zero warnings)
+#   cargo test --workspace
+# Formatting on Linux (it builds nothing); lints and tests on macOS, the
+# platform OxIDE is built for first (D-003), as the DMG is. The title is
+# checked by pr-title.yml.
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its run still going.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    name: Clippy
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: clippy
+          cache-on-failure: true
+      - run: cargo clippy --workspace --release --all-targets -- -D warnings
+
+  test:
+    name: Tests
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          cache-on-failure: true
+      - run: cargo test --workspace
