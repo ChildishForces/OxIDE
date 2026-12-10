@@ -32163,6 +32163,9 @@ impl Workbench {
             PrAsk::UpdateBranch(pr) => self.with_github(move |_, api, token, repo, _| {
                 git::Done::PrOp(github_pr::update_branch(api, token, repo, &pr))
             }),
+            PrAsk::ToDraft(pr) => self.with_github(move |_, api, token, _, _| {
+                git::Done::PrOp(github_pr::convert_to_draft(api, token, &pr))
+            }),
             PrAsk::Ready(pr) => self.with_github(move |_, api, token, _, _| {
                 git::Done::PrOp(github_pr::mark_ready(api, token, &pr))
             }),

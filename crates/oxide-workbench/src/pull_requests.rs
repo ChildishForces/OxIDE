@@ -7,6 +7,7 @@
 //! box and a sidebar of reviewers, assignees and labels. The workbench does
 //! the asking (off the UI thread, through `github` and `github_pr`).
 
+mod format;
 mod page;
 
 pub use page::{Env, PageAsk};
@@ -82,6 +83,8 @@ pub enum PrAsk {
     UpdateBranch(Pr),
     /// A draft ready for review.
     Ready(Pr),
+    /// Back to a draft (Still in progress? Convert to draft).
+    ToDraft(Pr),
     /// Comment on the conversation.
     PostComment(Pr, String),
     /// Close (or reopen), commenting first if there's text.

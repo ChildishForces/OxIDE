@@ -441,6 +441,29 @@ impl TextField {
         }
     }
 
+    /// The selection (bytes), or the caret's empty range.
+    pub fn selection(&self) -> std::ops::Range<usize> {
+        self.input
+            .selection()
+            .unwrap_or(self.input.caret..self.input.caret)
+    }
+
+    /// Replace `range` with `text` as an edit the user can undo, then
+    /// select `select` (bytes in the new text): a formatting toolbar's
+    /// change (bold around the selection). Doesn't call `on_change`.
+    /// Through `tree.get_mut` the field is measured again and repainted.
+    pub fn replace(
+        &mut self,
+        range: std::ops::Range<usize>,
+        text: &str,
+        select: std::ops::Range<usize>,
+    ) {
+        self.select(range);
+        self.input.insert(text);
+        self.shaped = None;
+        self.select(select);
+    }
+
     /// Select `range` (bytes, clamped to char boundaries in the text),
     /// the caret at its end: e.g. a file's name without its extension.
     /// Through `tree.get_mut` the field is repainted.
