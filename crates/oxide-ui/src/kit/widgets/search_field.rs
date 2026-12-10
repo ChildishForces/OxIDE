@@ -35,6 +35,8 @@ const GAP: f32 = 2.0;
 /// A [`multiline`](SearchField::multiline) field's lines: each after the
 /// first adds this much.
 pub const LINE_H: f32 = 18.0;
+/// The caret's height at most: the text line's (a 30 px field's).
+const CARET_H: f32 = 16.0;
 /// A toggle that's on (IntelliJ's selected inline button).
 const ON: crate::theme::Token = theme::TOGGLE_ON;
 const HOVER: crate::theme::Token = theme::TOGGLE_HOVER;
@@ -494,8 +496,11 @@ impl Widget for SearchField {
             }
         }
         if let Some((i, x)) = caret_at {
-            let top = b.y + 7.0 + i as f32 * LINE_H;
-            let caret_rect = Rect::new(t.x + x, top, 1.5, base - 14.0);
+            // The text's height at most (a taller field's caret doesn't
+            // grow with it), centred on the line.
+            let h = (base - 14.0).min(CARET_H);
+            let top = b.y + ((base - h) / 2.0).round() + i as f32 * LINE_H;
+            let caret_rect = Rect::new(t.x + x, top, 1.5, h);
             self.caret_rect = Some(caret_rect);
             if focused {
                 let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();

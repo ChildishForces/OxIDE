@@ -258,9 +258,17 @@ impl FilesState {
                     width: LengthPercentageAuto::length(0.0),
                     height: LengthPercentageAuto::length(0.0),
                 },
+                // Off the border: the tree scrolls by blitting its rect,
+                // which mustn't hold the border (it was copied along).
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(1.0),
+                    right: LengthPercentage::length(1.0),
+                    top: LengthPercentage::length(0.0),
+                    bottom: LengthPercentage::length(1.0),
+                },
                 ..Default::default()
             })
-            .background(theme::BG)
+            .background(theme::SHELL)
             .border(1.0, theme::BORDER)
             .island(CORNER, theme::BG),
         );

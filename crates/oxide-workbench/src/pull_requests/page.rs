@@ -135,9 +135,11 @@ pub struct Page {
     row: Option<(WidgetId, WidgetId)>,
     narrow: Option<bool>,
     pub tab: Tab,
-    /// The column widening to the tab's width (to Files changed, true)
-    /// or narrowing back to the page's, since when.
-    widen: Option<(std::time::Instant, bool)>,
+    /// The column's width while it widens to the tab's (Files changed)
+    /// or narrows back to the page's: a spring, and when it last moved.
+    widen: Option<(oxide_ui::anim::Spring, std::time::Instant)>,
+    /// Which way it's going (to Files changed's width, true).
+    wide: bool,
     preview: bool,
     resolved_open: HashSet<String>,
     checks_open: bool,
@@ -216,6 +218,7 @@ impl Page {
             narrow: None,
             tab: Tab::Conversation,
             widen: None,
+            wide: false,
             preview: false,
             resolved_open: HashSet::new(),
             checks_open: false,
@@ -336,7 +339,18 @@ impl Page {
             PageAsk::Tab(t) => {
                 // To or from Files changed: the column widens or narrows.
                 if (t == Tab::Files) != (self.tab == Tab::Files) {
-                    self.widen = Some((std::time::Instant::now(), t == Tab::Files));
+                    self.wide = t == Tab::Files;
+                    // From where it is: retargeted mid-flight, its speed
+                    // kept (an interrupted change doesn't jump).
+                    let full = tree.frame(self.host).w;
+                    let now = self
+                        .widen
+                        .map_or(if self.wide { PAGE_WIDTH } else { full }, |(s, _)| s.value);
+                    let mut sp = self
+                        .widen
+                        .map_or(theme::motion::SPRING_WIDEN.spring(now), |(s, _)| s);
+                    sp.target = if self.wide { full } else { PAGE_WIDTH };
+                    self.widen = Some((sp, std::time::Instant::now()));
                 }
                 self.tab = t;
             }
@@ -499,25 +513,19 @@ impl Page {
     }
 
     /// The column's width: the page's (1280 px at most) on the other
-    /// tabs, the tab's on Files changed, eased from one to the other as
-    /// the tab changes; a frame at a time until it's there.
+    /// tabs, the tab's on Files changed, sprung from one to the other as
+    /// the tab changes (`motion::SPRING_WIDEN`); a frame at a time until
+    /// it's there.
     fn widen(&mut self, tree: &mut WidgetTree) {
         let full = tree.frame(self.host).w;
-        let (w, more) = match self.widen {
-            Some((since, wide)) if full > PAGE_WIDTH => {
-                let d = theme::motion::duration(theme::motion::WIDEN);
-                let t = if d.is_zero() {
-                    1.0
-                } else {
-                    (since.elapsed().as_secs_f32() / d.as_secs_f32()).min(1.0)
-                };
-                let e = theme::motion::EASE_TRAVEL.at(t);
-                let (a, z) = if wide {
-                    (PAGE_WIDTH, full)
-                } else {
-                    (full, PAGE_WIDTH)
-                };
-                (Some((a + (z - a) * e).round()), t < 1.0)
+        let (w, more) = match &mut self.widen {
+            Some((sp, last)) if full > PAGE_WIDTH && !theme::motion::instant() => {
+                // The tab's width as it is now (the window may be resized).
+                sp.target = if self.wide { full } else { PAGE_WIDTH };
+                let now = std::time::Instant::now();
+                let moving = sp.step(now.duration_since(*last).as_secs_f32());
+                *last = now;
+                (Some(sp.value.round()), moving)
             }
             _ => (None, false),
         };

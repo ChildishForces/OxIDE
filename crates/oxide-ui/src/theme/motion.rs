@@ -40,9 +40,6 @@ pub const PROGRESS: Duration = ms(300);
 pub const ENTER: Duration = ms(360);
 /// How far entering content rises (logical px).
 pub const ENTER_RISE: f32 = 4.0;
-/// A page's column widening to the tab's width or narrowing back (a pull
-/// request's Files changed, D-1150), with `EASE_TRAVEL`.
-pub const WIDEN: Duration = ms(240);
 /// The window zooming from its title bar (D-356; about AppKit's).
 pub const ZOOM: Duration = ms(280);
 /// Tabs moving aside for a dragged one (D-344): an exponential approach
@@ -206,6 +203,10 @@ pub const SPRING_TOAST: SpringConfig = SpringConfig { stiffness: 300.0 };
 pub const SPRING_POPUP: SpringConfig = SpringConfig { stiffness: 1936.0 };
 /// How large a menu starts as it opens (and ends as it closes).
 pub const POPUP_SCALE: f32 = 0.95;
+/// A page's column widening to the tab's width or narrowing back (a pull
+/// request's Files changed, D-1150): quick at first, slowing into place,
+/// settling in about 330 ms.
+pub const SPRING_WIDEN: SpringConfig = SpringConfig { stiffness: 400.0 };
 /// A toast swiped away: quicker.
 pub const SPRING_SWIPE: SpringConfig = SpringConfig { stiffness: 700.0 };
 
@@ -303,13 +304,6 @@ pub const CATALOGUE: &[Token] = &[
         group: "Transitions",
         use_: "A segmented control's selection",
         easing: Some(EASE_RESPOND),
-    },
-    Token {
-        name: "WIDEN",
-        value: WIDEN,
-        group: "Transitions",
-        use_: "A page's column widening to the tab and back",
-        easing: Some(EASE_TRAVEL),
     },
     Token {
         name: "ZOOM",
