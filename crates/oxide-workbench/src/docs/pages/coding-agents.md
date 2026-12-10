@@ -38,7 +38,7 @@ For agents that can use an API key instead, each agent's group on the AI Agents 
 ## Start a session
 
 - {{action:agents.newSession}} starts a session with the first agent that can start, and opens the Agent Sessions window.
-- In the **Agent Sessions** tool window (at the right; {{action:toolwindow.agents}}), click **New Session** (the first agent that's on). Its ▾ opens a menu: a new session with each agent that's on, in the chat or in its terminal, a session for each of your presets, **Ask Agent…**, **Save Session as Preset…** and **Configure Agents…** (the AI Agents settings). Your sessions are listed under it, newest first.
+- In the **Agent Sessions** tool window (at the right; {{action:toolwindow.agents}}), click **New Session** (the first agent that's on). Its ▾ opens a menu: a new session with each agent that's on, in the chat or in its terminal, a session for each of your presets, **Ask Agent…**, **Save Session as Preset…** and **Configure Agents…** (the AI Agents settings). A new session opens in a tab of its own with its prompt focused, so you can type at once. Your sessions are listed under it, newest first.
 - {{action:agents.ask}} (also in that menu) asks what the agent should do in a box over the window; Return starts a session with the first agent that can start and sends it what you typed. It has no keys to start with, because ⌃⌃ is Run Anything's, as in IntelliJ: give it some in **Settings ▸ Keymap** if you like (⌃⌃ included).
 
 ### Sessions in the agent's own terminal interface
