@@ -47,7 +47,7 @@ pub fn settings() -> Vec<SettingDef> {
             )
         },
         SettingDef {
-            help: "Agents and MCP clients run shell commands and run configurations without asking first.",
+            help: "Agents and MCP clients run shell commands and run configurations, push branches and create pull requests without asking first.",
             ..SettingDef::bool(
                 crate::ide_tools::BRAVE_KEY,
                 "Run shell commands and run configurations without confirmation (brave mode)",

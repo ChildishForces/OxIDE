@@ -80,6 +80,9 @@ pub(crate) fn held_tool(name: &str) -> bool {
             | "preview_show"
             | "preview_refresh"
             | "preview_configure"
+            // A push runs the repository's pre-push hook (D-1146).
+            | "push_branch"
+            | "create_pull_request"
     )
 }
 

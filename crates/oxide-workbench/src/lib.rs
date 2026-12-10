@@ -108,6 +108,7 @@ mod history_window;
 mod hover;
 mod ide_tools;
 mod ide_tools_debug;
+mod ide_tools_git;
 mod import_dialog;
 mod inspect;
 mod inspect_code;
@@ -48605,6 +48606,7 @@ pub(crate) mod tests {
             TabDrag::Drop {
                 from: 2,
                 pos: front,
+                slot: Some(0),
             },
         );
         assert_eq!(names(&wb.editors), ["c.txt", "a.txt", "b.txt"]);
@@ -48614,7 +48616,6 @@ pub(crate) mod tests {
         let left = wb.other_groups[0].tab_bar;
         let l = tree.frame(left);
         let end = (l.x + l.w - 60.0, l.y + l.h / 2.0);
-                slot: Some(0),
         wb.drag_tab(&mut tree, TabDrag::Move { from: 2, pos: end });
         layout(&mut tree);
         let room = |tree: &mut WidgetTree, id| {
@@ -48677,15 +48678,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn changes_on_disk_reload_clean_documents_and_skip_our_own_saves() {
-        let (mut tree, mut wb, dir) = bench();
-        let a = dir.join("a.txt");
-        wb.open(&mut tree, &a).unwrap();
-        let editor = wb.editors.docs[0].editor;
-        let text =
-            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
-        let status = |tree: &mut WidgetTree, wb: &Workbench| {
     /// A tab dragged with the mouse and let go lands where its target was
     /// shown, though the bar's own drop is handled later, from a queue,
     /// when the bar has let go of the drag (D-1136): dragged left over a
@@ -48740,6 +48732,15 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn changes_on_disk_reload_clean_documents_and_skip_our_own_saves() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let text =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
+        let status = |tree: &mut WidgetTree, wb: &Workbench| {
             tree.get_mut::<Label>(wb.status_left)
                 .unwrap()
                 .text()
