@@ -645,6 +645,13 @@ Rest the mouse on it to see its commit (message, author and email, date, hash), 
 
 Tokens are kept in your system's secret store (the Keychain on macOS, the Credential Manager on Windows, the Secret Service on Linux), never in OxIDE's files. To keep them nowhere, set **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Passwords** to **Do not save, forget passwords after restart**: tokens are then kept only while OxIDE runs, and you log in again after a restart. **−** logs an account out and forgets its token; **Set as Default** puts it first.
 
+#### When a token lacks a scope
+
+A token without a scope a request needs (often `read:org`, which the GitHub CLI's token may not have) makes GitHub turn the request down. Without `read:org`, a pull request's page still opens, but team reviewers show as "a team", and a notification says so. Either notification says which scope is missing and offers:
+
+- **Grant Access with GitHub CLI…**: the GitHub CLI adds the scope to its token. The dialog shows GitHub's one-time code; **Copy Code and Open GitHub** copies it and opens GitHub's page to enter it. Once you approve it there, OxIDE keeps the CLI's new token for your account, closes the dialog and reloads what failed. **Cancel** stops the CLI, which keeps its token as it was. If the CLI can't do it (it isn't installed, it's signed in to another account, or its token comes from the `GH_TOKEN` variable), the dialog says why and offers **Open Token Settings**.
+- **Token Settings**: opens GitHub's token settings, to add the scope by hand.
+
 ### Sharing a project on GitHub
 
 {{action:git.shareOnGitHub}} (Git ▸ GitHub) puts a project that isn't on GitHub yet into a new repository there. Give the **Repository name** (the project folder's to start with), whether it's **Private**, the **Remote** to add for it (`origin`, or `github` when the project has an `origin` already), an optional **Description**, and with several accounts, which to **Share by**. OxIDE creates the repository on your account, adds the remote and pushes the current branch to it, with your own Git credentials as every push. A project not in Git yet gets a repository first; one without commits asks which files go into the first commit (**Add Files for Initial Commit**) and its message. Without an account, it opens GitHub Accounts to log in first.
@@ -669,19 +676,48 @@ When the repository is a fork on GitHub, **Git ▸ Sync Fork** brings in what th
 
 ### Pull requests
 
-The **Pull Requests** tool window ({{action:toolwindow.pullRequests}}) lists the repository's pull requests on GitHub, most recently updated first, with their number, status (Open, Draft, Merged, Closed), author, date and labels. Choose which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review), and type to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
+The **Pull Requests** tool window ({{action:toolwindow.pullRequests}}) lists the repository's pull requests on GitHub, most recently updated first. Each is a row with its title (cut short if it doesn't fit), a dot for its state (green Open, gray Draft, purple Merged, red Closed), and the lines it adds and removes; under the title are its number, author, when it last changed and its labels.
 
-Double-click a pull request (or press Enter) to open it in a tab: its title, status, branches, labels, the reviewers asked, its description and its conversation (comments, reviews, and comments on lines, oldest first). Above them:
+![The Pull Requests tool window: each pull request a rounded row with its state's dot, title, lines added and removed, and number, author and age](screenshot:pull-request-list)
 
-- **Checkout**: fetches its branch and checks it out (a branch from a fork as `pr/<number>-<branch>`); **Checkout in Worktree** puts it in a new worktree beside the repository instead;
-- **Merge…**: a merge commit, squash and merge, or rebase and merge, as GitHub does them;
-- **Request Reviews…**: tick the repository's collaborators to ask;
-- **Close**, or **Reopen** a closed one; **Delete Branch** once it's merged or closed (on GitHub, and your local copy unless it's checked out);
-- **Comment…** and **Open in Browser**.
+The window's **Filter** button (shown with its other buttons while you're over the window) chooses which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review). Type in the search field to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
+
+Double-click a pull request (or press Enter) to open it in a tab, laid out as its page on GitHub, in a column at most 1280 px wide:
+
+![A pull request's page: its title and state, the Conversation, Commits and Checks tabs, comment cards down the timeline and the sidebar](screenshot:pull-request-page)
+
+- **The header bar** at the top, which stays put while the page scrolls: the repository and number, its state and when it last changed, then **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository), **Open in Review** (the review, below) and **Open in Browser**.
+- **The title**: its title and number, its state (Open, Draft, Merged or Closed), and who wants to merge how many commits from which branch into which (click a branch's name to copy it).
+- **Conversation**, **Commits**, **Checks** and **Files changed**, the page's tabs, with how many of each. The lines it adds and removes are on the right.
+- **The conversation**, oldest first, down a timeline:
+  - the description and each comment in a card beside its author's picture, with who wrote it and when, their role in the repository, and the reactions it has (click one to add or take back yours; the smiley adds another). Its **⋯** offers **Copy Link**, **Quote Reply** (quotes it in the comment box), and **Edit** and **Delete** where GitHub lets you: editing turns the card into a field with its text, and **Update Comment** saves it;
+  - reviews: approved, changes requested or commented, with their text and the threads they started on lines (the file, the lines around it, the replies). Under each thread, **Reply…** opens a field to answer in it, and **Resolve Conversation** resolves it (**Unresolve Conversation** opens it again); **Open in Review** shows it in the review. Resolved threads are folded: **Show resolved** opens one;
+  - what happened along the way: commits pushed (click one to see it in the Git window's log, or on GitHub when it isn't here), force pushes, labels, assignees and review requests, references from other issues, and merges, closes and reopens.
+- **The merge box**, at the end of the conversation, sums up what stands between it and merging: the reviews (approved, changes requested, review required), the status checks (**Show all checks** lists them with **Details** links) and whether it merges cleanly, conflicts, or is out of date with its base (**Update Branch** merges the base into it). **Merge pull request** (its ▾ chooses Squash and merge or Rebase and merge, as the repository allows, and remembers your choice while OxIDE runs) asks for the commit's title and message first, as GitHub does. It's off while the branch conflicts or the base's rules block it. A draft offers **Ready for Review**; a merged or closed one offers **Delete Branch** (on GitHub, and your local copy unless it's checked out).
+- **Still in progress? Convert to draft**, under the merge box of an open pull request you can change, makes it a draft again.
+- **The comment box**, at the very end (**Add a comment**): write in Markdown (**Preview** shows how it reads), then **Comment**. The toolbar beside **Write** and **Preview** formats what's selected, or the line the cursor is on, as GitHub's does: heading, bold, italic, quote, code (a fenced block over several lines), link, numbered, bulleted and task lists, and **@** and **#** to mention someone or reference an issue or pull request. Editing a comment and replying in a thread have the same toolbar. **Close Pull Request** closes it (**Close with Comment** once you've written something); a closed one offers **Reopen Pull Request**.
+- **The sidebar**, beside the conversation (above it in a narrow tab): the reviewers and what each said, the assignees, the labels, the milestone and the participants. Each gear opens a menu under it. For the reviewers, assignees and labels, type to filter the menu and click names (or labels, each with its color) to tick or untick them. The menu stays open while you do, and the change is made when you close it; unticking someone asked to review withdraws the request. The milestone's menu has the repository's open milestones, soonest due first, and **No milestone**.
+
+### Files changed
+
+![A pull request's Files changed: the files as a tree at the left, each file's diff in a card with a thread under its line](screenshot:pull-request-files)
+
+**Files changed** shows every change in the pull request, as GitHub's does, under the same title and tabs as the rest of the page. The page widens to the tab's width as it opens, and narrows back when you go to another tab:
+
+- **The files** as a tree at the left, in their status's color, under **Filter files…** in the same panel. **Filter files…** narrows the tree and the diffs to the files whose path has what you type. Click a file to go to its diff; the tree follows as you scroll.
+- **Each file's diff** in a card: its header has the file's path (the button beside it copies it; a renamed file shows both names), how many lines it adds and removes with five blocks for the share of each, **Viewed**, and **⋮**: **Open in Editor**, **Show Diff Side by Side**, **Copy Path** and **View File on GitHub**. Click the arrow to fold or unfold the file. The header of the file you're reading stays at the top while you scroll through it, until the end of its file pushes it away.
+- **The diff** is unified: removed lines in red and added ones in green, each with its line number in the old and new versions, colored as code, with the words that changed within a line brighter. Click a hunk's `@@` row to show 20 more lines of the file above it (or all, if fewer are hidden); the arrow at the end shows more below. Scroll sideways over a long line to read the rest.
+- **Viewed** marks the file viewed (on GitHub too) and folds it; files you marked before start folded. How many you've viewed is beside the tabs.
+- **Comments:** point at a line and click its **+** to comment on it, or drag down the **+**s to comment on several lines. The comment box has the formatting toolbar and **Insert a suggestion**, which puts the lines in a `suggestion` block to edit. **Add Single Comment** posts it now; **Start a Review** keeps it for your review (shown under its line as pending, with **Delete**). Conversations already on a line show under it, with **Reply…** and **Resolve Conversation**.
+- **Review Changes** (beside the tabs; **Finish Your Review** once you've kept comments, with how many) submits your review: **Approve**, **Request Changes** or **Comment**, with what you write, and the comments you kept.
+
+Kept comments stay with the page until you submit them; closing its tab drops them.
+
+While any of its checks are still running, the page is read again every 30 seconds, so the checks and the merge box keep up. What you're typing (in the comment box, a comment you're editing or a reply) isn't touched: new data waits until you've left it.
 
 ### Reviewing a pull request
 
-**Review** in a pull request's tab opens its review: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
+**Open in Review** in a pull request's header bar (or under a conversation) opens its review, IntelliJ's: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
 
 Double-click a file to see its change: the base on the left, the pull request on the right. Each conversation on a line shows over that line (resolved or not, who began it, how many replies); click it to read it all and **Reply…**, **Resolve** (or **Unresolve**), react with 👍 or ❤, or **Apply Suggestion** when a comment suggests a change (with the pull request checked out, the suggested lines replace the line in your copy).
 

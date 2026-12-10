@@ -978,7 +978,7 @@ def main():
             # More environment for the shot (`~` is your home, not the
             # shot's): where a tool keeps what lives under the home folder.
             for k, v in shot.get("env", {}).items():
-                v = v.replace("~", str(Path.home()))
+                v = v.replace("~", str(Path.home())).replace("$REPO", str(REPO))
                 env[k] = v.replace("$PATH", env.get("PATH", ""))
             if shot.get("trust"):
                 env["OXIDE_SNAPSHOT_TRUST"] = shot["trust"]

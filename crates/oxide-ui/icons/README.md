@@ -108,3 +108,5 @@ of IntelliJ's expui `fileTypes/h.svg`, as OpenIDEA modified it. Apache
 License 2.0 (`fileTypes/LICENSE-openidea.txt`, with OpenIDEA's
 `NOTICE-openidea.txt`). **Modified:** renamed (the `_dark` suffix dropped;
 each file is the dark variant); contents unchanged.
+
+`mdHeading.svg`, `mdBold.svg`, `mdItalic.svg`, `mdQuote.svg`, `mdCode.svg`, `mdLink.svg`, `mdListNumbered.svg`, `mdListBulleted.svg`, `mdListTask.svg`, `mdMention.svg` and `mdReference.svg` (a Markdown field's formatting toolbar, as GitHub's comment box: a pull request's page, D-1148) are OxIDE's own, in the same style.

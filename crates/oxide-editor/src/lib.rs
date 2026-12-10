@@ -344,7 +344,7 @@ pub struct Visuals {
     pub right_margin: Option<usize>,
     /// ⌘-wheel and pinch change the font size.
     pub zoom_gestures: bool,
-    /// What's drawn after the caret's line (D-598, D-1148): its problem,
+    /// What's drawn after the caret's line (D-598, D-1152): its problem,
     /// its blame, or nothing.
     pub after_caret_line: AfterCaretLine,
     /// Zero-width, direction and other invisible characters drawn as
@@ -357,7 +357,7 @@ pub struct Visuals {
     pub scrollbar_lens: bool,
 }
 
-/// What's drawn after the caret's line (D-1148).
+/// What's drawn after the caret's line (D-1152).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AfterCaretLine {
     /// Its problem, an error before a warning (D-598).
@@ -1134,7 +1134,7 @@ pub struct EditorView {
     /// and text stay as F2 left them. (Its index, the caret, the version.)
     problem_shown: Option<(usize, usize, u64)>,
     tooltip_rect: Option<Rect>,
-    /// The caret line's blame (D-1148): its line and text, drawn after it
+    /// The caret line's blame (D-1152): its line and text, drawn after it
     /// when `Visuals::after_caret_line` says so.
     caret_blame: Option<(usize, String)>,
     /// Where it was last drawn: its row and its span from `text_x()`, for
@@ -4861,7 +4861,7 @@ impl EditorView {
             && self.buffer.char_to_line_col(self.buffer.caret()).0 == line
     }
 
-    /// The caret line's blame (D-1148): `line`'s, from whoever knows it
+    /// The caret line's blame (D-1152): `line`'s, from whoever knows it
     /// (`None`: not known). Drawn after the line while the caret is on
     /// it, if `Visuals::after_caret_line` is `Blame`. Returns the rows to
     /// repaint.
@@ -4879,7 +4879,7 @@ impl EditorView {
         rows
     }
 
-    /// The blame drawn after `line`, if any (D-1148).
+    /// The blame drawn after `line`, if any (D-1152).
     pub fn inline_blame(&self, line: usize) -> Option<&str> {
         if self.visuals.after_caret_line != AfterCaretLine::Blame || !self.on_caret_line(line) {
             return None;
@@ -4906,7 +4906,7 @@ impl EditorView {
     }
 
     /// The caret line's blame's line once the mouse has rested on it for
-    /// `delay` (D-1148): for a popup about its commit.
+    /// `delay` (D-1152): for a popup about its commit.
     pub fn inline_blame_hovered(&self, delay: std::time::Duration) -> Option<usize> {
         let since = self.caret_blame_hover?;
         let (line, _) = self.caret_blame.as_ref()?;
@@ -4922,7 +4922,7 @@ impl EditorView {
         Some(Rect::new(self.text_x() + x0, y, x1 - x0, self.line_h))
     }
 
-    /// The mouse over the caret line's blame or not (D-1148); a frame when
+    /// The mouse over the caret line's blame or not (D-1152); a frame when
     /// the popup's delay is up.
     fn set_inline_blame_hover(&mut self, cx: &mut EventCx, pos: Option<(f32, f32)>) {
         let over = pos.is_some_and(|p| {
@@ -8886,7 +8886,7 @@ impl Widget for EditorView {
                     x += shaped_v.width / s;
                 }
             }
-            // The caret line's problem or blame after it (D-598, D-1148),
+            // The caret line's problem or blame after it (D-598, D-1152),
             // after any debug value.
             if let Some((msg, color, blame)) = self.after_caret_text(line) {
                 let after = self
@@ -12136,7 +12136,7 @@ mod tests {
         assert!(e.inline_problem(1).is_none(), "off");
     }
 
-    /// The caret line's blame (D-1148): drawn instead of its problem when
+    /// The caret line's blame (D-1152): drawn instead of its problem when
     /// the visuals say so, only on the line it's for while the caret is
     /// there with no other carets; setting it repaints the rows.
     #[test]

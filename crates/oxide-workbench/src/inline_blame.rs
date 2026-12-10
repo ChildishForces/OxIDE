@@ -1,4 +1,4 @@
-//! The caret line's Git blame drawn after it (D-1148), when Editor ▸
+//! The caret line's Git blame drawn after it (D-1152), when Editor ▸
 //! General ▸ "After the caret's line, show" says so: `Ann Lee, 2 years
 //! ago • Initial commit`, or `Not committed yet` for a line changed since
 //! `HEAD`. Resting the mouse on it shows the commit's details, as an
@@ -81,7 +81,7 @@ fn now() -> i64 {
 }
 
 impl Workbench {
-    /// The shown editors' caret lines' blame, brought up to date (D-1148);
+    /// The shown editors' caret lines' blame, brought up to date (D-1152);
     /// their files' blame asked for. Nothing unless the setting says
     /// blame.
     pub(crate) fn run_inline_blame(&mut self, tree: &mut WidgetTree) {
@@ -156,7 +156,7 @@ impl Workbench {
         }
     }
 
-    /// The caret line's blame the mouse rests on (D-1148): its editor,
+    /// The caret line's blame the mouse rests on (D-1152): its editor,
     /// line, commit, and where it's drawn.
     pub(crate) fn inline_blame_hovered(
         &self,

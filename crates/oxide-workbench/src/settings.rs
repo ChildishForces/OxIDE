@@ -969,11 +969,11 @@ fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What's drawn after the caret's line (D-1148): `problem`, `blame` or
+/// What's drawn after the caret's line (D-1152): `problem`, `blame` or
 /// `nothing`.
 pub const AFTER_CARET_LINE: &str = "editor.after_caret_line";
 
-/// Settings that replaced others (D-1148): a value set for the old key,
+/// Settings that replaced others (D-1152): a value set for the old key,
 /// read from the file (where nothing declares it now), carries over to
 /// the new one unless that's set too; the old key goes at the next save.
 fn replaced(global: &mut BTreeMap<String, Value>, unknown: &mut BTreeMap<String, Value>) {
@@ -1610,7 +1610,7 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("Where the language server tells locals and parameters apart, each name gets its own color from the scheme's eight (variable.rainbow.1 to 8 in Editor ▸ Color Scheme), the same name the same color, so each is easy to follow."),
-        // What's drawn after the caret's line (D-598, D-1148): its
+        // What's drawn after the caret's line (D-598, D-1152): its
         // problem, its Git blame, or nothing.
         SettingDef::choice(
             AFTER_CARET_LINE,
@@ -2947,7 +2947,7 @@ mod tests {
     }
 
     /// The problem checkbox turned off (D-598) carries over as Nothing
-    /// after the caret's line (D-1148), and the old key isn't written
+    /// after the caret's line (D-1152), and the old key isn't written
     /// again; on (or the new one set too), the new setting's own value.
     #[test]
     fn a_replaced_setting_carries_over() {

@@ -12,6 +12,12 @@
 //! those whose title has it (any case), the first lit; Backspace takes a
 //! character back.
 //!
+//! `heading(text)` (D-1150) puts a muted title over the rows (and over
+//! the search line), as GitHub's "Apply labels to this pull request"; a
+//! row's `mark` is a second icon before its title (a label's colour); and
+//! `ticking(icon)` ticks and unticks rows as they're chosen, the menu
+//! staying open for its owner to read each choice.
+//!
 //! `footer(text)` (D-436) puts a muted hint under the rows, as IntelliJ's
 //! "Press ⌫ to clear the filter"; `on_delete(id)` makes ⌫ or ⌦ choose
 //! `id`, as if a row had been.
@@ -47,6 +53,10 @@ const FONT: f32 = 13.0;
 /// A searchable menu's search line, above its rows.
 const SEARCH_H: f32 = 32.0;
 const HIGHLIGHT: crate::theme::Token = theme::TREE_SELECTION;
+/// A heading's height (D-1150).
+const HEADING_H: f32 = 30.0;
+/// A row's mark before its title, and the gap after it.
+const MARK_W: f32 = ICON + 6.0;
 /// A footer's height and font size (D-436).
 const FOOTER_H: f32 = 28.0;
 const FOOTER_FONT: f32 = 12.0;
@@ -72,6 +82,8 @@ pub struct MenuRow {
     pub submenu: Vec<MenuEntry>,
     /// Destructive (Delete): its title red (D-317).
     pub danger: bool,
+    /// An icon before its title (a label's colour, D-1150).
+    pub mark: Option<Icon>,
 }
 
 impl MenuRow {
@@ -99,6 +111,13 @@ impl MenuRow {
         self
     }
 
+    /// An icon before its title, after the icon column (a label's
+    /// colour; D-1150).
+    pub fn mark(mut self, icon: Icon) -> Self {
+        self.mark = Some(icon);
+        self
+    }
+
     /// Destructive: its title red (OpenIDEA's `--danger`, D-317).
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -120,6 +139,13 @@ impl From<MenuRow> for MenuEntry {
     fn from(r: MenuRow) -> Self {
         MenuEntry::Item(r)
     }
+}
+
+/// A heading's text: small and bold.
+fn heading_style() -> oxide_render::TextStyle {
+    let mut st = ui_style(12.0);
+    st.weight = 600.0;
+    st
 }
 
 /// A row's title and keys, shaped.
@@ -151,6 +177,10 @@ pub struct ContextMenu {
     footer: Option<(String, Option<(f32, ShapedLine)>)>,
     /// What ⌫ or ⌦ chooses (D-436).
     delete_id: Option<usize>,
+    /// A title over the rows (D-1150), shaped at a scale.
+    heading: Option<(String, Option<(f32, ShapedLine)>)>,
+    /// Rows tick as they're chosen, with this (D-1150).
+    tick: Option<Icon>,
 }
 
 impl ContextMenu {
@@ -167,6 +197,49 @@ impl ContextMenu {
             root: true,
             footer: None,
             delete_id: None,
+            heading: None,
+            tick: None,
+        }
+    }
+
+    /// A muted title over the rows and the search line (D-1150), as
+    /// GitHub's "Apply labels to this pull request".
+    pub fn heading(mut self, text: impl Into<String>) -> Self {
+        self.heading = Some((text.into(), None));
+        self
+    }
+
+    /// Rows tick and untick (their icon `tick` or none) as they're
+    /// chosen, and the menu stays open (D-1150): its owner reads each
+    /// choice, closing it when it likes (GitHub's label and people
+    /// pickers).
+    pub fn ticking(mut self, tick: &Icon) -> Self {
+        self.tick = Some(tick.clone());
+        self
+    }
+
+    /// Row `id` ticked or unticked, in place.
+    fn toggle_tick(&mut self, id: usize) {
+        let Some(tick) = self.tick.clone() else {
+            return;
+        };
+        let flip = |entries: &mut Vec<MenuEntry>| {
+            for e in entries {
+                if let MenuEntry::Item(r) = e
+                    && r.id == id
+                    && r.submenu.is_empty()
+                {
+                    r.icon = if r.icon.is_some() {
+                        None
+                    } else {
+                        Some(tick.clone())
+                    };
+                }
+            }
+        };
+        flip(&mut self.entries);
+        if let Some(search) = &mut self.search {
+            flip(&mut search.all);
         }
     }
 
@@ -261,7 +334,21 @@ impl ContextMenu {
 
     /// The search line's height (none without one).
     fn header(&self) -> f32 {
-        if self.search.is_some() { SEARCH_H } else { 0.0 }
+        self.heading_h() + if self.search.is_some() { SEARCH_H } else { 0.0 }
+    }
+
+    /// The heading's height (none without one).
+    fn heading_h(&self) -> f32 {
+        if self.heading.is_some() {
+            HEADING_H
+        } else {
+            0.0
+        }
+    }
+
+    /// Where a row's title starts: after its mark, if it has one.
+    fn title_x(row: &MenuRow) -> f32 {
+        TEXT_X + if row.mark.is_some() { MARK_W } else { 0.0 }
     }
 
     /// The query changed: measured again, repainted.
@@ -433,7 +520,13 @@ impl ContextMenu {
     fn choose(&mut self, cx: &mut EventCx, i: usize) {
         let Some(row) = self.item(i) else { return };
         if row.submenu.is_empty() {
-            self.chosen.set(Some(row.id));
+            let id = row.id;
+            self.chosen.set(Some(id));
+            if self.tick.is_some() {
+                self.toggle_tick(id);
+                cx.set_needs_display();
+                cx.accessibility_changed();
+            }
         } else {
             self.open_sub(cx, i, true);
         }
@@ -496,8 +589,13 @@ impl Widget for ContextMenu {
             .any(|e| matches!(e, MenuEntry::Item(r) if !r.submenu.is_empty()));
         let title = rows
             .iter()
-            .flatten()
-            .map(|(t, _)| t.width / s)
+            .zip(&self.entries)
+            .filter_map(|(r, e)| match (r, e) {
+                (Some((t, _)), MenuEntry::Item(row)) => {
+                    Some(t.width / s + Self::title_x(row) - TEXT_X)
+                }
+                _ => None,
+            })
             .fold(0.0, f32::max);
         let keys = rows
             .iter()
@@ -518,6 +616,8 @@ impl Widget for ContextMenu {
                             .shape_line(&r.title, &[], theme::UI_TEXT.get(), &style, s)
                             .width
                             / s
+                            + Self::title_x(r)
+                            - TEXT_X
                             + cx.text
                                 .shape_line(&r.keys, &[], theme::UI_TEXT.get(), &style, s)
                                 .width
@@ -531,6 +631,14 @@ impl Widget for ContextMenu {
         let rows: f32 = self.entries.iter().map(Self::row_h).sum();
         // With nothing found, room for the search line alone.
         let h = self.header() + 2.0 * PAD_Y + rows + self.footer_h();
+        if let Some((text, _)) = &self.heading {
+            let hw = cx
+                .text
+                .shape_line(text, &[], theme::TEXT_MUTED.get(), &heading_style(), s)
+                .width
+                / s;
+            w = w.max(ICON_X + hw + PAD_RIGHT);
+        }
         if let Some((text, _)) = &self.footer {
             let fw = cx
                 .text
@@ -555,10 +663,26 @@ impl Widget for ContextMenu {
         self.shaped(cx.text, s);
         draw_popup(cx.scene, b);
         let snap = |v: f32| (v * s).round() / s;
+        if let Some((text, shaped)) = &mut self.heading {
+            if shaped.as_ref().is_none_or(|(sc, _)| *sc != s) {
+                let line =
+                    cx.text
+                        .shape_line(text, &[], theme::TEXT_MUTED.get(), &heading_style(), s);
+                *shaped = Some((s, line));
+            }
+            let line = &shaped.as_ref().unwrap().1;
+            let ty = snap(b.y + 2.0 + (HEADING_H - line.height / s) / 2.0);
+            cx.text.paint_line(cx.scene, line, (b.x + ICON_X, ty));
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x + 8.0, snap(b.y + HEADING_H), b.w - 16.0, 1.0),
+                theme::MENU_BORDER.get(),
+            ));
+        }
+        let top = b.y + self.heading_h();
         if let Some(search) = &mut self.search {
             // The glass, the query (or the placeholder, muted) and a caret,
             // a line under them.
-            let iy = b.y + (SEARCH_H - ICON) / 2.0 + 2.0;
+            let iy = top + (SEARCH_H - ICON) / 2.0 + 2.0;
             cx.text.paint_icon(
                 cx.scene,
                 crate::icons::general_search(),
@@ -580,7 +704,7 @@ impl Widget for ContextMenu {
                 search.shaped = Some((s, text, line));
             }
             let line = &search.shaped.as_ref().unwrap().2;
-            let ty = snap(b.y + 2.0 + (SEARCH_H - line.height / s) / 2.0);
+            let ty = snap(top + 2.0 + (SEARCH_H - line.height / s) / 2.0);
             cx.text.paint_line(cx.scene, line, (b.x + TEXT_X, ty));
             let caret_x = if search.query.is_empty() {
                 b.x + TEXT_X
@@ -592,7 +716,7 @@ impl Widget for ContextMenu {
                 theme::UI_TEXT.get(),
             ));
             cx.scene.quad(Quad::fill(
-                Rect::new(b.x + 8.0, snap(b.y + SEARCH_H), b.w - 16.0, 1.0),
+                Rect::new(b.x + 8.0, snap(top + SEARCH_H), b.w - 16.0, 1.0),
                 theme::MENU_BORDER.get(),
             ));
         }
@@ -628,8 +752,13 @@ impl Widget for ContextMenu {
                     else {
                         continue;
                     };
+                    if let Some(mark) = &row.mark {
+                        cx.text
+                            .paint_icon(cx.scene, mark, (b.x + TEXT_X, iy), ICON, 1.0);
+                    }
                     let ty = snap(r.y + (r.h - title.height / s) / 2.0);
-                    cx.text.paint_line(cx.scene, &title, (b.x + TEXT_X, ty));
+                    cx.text
+                        .paint_line(cx.scene, &title, (b.x + Self::title_x(row), ty));
                     if !row.submenu.is_empty() {
                         cx.text.paint_icon(
                             cx.scene,

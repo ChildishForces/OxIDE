@@ -279,7 +279,7 @@ tokens! {
     /// label and the bracket joining them.
     EDITOR_RELATED = "editor.related";
     EDITOR_RELATED_TEXT = "editor.related_text";
-    /// The caret line's blame drawn after it (D-1148): who, when, why.
+    /// The caret line's blame drawn after it (D-1152): who, when, why.
     EDITOR_INLINE_BLAME = "editor.inline_blame";
     /// Whitespace shown, the right margin, and the line over a function
     /// (D-589).
@@ -406,6 +406,19 @@ tokens! {
     MERGE_CONFLICT = "diff.conflict";
     MERGE_CONFLICT_WORD = "diff.conflict_word";
     MERGE_STRIPE_CONFLICT = "diff.stripe_conflict";
+
+    // ── Pull requests ──
+    /// A pull request's state, as GitHub colours it: its pill in the page's
+    /// header, its icons in the timeline and the merge box.
+    PR_OPEN = "pull_request.open";
+    PR_DRAFT = "pull_request.draft";
+    PR_MERGED = "pull_request.merged";
+    PR_CLOSED = "pull_request.closed";
+    /// The text on a state's pill.
+    PR_PILL_TEXT = "pull_request.pill_text";
+    /// A card's header strip and footer on the page (who and when, the
+    /// merge button's row, Write and Preview): a shade off the page.
+    PR_STRIP = "pull_request.strip";
 
     // ── Agents ──
     /// Lines added and removed in an agent's edits.

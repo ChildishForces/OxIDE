@@ -363,6 +363,7 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let spring = motion::SPRING_SLIDE;
     let toast = motion::SPRING_TOAST;
     let swipe = motion::SPRING_SWIPE;
+    let widen = motion::SPRING_WIDEN;
     let popup = motion::SPRING_POPUP;
     let wheel = motion::MOMENTUM_WHEEL;
     let flick = motion::MOMENTUM_FLICK;
@@ -385,6 +386,15 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
                 format!("settles in ≈ {}", shown(toast.settle())),
             ],
             "Toasts arriving, stacking, opening out and going",
+        ),
+        (
+            Demo::Spring(widen),
+            "SPRING_WIDEN",
+            vec![
+                format!("stiffness {}", widen.stiffness),
+                format!("settles in ≈ {}", shown(widen.settle())),
+            ],
+            "A page's column widening to the tab and back",
         ),
         (
             Demo::Spring(swipe),

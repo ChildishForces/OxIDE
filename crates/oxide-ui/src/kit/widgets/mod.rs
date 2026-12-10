@@ -1,5 +1,6 @@
 //! Standard widgets.
 
+mod avatar;
 mod basic;
 mod button;
 mod color_picker;
@@ -39,6 +40,7 @@ pub mod toasts;
 mod toggle;
 
 mod tooltip;
+pub use avatar::Avatar;
 pub use basic::{
     Callback, Hairline, Label, Panel, PanelDrag, PanelDragCallback, Spinner, ui_style,
 };

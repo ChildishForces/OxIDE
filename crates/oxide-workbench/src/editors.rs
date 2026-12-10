@@ -299,7 +299,7 @@ fn decode_image(path: &Path) -> Option<Decoded> {
 
 /// An image's bytes decoded; whether they're an SVG as `svg` says, else
 /// as they look (a web image's name and type can't be trusted).
-fn decode_bytes(data: &[u8], svg: Option<bool>) -> Option<Decoded> {
+pub(crate) fn decode_bytes(data: &[u8], svg: Option<bool>) -> Option<Decoded> {
     if svg.unwrap_or_else(|| crate::web_images::looks_svg(data)) {
         return String::from_utf8(data.to_vec()).ok().map(Decoded::Svg);
     }
@@ -2057,6 +2057,7 @@ impl EditorArea {
                     pinned: d.pinned,
                     preview: d.previewing,
                     tint: self.tints.borrow().get(&d.path).copied(),
+                    badge: None,
                 }
             })
             .collect()

@@ -216,10 +216,38 @@ pub enum Done {
     Prs(Result<(Vec<crate::github::Pr>, String), String>),
     /// A pull request's operation done (S15): what to say, or why not.
     PrOp(Result<String, String>),
-    /// A pull request's conversation (S15), as Markdown.
-    PrTimeline(crate::github::Pr, Result<String, String>),
-    /// Request Reviews…'s people (S15).
-    PrCollaborators(crate::github::Pr, Result<Vec<String>, String>),
+    /// A pull request's page (D-1148), or why not.
+    PrPage(Result<Box<crate::github_pr::PrPage>, String>),
+    /// A page's changed files (D-1150), or why not.
+    PrFiles(u64, Result<Vec<crate::pr_files::ChangedFile>, String>),
+    /// A file's versions (base, head) for a page, or why not.
+    PrFileText(u64, String, Result<(String, String), String>),
+    /// Done quietly (a file marked viewed): only a failure is said.
+    PrQuiet(Result<String, String>),
+    /// A page's review submitted (its comments kept went with it), or why
+    /// not.
+    PageReviewed(u64, Result<String, String>),
+    /// What a pull request's labels, assignees or reviewers (the field)
+    /// may be (each name with its colour, a label's), what they are, and
+    /// where its menu goes (D-1150).
+    PrPick(
+        crate::github::Pr,
+        &'static str,
+        Vec<String>,
+        (f32, f32),
+        Result<Vec<(String, Option<String>)>, String>,
+    ),
+    /// The repository's milestones for a pull request's menu under a
+    /// point, with its own (D-1148).
+    PrMilestones(
+        crate::github::Pr,
+        Option<u64>,
+        (f32, f32),
+        Result<Vec<crate::github_pr::Milestone>, String>,
+    ),
+    /// A pull request's commit (its hash and page), and whether it's in
+    /// the repository here.
+    PrCommit(String, String, bool),
     /// A review's files and threads (S15).
     PrReview(
         crate::github::Pr,
@@ -241,6 +269,20 @@ pub enum Done {
     CopyUrl(Result<String, String>),
     /// A GitHub login checked and its token kept (S15), or why not.
     GitHubLogin(Result<crate::github::Account, String>),
+    /// Grant GitHub Access (D-1149): the GitHub CLI's one-time code (and
+    /// its refresh, to wait on), or why it can't.
+    GhCode(
+        Result<
+            (
+                std::sync::Arc<oxide_git::forge::GhRefresh>,
+                oxide_git::forge::DeviceCode,
+            ),
+            String,
+        >,
+    ),
+    /// The code approved and the CLI's new token kept for the account,
+    /// or why not.
+    GhGranted(Result<crate::github::Account, String>),
     /// How many files `.worktreeinclude` names (New Worktree, S15).
     WorktreeIncludes(usize),
     /// Update Project's result (S15).
@@ -527,7 +569,7 @@ pub struct Git {
     asked: HashMap<WidgetId, u64>,
     /// Each editor's hunks, as last applied.
     pub hunks: HashMap<WidgetId, Vec<Hunk>>,
-    /// The text version each editor's hunks are for (D-1148).
+    /// The text version each editor's hunks are for (D-1152).
     pub hunks_version: HashMap<WidgetId, u64>,
     /// Operations running: their titles.
     pub running: Vec<String>,
@@ -1480,7 +1522,7 @@ impl Git {
 
 /// Current line `line`'s `HEAD` line, through the hunks (`None` if it
 /// was added or changed since `HEAD`): [`head_lines`]' for one line,
-/// without the rest (D-1148).
+/// without the rest (D-1152).
 pub fn head_line(hunks: &[Hunk], line: usize) -> Option<usize> {
     // How many more lines there are now than at `HEAD`, before `line`.
     let mut shift: isize = 0;
