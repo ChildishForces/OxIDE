@@ -690,9 +690,9 @@ Double-click a pull request (or press Enter) to open it in a tab, laid out as it
 
 ![A pull request's Files changed: the files as a tree at the left, each file's diff in a card with a thread under its line](screenshot:pull-request-files)
 
-**Files changed** shows every change in the pull request, as GitHub's does:
+**Files changed** shows every change in the pull request, as GitHub's does, under the same title and tabs as the rest of the page. The page widens to the tab's width as it opens, and narrows back when you go to another tab:
 
-- **The files** as a tree at the left, in their status's color. **Filter files…** narrows the tree and the diffs to the files whose path has what you type. Click a file to go to its diff; the tree follows as you scroll.
+- **The files** as a tree at the left, in their status's color, under **Filter files…** in the same panel. **Filter files…** narrows the tree and the diffs to the files whose path has what you type. Click a file to go to its diff; the tree follows as you scroll.
 - **Each file's diff** in a card: its header has the file's path (the button beside it copies it; a renamed file shows both names), how many lines it adds and removes with five blocks for the share of each, **Viewed**, and **⋮**: **Open in Editor**, **Show Diff Side by Side**, **Copy Path** and **View File on GitHub**. Click the arrow to fold or unfold the file. The header of the file you're reading stays at the top while you scroll through it, until the end of its file pushes it away.
 - **The diff** is unified: removed lines in red and added ones in green, each with its line number in the old and new versions, colored as code, with the words that changed within a line brighter. Click a hunk's `@@` row to show 20 more lines of the file above it (or all, if fewer are hidden); the arrow at the end shows more below. Scroll sideways over a long line to read the rest.
 - **Viewed** marks the file viewed (on GitHub too) and folds it; files you marked before start folded. How many you've viewed is beside the tabs.
