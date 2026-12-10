@@ -95,6 +95,11 @@ pub struct SearchField {
     small: bool,
     /// Recessed: the darker fill and border (D-432).
     dark: bool,
+    /// A height of its own (a single line's), to line up with what's
+    /// beside it, as a pull request's file filter with the files' headers.
+    height: Option<f32>,
+    /// Its frame's corner radius.
+    radius: f32,
     pass: Option<PassThrough>,
 }
 
@@ -120,6 +125,8 @@ impl SearchField {
             bare: false,
             small: false,
             dark: false,
+            height: None,
+            radius: 4.0,
             pass: None,
         }
     }
@@ -127,6 +134,14 @@ impl SearchField {
     /// Shorter: 26 px instead of 30, for toolbars and dense panes (D-432).
     pub fn small(mut self) -> Self {
         self.small = true;
+        self
+    }
+
+    /// A single line's height of its own, and its frame's corner radius:
+    /// for a field lined up with something beside it (a header's height).
+    pub fn sized(mut self, height: f32, radius: f32) -> Self {
+        self.height = Some(height);
+        self.radius = radius;
         self
     }
 
@@ -156,7 +171,11 @@ impl SearchField {
 
     /// The height of its first line (a single-line field's).
     fn base_h(&self) -> f32 {
-        if self.small { SMALL_HEIGHT } else { HEIGHT }
+        match self.height {
+            Some(h) => h,
+            None if self.small => SMALL_HEIGHT,
+            None => HEIGHT,
+        }
     }
 
     /// Without a frame or background: the search row of a popup that
@@ -358,18 +377,19 @@ impl Widget for SearchField {
             (theme::FIELD, theme::CONTROL_BORDER)
         };
         if !self.bare {
-            cx.scene.quad(Quad::fill(b, fill.get()).rounded(4.0));
+            cx.scene
+                .quad(Quad::fill(b, fill.get()).rounded(self.radius));
         }
         if self.bare {
         } else if self.error {
             // No match: red, focused or not.
             cx.scene.quad(
                 Quad::fill(b, Color::TRANSPARENT)
-                    .rounded(4.0)
+                    .rounded(self.radius)
                     .border(2.0, theme::ERROR.get()),
             );
         } else {
-            self.focus.draw(cx, b, 4.0, border.get());
+            self.focus.draw(cx, b, self.radius, border.get());
         }
         let snap = |v: f32| (v * s).round() / s;
         // The magnifying glass, where there's no leading button: a sign of
