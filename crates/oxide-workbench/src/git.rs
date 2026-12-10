@@ -227,13 +227,15 @@ pub enum Done {
     /// A page's review submitted (its comments kept went with it), or why
     /// not.
     PageReviewed(u64, Result<String, String>),
-    /// What a pull request's labels or assignees (the field) may be, and
-    /// what they are (D-1148).
-    PrChoices(
+    /// What a pull request's labels, assignees or reviewers (the field)
+    /// may be (each name with its colour, a label's), what they are, and
+    /// where its menu goes (D-1150).
+    PrPick(
         crate::github::Pr,
         &'static str,
         Vec<String>,
-        Result<Vec<String>, String>,
+        (f32, f32),
+        Result<Vec<(String, Option<String>)>, String>,
     ),
     /// The repository's milestones for a pull request's menu under a
     /// point, with its own (D-1148).
@@ -246,8 +248,6 @@ pub enum Done {
     /// A pull request's commit (its hash and page), and whether it's in
     /// the repository here.
     PrCommit(String, String, bool),
-    /// Request Reviews…'s people (S15).
-    PrCollaborators(crate::github::Pr, Result<Vec<String>, String>),
     /// A review's files and threads (S15).
     PrReview(
         crate::github::Pr,

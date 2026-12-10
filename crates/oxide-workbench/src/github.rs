@@ -404,6 +404,9 @@ pub struct Pr {
     /// GraphQL's id (review threads, viewed marks), and the base's commit.
     pub node_id: String,
     pub base_sha: String,
+    /// The lines it adds and removes, once known (the list reads them
+    /// apart, D-1151).
+    pub lines: Option<(u64, u64)>,
 }
 
 impl Pr {
@@ -452,6 +455,7 @@ pub fn parse_pr(v: &Value) -> Option<Pr> {
         reviewers: strs(&v["requested_reviewers"], "login"),
         node_id: s(&v["node_id"]),
         base_sha: s(&v["base"]["sha"]),
+        lines: v["additions"].as_u64().zip(v["deletions"].as_u64()),
     })
 }
 
@@ -466,9 +470,46 @@ pub fn list_prs(api: &str, token: &str, repo: &Repo, state: &str) -> Result<Vec<
             repo.full()
         ),
     )?;
-    Ok(v.as_array()
+    let mut prs: Vec<Pr> = v
+        .as_array()
         .map(|a| a.iter().filter_map(parse_pr).collect())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    // The list has no line counts: one GraphQL query reads them all. The
+    // list stands without them if it fails.
+    let _ = read_lines(api, token, repo, &mut prs);
+    Ok(prs)
+}
+
+/// Each pull request's added and removed lines, by one GraphQL query of
+/// aliases (`p7: pullRequest(number: 7)`), into `prs` (D-1151).
+fn read_lines(api: &str, token: &str, repo: &Repo, prs: &mut [Pr]) -> Result<(), String> {
+    if prs.is_empty() {
+        return Ok(());
+    }
+    let fields: String = prs
+        .iter()
+        .map(|p| {
+            format!(
+                "p{n}: pullRequest(number: {n}) {{ additions deletions }} ",
+                n = p.number
+            )
+        })
+        .collect();
+    let query = format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields}}} }}"
+    );
+    let v = graphql(
+        api,
+        token,
+        &query,
+        serde_json::json!({ "owner": repo.owner, "name": repo.name }),
+    )?;
+    let r = &v["repository"];
+    for p in prs.iter_mut() {
+        let x = &r[format!("p{}", p.number)];
+        p.lines = x["additions"].as_u64().zip(x["deletions"].as_u64());
+    }
+    Ok(())
 }
 
 /// Sync Fork (S19, IntelliJ's): the fork's original as the `upstream`
@@ -604,6 +645,24 @@ pub fn request_reviewers(
         api,
         token,
         "POST",
+        &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
+        Some(&serde_json::json!({ "reviewers": logins })),
+    )
+    .map(|_| String::new())
+}
+
+/// Ask `logins` not to review after all (their requests withdrawn).
+pub fn remove_reviewers(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    logins: &[String],
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "DELETE",
         &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
         Some(&serde_json::json!({ "reviewers": logins })),
     )
@@ -1193,6 +1252,13 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
             "requested_reviewers":[{"login":"bob"}]}"#;
         let (api, _) = mock(vec![
             ("GET", "/repos/octo/hello/pulls", 200, format!("[{pr}]")),
+            // The list's line counts, by alias (D-1151).
+            (
+                "POST",
+                "/graphql#p7: pullRequest",
+                200,
+                r#"{"data":{"repository":{"p7":{"additions":12,"deletions":3}}}}"#.into(),
+            ),
             (
                 "POST",
                 "/graphql",
@@ -1212,6 +1278,7 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
             (p.labels.clone(), p.reviewers.clone()),
             (vec!["bug".to_string()], vec!["bob".to_string()])
         );
+        assert_eq!(p.lines, Some((12, 3)), "its lines, read apart");
         // Its page, in one GraphQL query.
         let page = crate::github_pr::pr_page(&api, "t", &repo, 7).unwrap();
         assert_eq!(page.pr.title, "Say hello by name");

@@ -300,6 +300,9 @@ impl FilesState {
             }
         });
         view.set_hide_root(true);
+        // Room at the start and the end, scrolled with the rows.
+        view.set_inset_top(6.0);
+        view.set_trailing_space(6.0);
         let tree_id = tree.add_child(side, view);
         // The files, the header of the one at the top laid over them.
         let col = tree.add_child(

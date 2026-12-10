@@ -9,6 +9,7 @@
 
 mod format;
 mod page;
+mod rows;
 
 pub use page::{Env, FilesAsk, PageAsk};
 
@@ -21,8 +22,8 @@ use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Size, Style,
 };
 use oxide_ui::kit::widgets::{
-    Avatar, CodeStyler, DocImage, DocPopup, IconBar, ImageLoader, ImagesArrived, Label, ListView,
-    Panel, PopUpButton, StyledRow, TextField,
+    Avatar, CodeStyler, DocImage, DocPopup, IconBar, ImageLoader, ImagesArrived, Label, Panel,
+    PopUpButton, ScrollView, TextField,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
@@ -98,13 +99,14 @@ pub enum PrAsk {
         content: String,
         add: bool,
     },
-    /// Choose the labels or assignees (those it has now).
-    Labels(Pr, Vec<String>),
-    Assignees(Pr, Vec<String>),
+    /// Choose the labels, assignees or reviewers (those it has now) in a
+    /// menu under (x, y), ticked as they're chosen (D-1150).
+    Labels(Pr, Vec<String>, (f32, f32)),
+    Assignees(Pr, Vec<String>, (f32, f32)),
+    Reviewers(Pr, Vec<String>, (f32, f32)),
     /// A commit (its hash and page): in the Git log if it's here, else
     /// on GitHub.
     OpenCommit(String, String),
-    Reviewers(Pr),
     /// Its tab: its details and conversation.
     Timeline(Pr),
     /// Review it: its files, their diffs and threads.
@@ -175,6 +177,8 @@ impl MenuItem {
 #[derive(Default)]
 struct Shared {
     prs: Vec<Pr>,
+    /// Bumped whenever `prs` is replaced, so the list's rows follow.
+    generation: u64,
     /// The ones shown (filtered), as indices into `prs`.
     shown: Vec<usize>,
     selected: Option<usize>,
@@ -224,35 +228,37 @@ impl Shared {
     }
 }
 
+/// What the list shows: the rows (indices), the selection, the message
+/// and the data's generation.
+type ListKey = (Vec<usize>, Option<usize>, Option<String>, u64);
+
 #[derive(Clone, Copy)]
 struct Ids {
+    /// The list's scroll view, and the list in it.
+    scroll: WidgetId,
     list: WidgetId,
     /// The message's panel (its words and Manage GitHub Accounts…).
     message: WidgetId,
     message_label: WidgetId,
 }
 
-fn row(p: &Pr) -> StyledRow {
-    let detail = format!(
-        "  #{}  {} \u{b7} {} \u{b7} {}{}",
-        p.number,
-        p.status(),
-        p.author,
-        crate::github::day(&p.updated),
-        if p.labels.is_empty() {
-            String::new()
-        } else {
-            format!(" \u{b7} {}", p.labels.join(", "))
-        }
-    );
-    let text = format!("{}{detail}", p.title);
-    StyledRow {
-        spans: vec![(
-            p.title.len()..text.len(),
-            oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
-        )],
-        text,
-        ..Default::default()
+/// A pull request's row in the list (D-1151).
+fn item(p: &Pr, now: i64) -> rows::Item {
+    let mut sub = format!("#{} \u{b7} {}", p.number, p.author);
+    if !p.updated.is_empty() {
+        sub.push_str(&format!(
+            " \u{b7} updated {}",
+            crate::github_pr::ago(&p.updated, now)
+        ));
+    }
+    if !p.labels.is_empty() {
+        sub.push_str(&format!(" \u{b7} {}", p.labels.join(", ")));
+    }
+    rows::Item {
+        title: p.title.clone(),
+        sub,
+        status: p.status(),
+        lines: p.lines,
     }
 }
 
@@ -356,7 +362,7 @@ pub struct PullRequests {
     shared: Rc<RefCell<Shared>>,
     ids: Rc<RefCell<Option<Ids>>>,
     /// What the list last showed (redrawn when it changes).
-    shown: Option<(Vec<usize>, Option<usize>, Option<String>)>,
+    shown: Option<ListKey>,
     /// The pull requests open in tabs, as pages.
     pages: Vec<page::Page>,
     pictures: Rc<Pictures>,
@@ -481,28 +487,22 @@ impl PullRequests {
                         move |_| s.borrow_mut().asks.push(PrAsk::LogIn)
                     }),
                 );
-                let (s1, s2, s3) = (shared.clone(), shared.clone(), shared.clone());
+                let (s2, s3) = (shared.clone(), shared.clone());
+                let scroll = tree.add_child(left, ScrollView::new());
                 let list = tree.add_child(
-                    left,
-                    ListView::styled(0, move |i| {
-                        let s = s1.borrow();
-                        s.shown
-                            .get(i)
-                            .and_then(|&j| s.prs.get(j))
-                            .map(row)
-                            .unwrap_or_default()
-                    })
-                    .labeled("Pull requests")
-                    .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
-                    .on_activate(move |_, i| {
-                        let mut s = s3.borrow_mut();
-                        s.selected = Some(i);
-                        if let Some(p) = s.current() {
-                            s.asks.push(PrAsk::Timeline(p));
-                        }
-                    }),
+                    scroll,
+                    rows::PrRows::new()
+                        .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
+                        .on_activate(move |_, i| {
+                            let mut s = s3.borrow_mut();
+                            s.selected = Some(i);
+                            if let Some(p) = s.current() {
+                                s.asks.push(PrAsk::Timeline(p));
+                            }
+                        }),
                 );
                 *ids.borrow_mut() = Some(Ids {
+                    scroll,
                     list,
                     message,
                     message_label,
@@ -678,6 +678,7 @@ impl PullRequests {
         let mut s = self.shared.borrow_mut();
         let selected = s.current().map(|p| p.number);
         s.prs = prs;
+        s.generation += 1;
         s.me = me;
         s.message = None;
         s.refilter();
@@ -714,19 +715,26 @@ impl PullRequests {
         };
         let now = {
             let s = self.shared.borrow();
-            (s.shown.clone(), s.selected, s.message.clone())
+            (s.shown.clone(), s.selected, s.message.clone(), s.generation)
         };
         if self.shown.as_ref() != Some(&now) {
             let s = self.shared.borrow();
-            let n = s.shown.len();
-            if let Some(v) = tree.get_mut::<ListView>(ids.list) {
-                v.set_rows(n);
+            let t = crate::github_pr::now();
+            let items: Vec<rows::Item> = s
+                .shown
+                .iter()
+                .filter_map(|&j| s.prs.get(j))
+                .map(|p| item(p, t))
+                .collect();
+            if let Some(v) = tree.get_mut::<rows::PrRows>(ids.list) {
+                v.set_items(items);
                 v.selected = s.selected;
-                v.refresh();
             }
+            let f = tree.frame(ids.scroll);
+            tree.invalidate(f);
             let has_message = s.message.is_some();
             tree.set_hidden(ids.message, !has_message);
-            tree.set_hidden(ids.list, has_message);
+            tree.set_hidden(ids.scroll, has_message);
             if let Some(l) = tree.get_mut::<Label>(ids.message_label) {
                 l.set_text(s.message.clone().unwrap_or_default());
             }
@@ -777,6 +785,34 @@ mod tests {
             reviewers: reviewers.iter().map(|r| r.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    /// A row (D-1151): the title, the state, the number, author, age
+    /// and labels under it, and the lines.
+    #[test]
+    fn a_row_has_its_title_author_and_lines() {
+        let p = Pr {
+            number: 7,
+            title: "Say hello".into(),
+            state: "open".into(),
+            author: "ann".into(),
+            updated: "2026-12-01T10:00:00Z".into(),
+            labels: vec!["bug".into()],
+            lines: Some((120, 8)),
+            ..Default::default()
+        };
+        let now = crate::github_pr::unix("2026-12-03T10:00:00Z").unwrap();
+        let it = item(&p, now);
+        assert_eq!(it.title, "Say hello");
+        assert_eq!(it.status, "Open");
+        assert!(
+            it.sub
+                .starts_with("#7 \u{b7} ann \u{b7} updated 2 days ago"),
+            "{}",
+            it.sub
+        );
+        assert!(it.sub.ends_with("\u{b7} bug"), "{}", it.sub);
+        assert_eq!(it.lines, Some((120, 8)));
     }
 
     #[test]

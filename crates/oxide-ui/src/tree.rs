@@ -1141,6 +1141,9 @@ pub struct TreeView {
     /// What a footer over the bottom covers (D-223): rows scrolled into
     /// view stay above it (the last ones can still reach the bottom).
     inset_bottom: f32,
+    /// Space after the last row, scrolled to as rows are: room at the
+    /// end, as `inset_top` gives at the start.
+    trailing: f32,
     /// A blur at the foot while rows run on below it (D-223), fading out
     /// over the last of the scroll (D-226); drawn before the scrollbar, so
     /// the bar stays sharp over it (D-224).
@@ -1352,6 +1355,7 @@ impl TreeView {
             subtree_colors: HashMap::new(),
             inset_top: 0.0,
             inset_bottom: 0.0,
+            trailing: 0.0,
             foot: None,
             hairline: false,
             indent_guides: false,
@@ -2180,6 +2184,12 @@ impl TreeView {
         self.inset_top = px;
     }
 
+    /// Leave `px` after the last row, inside the scroll: the end's room,
+    /// as `set_inset_top` gives the start's.
+    pub fn set_trailing_space(&mut self, px: f32) {
+        self.trailing = px;
+    }
+
     /// Keep rows scrolled into view `px` above the bottom (a footer over
     /// it while there's more below, D-223).
     pub fn set_inset_bottom(&mut self, px: f32) {
@@ -2317,7 +2327,9 @@ impl TreeView {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.lead() + self.rows.len() as f32 * row_height() - self.viewport_height()).max(0.0)
+        (self.lead() + self.rows.len() as f32 * row_height() + self.trailing
+            - self.viewport_height())
+        .max(0.0)
     }
 
     /// Scroll position snapped to whole device pixels (so blits match a

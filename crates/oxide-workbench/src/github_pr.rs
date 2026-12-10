@@ -717,6 +717,7 @@ pub fn parse_page(d: &Value, repo: &Repo) -> Option<PrPage> {
         reviewers: requested.iter().map(|p| p.login.clone()).collect(),
         node_id: s(&p["id"]),
         base_sha: s(&p["baseRefOid"]),
+        lines: p["additions"].as_u64().zip(p["deletions"].as_u64()),
     };
     let last = p["commits"]["nodes"]
         .as_array()

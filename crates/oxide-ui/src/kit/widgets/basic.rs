@@ -550,8 +550,13 @@ impl Widget for Label {
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let scale = cx.scale;
+        let elide = self.elide;
         let line = self.shaped(cx.text, scale);
-        (line.width / scale, line.height / scale)
+        // An eliding label asks for whole pixels: layout rounds each edge,
+        // which could leave it a fraction short of its text, cut for
+        // nothing (a shorter path cut while a longer one wasn't).
+        let w = line.width / scale;
+        (if elide { w.ceil() } else { w }, line.height / scale)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
