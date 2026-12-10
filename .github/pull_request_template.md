@@ -16,7 +16,7 @@ Delete any section that doesn't apply, and say why where it isn't obvious.
 
 ## Decisions
 
-<!-- Every non-trivial decision is a D-NNN entry in docs/decisions.md; list them here. Choices that are Chris's (product direction, licensing, platforms, anything user-visible) are asked, not taken. -->
+<!-- Every non-trivial decision is a D-NNN entry in docs/decisions.md; list them here. Choices that are the maintainers' (product direction, licensing, platforms, anything user-visible) are asked, not taken. -->
 
 - D-
 

@@ -1,11 +1,11 @@
 # ADR 0015: Live previews in an OxIDE pane, made out of process
 
-- **Status:** accepted (Chris, 2026-11-25): macOS previews first, then the iOS Simulator behind the same pane; interactive, rebuilt on save or a pause in typing; each the recommended option. Logged as D-331 (the plan) and D-333 (the platform).
+- **Status:** accepted (maintainer, 2026-11-25): macOS previews first, then the iOS Simulator behind the same pane; interactive, rebuilt on save or a pause in typing; each the recommended option. Logged as D-331 (the plan) and D-333 (the platform).
 - **Builds on:** D-070/ADR 0006 (platform crates name no tool), D-316 (a file's preview beside its editor), D-065 and ADR 0014 (tools we don't own run out of process).
 
 ## Context
 
-Chris asked for SwiftUI's `#Preview` macros "with a panel encapsulated in process simulator". Xcode's previews come from private frameworks tied to Xcode (`PreviewsPipeline`, `PreviewsMessagingHost`, …) and OpenIDEA has none, so OxIDE builds its own. The pane must show a view that's running, take clicks and keys, and build again as the code changes, without a webview and without blocking the UI thread.
+The maintainer asked for SwiftUI's `#Preview` macros "with a panel encapsulated in process simulator". Xcode's previews come from private frameworks tied to Xcode (`PreviewsPipeline`, `PreviewsMessagingHost`, …) and OpenIDEA has none, so OxIDE builds its own. The pane must show a view that's running, take clicks and keys, and build again as the code changes, without a webview and without blocking the UI thread.
 
 ## Decision
 

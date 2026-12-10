@@ -568,22 +568,4 @@ mod tests {
         assert!(packages.is_empty());
         assert_eq!(projects_of(&root.join("Notes.xcworkspace")).len(), 1);
     }
-
-    /// Chris's own projects parse (read only; skipped where absent).
-    #[test]
-    fn reads_real_projects_if_present() {
-        let Some(home) = std::env::var_os("HOME") else {
-            return;
-        };
-        for p in [
-            "Development/Watcher/Watcher.xcodeproj",
-            "Development/Noise Machine/Noise Machine.xcodeproj",
-        ] {
-            let path = Path::new(&home).join(p);
-            if path.is_dir() {
-                let project = read_project(&path).unwrap();
-                assert!(!project.targets.is_empty(), "{p}");
-            }
-        }
-    }
 }

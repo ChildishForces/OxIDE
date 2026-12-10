@@ -1,6 +1,6 @@
 # ADR 0021: A language owns its tooling (profiles move into language crates)
 
-- **Status:** accepted (Chris, 2026-11-29). Logged as D-564.
+- **Status:** accepted (maintainer, 2026-11-29). Logged as D-564.
 - **Supersedes:** the crate split of ADR 0006 (D-144): `oxide-profile-<name>` crates. **Keeps** ADR 0006's other rule: a language's editing support never depends on detecting its project.
 - **For:** ADR 0020 (components): a language becomes one thing to install, with its tooling.
 
@@ -8,9 +8,9 @@
 
 ADR 0006 split what OxIDE knows about a language (`oxide-lang-<name>`, always on) from a build tool's or ecosystem's tooling (`oxide-profile-<name>`, on when it detects its project), into two kinds of crate. The split's purpose was that a Rust file outside a Cargo project keeps its colours, and Markdown doesn't depend on Rust's tooling.
 
-Components (ADR 0020) make a language something to install and remove. Two crates per language make that two things, and every language with tooling needs both. Chris (2026-11-29): "I actually think maybe we should merge profiles into the language crates, in opposition to my earlier decision", for components.
+Components (ADR 0020) make a language something to install and remove. Two crates per language make that two things, and every language with tooling needs both. The maintainer (2026-11-29): "I actually think maybe we should merge profiles into the language crates, in opposition to my earlier decision", for components.
 
-## Decision (Chris's choices, D-564)
+## Decision (the maintainer's choices, D-564)
 
 1. **One crate per language:** `oxide-lang-<name>` holds its tooling too. Each `oxide-profile-<name>` crate's code moves into its language's crate under `src/tooling/`, and the profile crates go.
 2. **Tooling is still detected:** a language's tooling stays a `LanguageProfile` (`detect`, `activate`, `project_root`, `opens_as`, `docs`), and the language offers it: `Language::profiles()`. It turns on only when it detects its project, as now. The language's editing support (grammar, server, run configurations) is always on. ADR 0006's guarantee holds.

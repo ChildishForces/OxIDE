@@ -6,7 +6,7 @@
 #
 #   servers/intellij-lsp/build.sh <unpacked ideaIC 2026.3.0.1>
 #
-# The jar is committed (D-463, Chris's choice): OxIDE's own build doesn't
+# The jar is committed (D-463, the maintainer's choice): OxIDE's own build doesn't
 # need the platform or kotlinc. dist/SOURCES.sha256 records what it was
 # built from; oxide-lang-java's tests fail if the sources changed since.
 set -eu

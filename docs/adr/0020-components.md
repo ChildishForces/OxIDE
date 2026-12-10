@@ -1,6 +1,6 @@
 # ADR 0020: Components: official add-ons installed from Settings, to slim the bundle
 
-- **Status:** on hold (Chris, 2026-11-29, D-567), except tools (§4): Settings ▸ Components installs them from their own projects' latest releases, with no index of OxIDE's (D-570). Proposed with the choices Chris made (D-562). Since then: languages own their tooling (ADR 0021); third-party plugins are WASM and OxIDE's own native (D-566); the native interface (C ABI or Rust ABI) is undecided (D-567).
+- **Status:** on hold (maintainer, 2026-11-29, D-567), except tools (§4): Settings ▸ Components installs them from their own projects' latest releases, with no index of OxIDE's (D-570). Proposed with the choices the maintainer made (D-562). Since then: languages own their tooling (ADR 0021); third-party plugins are WASM and OxIDE's own native (D-566); the native interface (C ABI or Rust ABI) is undecided (D-567).
 - **Builds on:**
   - ADR 0006, D-070 (languages and profiles);
   - ADR 0018 (the plugin API: WASM grammars);
@@ -10,7 +10,7 @@
 
 ## Context
 
-Chris asked for "a components selector section of the settings: like a plugin marketplace but only for official components (like wgsl-analyzer, etc). I'd like to be able to cut down on size of the application bundle."
+The maintainer asked for "a components selector section of the settings: like a plugin marketplace but only for official components (like wgsl-analyzer, etc). I'd like to be able to cut down on size of the application bundle."
 
 What the bundle is made of (the release binary, 114 MB of sized symbols, 122 MB stripped; measured from its symbol table, D-562):
 
@@ -28,7 +28,7 @@ The largest grammars are SQL's (12.9 MB of static library), C#'s (7.1), Swift's 
 
 Tools such as wgsl-analyzer, glsl_analyzer, ruby-lsp and the debug adapters aren't in the bundle. OxIDE finds them where they're installed, or offers to download a few (the debuggers).
 
-## Chris's choices (D-562)
+## The maintainer's choices (D-562)
 
 - **Components are** languages (their grammars), heavy optional features (Mermaid first), and language servers and tools.
 - **Downloaded languages are native libraries,** built per platform, not WASM packs.
@@ -56,7 +56,7 @@ Tools such as wgsl-analyzer, glsl_analyzer, ruby-lsp and the debug adapters aren
 
 ## Options considered
 
-- **WASM grammar packs** (one file for every platform, through the plugin loader that exists): simpler to publish and sandboxed, but slower to parse. Chris chose native.
+- **WASM grammar packs** (one file for every platform, through the plugin loader that exists): simpler to publish and sandboxed, but slower to parse. The maintainer chose native.
 - **Whole language crates as native libraries:** they'd need a stable Rust ABI, or every contribution rewritten behind a C one. The grammar split gets the size without either.
 - **Keeping everything built in:** no work, no saving.
 

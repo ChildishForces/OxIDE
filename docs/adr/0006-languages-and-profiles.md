@@ -1,13 +1,13 @@
 # ADR 0006: Languages and profiles
 
-- **Status:** accepted (Chris, 2026-11-22). Logged as D-144.
+- **Status:** accepted (maintainer, 2026-11-22). Logged as D-144.
 - **Refines:** D-070 (Language Profiles), ADR 0004 (Rust as the flagship), ADR 0005 (syntax highlighting). Closes the "ecosystem-mode system" item from D-062.
 
 ## Context
 
 Until now a **Language Profile** (D-070) carried everything language-specific: the Rust profile brought the Rust grammar *and* Markdown's, rust-analyzer, run markers, the Cargo tool window and Cargo sync. A profile is activated only when it detects its project (a `Cargo.toml`), so a Rust file opened outside a Cargo project lost its colours, and Markdown highlighting depended on Rust tooling.
 
-Chris (2026-11-22): language support must be separate from profiles. "Profiles will be for providing language specific tooling, language support needs to be a separate thing because, just because I have a Rust focus, doesn't mean I should have TS support." The breadcrumbs work (D-143) made the need concrete: symbol kinds and icons belong to the language, not to Cargo.
+The maintainer (2026-11-22): language support must be separate from profiles. "Profiles will be for providing language specific tooling, language support needs to be a separate thing because, just because I have a Rust focus, doesn't mean I should have TS support." The breadcrumbs work (D-143) made the need concrete: symbol kinds and icons belong to the language, not to Cargo.
 
 ## Decision
 
@@ -24,7 +24,7 @@ Chris (2026-11-22): language support must be separate from profiles. "Profiles w
 
 A profile depends on the languages it serves (`oxide-profile-rust` → `oxide-lang-rust`); a language never depends on a profile.
 
-**Chris's three choices:**
+**The maintainer's three choices:**
 
 1. **Language servers: the language brings its server; a profile may tune it** ("Language, profile can tune"). `LanguageServer` stays in the language with neutral defaults (rust-analyzer: `checkOnSave` off, because checking runs the build tool). Profiles add `server_settings: (language_id, json)`, which are deep-merged over the defaults (`language::tune_servers`). The Rust profile turns on Clippy on save (D-125).
 2. **Crates: `oxide-lang-*` and `oxide-profile-*`.** A boundary test (`language_crates_bring_no_tooling`) keeps tooling out of language crates: no processes (`std::process`, `Command::new`) and no build-tool commands (`"cargo"`, `clippy`, `"npm"`, `"tsc"`). Language crates may name their server and the files it loads projects from (`Cargo.toml` for rust-analyzer's workspace root).

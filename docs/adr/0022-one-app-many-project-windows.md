@@ -1,11 +1,11 @@
 # ADR 0022: One app, a window per project
 
-- **Status:** accepted: option A, opening asks This Window / New Window each time (Chris, 2026-11-29, D-576). Proposed the same day. Done: stages 1 and 2 (D-577), 3 (D-578), 4 (D-579), 5 (D-580).
+- **Status:** accepted: option A, opening asks This Window / New Window each time (maintainer, 2026-11-29, D-576). Proposed the same day. Done: stages 1 and 2 (D-577), 3 (D-578), 4 (D-579), 5 (D-580).
 - **Builds on:** D-375 (File ▸ Open… starts another copy of the app), D-376 (Close Project and the welcome screen restart the app), D-568 (the title bar's project picker), ADR 0013 (secondary windows).
 
 ## Context
 
-Chris asked for RustRover's behaviour: one OxIDE, with a window per open project, choosing whether a project opens in this window or a new one, and the welcome screen as a window of the same app.
+The maintainer asked for RustRover's behaviour: one OxIDE, with a window per open project, choosing whether a project opens in this window or a new one, and the welcome screen as a window of the same app.
 
 How it works now:
 

@@ -7,7 +7,7 @@
 Phase 0 set out to answer one question per risky area of a pure-Rust, JetBrains-class IDE (PLAN §4): **can it be built to IntelliJ's standard without a webview, JS or a JVM, and how?** Every area now has a working spike, measured numbers and a recorded decision.
 
 - **Rendering.** Our own wgpu renderer (instanced SDF quads plus a glyph atlas) runs a 100k-line editor at 120 Hz on well under a quarter of the frame budget. No Skia, no Vello.
-- **UI framework.** It's AppKit-style retained widgets (Chris's choice, ADR 0001) with a SwiftUI-style declarative layer on top (ADR 0003). Partial redraws are verified pixel-exact against full redraws; idle is about 0% CPU.
+- **UI framework.** It's AppKit-style retained widgets (the maintainer's choice, ADR 0001) with a SwiftUI-style declarative layer on top (ADR 0003). Partial redraws are verified pixel-exact against full redraws; idle is about 0% CPU.
 - **Keys, actions, menus.** An AppKit responder chain with an IntelliJ macOS keymap (ADR 0002), a native menu bar via muda, and Find Action.
 - **Analysis.** salsa 0.28 in a three-tier thread model (UI / analysis / workers) keeps typing unblocked.
 - **The flagship language is Rust** (ADR 0004). rust-analyzer runs out of process over LSP (D-065), with real diagnostics and completion in the editor (D-068).
@@ -15,7 +15,7 @@ Phase 0 set out to answer one question per risky area of a pure-Rust, JetBrains-
 
 What didn't fully go to plan is in §5. The biggest open risks are in §6.
 
-## 2. Decisions Chris made
+## 2. Decisions the maintainer made
 
 | | Decision |
 |---|---|
@@ -72,7 +72,7 @@ Other measurements:
 - **Text was 20% lighter than native macOS text** (D-069). Measured against Core Text and fixed with unhinted, dilated outlines.
 - **Process incidents:**
   - scripted edits that silently missed their anchor caused bugs (D-052; rule added);
-  - injected test keystrokes once went to Chris's own frontmost app (D-060; rule: check the frontmost app before every key, or use process-targeted menu clicks).
+  - injected test keystrokes once went to the maintainer's own frontmost app (D-060; rule: check the frontmost app before every key, or use process-targeted menu clicks).
 
 ## 6. Open risks, ranked
 
@@ -87,12 +87,12 @@ Other measurements:
 
 | Item | Needs |
 |---|---|
-| Energy measurement with `powermetrics` (then copy only damaged regions to the swapchain, D-047) | Chris (sudo) |
-| Live VoiceOver and real input-method checks | Chris at the keyboard |
+| Energy measurement with `powermetrics` (then copy only damaged regions to the swapchain, D-047) | The maintainer (sudo) |
+| Live VoiceOver and real input-method checks | The maintainer at the keyboard |
 | Windows and Linux runs; LCD subpixel AA; per-platform text matching | Machines/VMs |
 | Skia/Vello comparison | Recommend dropping it: the renderer's budget question is answered (§4) |
 
-## 8. Proposed Phase 1 (for Chris to decide)
+## 8. Proposed Phase 1 (for the maintainer to decide)
 
 Phase 1's outcome in the plan: **OxIDE usable daily for Rust, dogfooded on itself.** Proposed milestones, in order:
 
@@ -115,7 +115,7 @@ Phase 1's outcome in the plan: **OxIDE usable daily for Rust, dogfooded on itsel
 4. **Ecosystem modes ADR** (D-062) and the **design system / public component API ADR** (D-061), once the workbench exists to shape them.
 5. **Terminal** (`alacritty_terminal` + `portable-pty`) and **Git basics** (gitoxide).
 
-**Decisions Phase 1 needs from Chris early:**
+**Decisions Phase 1 needs from the maintainer early:**
 - **Syntax highlighting engine.** tree-sitter is the industry standard but its runtime is C, which breaks "pure Rust". The options are:
   1. an exception for tree-sitter;
   2. rust-analyzer's semantic tokens for Rust plus a pure-Rust highlighter for other languages (e.g. syntect with `fancy-regex`);

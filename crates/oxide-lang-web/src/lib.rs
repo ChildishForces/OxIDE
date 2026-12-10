@@ -13,7 +13,7 @@
 //!   tree-sitter. Their servers (D-408), Vue's 2 in its standalone mode
 //!   and Astro's, run on the **project's own TypeScript** (its
 //!   `node_modules/typescript/lib`, found from the server's root up), as
-//!   Chris chose: never another one. Without one, or with TypeScript 7
+//!   The maintainer chose: never another one. Without one, or with TypeScript 7
 //!   (which has no `lib/typescript.js` for them to load), the server
 //!   doesn't start and a notification says what's needed.
 

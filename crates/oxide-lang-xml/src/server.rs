@@ -1,4 +1,4 @@
-//! OxIDE's XML server (S25, Chris's choice: built in Rust), run in
+//! OxIDE's XML server (S25, the maintainer's choice: built in Rust), run in
 //! process (`oxide_lsp::register_in_process`): what isn't well-formed;
 //! the document checked against its XSD or DTD, completed and described
 //! from it, its declarations a ⌘-click away; namespaces, external schemas

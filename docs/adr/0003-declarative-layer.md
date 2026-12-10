@@ -1,6 +1,6 @@
 # ADR 0003: A SwiftUI-style declarative layer over `kit`
 
-- **Status:** accepted (Chris, 2026-11-21): option **A** (SwiftUI model, with observation tracking) and **`macro_rules!` syntax** (`vstack![..]`, `hstack![..]`). Implemented in D-058.
+- **Status:** accepted (maintainer, 2026-11-21): option **A** (SwiftUI model, with observation tracking) and **`macro_rules!` syntax** (`vstack![..]`, `hstack![..]`). Implemented in D-058.
 - **Builds on:** ADR 0001 (AppKit-style retained widgets, "a declarative layer for simple views may come later"), ADR 0002 (actions)
 
 ## Context
@@ -94,7 +94,7 @@ SwiftUI's model (A) is what was asked for, and it's the better developer experie
 
 ## Decision
 
-Option A as recommended, with Chris choosing `macro_rules!` sugar for the syntax. The macros expand to plain functions over tuples (`vstack![a, b]` is `vstack((a, b))`), so the functions stay available and the macro layer stays thin. Leaf views are plain functions with modifier methods (`label("x").secondary()`, `.padding(16.0)`).
+Option A as recommended, with the maintainer choosing `macro_rules!` sugar for the syntax. The macros expand to plain functions over tuples (`vstack![a, b]` is `vstack((a, b))`), so the functions stay available and the macro layer stays thin. Leaf views are plain functions with modifier methods (`label("x").secondary()`, `.padding(16.0)`).
 
 ## Consequences
 

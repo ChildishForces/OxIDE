@@ -1,4 +1,4 @@
-//! Grammar and style checks (S23, Chris's choice: Harper, pure Rust,
+//! Grammar and style checks (S23, the maintainer's choice: Harper, pure Rust,
 //! in-process, English), as IntelliJ's Grazie: the **Grammar** inspection
 //! ("Proofreading ▸ Grammar") over the same places spelling reads as
 //! prose: comments and prose files (not code, names or string literals).

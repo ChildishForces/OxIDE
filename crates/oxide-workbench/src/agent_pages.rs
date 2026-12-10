@@ -467,7 +467,7 @@ impl Retired {
     }
 }
 
-/// Retire the token clients shared before per-app tokens (D-866, Chris's
+/// Retire the token clients shared before per-app tokens (D-866, the maintainer's
 /// D-860), if it's still kept in `data`: each client in `clients`
 /// configured with it (its file in `home` names the IDE's server, and the
 /// client has no token, or its entry isn't what Auto-Configure writes

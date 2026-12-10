@@ -1,6 +1,6 @@
 # ADR 0012: A trigram index for Find in Files
 
-- **Status:** accepted (Chris, 2026-11-23: "Real fix please"). Logged as D-193.
+- **Status:** accepted (maintainer, 2026-11-23: "Real fix please"). Logged as D-193.
 - **Builds on:** D-116 and D-191 (Find in Files), D-117 (watching the project).
 
 ## Context
@@ -21,7 +21,7 @@ Reading raw bytes with one regex pass per file, on 16 threads, only got the larg
 3. **A trigram index** (IntelliJ's; Russ Cox's codesearch): for each 3-byte sequence, the files that contain it. A query becomes the trigrams any match must contain, and only those files are read. A query with nothing to narrow by (`\w+`) reads everything.
 4. **A suffix array or a full search engine:** more than Find in Files needs, and much more to build and keep current.
 
-## Decision (Chris)
+## Decision (maintainer)
 
 **Option 3, with option 1 as its fallback**, in a new platform crate, `oxide-index`. It names no language.
 

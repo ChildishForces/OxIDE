@@ -2,21 +2,21 @@
 
 Two sets of findings, kept for when the plugin decisions are revisited. How to write a plugin is in [`plugins.md`](plugins.md); the decisions are [ADR 0018](adr/0018-plugin-api.md) (the plugin API) and [ADR 0020](adr/0020-components.md) (components, on hold).
 
-- **Part 1** asks whether language support should be plugins too, and what that costs. It has the plugin-call and grammar measurements. Chris chose option C (ADR 0018, D-378).
+- **Part 1** asks whether language support should be plugins too, and what that costs. It has the plugin-call and grammar measurements. The maintainer chose option C (ADR 0018, D-378).
 - **Part 2** sets out what each way of running a plugin's code (WASM components, native libraries, native helpers) can and can't do, for D-565 and ADR 0020.
 
 This file merges `plugins-and-languages.md` and `plugin-architecture-options.md` (D-1100).
 
 ## Part 1. Language support as plugins (2026-11-26, behind ADR 0018)
 
-**Status:** decided: Chris chose option C ([ADR 0018](adr/0018-plugin-api.md), D-378). These
+**Status:** decided: the maintainer chose option C ([ADR 0018](adr/0018-plugin-api.md), D-378). These
 are the findings behind it, written 2026-11-26 from D-043 (the plugin ABI) and
 D-373 (the grammar spike).
 
 ### The question
 
 > "I am wondering, in fact, if language support should also be through plugins
-> too. Would that have a significant drop in performance?" (Chris)
+> too. Would that have a significant drop in performance?" (maintainer)
 
 Today every language (`oxide-lang-*`) and profile (`oxide-profile-*`) is a Rust
 crate linked into the `oxide` binary. Plugins exist only as a Phase 0 spike: WASM
@@ -94,7 +94,7 @@ gave identical trees and captures.
 
    This needs host capabilities with permissions: read-only project files, and running a program the plugin declares in its manifest. Zed takes this approach.
 2. **Native integrations can't move.** Swift previews drive Apple's private CoreSimulator frameworks through Objective-C, with long-lived host processes; Xcode project handling is similar. Those stay native, first-party code, or need a very large native capability API.
-3. **UI.** Profiles contribute tool windows and panels. Plugin UI needs the public component API Chris deferred (D-061): the biggest design job of all.
+3. **UI.** Profiles contribute tool windows and panels. Plugin UI needs the public component API the maintainer deferred (D-061): the biggest design job of all.
 4. **API surface.** Everything `Language` and `LanguageProfile` do today becomes a WIT interface that must stay stable and versioned.
 5. **Development cost.** Every new capability needs a WIT definition, host code and permission handling before a language can use it.
 
@@ -137,7 +137,7 @@ gave identical trees and captures.
 
 ## Part 2. Plugins and components: what each way of running code can and can't do (behind ADR 0020)
 
-For D-565. Chris's goal: **components installable separately from the IDE**, and **a framework for plugins added later** that can contribute tool windows, UI, languages and more, with **high performance**. Chris chose the UI model: **a declarative widget tree plus surfaces**, rendered natively by the host. This page gives the facts behind the other open choices (grammars, whether OxIDE's own languages become plugins, native helpers). Measured numbers are ours; others are marked as general knowledge, or as still to be measured.
+For D-565. The maintainer's goal: **components installable separately from the IDE**, and **a framework for plugins added later** that can contribute tool windows, UI, languages and more, with **high performance**. The maintainer chose the UI model: **a declarative widget tree plus surfaces**, rendered natively by the host. This page gives the facts behind the other open choices (grammars, whether OxIDE's own languages become plugins, native helpers). Measured numbers are ours; others are marked as general knowledge, or as still to be measured.
 
 ### The three ways a plugin's code can run
 

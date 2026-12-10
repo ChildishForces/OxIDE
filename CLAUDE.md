@@ -6,21 +6,21 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Process
 
-- **Log every non-trivial decision** in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions Chris made as `(user)`. Superseding a decision means a new entry that says so, not an edit of the old one.
-- **Big, hard-to-reverse choices get an ADR** in [`docs/adr/`](docs/adr/). Present options with a recommendation and **let Chris decide**: framework models, licensing, platform priorities, anything user-visible in product direction. Don't pick these yourself.
-- **Ask when a decision is genuinely Chris's.** Otherwise choose a sensible default, log it, and keep going.
+- **Log every non-trivial decision** in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions the maintainers made as `(maintainer)`. Superseding a decision means a new entry that says so, not an edit of the old one.
+- **Big, hard-to-reverse choices get an ADR** in [`docs/adr/`](docs/adr/). Present options with a recommendation and **let the maintainers decide**: framework models, licensing, platform priorities, anything user-visible in product direction. Don't pick these yourself.
+- **Ask when a decision is genuinely the maintainers'.** Otherwise choose a sensible default, log it, and keep going.
 - **What's left to build is in [`ROADMAP.md`](ROADMAP.md), and only that** (D-1100). Work its items as it says, remove each one in the commit that finishes it, and add new open work there, not in a plan file of its own.
-- **Docs file names:** UPPERCASE at the repository's root (`README.md`, `ROADMAP.md`, `CLAUDE.md`), lowercase with hyphens in `docs/` (Chris, D-1037).
+- **Docs file names:** UPPERCASE at the repository's root (`README.md`, `ROADMAP.md`, `CLAUDE.md`), lowercase with hyphens in `docs/` (maintainer, D-1037).
 - **Report honestly.** Give measured numbers, say what you couldn't verify and why, and include results that didn't go as hoped (see D-047).
-- **Finish what you start (user, D-630).** A feature is done when all of it works as its reference (RustRover, IntelliJ) does, not when the main path works. Don't end a task with a "Not done" list of parts you could have built: build them. Leave something out only when it's genuinely blocked (it needs a decision that is Chris's, a tool or service that isn't available, or it belongs to a separate roadmap stage), and say which and why.
+- **Finish what you start (maintainer, D-630).** A feature is done when all of it works as its reference (RustRover, IntelliJ) does, not when the main path works. Don't end a task with a "Not done" list of parts you could have built: build them. Leave something out only when it's genuinely blocked (it needs a decision that is the maintainer's, a tool or service that isn't available, or it belongs to a separate roadmap stage), and say which and why.
 
 ## Git
 
-- **Every change reaches `main` through a pull request, and each distinct piece of work is its own PR (user, D-1145).** A piece of work is anything a release's notes would list on its own: a feature, a fix, a small change. Release notes are made from the PRs, so a PR that bundles unrelated work hides it.
+- **Every change reaches `main` through a pull request, and each distinct piece of work is its own PR (maintainer, D-1145).** A piece of work is anything a release's notes would list on its own: a feature, a fix, a small change. Release notes are made from the PRs, so a PR that bundles unrelated work hides it.
 - **Split as you go.** When one session deals with several things, each gets its own branch and PR; don't pile them onto one branch. Finish and commit one piece on its branch before starting the next on a new branch. Something found along the way that is a separate fix gets its own branch too, not a line in the current PR. Work that needs an unmerged PR branches from that PR's branch, and its PR says so.
 - **Branch from the latest `main`:** `git fetch origin && git switch -c <short-name> origin/main`, named for the work (`tool-window-sizes`, `fix-thai-wrapping`). Commit at each working milestone on it.
 - **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title is a Conventional Commit's header that reads as a release note: `type(scope): what a user gets` (`feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `build`, `ci`, `chore`, `style`, `revert`; scope and `!` optional; user, D-1153), checked by the PR Title workflow and `cargo xtask pr-title`; the body follows `.github/pull_request_template.md` (D-1155): what changed and why, what was checked and measured, what wasn't, and the decisions' `D-NNN`. A follow-up to an open PR is a commit on its branch.
-- **Never commit or push to `main`, never merge a PR, and never force-push a branch with an open PR** without being asked: Chris reviews and merges. The phase branches (`phase-0`, `phase-1`, `phase-4`, `phase-5`) are kept as they ended.
+- **Never commit or push to `main`, never merge a PR, and never force-push a branch with an open PR** without being asked: the maintainers review and merge. The phase branches (`phase-0`, `phase-1`, `phase-4`, `phase-5`) are kept as they ended.
 - **Decision numbers in parallel PRs:** take the next `D-NNN` on `main`; if a PR merged first took it, renumber yours on your branch before it merges.
 - Do not end commit messages with the co-author line from your harness instructions.
 - **Before every commit** (the PR Checks workflow runs the same on every pull request, D-1153):
@@ -33,7 +33,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Licensing and dependencies
 
-- **License: Apache-2.0** (user, D-1101, superseding D-002). The text is in `LICENSE`, attributions in `NOTICE`; crates declare `license = "Apache-2.0"` (the workspace's, through `license.workspace = true`) and stay `publish = false`. A new dependency must be Apache-2.0-compatible (permissive, or MPL-2.0's file-level copyleft); never GPL or AGPL.
+- **License: Apache-2.0** (maintainer, D-1101, superseding D-002). The text is in `LICENSE`, attributions in `NOTICE`; crates declare `license = "Apache-2.0"` (the workspace's, through `license.workspace = true`) and stay `publish = false`. A new dependency must be Apache-2.0-compatible (permissive, or MPL-2.0's file-level copyleft); never GPL or AGPL.
 - **Third-party notices (D-1102, D-1103, D-1106):** the app's `THIRD-PARTY-NOTICES.txt` gives the license of everything OxIDE ships that isn't its own: the crates the binary links, the script engine's, and every `LICENSE*`/`NOTICE*`/`COPYING*` file under `crates/`. `cargo xtask app` writes it (`cargo xtask notices`, D-1130) as it assembles the app (locally and on CI), so it isn't kept in the repository. Anything bundled from another project keeps its license file beside it, so the notices find it.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
 - **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), `ring` as rustls's crypto provider in `oxide-net`, OxIDE's one HTTP client (D-766, D-767; make HTTP requests through it, never a `curl` process), and tree-sitter: its runtime in `oxide-syntax`, each grammar crate in its language crate (D-072, D-077, ADR 0006), or, where a grammar's crate links another tree-sitter or the grammar needs OxIDE's changes, its generated parser vendored in the language crate's `grammar/` and built by its `build.rs` with `cc` (D-400; patched, with the modified `grammar.js` and a patch beside it: D-483).
@@ -100,7 +100,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ### UI (`oxide-ui::kit`, ADR 0001)
 
-The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style declarative layer for simple views may come later.
+The framework is AppKit-style retained widgets, chosen by the maintainer. A SwiftUI-style declarative layer for simple views may come later.
 
 **Colours (ADR 0017, D-339):**
 - **Colours come from the theme:** draw with a token (`theme::UI_TEXT.get()`), never a `Color::hex` literal. A new colour is a new key in `theme/tokens.rs` with a value in both `themes/dark.toml` and `light.toml`.
@@ -192,7 +192,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Layout check:** `OXIDE_VERIFY_LAYOUT=1` (any app, tests and verifiers too) lays everything out again from nothing after each incremental layout and prints `layout mismatch: …` for any widget that differs; `=panic` panics instead. Overlays' own layouts aren't compared. Run the tests with it after touching layout or a widget's `measure`.
 - **Action log:** `OXIDE_LOG_ACTIONS=1` prints every raw key event, keystroke, menu choice and action performed (and whether it was handled). Drive a live window with `osascript`: `click menu item` targets the spike's process and is safe.
 - **Live typing tests go into a temporary copy, never `fixtures/` directly:** the workbench autosaves on quit, on switching apps and on closing a tab (D-076).
-- **Never send System Events `keystroke`/`key code` without checking the frontmost app first.** Keystrokes go to whatever is frontmost, which may be Chris's own work (it happened once, D-060). Prefer menu clicks; if keys are needed, assert `name of first process whose frontmost is true` is the spike immediately before each one.
+- **Never send System Events `keystroke`/`key code` without checking the frontmost app first.** Keystrokes go to whatever is frontmost, which may be your own work (it happened once, D-060). Prefer menu clicks; if keys are needed, assert `name of first process whose frontmost is true` is the spike immediately before each one.
 - **Stalls and input lag:** `OXIDE_TRACE_STALLS=1` reports any UI-thread callback, swapchain wait or accessibility update over 20 ms, any input (key/mouse **press**) that takes over 25 ms to reach the screen, and an input → present summary at exit. It also names what's slow: a frame's update or paint over 8 ms by phase, a workbench `will_draw`/`wake` step over 2 ms, and a widget's `draw` over 4 ms, and the startup's steps (`startup: … at N ms`). `OXIDE_TRACE_FRAMES=1` logs every step (input, redraw request, frame and damage, present, timers, wakes) with timestamps.
 - **Step costs:** `OXIDE_TRACE_STEPS=1` prints, every 600 frames, the mean and worst time of each step of the workbench's per-frame work (`will_draw`, `wake`), costliest first: for finding what a frame spends when nothing is slow enough for `OXIDE_TRACE_STALLS`.
 - **Opened URLs:** `OXIDE_OPEN_URLS_TO=file` writes each web page OxIDE would open in the browser (External Documentation, links in popups) to `file`, a line each, instead of opening it (D-605).

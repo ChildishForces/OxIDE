@@ -1,6 +1,6 @@
 # ADR 0019: Java analysis from IntelliJ Community's platform, headless, behind LSP
 
-- **Status:** accepted (Chris, 2026-11-27). The spike (D-461, `spikes/intellij-lsp-spike`) proved it workable. Logged as D-461.
+- **Status:** accepted (maintainer, 2026-11-27). The spike (D-461, `spikes/intellij-lsp-spike`) proved it workable. Logged as D-461.
 - **Builds on:** PLAN.md §2 and §7.5 (Java needs a JVM helper or a decade of work), D-065 (servers run out of process, over LSP), D-070/ADR 0006 (languages and profiles), D-456 (Roslyn's server, .NET out of process).
 
 ## Context
@@ -11,7 +11,7 @@ OxIDE is written in Rust, and its own code stays JVM-free. Java and Kotlin analy
 - **JetBrains' "Java and Kotlin by IntelliJ IDEA"** (August 2026): IntelliJ's analysis over LSP, but proprietary. It's reportedly an Ultimate subscription after its preview, and it's aimed at VS Code-based editors.
 - **IntelliJ Community's own analysis:** Apache-2.0, in `intellij-community`, with its Gradle and Maven importers. It has no LSP front end.
 
-Chris asked what IntelliJ Community uses, since it's open source, and chose to **build a wrapper now** over JDT LS. Kotlin is served by JetBrains' kotlin-lsp, a separate choice.
+The maintainer asked what IntelliJ Community uses, since it's open source, and chose to **build a wrapper now** over JDT LS. Kotlin is served by JetBrains' kotlin-lsp, a separate choice.
 
 ## Decision
 
