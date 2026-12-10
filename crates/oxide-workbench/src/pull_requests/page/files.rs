@@ -142,6 +142,9 @@ pub struct FilesUi {
     /// The tree's nodes' files (none for a folder).
     nodes: Rc<RefCell<Vec<Option<String>>>>,
     tree_key: Option<Vec<String>>,
+    /// The files in the tree's order (folders first, then by name), which
+    /// the cards follow, so scrolling them walks the tree down.
+    order: Rc<std::collections::HashMap<String, usize>>,
     /// Each file's card, in order.
     cards: Vec<(String, WidgetId)>,
     /// What the sticky header shows: the file, viewed, folded.
@@ -424,6 +427,7 @@ impl FilesState {
             sticky_end: (CORNER, 0.0),
             nodes,
             tree_key: None,
+            order: Rc::default(),
             cards: Vec::new(),
             sticky_shows: None,
             sticky_shift: 0.0,
@@ -965,8 +969,10 @@ impl Builder<'_> {
                     (!node.is_dir).then(|| built.tree.path(id))
                 })
                 .collect();
+            let order = tree_order(&built.tree.nodes, &nodes);
             if let Some(ui) = &mut page.files.ui {
                 *ui.nodes.borrow_mut() = nodes;
+                ui.order = Rc::new(order);
                 ui.tree_key = Some(key);
                 ui.current = None;
             }
@@ -978,6 +984,11 @@ impl Builder<'_> {
             }
             let f = self.tree.frame(tree_id);
             self.tree.invalidate(f);
+        }
+        let mut shown = shown;
+        if let Some(ui) = &page.files.ui {
+            let order = ui.order.clone();
+            shown.sort_by_key(|f| order.get(&f.path).copied().unwrap_or(usize::MAX));
         }
         let mut cards = Vec::new();
         if shown.is_empty() {
@@ -1964,9 +1975,47 @@ impl Widget for PatchView {
     oxide_ui::impl_as_any!();
 }
 
+/// Each file's place in the tree as it shows (depth first, children in
+/// their order): the cards are laid out in the same order (D-1150).
+fn tree_order(
+    tree: &[oxide_ui::tree::Node],
+    files: &[Option<String>],
+) -> std::collections::HashMap<String, usize> {
+    let mut out = std::collections::HashMap::new();
+    let mut stack = vec![0u32];
+    while let Some(id) = stack.pop() {
+        if let Some(Some(path)) = files.get(id as usize) {
+            let at = out.len();
+            out.insert(path.clone(), at);
+        }
+        if let Some(node) = tree.get(id as usize) {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_follow_the_trees_order() {
+        let root = std::path::PathBuf::from("/pr");
+        let list: Vec<(char, std::path::PathBuf)> = ["z.rs", "a/y.rs", "a/b/x.rs", "B.md"]
+            .iter()
+            .map(|p| ('M', root.join(p)))
+            .collect();
+        let built = crate::log::changes_tree(&root, &list, &|_| oxide_ui::icons::folder().clone());
+        let nodes: Vec<Option<String>> = (0..built.tree.nodes.len() as u32)
+            .map(|id| (!built.tree.nodes[id as usize].is_dir).then(|| built.tree.path(id)))
+            .collect();
+        let order = tree_order(&built.tree.nodes, &nodes);
+        let mut paths: Vec<&str> = vec!["z.rs", "a/y.rs", "a/b/x.rs", "B.md"];
+        paths.sort_by_key(|p| order[*p]);
+        // Folders first (a, then a/b inside it), then files by name.
+        assert_eq!(paths, ["a/b/x.rs", "a/y.rs", "B.md", "z.rs"]);
+    }
 
     fn hunks() -> Vec<Hunk> {
         parse_patch(
@@ -2094,7 +2143,12 @@ mod tests {
         assert_eq!(tree.children(readme).len(), 1);
         // The thread on src/hello.rs's line 12 is under it: two diff
         // pieces around it.
-        let hello = ui.cards[0].1;
+        let hello = ui
+            .cards
+            .iter()
+            .find(|(f, _)| f == "src/hello.rs")
+            .unwrap()
+            .1;
         let body = *tree.children(hello).last().unwrap();
         let kids = tree.children(body).to_vec();
         let views = kids
@@ -2111,7 +2165,13 @@ mod tests {
         );
         let asks = std::mem::take(&mut shared.borrow_mut().asks);
         assert!(matches!(&asks[..], [PrAsk::Viewed(_, f, true)] if f == "src/hello.rs"));
-        let hello = p.files.ui.as_ref().unwrap().cards[0].1;
+        let ui = p.files.ui.as_ref().unwrap();
+        let hello = ui
+            .cards
+            .iter()
+            .find(|(f, _)| f == "src/hello.rs")
+            .unwrap()
+            .1;
         assert_eq!(tree.children(hello).len(), 1);
         // A comment on src/french.rs's lines 2 to 3, kept for the review.
         let t = LineTarget {
@@ -2181,7 +2241,16 @@ mod tests {
         lay_out_at(&mut tree, 400.0);
         let (scroll, sticky, card, doc) = {
             let ui = p.files.ui.as_ref().unwrap();
-            (ui.scroll, ui.sticky, ui.cards[0].1, ui.doc)
+            (
+                ui.scroll,
+                ui.sticky,
+                ui.cards
+                    .iter()
+                    .find(|(f, _)| f == "src/hello.rs")
+                    .unwrap()
+                    .1,
+                ui.doc,
+            )
         };
         let at = |tree: &mut WidgetTree, p: &mut Page, y: f32| {
             ScrollView::scroll_to_y(tree, scroll, y);
@@ -2189,13 +2258,13 @@ mod tests {
             lay_out_at(tree, 400.0);
         };
         let top = tree.frame(scroll).y;
-        let end = {
+        let (start, end) = {
             let (c, d) = (tree.frame(card), tree.frame(doc));
-            c.y + c.h - d.y
+            (c.y - d.y, c.y + c.h - d.y)
         };
-        at(&mut tree, &mut p, 0.0);
+        at(&mut tree, &mut p, start - 1.0);
         assert!(tree.is_hidden(sticky), "its own header shows");
-        at(&mut tree, &mut p, 60.0);
+        at(&mut tree, &mut p, start + 60.0);
         assert!(!tree.is_hidden(sticky));
         assert_eq!(tree.frame(sticky).y, top);
         // 10 px of the card left under the top: pushed up, its foot on

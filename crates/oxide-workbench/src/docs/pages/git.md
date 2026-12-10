@@ -672,7 +672,7 @@ The **Pull Requests** tool window ({{action:toolwindow.pullRequests}}) lists the
 
 ![The Pull Requests tool window: each pull request a rounded row with its state's dot, title, lines added and removed, and number, author and age](screenshot:pull-request-list)
 
-Choose which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review), and type to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
+The window's **Filter** button (shown with its other buttons while you're over the window) chooses which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review). Type in the search field to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
 
 Double-click a pull request (or press Enter) to open it in a tab, laid out as its page on GitHub, in a column at most 1280 px wide:
 

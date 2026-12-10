@@ -23,7 +23,7 @@ use oxide_ui::kit::taffy::{
 };
 use oxide_ui::kit::widgets::{
     Avatar, CodeStyler, DocImage, DocPopup, IconBar, ImageLoader, ImagesArrived, Label, Panel,
-    PopUpButton, ScrollView, TextField,
+    ScrollView, SearchField,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
@@ -41,6 +41,14 @@ pub const STATES: [(&str, &str); 4] = [
     ("All", "all"),
 ];
 const AUTHORS: [&str; 3] = ["Anyone", "Mine", "Review requested"];
+
+/// The header's Filter (D-1151): a menu of the states and authors to
+/// list.
+pub const FILTER: oxide_ui::kit::Action = oxide_ui::kit::Action::new("pullRequests.filter");
+
+/// The filter menu's rows' ids: a state's index, or an author's past
+/// this.
+const AUTHOR_ROW: usize = 100;
 
 /// What the window and the pull requests' tabs ask of the workbench.
 #[derive(Clone, Debug, PartialEq)]
@@ -372,6 +380,8 @@ pub struct PullRequests {
     icons: Option<page::IconFor>,
     /// The merge method last chosen, by repository (`owner/name`).
     methods: HashMap<String, &'static str>,
+    /// The filter's menu while it's open, and its choice.
+    filter_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
 }
 
 impl PullRequests {
@@ -382,7 +392,15 @@ impl PullRequests {
     pub fn tool_window(&self) -> ToolWindow {
         let (shared, ids) = (self.shared.clone(), self.ids.clone());
         ToolWindow {
-            controls: crate::Controls::default(),
+            controls: crate::Controls {
+                custom: vec![crate::ToolControl {
+                    icon: oxide_ui::icons::general_filter().clone(),
+                    title: "Filter".into(),
+                    action: FILTER,
+                }],
+                menus: vec![FILTER],
+                ..Default::default()
+            },
             id: ID.into(),
             title: "Pull Requests".into(),
             anchor: Anchor::Left,
@@ -400,46 +418,28 @@ impl PullRequests {
                     },
                     ..fill(FlexDirection::Column, 1.0)
                 }));
-                // The filters, then search, + and Refresh.
+                // Search (the rest of the width), + and Refresh; the
+                // states and authors are the header's Filter (D-1151).
                 let bar = tree.add_child(col, Panel::new(bar_style()));
+                let grow = tree.add_child(
+                    bar,
+                    Panel::new(Style {
+                        justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
+                        ..fill(FlexDirection::Column, 1.0)
+                    }),
+                );
+                let s = shared.clone();
+                tree.add_child(
+                    grow,
+                    SearchField::new("Search").small().on_change(move |_, t| {
+                        let mut s = s.borrow_mut();
+                        s.text = t.to_string();
+                        s.refilter();
+                    }),
+                );
                 let s = shared.clone();
                 tree.add_child(
                     bar,
-                    PopUpButton::new(STATES.iter().map(|(t, _)| t.to_string()).collect(), 0)
-                        .width(96.0)
-                        .on_change(move |_, i| {
-                            let mut s = s.borrow_mut();
-                            s.state = i;
-                            s.asks.push(PrAsk::Refresh(STATES[i].1));
-                        }),
-                );
-                let s = shared.clone();
-                tree.add_child(
-                    bar,
-                    PopUpButton::new(AUTHORS.iter().map(|t| t.to_string()).collect(), 0)
-                        .width(150.0)
-                        .on_change(move |_, i| {
-                            let mut s = s.borrow_mut();
-                            s.author = i;
-                            s.refilter();
-                        }),
-                );
-                let bar2 = tree.add_child(col, Panel::new(bar_style()));
-                let s = shared.clone();
-                tree.add_child(
-                    bar2,
-                    TextField::new("Search")
-                        .width(170.0)
-                        .on_change(move |_, t| {
-                            let mut s = s.borrow_mut();
-                            s.text = t.to_string();
-                            s.refilter();
-                        }),
-                );
-                tree.add_child(bar2, Panel::new(fill(FlexDirection::Row, 1.0)));
-                let s = shared.clone();
-                tree.add_child(
-                    bar2,
                     IconBar::new(vec![
                         (
                             oxide_ui::icons::general_add().clone(),
@@ -489,6 +489,10 @@ impl PullRequests {
                 );
                 let (s2, s3) = (shared.clone(), shared.clone());
                 let scroll = tree.add_child(left, ScrollView::new());
+                // A line under the search while the list is scrolled.
+                if let Some(v) = tree.get_mut_quiet::<ScrollView>(scroll) {
+                    v.set_top_hairline(true);
+                }
                 let list = tree.add_child(
                     scroll,
                     rows::PrRows::new()
@@ -745,6 +749,69 @@ impl PullRequests {
         asks
     }
 
+    /// The header's Filter: the states, then the authors, the chosen
+    /// ones ticked, under `at`.
+    pub fn show_filter(&mut self, tree: &mut WidgetTree, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        if let Some((m, _)) = self.filter_menu.take() {
+            tree.close_overlay(m);
+        }
+        let s = self.shared.borrow();
+        let row = |title: &str, id: usize, on: bool| -> MenuEntry {
+            let r = MenuRow::new(title, id);
+            if on {
+                r.mark(oxide_ui::icons::actions_checked().clone()).into()
+            } else {
+                r.into()
+            }
+        };
+        let mut entries = vec![MenuRow::new("State", usize::MAX).enabled(false).into()];
+        for (i, (t, _)) in STATES.iter().enumerate() {
+            entries.push(row(t, i, s.state == i));
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::new("Author", usize::MAX).enabled(false).into());
+        for (i, t) in AUTHORS.iter().enumerate() {
+            entries.push(row(t, AUTHOR_ROW + i, s.author == i));
+        }
+        drop(s);
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show_menu(tree, ContextMenu::new(entries, chosen.clone()), at);
+        self.filter_menu = Some((menu, chosen));
+    }
+
+    /// The filter's choice, if one was made (each frame).
+    pub fn run_filter(&mut self, tree: &mut WidgetTree) {
+        let Some((menu, chosen)) = &self.filter_menu else {
+            return;
+        };
+        let Some(id) = chosen.take() else {
+            if !tree.is_overlay(*menu) {
+                self.filter_menu = None;
+            }
+            return;
+        };
+        let menu = *menu;
+        self.filter_menu = None;
+        tree.close_overlay(menu);
+        self.choose_filter(id);
+    }
+
+    /// A filter row chosen: a state lists again, an author filters what's
+    /// listed.
+    fn choose_filter(&mut self, id: usize) {
+        let mut s = self.shared.borrow_mut();
+        if id < STATES.len() {
+            if s.state != id {
+                s.state = id;
+                s.asks.push(PrAsk::Refresh(STATES[id].1));
+            }
+        } else if let Some(a) = id.checked_sub(AUTHOR_ROW).filter(|a| *a < AUTHORS.len()) {
+            s.author = a;
+            s.refilter();
+        }
+    }
+
     #[cfg(test)]
     pub fn shown_for_tests(&self) -> Vec<u64> {
         let s = self.shared.borrow();
@@ -789,6 +856,27 @@ mod tests {
 
     /// A row (D-1151): the title, the state, the number, author, age
     /// and labels under it, and the lines.
+    #[test]
+    fn the_filter_menu_lists_again_or_filters() {
+        let mut w = PullRequests::default();
+        // The state chosen already: nothing to do.
+        w.choose_filter(0);
+        assert!(w.shared.borrow().asks.is_empty());
+        // Merged lists closed ones again.
+        w.choose_filter(2);
+        {
+            let s = w.shared.borrow();
+            assert_eq!(s.state, 2);
+            assert_eq!(s.asks, [PrAsk::Refresh("closed")]);
+        }
+        // An author filters what's listed.
+        w.choose_filter(AUTHOR_ROW + 1);
+        assert_eq!(w.shared.borrow().author, 1);
+        // A heading's row does nothing.
+        w.choose_filter(usize::MAX);
+        assert_eq!(w.shared.borrow().author, 1);
+    }
+
     #[test]
     fn a_row_has_its_title_author_and_lines() {
         let p = Pr {
