@@ -2562,7 +2562,9 @@ mod tests {
             assert_eq!(rect(&mut tree, 3).x, x3, "the tab after them still");
             let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
             assert!((b.reveal[1] + b.reveal[2] - 1.0).abs() < 1e-4, "in step");
-            halfway |= (0.3..0.7).contains(&b.reveal[2]);
+            // Strictly between: a slow machine's frames may step past the
+            // middle, but never from closed to open in one.
+            halfway |= b.reveal[2] > 0.0 && b.reveal[2] < 1.0;
         }
         assert!(halfway, "seen part way");
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
