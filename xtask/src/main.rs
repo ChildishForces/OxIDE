@@ -2,7 +2,9 @@
 //! (D-1130): `cargo xtask <task>` (the alias is in `.cargo/config.toml`).
 
 mod app;
+mod coverage;
 mod notices;
+mod pr_title;
 mod update;
 mod version;
 
@@ -42,6 +44,22 @@ cargo xtask notices [OUT]
     the licenses of the crates the app links, of the HTTP Client's script
     engine, and of the files bundled under crates/ (D-1102).
 
+cargo xtask coverage report --lcov FILE [--base REV] [--out FILE] [--run-url URL]
+    Write a pull request's coverage comment (D-1154) from `cargo llvm-cov`'s
+    lcov file: the workspace's line and function coverage against the floor,
+    and with --base, how much of the lines changed since REV (its merge base
+    with HEAD) the tests run, by file. To stdout unless --out.
+cargo xtask coverage comment --pr N --file FILE
+    Post FILE as the pull request's coverage comment, or edit the one posted
+    before (through `gh api`; GH_TOKEN, GH_REPO).
+cargo xtask coverage check --lcov FILE
+    Fail when the workspace's line coverage is under the floor
+    (`coverage::FLOOR`).
+
+cargo xtask pr-title TITLE
+    Check that a pull request's title is a Conventional Commit's header,
+    `type(scope)!: description` (D-1153); the PR Title workflow runs it.
+
 cargo xtask version
     Print the workspace's version.
 cargo xtask set-version VERSION
@@ -80,6 +98,8 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "app" => app::run(rest),
         "notices" => notices::run(rest),
+        "coverage" => coverage::run(rest),
+        "pr-title" => pr_title::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),
         "commit-version" => version::commit(rest),

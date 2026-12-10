@@ -19,11 +19,11 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Every change reaches `main` through a pull request, and each distinct piece of work is its own PR (user, D-1145).** A piece of work is anything a release's notes would list on its own: a feature, a fix, a small change. Release notes are made from the PRs, so a PR that bundles unrelated work hides it.
 - **Split as you go.** When one session deals with several things, each gets its own branch and PR; don't pile them onto one branch. Finish and commit one piece on its branch before starting the next on a new branch. Something found along the way that is a separate fix gets its own branch too, not a line in the current PR. Work that needs an unmerged PR branches from that PR's branch, and its PR says so.
 - **Branch from the latest `main`:** `git fetch origin && git switch -c <short-name> origin/main`, named for the work (`tool-window-sizes`, `fix-thai-wrapping`). Commit at each working milestone on it.
-- **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title reads as a release note (what a user gets, as commit subjects do); the body says what changed and why, what was checked and measured, what wasn't, and the decisions' `D-NNN`. A follow-up to an open PR is a commit on its branch.
+- **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title is a Conventional Commit's header that reads as a release note: `type(scope): what a user gets` (`feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `build`, `ci`, `chore`, `style`, `revert`; scope and `!` optional; user, D-1153), checked by the PR Title workflow and `cargo xtask pr-title`; the body says what changed and why, what was checked and measured, what wasn't, and the decisions' `D-NNN`. A follow-up to an open PR is a commit on its branch.
 - **Never commit or push to `main`, never merge a PR, and never force-push a branch with an open PR** without being asked: Chris reviews and merges. The phase branches (`phase-0`, `phase-1`, `phase-4`, `phase-5`) are kept as they ended.
 - **Decision numbers in parallel PRs:** take the next `D-NNN` on `main`; if a PR merged first took it, renumber yours on your branch before it merges.
 - Do not end commit messages with the co-author line from your harness instructions.
-- **Before every commit:**
+- **Before every commit** (the PR Checks workflow runs the same on every pull request, D-1153):
   ```sh
   cargo fmt --all
   cargo clippy --workspace --release --all-targets   # must be zero warnings
