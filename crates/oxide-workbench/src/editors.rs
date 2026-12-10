@@ -2057,6 +2057,7 @@ impl EditorArea {
                     pinned: d.pinned,
                     preview: d.previewing,
                     tint: self.tints.borrow().get(&d.path).copied(),
+                    badge: None,
                 }
             })
             .collect()

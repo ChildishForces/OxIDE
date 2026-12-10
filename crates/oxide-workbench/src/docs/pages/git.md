@@ -674,7 +674,8 @@ Double-click a pull request (or press Enter) to open it in a tab, laid out as it
 
 ![A pull request's page: its title and state, the Conversation, Commits and Checks tabs, comment cards down the timeline and the sidebar](screenshot:pull-request-page)
 
-- **The header**: its title and number, its state (Open, Draft, Merged or Closed), who wants to merge how many commits from which branch into which (click a branch's name to copy it), **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository) and **Open in Browser**.
+- **The header bar** at the top, which stays put while the page scrolls: the repository and number, its state and when it last changed, then **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository) and **Open in Browser**.
+- **The title**: its title and number, its state (Open, Draft, Merged or Closed), and who wants to merge how many commits from which branch into which (click a branch's name to copy it).
 - **Conversation**, **Commits** and **Checks**, the page's tabs, with how many of each; **Files changed** opens its review (see below). The lines it adds and removes are on the right.
 - **The conversation**, oldest first, down a timeline:
   - the description and each comment in a card beside its author's picture, with who wrote it and when, their role in the repository, and the reactions it has (click one to add or take back yours; the smiley adds another). Its **⋯** offers **Copy Link**, **Quote Reply** (quotes it in the comment box), and **Edit** and **Delete** where GitHub lets you: editing turns the card into a field with its text, and **Update Comment** saves it;
