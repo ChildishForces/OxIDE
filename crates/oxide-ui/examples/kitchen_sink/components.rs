@@ -8,11 +8,12 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup, DragHandle,
-    FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable,
-    MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose,
-    RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar,
-    TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip, scroll_view, split_view,
+    Avatar, Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup,
+    DragHandle, FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView,
+    MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
+    ProgressBar, Prose, RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider,
+    Spinner, TabBar, TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip,
+    scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -127,6 +128,30 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use a link for the main action of a dialog: use a button.",
                 "Write \"click here\".",
+            ],
+        },
+        Story {
+            group: "Content",
+            name: "Avatar",
+            icon: icons::general_user,
+            lead: "A person in a circle: their picture once it has arrived, until then their login's initial on a color that login always gets. GitHub's authors beside their comments in a pull request's page.",
+            api: "kit::widgets::Avatar",
+            refs: &["D-1148"],
+            knobs: &[
+                Knob::Text("Login", "octocat"),
+                Knob::Choice("Size", &["20", "26", "40"], 2),
+                Knob::Toggle("Picture", false),
+            ],
+            play: Some(play_avatar),
+            code: code_avatar,
+            gallery: Some(avatars),
+            dos: &[
+                "Fetch the picture off the UI thread and hand it over with set_image.",
+                "Put the login beside it, or in a tooltip: the picture alone may not say who.",
+            ],
+            donts: &[
+                "Use it for things that aren't people (projects have their own tiles).",
+                "Draw a picture larger than it was fetched: it blurs.",
             ],
         },
         Story {
@@ -1066,6 +1091,70 @@ fn links(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         Label::new("No run configurations.").color(theme::UI_TEXT_MUTED),
     );
     tree.add_child(b, Link::new("Add one"));
+}
+
+// ── Avatar ─────────────────────────────────────────────────────────────
+
+/// A picture to stand in for one fetched: a soft diagonal blend.
+fn sample_picture() -> oxide_render::Frame {
+    let n = 80u32;
+    let mut px = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let t = (x + y) as f32 / (2 * n) as f32;
+            px.extend_from_slice(&[
+                (90.0 + 120.0 * t) as u8,
+                (140.0 - 40.0 * t) as u8,
+                (210.0 - 60.0 * t) as u8,
+                255,
+            ]);
+        }
+    }
+    oxide_render::Frame {
+        width: n,
+        height: n,
+        pixels: px.into(),
+        dirty: None,
+    }
+}
+
+fn play_avatar(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _cx: &Ctx) {
+    let size: f32 = k.choice("Size").parse().unwrap_or(40.0);
+    let mut a = Avatar::new(k.text("Login").to_string(), size);
+    if k.on("Picture") {
+        a.set_image(sample_picture());
+    }
+    tree.add_child(at, a);
+}
+
+fn code_avatar(k: &Knobs) -> String {
+    let mut s = format!(
+        "Avatar::new({}, {}.0)",
+        lit(k.text("Login")),
+        k.choice("Size")
+    );
+    if k.on("Picture") {
+        s +=
+            "\n// later, once it's fetched:\ntree.get_mut::<Avatar>(id).unwrap().set_image(frame);";
+    }
+    s
+}
+
+fn avatars(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(
+        tree,
+        doc,
+        "Initials until the picture arrives, a color per login",
+    );
+    for login in ["ann", "bob", "carol", "dave", "erin", "frank"] {
+        tree.add_child(b, Avatar::new(login, 40.0));
+    }
+    let b = section(tree, doc, "With a picture, at 20, 26 and 40 px");
+    for size in [20.0, 26.0, 40.0] {
+        let mut a = Avatar::new("octocat", size);
+        a.set_image(sample_picture());
+        tree.add_child(b, a);
+    }
 }
 
 // ── Disclosure ─────────────────────────────────────────────────────────

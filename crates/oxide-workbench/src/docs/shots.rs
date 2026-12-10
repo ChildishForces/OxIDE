@@ -160,6 +160,13 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         video: None,
     },
     Screenshot {
+        page: "git",
+        name: "pull-request-page",
+        light: include_bytes!("images/pull-request-page.light.png"),
+        dark: include_bytes!("images/pull-request-page.dark.png"),
+        video: None,
+    },
+    Screenshot {
         page: "completion",
         name: "quick-documentation",
         light: include_bytes!("images/quick-documentation.light.png"),

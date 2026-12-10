@@ -663,17 +663,25 @@ When the repository is a fork on GitHub, **Git ▸ Sync Fork** brings in what th
 
 The **Pull Requests** tool window ({{action:toolwindow.pullRequests}}) lists the repository's pull requests on GitHub, most recently updated first, with their number, status (Open, Draft, Merged, Closed), author, date and labels. Choose which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review), and type to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
 
-Double-click a pull request (or press Enter) to open it in a tab: its title, status, branches, labels, the reviewers asked, its description and its conversation (comments, reviews, and comments on lines, oldest first). Above them:
+Double-click a pull request (or press Enter) to open it in a tab, laid out as its page on GitHub, in a column at most 1280 px wide:
 
-- **Checkout**: fetches its branch and checks it out (a branch from a fork as `pr/<number>-<branch>`); **Checkout in Worktree** puts it in a new worktree beside the repository instead;
-- **Merge…**: a merge commit, squash and merge, or rebase and merge, as GitHub does them;
-- **Request Reviews…**: tick the repository's collaborators to ask;
-- **Close**, or **Reopen** a closed one; **Delete Branch** once it's merged or closed (on GitHub, and your local copy unless it's checked out);
-- **Comment…** and **Open in Browser**.
+![A pull request's page: its title and state, the Conversation, Commits and Checks tabs, comment cards down the timeline and the sidebar](screenshot:pull-request-page)
+
+- **The header**: its title and number, its state (Open, Draft, Merged or Closed), who wants to merge how many commits from which branch into which (click a branch's name to copy it), **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository) and **Open in Browser**.
+- **Conversation**, **Commits** and **Checks**, the page's tabs, with how many of each; **Files changed** opens its review (see below). The lines it adds and removes are on the right.
+- **The conversation**, oldest first, down a timeline:
+  - the description and each comment in a card beside its author's picture, with who wrote it and when, their role in the repository, and the reactions it has (click one to add or take back yours; the smiley adds another);
+  - reviews: approved, changes requested or commented, with their text and the threads they started on lines (the file, the lines around it, the replies). Resolved threads are folded: **Show resolved** opens one;
+  - what happened along the way: commits pushed (click one to see it in the Git window's log, or on GitHub when it isn't here), force pushes, labels, assignees and review requests, references from other issues, and merges, closes and reopens.
+- **The merge box**, at the end of the conversation, sums up what stands between it and merging: the reviews (approved, changes requested, review required), the status checks (**Show all checks** lists them with **Details** links) and whether it merges cleanly, conflicts, or is out of date with its base (**Update Branch** merges the base into it). **Merge pull request** (its ▾ chooses Squash and merge or Rebase and merge, as the repository allows, and remembers your choice while OxIDE runs) asks for the commit's title and message first, as GitHub does. It's off while the branch conflicts or the base's rules block it. A draft offers **Ready for Review**; a merged or closed one offers **Delete Branch** (on GitHub, and your local copy unless it's checked out).
+- **The comment box**, at the very end: write in Markdown (**Preview** shows how it reads), then **Comment**. **Close Pull Request** closes it (**Close with Comment** once you've written something); a closed one offers **Reopen Pull Request**.
+- **The sidebar**, beside the conversation (above it in a narrow tab): the reviewers and what each said, the assignees, the labels, the milestone and the participants. The gears change the reviewers (Request Reviews), assignees or labels.
+
+While any of its checks are still running, the page is read again every 30 seconds, so the checks and the merge box keep up. What you're typing in the comment box isn't touched: new data waits until you've left it.
 
 ### Reviewing a pull request
 
-**Review** in a pull request's tab opens its review: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
+**Files changed** in a pull request's tab opens its review: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
 
 Double-click a file to see its change: the base on the left, the pull request on the right. Each conversation on a line shows over that line (resolved or not, who began it, how many replies); click it to read it all and **Reply…**, **Resolve** (or **Unresolve**), react with 👍 or ❤, or **Apply Suggestion** when a comment suggests a change (with the pull request checked out, the suggested lines replace the line in your copy).
 

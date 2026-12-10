@@ -1,0 +1,2563 @@
+//! A pull request's page (D-1148), as GitHub draws it: a column at most
+//! 1280 px wide, centred in the tab. The title and state are on top, and
+//! under them the Conversation, Commits and Checks tabs (Files changed
+//! opens the review). The conversation is a timeline down a rail: a card
+//! for each comment beside its author's avatar, a line for each thing that
+//! happened, reviews with their threads, the merge box and a comment box at
+//! the end. A sidebar to the right (above, when the tab is narrow) lists
+//! the reviewers, assignees, labels, milestone and participants.
+//!
+//! The page is built again from its data when that changes, or when a tab
+//! or a fold is switched. What's typed in the comment box survives that.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, TextStyle};
+use oxide_ui::kit::taffy::{
+    AlignItems, Dimension, FlexDirection, FlexWrap, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, Size, Style,
+};
+use oxide_ui::kit::widgets::doc_popup::DocPopup;
+use oxide_ui::kit::widgets::{
+    Avatar, Button, CodeStyler, DocImage, Hairline, ImageLoader, Label, Link, Panel, ScrollView,
+    SegmentedControl, Spinner, TextField, ui_style,
+};
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::theme::{self, Paint, Token};
+
+use super::{PrAsk, Shared};
+use crate::github_pr::{
+    self, CheckState, Comment, Event as PrEvent, Item, PageThread, Person, PrPage,
+};
+
+/// The page's column at its widest, padding included (GitHub's 1280 px
+/// container).
+pub const PAGE_WIDTH: f32 = 1280.0;
+/// The sidebar's width beside the timeline.
+const SIDEBAR_W: f32 = 256.0;
+/// Narrower than this, the sidebar goes above the timeline.
+pub const NARROW: f32 = 900.0;
+/// An author's avatar beside their card, and the gap to it.
+const AVATAR: f32 = 40.0;
+const GUTTER: f32 = 16.0;
+/// Where the timeline's rail runs, from the timeline's left.
+const RAIL_X: f32 = AVATAR + GUTTER + 20.0;
+/// An event's icon's disc, centred on the rail.
+const DISC: f32 = 28.0;
+/// Pictures are fetched at this size (twice the largest shown).
+const AVATAR_PX: u32 = 80;
+
+/// The page's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Conversation,
+    Commits,
+    Checks,
+}
+
+/// What a page's own controls change (handled by the page, through the
+/// workbench, which passes them back).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageAsk {
+    Tab(Tab),
+    Preview(bool),
+    /// Show a resolved thread's comments, or fold them again.
+    Resolved(String),
+    /// The merge box's checks shown or hidden.
+    Checks,
+    /// Merge with this method: the confirmation shown (`None`: cancelled).
+    Confirm(Option<&'static str>),
+    /// The merge button's method.
+    Method(&'static str),
+}
+
+/// What the page needs from the workbench to draw: how code is coloured
+/// and where pictures come from.
+#[derive(Clone)]
+pub struct Env {
+    pub styler: CodeStyler,
+    pub images: ImageLoader,
+    pub now: i64,
+}
+
+/// A pull request's page in its tab.
+pub struct Page {
+    pub data: PrPage,
+    pub host: WidgetId,
+    doc: WidgetId,
+    /// The timeline and the sidebar, side by side or stacked.
+    row: Option<(WidgetId, WidgetId)>,
+    narrow: Option<bool>,
+    pub tab: Tab,
+    preview: bool,
+    resolved_open: HashSet<String>,
+    checks_open: bool,
+    confirm: Option<&'static str>,
+    pub method: &'static str,
+    draft: Rc<RefCell<String>>,
+    merge_text: Rc<RefCell<(String, String)>>,
+    composer: Option<WidgetId>,
+    /// Avatars waiting for their pictures (the picture's address).
+    pub avatars: Vec<(String, WidgetId)>,
+    /// Documents whose pictures may arrive.
+    pub docs: Vec<WidgetId>,
+    /// Data that came while you were typing, shown once you aren't.
+    pub waiting: Option<PrPage>,
+    /// When it was last read.
+    pub read_at: std::time::Instant,
+}
+
+/// A picture's address at the size the page fetches.
+pub fn avatar_url(url: &str) -> String {
+    if url.is_empty() {
+        return String::new();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}s={AVATAR_PX}")
+}
+
+impl Page {
+    /// A new page for `data`, built under a new host.
+    pub fn new(
+        tree: &mut WidgetTree,
+        data: PrPage,
+        shared: &Rc<RefCell<Shared>>,
+        env: &Env,
+        method: &'static str,
+    ) -> Self {
+        let host = tree.add(
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                size: Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::percent(1.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BG),
+        );
+        // A column at most 1280 px wide, centred, as Agents' log (D-271).
+        let scroll = tree.add_child(host, ScrollView::new());
+        let doc = tree.add_child(scroll, Panel::new(page_style()));
+        let method = allowed(&data, method);
+        let mut page = Self {
+            data,
+            host,
+            doc,
+            row: None,
+            narrow: None,
+            tab: Tab::Conversation,
+            preview: false,
+            resolved_open: HashSet::new(),
+            checks_open: false,
+            confirm: None,
+            method,
+            draft: Rc::default(),
+            merge_text: Rc::default(),
+            composer: None,
+            avatars: Vec::new(),
+            docs: Vec::new(),
+            waiting: None,
+            read_at: std::time::Instant::now(),
+        };
+        page.build(tree, shared, env);
+        page
+    }
+
+    pub fn number(&self) -> u64 {
+        self.data.pr.number
+    }
+
+    /// New data: shown now, or once you've stopped typing in the comment
+    /// box.
+    pub fn set_data(
+        &mut self,
+        tree: &mut WidgetTree,
+        data: PrPage,
+        shared: &Rc<RefCell<Shared>>,
+        env: &Env,
+    ) {
+        self.read_at = std::time::Instant::now();
+        if self.typing(tree) {
+            self.waiting = Some(data);
+            return;
+        }
+        self.method = allowed(&data, self.method);
+        self.data = data;
+        self.build(tree, shared, env);
+    }
+
+    /// The comment box has the focus and something in it.
+    pub fn typing(&self, tree: &WidgetTree) -> bool {
+        self.composer.is_some_and(|c| tree.focused() == Some(c)) && !self.draft.borrow().is_empty()
+    }
+
+    /// One of the page's own controls was used.
+    pub fn ask(
+        &mut self,
+        tree: &mut WidgetTree,
+        ask: PageAsk,
+        shared: &Rc<RefCell<Shared>>,
+        env: &Env,
+    ) {
+        match ask {
+            PageAsk::Tab(t) => self.tab = t,
+            PageAsk::Preview(p) => self.preview = p,
+            PageAsk::Resolved(id) => {
+                if !self.resolved_open.remove(&id) {
+                    self.resolved_open.insert(id);
+                }
+            }
+            PageAsk::Checks => self.checks_open = !self.checks_open,
+            PageAsk::Confirm(m) => {
+                if let Some(m) = m {
+                    let pr = &self.data.pr;
+                    let title = match m {
+                        "merge" => {
+                            format!("Merge pull request #{} from {}", pr.number, pr.head_ref)
+                        }
+                        _ => format!("{} (#{})", pr.title, pr.number),
+                    };
+                    let body = match m {
+                        "merge" => pr.title.clone(),
+                        _ => self
+                            .data
+                            .commits
+                            .iter()
+                            .map(|c| format!("* {}", c.headline))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    };
+                    *self.merge_text.borrow_mut() = (title, body);
+                }
+                self.confirm = m;
+            }
+            PageAsk::Method(m) => {
+                self.method = m;
+                self.confirm = None;
+            }
+        }
+        self.build(tree, shared, env);
+    }
+
+    /// Side by side or stacked, as the tab's width says: whether it
+    /// changed.
+    pub fn fit(&mut self, tree: &mut WidgetTree) -> bool {
+        let w = tree.frame(self.host).w;
+        let Some((row, side)) = self.row else {
+            return false;
+        };
+        if w <= 0.0 {
+            return false;
+        }
+        let narrow = w < NARROW;
+        if self.narrow == Some(narrow) {
+            return false;
+        }
+        self.narrow = Some(narrow);
+        if let Some(p) = tree.get_mut::<Panel>(row) {
+            p.style.flex_direction = if narrow {
+                FlexDirection::ColumnReverse
+            } else {
+                FlexDirection::Row
+            };
+        }
+        if let Some(p) = tree.get_mut::<Panel>(side) {
+            p.style.size.width = if narrow {
+                Dimension::percent(1.0)
+            } else {
+                Dimension::length(SIDEBAR_W)
+            };
+        }
+        tree.set_needs_layout();
+        true
+    }
+
+    /// The page made again from its data.
+    pub fn build(&mut self, tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>, env: &Env) {
+        let refocus = self.composer.is_some_and(|c| tree.focused() == Some(c));
+        for c in tree.children(self.doc).to_vec() {
+            tree.remove(c);
+        }
+        self.avatars.clear();
+        self.docs.clear();
+        self.composer = None;
+        let mut b = Builder {
+            tree,
+            shared: shared.clone(),
+            env,
+            avatars: Vec::new(),
+            docs: Vec::new(),
+            composer: None,
+        };
+        b.header(self.doc, &self.data);
+        b.tabs(self.doc, &self.data, self.tab);
+        match self.tab {
+            Tab::Conversation => {
+                let row = b.tree.add_child(
+                    self.doc,
+                    Panel::new(Style {
+                        flex_direction: if self.narrow == Some(true) {
+                            FlexDirection::ColumnReverse
+                        } else {
+                            FlexDirection::Row
+                        },
+                        align_items: AlignItems::FLEX_START,
+                        gap: Size {
+                            width: LengthPercentage::length(24.0),
+                            height: LengthPercentage::length(20.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let main = b.tree.add_child(row, Rail::new());
+                b.conversation(main, self);
+                let side = b.tree.add_child(
+                    row,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
+                        size: Size {
+                            width: if self.narrow == Some(true) {
+                                Dimension::percent(1.0)
+                            } else {
+                                Dimension::length(SIDEBAR_W)
+                            },
+                            height: Dimension::auto(),
+                        },
+                        gap: Size {
+                            width: LengthPercentage::length(0.0),
+                            height: LengthPercentage::length(12.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                b.sidebar(side, &self.data);
+                self.row = Some((row, side));
+            }
+            Tab::Commits => {
+                b.commits(self.doc, &self.data);
+                self.row = None;
+            }
+            Tab::Checks => {
+                b.checks_page(self.doc, &self.data);
+                self.row = None;
+            }
+        }
+        self.avatars = std::mem::take(&mut b.avatars);
+        self.docs = std::mem::take(&mut b.docs);
+        self.composer = b.composer;
+        if refocus && let Some(c) = self.composer {
+            tree.set_focus(Some(c));
+        }
+        tree.set_needs_layout();
+    }
+}
+
+/// The method chosen if GitHub allows it here, else the first it allows.
+fn allowed(data: &PrPage, want: &'static str) -> &'static str {
+    let m = data.methods;
+    let ok = |x: &str| match x {
+        "merge" => m.merge,
+        "squash" => m.squash,
+        "rebase" => m.rebase,
+        _ => false,
+    };
+    if ok(want) {
+        return want;
+    }
+    ["merge", "squash", "rebase"]
+        .into_iter()
+        .find(|x| ok(x))
+        .unwrap_or("merge")
+}
+
+fn method_title(m: &str) -> &'static str {
+    match m {
+        "squash" => "Squash and merge",
+        "rebase" => "Rebase and merge",
+        _ => "Merge pull request",
+    }
+}
+
+/// The centred column (Agents' log's way, D-271).
+fn page_style() -> Style {
+    let pad = LengthPercentage::length;
+    Style {
+        flex_direction: FlexDirection::Column,
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        max_size: Size {
+            width: LengthPercentageAuto::length(PAGE_WIDTH),
+            height: LengthPercentageAuto::auto(),
+        },
+        margin: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::auto(),
+            right: LengthPercentageAuto::auto(),
+            top: LengthPercentageAuto::length(0.0),
+            bottom: LengthPercentageAuto::length(0.0),
+        },
+        padding: oxide_ui::kit::taffy::Rect {
+            left: pad(32.0),
+            right: pad(32.0),
+            top: pad(24.0),
+            bottom: pad(48.0),
+        },
+        gap: Size {
+            width: pad(0.0),
+            height: pad(16.0),
+        },
+        ..Default::default()
+    }
+}
+
+fn row_style(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::CENTER,
+        gap: Size {
+            width: LengthPercentage::length(gap),
+            height: LengthPercentage::length(gap),
+        },
+        ..Default::default()
+    }
+}
+
+fn wrap_style(gap: f32) -> Style {
+    Style {
+        flex_wrap: FlexWrap::Wrap,
+        ..row_style(gap)
+    }
+}
+
+fn column_style(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        gap: Size {
+            width: LengthPercentage::length(gap),
+            height: LengthPercentage::length(gap),
+        },
+        ..Default::default()
+    }
+}
+
+fn padded(mut s: Style, h: f32, v: f32) -> Style {
+    s.padding = oxide_ui::kit::taffy::Rect {
+        left: LengthPercentage::length(h),
+        right: LengthPercentage::length(h),
+        top: LengthPercentage::length(v),
+        bottom: LengthPercentage::length(v),
+    };
+    s
+}
+
+/// Takes the room left in a row.
+fn spacer() -> Panel {
+    Panel::new(Style {
+        flex_grow: 1.0,
+        ..Default::default()
+    })
+}
+
+/// Fills the width it's given, shrinking below its content.
+fn grow(mut s: Style) -> Style {
+    s.flex_grow = 1.0;
+    s.flex_basis = Dimension::length(0.0);
+    s.min_size.width = LengthPercentageAuto::length(0.0);
+    s
+}
+
+fn muted(text: impl Into<String>) -> Label {
+    Label::new(text).color(theme::TEXT_MUTED)
+}
+
+fn bold(text: impl Into<String>) -> Label {
+    Label::new(text).bold()
+}
+
+fn mono() -> TextStyle {
+    let mut s = ui_style(theme::UI_FONT_SIZE - 1.0);
+    s.family = theme::MONO_FONT.into();
+    s
+}
+
+fn open_url(url: &str) {
+    if !url.is_empty() {
+        oxide_ui::open_url(url);
+    }
+}
+
+/// A label's colour from GitHub's `rrggbb`.
+fn hex(c: &str) -> Color {
+    u32::from_str_radix(c.trim_start_matches('#'), 16)
+        .map(Color::hex)
+        .unwrap_or(Color::hex(0x808080))
+}
+
+/// Black or white text, whichever reads on `c`.
+fn text_on(c: Color) -> Color {
+    let l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if l > 0.55 {
+        Color::hex(0x1f2328)
+    } else {
+        Color::hex(0xffffff)
+    }
+}
+
+/// A check state's icon (none while it runs: a spinner shows instead).
+fn check_icon(s: CheckState) -> Option<&'static Icon> {
+    Some(match s {
+        CheckState::Success => oxide_ui::icons::test_passed(),
+        CheckState::Failure => oxide_ui::icons::test_failed(),
+        CheckState::Cancelled => oxide_ui::icons::test_terminated(),
+        CheckState::Skipped => oxide_ui::icons::test_ignored(),
+        CheckState::Neutral => oxide_ui::icons::test_not_run(),
+        CheckState::Pending => return None,
+    })
+}
+
+fn check_name(s: CheckState) -> &'static str {
+    match s {
+        CheckState::Success => "Successful",
+        CheckState::Failure => "Failing",
+        CheckState::Cancelled => "Canceled",
+        CheckState::Skipped => "Skipped",
+        CheckState::Neutral => "Neutral",
+        CheckState::Pending => "In progress",
+    }
+}
+
+/// Builds a page's widgets, keeping what arrives later (pictures).
+struct Builder<'a> {
+    tree: &'a mut WidgetTree,
+    shared: Rc<RefCell<Shared>>,
+    env: &'a Env,
+    avatars: Vec<(String, WidgetId)>,
+    docs: Vec<WidgetId>,
+    composer: Option<WidgetId>,
+}
+
+impl Builder<'_> {
+    fn add(&mut self, parent: WidgetId, w: impl Widget + 'static) -> WidgetId {
+        self.tree.add_child(parent, w)
+    }
+
+    fn panel(&mut self, parent: WidgetId, style: Style) -> WidgetId {
+        self.tree.add_child(parent, Panel::new(style))
+    }
+
+    /// A click that asks the workbench (or the page) for something.
+    fn asker(&self, ask: PrAsk) -> impl FnMut(&mut EventCx) + 'static {
+        let s = self.shared.clone();
+        move |_| s.borrow_mut().asks.push(ask.clone())
+    }
+
+    /// A click that opens a menu of asks under what was clicked.
+    fn menu(&self, items: Vec<(String, PrAsk)>) -> impl FnMut(&mut EventCx) + 'static {
+        let s = self.shared.clone();
+        move |cx| {
+            let b = cx.bounds();
+            s.borrow_mut()
+                .asks
+                .push(PrAsk::Menu(items.clone(), (b.x, b.y + b.h + 2.0)));
+        }
+    }
+
+    fn page(&self, n: u64, a: PageAsk) -> PrAsk {
+        PrAsk::Page(n, a)
+    }
+
+    fn avatar(&mut self, parent: WidgetId, p: &Person, size: f32) -> WidgetId {
+        let url = avatar_url(&p.avatar);
+        let mut a = Avatar::new(p.login.clone(), size);
+        if !url.is_empty()
+            && let Some(img) = (self.env.images)(&url)
+            && let DocImage::Pixels(f) | DocImage::Scaled(f, _) = &*img
+        {
+            a.set_image(f.clone());
+        }
+        let id = self.add(parent, a);
+        if !url.is_empty() {
+            self.avatars.push((url, id));
+        }
+        id
+    }
+
+    fn markdown(&mut self, parent: WidgetId, text: &str) -> WidgetId {
+        let text = if text.trim().is_empty() {
+            "*No description provided.*"
+        } else {
+            text
+        };
+        let mut d = DocPopup::embedded(text, Some(&self.env.styler)).on_link(open_url);
+        d.set_images(Some(self.env.images.clone()));
+        let id = self.add(parent, d);
+        self.docs.push(id);
+        id
+    }
+
+    fn ago(&mut self, parent: WidgetId, prefix: &str, iso: &str) -> WidgetId {
+        let mut l = muted(format!("{prefix}{}", github_pr::ago(iso, self.env.now)));
+        l.set_tooltip(Some(github_pr::long_date(iso)));
+        self.add(parent, l)
+    }
+
+    // ── Header and tabs ──
+
+    fn header(&mut self, parent: WidgetId, d: &PrPage) {
+        let pr = &d.pr;
+        let top = self.panel(parent, {
+            let mut s = row_style(12.0);
+            s.align_items = AlignItems::FLEX_START;
+            s
+        });
+        let title = self.panel(top, grow(column_style(8.0)));
+        let line = self.panel(title, wrap_style(8.0));
+        self.add(line, Label::new(pr.title.clone()).size(26.0));
+        self.add(
+            line,
+            Label::new(format!("#{}", pr.number))
+                .size(26.0)
+                .color(theme::TEXT_MUTED),
+        );
+        let actions = self.panel(top, row_style(8.0));
+        if pr.state == "open" {
+            let menu = self.menu(vec![
+                ("Checkout".into(), PrAsk::Checkout(pr.clone())),
+                (
+                    "Checkout in Worktree".into(),
+                    PrAsk::CheckoutWorktree(pr.clone()),
+                ),
+            ]);
+            self.add(
+                actions,
+                Button::new("Checkout")
+                    .on_click(self.asker(PrAsk::Checkout(pr.clone())))
+                    .menu(menu)
+                    .menu_titled("Checkout options"),
+            );
+        }
+        self.add(
+            actions,
+            Button::new("Open in Browser").on_click(self.asker(PrAsk::Browser(pr.clone()))),
+        );
+        let sub = self.panel(title, wrap_style(6.0));
+        let (state, fill) = match pr.status() {
+            "Merged" => ("Merged", theme::PR_MERGED),
+            "Closed" => ("Closed", theme::PR_CLOSED),
+            "Draft" => ("Draft", theme::PR_DRAFT),
+            _ => ("Open", theme::PR_OPEN),
+        };
+        self.add(
+            sub,
+            Chip::new(state)
+                .fill(fill)
+                .color(theme::PR_PILL_TEXT)
+                .bold()
+                .height(30.0),
+        );
+        self.add(sub, bold(pr.author.clone()));
+        let n = d.commit_count;
+        let commits = if n == 1 {
+            "1 commit".to_string()
+        } else {
+            format!("{n} commits")
+        };
+        let verb = if pr.merged {
+            "merged"
+        } else {
+            "wants to merge"
+        };
+        self.add(sub, muted(format!("{verb} {commits} into")));
+        self.branch(sub, &pr.base_ref);
+        self.add(sub, muted("from"));
+        let head = if pr.head_repo.is_empty() || pr.head_repo == repo_of(&pr.url) {
+            pr.head_ref.clone()
+        } else {
+            format!(
+                "{}:{}",
+                pr.head_repo.split('/').next().unwrap_or(""),
+                pr.head_ref
+            )
+        };
+        self.branch(sub, &head);
+    }
+
+    /// A branch's name: copied when clicked.
+    fn branch(&mut self, parent: WidgetId, name: &str) {
+        let copy = name.to_string();
+        self.add(
+            parent,
+            Chip::new(name)
+                .mono()
+                .fill(theme::FILL)
+                .color(theme::LINK)
+                .tooltip("Copy the branch's name")
+                .on_click(move |_| oxide_ui::clipboard::set(&copy)),
+        );
+    }
+
+    fn tabs(&mut self, parent: WidgetId, d: &PrPage, tab: Tab) {
+        let n = d.pr.number;
+        let row = self.panel(parent, row_style(0.0));
+        let items = vec![
+            ("Conversation".to_string(), d.conversation_count()),
+            ("Commits".to_string(), d.commit_count as usize),
+            ("Checks".to_string(), d.checks.len()),
+            ("Files changed".to_string(), d.changed_files as usize),
+        ];
+        let selected = match tab {
+            Tab::Conversation => 0,
+            Tab::Commits => 1,
+            Tab::Checks => 2,
+        };
+        let s = self.shared.clone();
+        let pr = d.pr.clone();
+        self.add(
+            row,
+            PageTabs::new(items, selected).on_select(move |i| {
+                let ask = match i {
+                    0 => PrAsk::Page(n, PageAsk::Tab(Tab::Conversation)),
+                    1 => PrAsk::Page(n, PageAsk::Tab(Tab::Commits)),
+                    2 => PrAsk::Page(n, PageAsk::Tab(Tab::Checks)),
+                    _ => PrAsk::Review(pr.clone()),
+                };
+                s.borrow_mut().asks.push(ask);
+            }),
+        );
+        self.add(row, spacer());
+        self.add(
+            row,
+            Label::new(format!("+{}", d.additions)).color(theme::VCS_ADDED),
+        );
+        self.add(
+            row,
+            Label::new(format!("  \u{2212}{}", d.deletions)).color(theme::VCS_DELETED),
+        );
+        self.add(parent, Hairline(theme::BORDER.into()));
+    }
+
+    // ── The conversation ──
+
+    fn conversation(&mut self, main: WidgetId, page: &Page) {
+        let d = &page.data;
+        self.comment_row(main, &d.description, d, "opened this pull request");
+        let mut commits: Vec<&github_pr::Commit> = Vec::new();
+        for item in &d.items {
+            if let Item::Commit(c) = item {
+                commits.push(c);
+                continue;
+            }
+            if !commits.is_empty() {
+                self.commit_group(main, &std::mem::take(&mut commits));
+            }
+            match item {
+                Item::Comment(c) => self.comment_row(main, c, d, "commented"),
+                Item::Review(c, state) => self.review(main, c, state, page),
+                Item::Event { actor, at, what } => self.event(main, actor, at, what),
+                Item::Commit(_) => {}
+            }
+        }
+        if !commits.is_empty() {
+            self.commit_group(main, &commits);
+        }
+        self.merge_box(main, page);
+        self.composer(main, page);
+    }
+
+    /// A comment beside its author: their avatar, a card with who and
+    /// when on top, the text, and its reactions.
+    fn comment_row(&mut self, parent: WidgetId, c: &Comment, d: &PrPage, verb: &str) {
+        let row = self.panel(parent, {
+            let mut s = row_style(GUTTER);
+            s.align_items = AlignItems::FLEX_START;
+            s
+        });
+        self.avatar(row, &c.author, AVATAR);
+        let mine = c.author.login == d.viewer.login;
+        let card = self.card(row, if mine { theme::ACCENT } else { theme::BORDER });
+        let head = self.card_header(card, mine);
+        self.add(head, bold(c.author.login.clone()));
+        self.ago(head, &format!("{verb} "), &c.created);
+        if c.edited {
+            self.add(head, muted("\u{b7} edited"));
+        }
+        self.add(head, spacer());
+        if c.author.login == d.pr.author && verb != "opened this pull request" {
+            self.add(head, badge("Author"));
+        }
+        if let Some(a) = github_pr::association(&c.association) {
+            self.add(head, badge(a));
+        }
+        self.reaction_button(head, d.pr.number, &c.id);
+        let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
+        self.markdown(body, &c.body);
+        self.reactions(body, d.pr.number, c);
+    }
+
+    /// The reactions under a comment, each a pill you can add yourself to
+    /// or leave.
+    fn reactions(&mut self, parent: WidgetId, n: u64, c: &Comment) {
+        if c.reactions.is_empty() {
+            return;
+        }
+        let row = self.panel(parent, wrap_style(6.0));
+        for r in &c.reactions {
+            let ask = PrAsk::React {
+                pr: n,
+                subject: c.id.clone(),
+                content: r.content.clone(),
+                add: !r.mine,
+            };
+            let mut chip = Chip::new(format!("{} {}", r.emoji(), r.count))
+                .edge(if r.mine { theme::ACCENT } else { theme::BORDER })
+                .on_click(self.asker(ask));
+            if r.mine {
+                chip = chip.fill_paint(Paint::Faded(theme::ACCENT, 0.15));
+            }
+            self.add(
+                row,
+                chip.tooltip(if r.mine {
+                    "Remove your reaction"
+                } else {
+                    "Add your reaction"
+                }),
+            );
+        }
+    }
+
+    /// The smiley that adds a reaction: a menu of GitHub's.
+    fn reaction_button(&mut self, parent: WidgetId, n: u64, subject: &str) {
+        let items = github_pr::REACTIONS
+            .iter()
+            .map(|(content, emoji)| {
+                (
+                    format!("{emoji}  {}", reaction_name(content)),
+                    PrAsk::React {
+                        pr: n,
+                        subject: subject.to_string(),
+                        content: content.to_string(),
+                        add: true,
+                    },
+                )
+            })
+            .collect();
+        let menu = self.menu(items);
+        self.add(
+            parent,
+            Chip::new("\u{263a}\u{fe0e}+")
+                .color(theme::TEXT_MUTED)
+                .tooltip("Add a reaction")
+                .on_click(menu),
+        );
+    }
+
+    /// A card: a bordered, rounded column on the page's background.
+    fn card(&mut self, parent: WidgetId, edge: Token) -> WidgetId {
+        self.tree.add_child(
+            parent,
+            Panel::new(grow(column_style(0.0)))
+                .background(theme::BG)
+                .border(1.0, edge)
+                .rounded(6.0)
+                .clipping(),
+        )
+    }
+
+    /// A card's header strip: who and when, then a hairline.
+    fn card_header(&mut self, card: WidgetId, mine: bool) -> WidgetId {
+        let head = self.tree.add_child(
+            card,
+            Panel::new(padded(row_style(6.0), 16.0, 8.0)).background(if mine {
+                Paint::Faded(theme::ACCENT, 0.1)
+            } else {
+                theme::FILL_SUBTLE.into()
+            }),
+        );
+        self.add(
+            card,
+            Hairline(if mine { theme::ACCENT } else { theme::BORDER }.into()),
+        );
+        head
+    }
+
+    /// An event's line on the rail: its icon in a disc, who, what, when.
+    fn event_line(
+        &mut self,
+        parent: WidgetId,
+        icon: &Icon,
+        fill: Option<Token>,
+        actor: &Person,
+        at: &str,
+    ) -> WidgetId {
+        let row = self.panel(parent, {
+            let mut s = wrap_style(6.0);
+            s.padding.left = LengthPercentage::length(RAIL_X - DISC / 2.0);
+            s
+        });
+        self.add(row, Disc::new(icon.clone(), DISC, fill));
+        self.avatar(row, actor, 20.0);
+        self.add(row, bold(actor.login.clone()));
+        // The time goes last: the caller adds what happened, then
+        // `ago` (`end_event`).
+        let _ = at;
+        row
+    }
+
+    fn event(&mut self, parent: WidgetId, actor: &Person, at: &str, what: &PrEvent) {
+        use oxide_ui::icons as i;
+        let (icon, fill) = match what {
+            PrEvent::Labeled(_) | PrEvent::Unlabeled(_) => (i::vcs_tag(), None),
+            PrEvent::Assigned(_) | PrEvent::Unassigned(_) | PrEvent::ReviewRequested(_) => {
+                (i::general_user(), None)
+            }
+            PrEvent::ForcePushed { .. } => (i::vcs_push(), None),
+            PrEvent::Merged { .. } => (i::tool_window_pull_requests(), Some(theme::PR_MERGED)),
+            PrEvent::Closed => (i::tool_window_pull_requests(), Some(theme::PR_CLOSED)),
+            PrEvent::Reopened | PrEvent::ReadyForReview => {
+                (i::tool_window_pull_requests(), Some(theme::PR_OPEN))
+            }
+            PrEvent::ConvertedToDraft => (i::tool_window_pull_requests(), None),
+            PrEvent::BranchDeleted(_) => (i::vcs_branch(), None),
+            PrEvent::Renamed { .. } => (i::edit(), None),
+            PrEvent::Referenced { .. } => (i::vcs_incoming(), None),
+        };
+        let row = self.event_line(parent, icon, fill, actor, at);
+        match what {
+            PrEvent::Labeled(t) | PrEvent::Unlabeled(t) => {
+                let verb = if matches!(what, PrEvent::Labeled(_)) {
+                    "added the"
+                } else {
+                    "removed the"
+                };
+                self.add(row, muted(verb));
+                self.add(row, label_chip(&t.name, &t.color));
+                self.add(row, muted("label"));
+            }
+            PrEvent::Assigned(who) => {
+                self.add(row, muted("assigned"));
+                self.add(row, bold(who.clone()));
+            }
+            PrEvent::Unassigned(who) => {
+                self.add(row, muted("unassigned"));
+                self.add(row, bold(who.clone()));
+            }
+            PrEvent::ReviewRequested(who) => {
+                self.add(row, muted("requested a review from"));
+                self.add(row, bold(who.clone()));
+            }
+            PrEvent::ForcePushed { before, after } => {
+                self.add(row, muted("force-pushed the branch from"));
+                self.add(row, Chip::new(before.clone()).mono().fill(theme::FILL));
+                self.add(row, muted("to"));
+                self.add(row, Chip::new(after.clone()).mono().fill(theme::FILL));
+            }
+            PrEvent::Merged { commit, into } => {
+                self.add(row, muted("merged commit"));
+                self.add(row, Chip::new(commit.clone()).mono().fill(theme::FILL));
+                self.add(row, muted("into"));
+                self.branch(row, into);
+            }
+            PrEvent::Closed => {
+                self.add(row, muted("closed this"));
+            }
+            PrEvent::Reopened => {
+                self.add(row, muted("reopened this"));
+            }
+            PrEvent::ReadyForReview => {
+                self.add(row, muted("marked this pull request as ready for review"));
+            }
+            PrEvent::ConvertedToDraft => {
+                self.add(row, muted("marked this pull request as draft"));
+            }
+            PrEvent::BranchDeleted(b) => {
+                self.add(row, muted("deleted the"));
+                self.branch(row, b);
+                self.add(row, muted("branch"));
+            }
+            PrEvent::Renamed { from, to } => {
+                self.add(row, muted("changed the title"));
+                self.add(row, Label::new(from.clone()).color(theme::TEXT_MUTED));
+                self.add(row, Label::new(to.clone()));
+            }
+            PrEvent::Referenced { title, number, url } => {
+                self.add(row, muted("mentioned this in"));
+                let u = url.clone();
+                self.add(
+                    row,
+                    Link::new(format!("{title} #{number}")).on_click(move |_| open_url(&u)),
+                );
+            }
+        }
+        self.ago(row, "", at);
+    }
+
+    /// Commits pushed together: who added how many, then each.
+    fn commit_group(&mut self, parent: WidgetId, commits: &[&github_pr::Commit]) {
+        let first = commits[0];
+        let row = self.event_line(parent, oxide_ui::icons::vcs_push(), None, &first.author, "");
+        let n = commits.len();
+        self.add(
+            row,
+            muted(if n == 1 {
+                "added 1 commit".to_string()
+            } else {
+                format!("added {n} commits")
+            }),
+        );
+        self.ago(row, "", &first.date);
+        let list = self.panel(parent, {
+            let mut s = column_style(4.0);
+            s.padding.left = LengthPercentage::length(RAIL_X - 10.0);
+            s
+        });
+        for c in commits {
+            self.commit_line(list, c, false);
+        }
+    }
+
+    /// A commit: its dot on the rail, its headline (it opens), its checks
+    /// and its short hash (copied when clicked).
+    fn commit_line(&mut self, parent: WidgetId, c: &github_pr::Commit, author: bool) {
+        let row = self.panel(parent, row_style(8.0));
+        self.add(
+            row,
+            Disc::new(oxide_ui::icons::vcs_commit().clone(), 20.0, None),
+        );
+        if author {
+            self.avatar(row, &c.author, 20.0);
+        }
+        let (oid, url) = (c.oid.clone(), c.url.clone());
+        let s = self.shared.clone();
+        self.add(
+            row,
+            Chip::new(c.headline.clone())
+                .color(theme::TEXT)
+                .plain()
+                .tooltip("Show the commit")
+                .on_click(move |_| {
+                    s.borrow_mut()
+                        .asks
+                        .push(PrAsk::OpenCommit(oid.clone(), url.clone()))
+                }),
+        );
+        if author {
+            self.add(row, muted(format!("{} committed", c.author.login)));
+            self.ago(row, "", &c.date);
+        }
+        self.add(row, spacer());
+        if let Some(st) = c.checks {
+            self.state_icon(row, st);
+        }
+        let short: String = c.oid.chars().take(7).collect();
+        let full = c.oid.clone();
+        self.add(
+            row,
+            Chip::new(short)
+                .mono()
+                .color(theme::TEXT_MUTED)
+                .tooltip("Copy the full hash")
+                .on_click(move |_| oxide_ui::clipboard::set(&full)),
+        );
+    }
+
+    fn state_icon(&mut self, parent: WidgetId, s: CheckState) {
+        match check_icon(s) {
+            Some(icon) => {
+                self.add(parent, Glyph::new(icon.clone(), 16.0).named(check_name(s)));
+            }
+            None => {
+                let b = self.panel(
+                    parent,
+                    Style {
+                        flex_shrink: 0.0,
+                        size: Size {
+                            width: Dimension::length(16.0),
+                            height: Dimension::length(16.0),
+                        },
+                        align_items: AlignItems::CENTER,
+                        justify_content: JustifyContent::CENTER,
+                        ..Default::default()
+                    },
+                );
+                self.add(b, Spinner::default());
+            }
+        }
+    }
+
+    /// A review: what they decided on the rail, then its text and the
+    /// threads it started, in a card beside the rail.
+    fn review(&mut self, parent: WidgetId, c: &Comment, state: &str, page: &Page) {
+        let d = &page.data;
+        let threads: Vec<&PageThread> = d.threads_of(&c.id).collect();
+        if state == "PENDING"
+            || (state == "COMMENTED" && c.body.trim().is_empty() && threads.is_empty())
+        {
+            return;
+        }
+        let (icon, fill, verb) = match state {
+            "APPROVED" => (
+                oxide_ui::icons::test_passed(),
+                Some(theme::PR_OPEN),
+                "approved these changes",
+            ),
+            "CHANGES_REQUESTED" => (
+                oxide_ui::icons::test_failed(),
+                Some(theme::PR_CLOSED),
+                "requested changes",
+            ),
+            "DISMISSED" => (
+                oxide_ui::icons::general_remove(),
+                None,
+                "had a review dismissed",
+            ),
+            _ => (oxide_ui::icons::gutter_note(), None, "reviewed"),
+        };
+        let row = self.event_line(parent, icon, fill, &c.author, &c.created);
+        self.add(row, muted(verb));
+        self.ago(row, "", &c.created);
+        if c.body.trim().is_empty() && threads.is_empty() {
+            return;
+        }
+        let inner = self.panel(parent, {
+            let mut s = column_style(12.0);
+            s.padding.left = LengthPercentage::length(AVATAR + GUTTER);
+            s
+        });
+        if !c.body.trim().is_empty() {
+            let card = self.card(inner, theme::BORDER);
+            let head = self.card_header(card, false);
+            self.add(head, bold(c.author.login.clone()));
+            self.add(head, muted("left a comment"));
+            self.add(head, spacer());
+            if let Some(a) = github_pr::association(&c.association) {
+                self.add(head, badge(a));
+            }
+            self.reaction_button(head, d.pr.number, &c.id);
+            let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
+            self.markdown(body, &c.body);
+            self.reactions(body, d.pr.number, c);
+        }
+        for t in threads {
+            self.thread(inner, t, page);
+        }
+    }
+
+    /// A thread on a line: the file, the lines it's about, its comments;
+    /// folded when resolved, until it's opened.
+    fn thread(&mut self, parent: WidgetId, t: &PageThread, page: &Page) {
+        let n = page.data.pr.number;
+        let card = self.card(parent, theme::BORDER);
+        let head = self.card_header(card, false);
+        let mut path = Label::new(t.path.clone()).text_style(mono()).elide();
+        if let Some(l) = t.line {
+            path.set_tooltip(Some(format!("{}:{l}", t.path)));
+        }
+        self.add(head, path);
+        if t.outdated {
+            self.add(head, badge("Outdated"));
+        }
+        self.add(head, spacer());
+        let open = !t.resolved || page.resolved_open.contains(&t.id);
+        if t.resolved {
+            self.add(head, badge("Resolved"));
+            let ask = self.page(n, PageAsk::Resolved(t.id.clone()));
+            self.add(
+                head,
+                Link::new(if open {
+                    "Hide resolved"
+                } else {
+                    "Show resolved"
+                })
+                .on_click(self.asker(ask)),
+            );
+        }
+        if !open {
+            return;
+        }
+        if !t.hunk.is_empty() {
+            let lines: Vec<&str> = t.hunk.lines().collect();
+            let tail = lines[lines.len().saturating_sub(4)..].join("\n");
+            let hunk = self.panel(card, padded(column_style(0.0), 8.0, 4.0));
+            self.markdown(hunk, &format!("```diff\n{tail}\n```"));
+        }
+        let list = self.panel(card, padded(column_style(10.0), 16.0, 12.0));
+        for (i, c) in t.comments.iter().enumerate() {
+            if i > 0 {
+                self.add(list, Hairline(theme::BORDER.into()));
+            }
+            let row = self.panel(list, {
+                let mut s = row_style(10.0);
+                s.align_items = AlignItems::FLEX_START;
+                s
+            });
+            self.avatar(row, &c.author, 24.0);
+            let col = self.panel(row, grow(column_style(4.0)));
+            let who = self.panel(col, row_style(6.0));
+            self.add(who, bold(c.author.login.clone()));
+            self.ago(who, "", &c.created);
+            self.add(who, spacer());
+            self.reaction_button(who, n, &c.id);
+            self.markdown(col, &c.body);
+            self.reactions(col, n, c);
+        }
+        let foot = self.panel(list, row_style(8.0));
+        self.add(
+            foot,
+            Link::new("Reply in the review")
+                .on_click(self.asker(PrAsk::Review(page.data.pr.clone()))),
+        );
+    }
+
+    // ── The merge box ──
+
+    fn merge_box(&mut self, parent: WidgetId, page: &Page) {
+        let d = &page.data;
+        let pr = &d.pr;
+        let (fill, edge) = if pr.merged {
+            (theme::PR_MERGED, theme::PR_MERGED)
+        } else if pr.state != "open" {
+            (theme::PR_CLOSED, theme::PR_CLOSED)
+        } else if pr.draft || d.mergeable == "CONFLICTING" {
+            (theme::PR_DRAFT, theme::BORDER)
+        } else {
+            (theme::PR_OPEN, theme::BORDER)
+        };
+        let row = self.panel(parent, {
+            let mut s = row_style(GUTTER);
+            s.align_items = AlignItems::FLEX_START;
+            s
+        });
+        self.add(
+            row,
+            Disc::new(
+                oxide_ui::icons::tool_window_pull_requests().clone(),
+                AVATAR,
+                Some(fill),
+            ),
+        );
+        let card = self.card(row, edge);
+        if pr.merged || pr.state != "open" {
+            let (title, sub) = if pr.merged {
+                (
+                    "Pull request successfully merged and closed".to_string(),
+                    format!(
+                        "You're all set: the {} branch can be safely deleted.",
+                        pr.head_ref
+                    ),
+                )
+            } else {
+                (
+                    "Closed with unmerged commits".to_string(),
+                    format!(
+                        "This pull request is closed, but the {} branch has unmerged commits.",
+                        pr.head_ref
+                    ),
+                )
+            };
+            let sec = self.section(card, None, &title, &sub);
+            self.add(
+                sec,
+                Button::new("Delete Branch").on_click(self.asker(PrAsk::DeleteBranch(pr.clone()))),
+            );
+            return;
+        }
+        // Reviews.
+        let (icon, title, sub) = match d.review_decision.as_deref() {
+            Some("APPROVED") => (
+                Some(oxide_ui::icons::test_passed()),
+                "Changes approved",
+                "This pull request has the approvals it needs.".to_string(),
+            ),
+            Some("CHANGES_REQUESTED") => {
+                let n = d
+                    .reviewers
+                    .iter()
+                    .filter(|r| r.state.as_deref() == Some("CHANGES_REQUESTED"))
+                    .count();
+                (
+                    Some(oxide_ui::icons::test_failed()),
+                    "Changes requested",
+                    if n == 1 {
+                        "1 review is requesting changes.".to_string()
+                    } else {
+                        format!("{n} reviews are requesting changes.")
+                    },
+                )
+            }
+            Some("REVIEW_REQUIRED") => (
+                Some(oxide_ui::icons::status_warning()),
+                "Review required",
+                "At least one approving review is required to merge.".to_string(),
+            ),
+            _ => (
+                None,
+                "No review required",
+                if d.reviewers.is_empty() {
+                    "No one has been asked to review.".to_string()
+                } else {
+                    let names: Vec<_> = d
+                        .reviewers
+                        .iter()
+                        .map(|r| r.person.login.as_str())
+                        .collect();
+                    format!("Reviewers: {}", names.join(", "))
+                },
+            ),
+        };
+        self.section(card, icon, title, &sub);
+        // Checks.
+        if !d.checks.is_empty() {
+            self.add(card, Hairline(theme::BORDER.into()));
+            let count = |s: CheckState| d.checks.iter().filter(|c| c.state == s).count();
+            let failing = d.checks.iter().filter(|c| c.state.failing()).count();
+            let pending = count(CheckState::Pending);
+            let passed = count(CheckState::Success);
+            let skipped = count(CheckState::Skipped) + count(CheckState::Neutral);
+            let (icon, title) = if failing > 0 {
+                (
+                    Some(oxide_ui::icons::test_failed()),
+                    "Some checks were not successful",
+                )
+            } else if pending > 0 {
+                (None, "Some checks haven't completed yet")
+            } else {
+                (
+                    Some(oxide_ui::icons::test_passed()),
+                    "All checks have passed",
+                )
+            };
+            let mut parts = Vec::new();
+            for (k, word) in [
+                (failing, "failing"),
+                (pending, "in progress"),
+                (skipped, "skipped"),
+                (passed, "successful"),
+            ] {
+                if k > 0 {
+                    parts.push(format!("{k} {word}"));
+                }
+            }
+            let sub = format!(
+                "{} check{}",
+                parts.join(", "),
+                if d.checks.len() == 1 { "" } else { "s" }
+            );
+            let sec = self.section(card, icon, title, &sub);
+            if icon.is_none() {
+                // A spinner in the icon's place.
+                if let Some(&first) = self.tree.children(sec).first() {
+                    self.state_icon(first, CheckState::Pending);
+                }
+            }
+            let ask = self.page(pr.number, PageAsk::Checks);
+            self.add(
+                sec,
+                Link::new(if page.checks_open {
+                    "Hide all checks"
+                } else {
+                    "Show all checks"
+                })
+                .on_click(self.asker(ask)),
+            );
+            if page.checks_open {
+                let list = self.tree.add_child(
+                    card,
+                    Panel::new(padded(column_style(0.0), 16.0, 4.0)).background(theme::FILL_SUBTLE),
+                );
+                for c in &d.checks {
+                    self.check_row(list, c);
+                }
+            }
+        }
+        // Whether it can be merged.
+        self.add(card, Hairline(theme::BORDER.into()));
+        if pr.draft {
+            let sec = self.section(
+                card,
+                Some(oxide_ui::icons::status_info()),
+                "This pull request is still a work in progress",
+                "Draft pull requests cannot be merged.",
+            );
+            self.add(
+                sec,
+                Button::new("Ready for Review").on_click(self.asker(PrAsk::Ready(pr.clone()))),
+            );
+            return;
+        }
+        let conflicting = d.mergeable == "CONFLICTING";
+        let (icon, title, sub) = match (d.mergeable.as_str(), d.merge_state.as_str()) {
+            ("CONFLICTING", _) | (_, "DIRTY") => (
+                Some(oxide_ui::icons::test_failed()),
+                "This branch has conflicts that must be resolved",
+                "Resolve them locally (Checkout), then push.".to_string(),
+            ),
+            ("UNKNOWN", _) | (_, "UNKNOWN") => (
+                None,
+                "Checking for the ability to merge automatically\u{2026}",
+                "Hang on, GitHub is working it out.".to_string(),
+            ),
+            (_, "BEHIND") => (
+                Some(oxide_ui::icons::status_warning()),
+                "This branch is out-of-date with the base branch",
+                format!(
+                    "Merge the latest changes from {} into this branch.",
+                    pr.base_ref
+                ),
+            ),
+            (_, "BLOCKED") => (
+                Some(oxide_ui::icons::status_warning()),
+                "Merging is blocked",
+                "The base branch's rules aren't met yet.".to_string(),
+            ),
+            _ => (
+                Some(oxide_ui::icons::test_passed()),
+                "This branch has no conflicts with the base branch",
+                "Merging can be performed automatically.".to_string(),
+            ),
+        };
+        let sec = self.section(card, icon, title, &sub);
+        if icon.is_none()
+            && let Some(&first) = self.tree.children(sec).first()
+        {
+            self.state_icon(first, CheckState::Pending);
+        }
+        if d.merge_state == "BEHIND" {
+            self.add(
+                sec,
+                Button::new("Update Branch").on_click(self.asker(PrAsk::UpdateBranch(pr.clone()))),
+            );
+        }
+        // Merge, or confirm it.
+        let foot = self.tree.add_child(
+            card,
+            Panel::new(padded(column_style(8.0), 16.0, 12.0)).background(theme::FILL_SUBTLE),
+        );
+        match page.confirm {
+            Some(m) => {
+                let text = page.merge_text.clone();
+                let t = text.borrow().clone();
+                let (t1, t2) = (text.clone(), text.clone());
+                let mut title = TextField::new("Commit title")
+                    .on_change(move |_, s| t1.borrow_mut().0 = s.to_string());
+                title.set_text(t.0);
+                self.add(foot, title);
+                let mut body = TextField::new("Commit message")
+                    .max_lines(10)
+                    .min_lines(3)
+                    .on_change(move |_, s| t2.borrow_mut().1 = s.to_string());
+                body.set_text(t.1);
+                self.add(foot, body);
+                let buttons = self.panel(foot, row_style(8.0));
+                let (s, p) = (self.shared.clone(), pr.clone());
+                self.add(
+                    buttons,
+                    Button::new(match m {
+                        "squash" => "Confirm Squash and Merge",
+                        "rebase" => "Confirm Rebase and Merge",
+                        _ => "Confirm Merge",
+                    })
+                    .default_button()
+                    .on_click(move |_| {
+                        let (title, message) = text.borrow().clone();
+                        s.borrow_mut()
+                            .asks
+                            .push(PrAsk::Merge(p.clone(), m, title, message));
+                    }),
+                );
+                let ask = self.page(pr.number, PageAsk::Confirm(None));
+                self.add(buttons, Button::new("Cancel").on_click(self.asker(ask)));
+            }
+            None => {
+                let buttons = self.panel(foot, row_style(8.0));
+                let methods: Vec<(String, PrAsk)> = [
+                    ("merge", d.methods.merge),
+                    ("squash", d.methods.squash),
+                    ("rebase", d.methods.rebase),
+                ]
+                .into_iter()
+                .filter(|(_, ok)| *ok)
+                .map(|(m, _)| {
+                    (
+                        method_title(m).to_string(),
+                        PrAsk::Page(pr.number, PageAsk::Method(m)),
+                    )
+                })
+                .collect();
+                let ask = self.page(pr.number, PageAsk::Confirm(Some(page.method)));
+                let mut b = Button::new(method_title(page.method))
+                    .default_button()
+                    .on_click(self.asker(ask));
+                if methods.len() > 1 {
+                    b = b
+                        .menu(self.menu(methods))
+                        .menu_titled("Choose how to merge");
+                }
+                let id = self.add(buttons, b);
+                // As GitHub: not while it conflicts or its rules block it.
+                if (conflicting || d.merge_state == "BLOCKED" || d.merge_state == "DIRTY")
+                    && let Some(b) = self.tree.get_mut::<Button>(id)
+                {
+                    b.set_enabled(false);
+                }
+                self.add(
+                    buttons,
+                    muted("You can also merge it on the command line after Checkout."),
+                );
+            }
+        }
+    }
+
+    /// A merge box's section: an icon, a title and what it means, with
+    /// room after for a button. The row, its first child the icon's place.
+    fn section(&mut self, card: WidgetId, icon: Option<&Icon>, title: &str, sub: &str) -> WidgetId {
+        let row = self.panel(card, padded(row_style(12.0), 16.0, 12.0));
+        let slot = self.panel(
+            row,
+            Style {
+                flex_shrink: 0.0,
+                size: Size {
+                    width: Dimension::length(16.0),
+                    height: Dimension::length(16.0),
+                },
+                ..Default::default()
+            },
+        );
+        if let Some(i) = icon {
+            self.add(slot, Glyph::new(i.clone(), 16.0));
+        }
+        let text = self.panel(row, grow(column_style(2.0)));
+        self.add(text, bold(title.to_string()));
+        self.add(text, muted(sub.to_string()).elide());
+        row
+    }
+
+    fn check_row(&mut self, parent: WidgetId, c: &github_pr::Check) {
+        let row = self.panel(parent, padded(row_style(8.0), 0.0, 6.0));
+        self.state_icon(row, c.state);
+        let name = if c.group.is_empty() {
+            c.name.clone()
+        } else {
+            format!("{} / {}", c.group, c.name)
+        };
+        self.add(row, bold(name));
+        self.add(row, muted(c.summary.clone()));
+        self.add(row, spacer());
+        if !c.url.is_empty() {
+            let u = c.url.clone();
+            self.add(row, Link::new("Details").on_click(move |_| open_url(&u)));
+        }
+    }
+
+    // ── The comment box ──
+
+    fn composer(&mut self, parent: WidgetId, page: &Page) {
+        let d = &page.data;
+        let pr = &d.pr;
+        self.add(parent, Hairline(theme::BORDER.into()));
+        let row = self.panel(parent, {
+            let mut s = row_style(GUTTER);
+            s.align_items = AlignItems::FLEX_START;
+            s
+        });
+        self.avatar(row, &d.viewer, AVATAR);
+        let card = self.card(row, theme::BORDER);
+        let head = self.card_header(card, false);
+        let s = self.shared.clone();
+        let n = pr.number;
+        // The switch at a fixed width (it fills what it's given).
+        let switch = self.panel(
+            head,
+            Style {
+                flex_shrink: 0.0,
+                size: Size {
+                    width: Dimension::length(180.0),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            },
+        );
+        self.add(
+            switch,
+            SegmentedControl::new(
+                vec!["Write".into(), "Preview".into()],
+                usize::from(page.preview),
+            )
+            .on_change(move |_, i| {
+                s.borrow_mut()
+                    .asks
+                    .push(PrAsk::Page(n, PageAsk::Preview(i == 1)));
+            }),
+        );
+        self.add(head, spacer());
+        self.add(head, muted("Markdown is supported"));
+        let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
+        let draft = page.draft.clone();
+        if page.preview {
+            let text = draft.borrow().clone();
+            self.markdown(
+                body,
+                if text.trim().is_empty() {
+                    "*Nothing to preview*"
+                } else {
+                    &text
+                },
+            );
+        } else {
+            let d2 = draft.clone();
+            let mut field = TextField::new("Add a comment")
+                .max_lines(16)
+                .min_lines(4)
+                .on_change(move |_, s| *d2.borrow_mut() = s.to_string());
+            field.set_text(draft.borrow().clone());
+            self.composer = Some(self.add(body, field));
+        }
+        let buttons = self.panel(body, {
+            let mut s = row_style(8.0);
+            s.justify_content = JustifyContent::FLEX_END;
+            s
+        });
+        let (s, p, dr) = (self.shared.clone(), pr.clone(), draft.clone());
+        if pr.state == "open" {
+            self.add(
+                buttons,
+                Button::new(if draft.borrow().trim().is_empty() {
+                    "Close Pull Request"
+                } else {
+                    "Close with Comment"
+                })
+                .outlined()
+                .on_click(move |_| {
+                    let text = std::mem::take(&mut *dr.borrow_mut());
+                    s.borrow_mut().asks.push(PrAsk::CloseWith(p.clone(), text));
+                }),
+            );
+        } else if !pr.merged {
+            self.add(
+                buttons,
+                Button::new("Reopen Pull Request")
+                    .outlined()
+                    .on_click(move |_| {
+                        let text = std::mem::take(&mut *dr.borrow_mut());
+                        s.borrow_mut().asks.push(PrAsk::ReopenWith(p.clone(), text));
+                    }),
+            );
+        }
+        let (s, p, dr) = (self.shared.clone(), pr.clone(), draft);
+        self.add(
+            buttons,
+            Button::new("Comment").default_button().on_click(move |_| {
+                let text = dr.borrow().trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                dr.borrow_mut().clear();
+                s.borrow_mut()
+                    .asks
+                    .push(PrAsk::PostComment(p.clone(), text));
+            }),
+        );
+    }
+
+    // ── The sidebar ──
+
+    fn side_heading(&mut self, parent: WidgetId, title: &str, edit: Option<PrAsk>) -> WidgetId {
+        let head = self.panel(parent, row_style(6.0));
+        self.add(
+            head,
+            Label::new(title.to_string())
+                .bold()
+                .size(theme::UI_FONT_SIZE - 1.0)
+                .color(theme::TEXT_MUTED),
+        );
+        self.add(head, spacer());
+        if let Some(ask) = edit {
+            self.add(
+                head,
+                Glyph::new(oxide_ui::icons::general_settings().clone(), 16.0)
+                    .named("Edit")
+                    .on_click(self.asker(ask)),
+            );
+        }
+        head
+    }
+
+    fn sidebar(&mut self, side: WidgetId, d: &PrPage) {
+        let pr = &d.pr;
+        let can = d.can_update && pr.state == "open";
+        // Reviewers.
+        let sec = self.panel(side, column_style(8.0));
+        self.side_heading(sec, "Reviewers", can.then(|| PrAsk::Reviewers(pr.clone())));
+        if d.reviewers.is_empty() {
+            self.add(sec, muted("No reviews"));
+        }
+        for r in &d.reviewers {
+            let row = self.panel(sec, row_style(8.0));
+            self.avatar(row, &r.person, 20.0);
+            self.add(row, Label::new(r.person.login.clone()).elide());
+            self.add(row, spacer());
+            let (icon, name) = match r.state.as_deref() {
+                Some("APPROVED") => (oxide_ui::icons::test_passed(), "Approved"),
+                Some("CHANGES_REQUESTED") => (oxide_ui::icons::test_failed(), "Requested changes"),
+                Some(_) => (oxide_ui::icons::gutter_note(), "Commented"),
+                None => (oxide_ui::icons::queued(), "Awaiting review"),
+            };
+            self.add(row, Glyph::new(icon.clone(), 16.0).named(name));
+        }
+        self.add(side, Hairline(theme::BORDER.into()));
+        // Assignees.
+        let sec = self.panel(side, column_style(8.0));
+        let names: Vec<String> = d.assignees.iter().map(|p| p.login.clone()).collect();
+        self.side_heading(
+            sec,
+            "Assignees",
+            d.can_update.then(|| PrAsk::Assignees(pr.clone(), names)),
+        );
+        if d.assignees.is_empty() {
+            self.add(sec, muted("No one assigned"));
+        }
+        for p in &d.assignees {
+            let row = self.panel(sec, row_style(8.0));
+            self.avatar(row, p, 20.0);
+            self.add(row, Label::new(p.login.clone()).elide());
+        }
+        self.add(side, Hairline(theme::BORDER.into()));
+        // Labels.
+        let sec = self.panel(side, column_style(8.0));
+        let names: Vec<String> = d.labels.iter().map(|l| l.name.clone()).collect();
+        self.side_heading(
+            sec,
+            "Labels",
+            d.can_update.then(|| PrAsk::Labels(pr.clone(), names)),
+        );
+        if d.labels.is_empty() {
+            self.add(sec, muted("None yet"));
+        } else {
+            let wrap = self.panel(sec, wrap_style(4.0));
+            for l in &d.labels {
+                self.add(wrap, label_chip(&l.name, &l.color));
+            }
+        }
+        self.add(side, Hairline(theme::BORDER.into()));
+        // Milestone.
+        let sec = self.panel(side, column_style(8.0));
+        self.side_heading(sec, "Milestone", None);
+        self.add(
+            sec,
+            match &d.milestone {
+                Some(m) => Label::new(m.clone()),
+                None => muted("No milestone"),
+            },
+        );
+        self.add(side, Hairline(theme::BORDER.into()));
+        // Participants.
+        let sec = self.panel(side, column_style(8.0));
+        let n = d.participants.len();
+        self.side_heading(
+            sec,
+            &if n == 1 {
+                "1 participant".to_string()
+            } else {
+                format!("{n} participants")
+            },
+            None,
+        );
+        let wrap = self.panel(sec, wrap_style(4.0));
+        for p in &d.participants {
+            self.avatar(wrap, p, 26.0);
+        }
+    }
+
+    // ── Commits and Checks ──
+
+    fn commits(&mut self, parent: WidgetId, d: &PrPage) {
+        if d.commits.is_empty() {
+            self.add(parent, muted("No commits"));
+            return;
+        }
+        let mut day = String::new();
+        let mut card = None;
+        for c in &d.commits {
+            let this = github_pr::long_date(&c.date);
+            if card.is_none() || this != day {
+                day = this;
+                let head = self.panel(parent, row_style(8.0));
+                self.add(
+                    head,
+                    Glyph::new(oxide_ui::icons::vcs_commit().clone(), 16.0),
+                );
+                self.add(head, muted(format!("Commits on {day}")));
+                card = Some(self.card(parent, theme::BORDER));
+            } else if let Some(card) = card {
+                self.add(card, Hairline(theme::BORDER.into()));
+            }
+            let Some(card) = card else { continue };
+            let row = self.panel(card, padded(column_style(0.0), 12.0, 8.0));
+            self.commit_line(row, c, true);
+        }
+    }
+
+    fn checks_page(&mut self, parent: WidgetId, d: &PrPage) {
+        if d.checks.is_empty() {
+            self.add(parent, muted("No checks ran on the last commit."));
+            return;
+        }
+        let count = |s: CheckState| d.checks.iter().filter(|c| c.state == s).count();
+        let failing = d.checks.iter().filter(|c| c.state.failing()).count();
+        let summary = format!(
+            "{} successful, {} failing, {} in progress, {} skipped",
+            count(CheckState::Success),
+            failing,
+            count(CheckState::Pending),
+            count(CheckState::Skipped) + count(CheckState::Neutral)
+        );
+        let head = self.panel(parent, row_style(8.0));
+        if let Some(r) = d.rollup {
+            self.state_icon(head, r);
+        }
+        self.add(head, muted(summary));
+        let mut groups: Vec<&str> = Vec::new();
+        for c in &d.checks {
+            if !groups.contains(&c.group.as_str()) {
+                groups.push(&c.group);
+            }
+        }
+        for g in groups {
+            let card = self.card(parent, theme::BORDER);
+            let h = self.card_header(card, false);
+            self.add(
+                h,
+                bold(if g.is_empty() {
+                    "Commit statuses".to_string()
+                } else {
+                    g.to_string()
+                }),
+            );
+            let list = self.panel(card, padded(column_style(0.0), 16.0, 4.0));
+            for c in d.checks.iter().filter(|c| c.group == g) {
+                let mut c = c.clone();
+                c.group.clear();
+                self.check_row(list, &c);
+            }
+        }
+    }
+}
+
+/// The repository of a pull request's page (`owner/name`).
+fn repo_of(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split('/')
+        .skip(1)
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn reaction_name(content: &str) -> &'static str {
+    match content {
+        "THUMBS_UP" => "+1",
+        "THUMBS_DOWN" => "-1",
+        "LAUGH" => "Laugh",
+        "HOORAY" => "Hooray",
+        "CONFUSED" => "Confused",
+        "HEART" => "Heart",
+        "ROCKET" => "Rocket",
+        "EYES" => "Eyes",
+        _ => "",
+    }
+}
+
+/// A grey outlined badge (Author, Member, Outdated…).
+fn badge(text: &str) -> Chip {
+    Chip::new(text)
+        .edge(theme::BORDER)
+        .color(theme::TEXT_MUTED)
+        .height(20.0)
+        .size(theme::UI_FONT_SIZE - 1.0)
+}
+
+/// A label, in its own colour.
+fn label_chip(name: &str, color: &str) -> Chip {
+    let c = hex(color);
+    Chip::new(name)
+        .fill_paint(Paint::Fixed(c))
+        .color_paint(Paint::Fixed(text_on(c)))
+        .height(20.0)
+        .size(theme::UI_FONT_SIZE - 1.0)
+        .bold()
+}
+
+// ── The page's own small widgets ──
+
+/// What a click on a chip or a glyph does.
+type Click = Box<dyn FnMut(&mut EventCx)>;
+
+/// A pill of text: a state, a label, a branch's name, a reaction; it may
+/// be clicked.
+pub struct Chip {
+    text: String,
+    style: TextStyle,
+    height: f32,
+    fill: Option<Paint>,
+    edge: Option<Paint>,
+    color: Paint,
+    /// No padding or pill: a clickable line of text.
+    plain: bool,
+    tooltip: Option<String>,
+    on_click: Option<Click>,
+    hover: bool,
+    shaped: Option<(f32, Color, ShapedLine)>,
+}
+
+impl Chip {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            style: ui_style(theme::UI_FONT_SIZE),
+            height: 22.0,
+            fill: None,
+            edge: None,
+            color: theme::TEXT.into(),
+            plain: false,
+            tooltip: None,
+            on_click: None,
+            hover: false,
+            shaped: None,
+        }
+    }
+    fn fill(self, t: Token) -> Self {
+        self.fill_paint(t.into())
+    }
+    fn fill_paint(mut self, p: Paint) -> Self {
+        self.fill = Some(p);
+        self
+    }
+    fn edge(mut self, t: Token) -> Self {
+        self.edge = Some(t.into());
+        self
+    }
+    fn color(self, t: Token) -> Self {
+        self.color_paint(t.into())
+    }
+    fn color_paint(mut self, p: Paint) -> Self {
+        self.color = p;
+        self
+    }
+    fn bold(mut self) -> Self {
+        self.style.weight = 600.0;
+        self
+    }
+    fn mono(mut self) -> Self {
+        self.style = mono();
+        self
+    }
+    fn plain(mut self) -> Self {
+        self.plain = true;
+        self.style.weight = 600.0;
+        self
+    }
+    fn height(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+    fn size(mut self, s: f32) -> Self {
+        self.style.size = s;
+        self
+    }
+    fn tooltip(mut self, t: &str) -> Self {
+        self.tooltip = Some(t.to_string());
+        self
+    }
+    fn on_click(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+    fn pad(&self) -> f32 {
+        if self.plain {
+            0.0
+        } else if self.height >= 28.0 {
+            12.0
+        } else {
+            8.0
+        }
+    }
+    fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> ShapedLine {
+        let c = self.color.get();
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(s, col, _)| *s != scale || *col != c)
+        {
+            let line = text.shape_line(&self.text, &[], c, &self.style, scale);
+            self.shaped = Some((scale, c, line));
+        }
+        self.shaped
+            .as_ref()
+            .map(|s| s.2.clone())
+            .expect("shaped above")
+    }
+}
+
+impl Widget for Chip {
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: if self.plain { 1.0 } else { 0.0 },
+            min_size: Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::auto(),
+            },
+            ..Default::default()
+        }
+    }
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let line = self.shaped(cx.text, cx.scale);
+        let h = if self.plain {
+            line.height / cx.scale
+        } else {
+            self.height
+        };
+        (line.width / cx.scale + 2.0 * self.pad(), h)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let r = b.h / 2.0;
+        if !self.plain {
+            if let Some(f) = self.fill {
+                cx.scene.quad(Quad::fill(b, f.get()).rounded(r));
+            }
+            if let Some(e) = self.edge {
+                cx.scene.quad(
+                    Quad::fill(b, Color::TRANSPARENT)
+                        .rounded(r)
+                        .border(1.0, e.get()),
+                );
+            }
+            if self.hover && self.on_click.is_some() {
+                cx.scene.quad(Quad::fill(b, theme::HOVER.get()).rounded(r));
+            }
+        }
+        let line = self.shaped(cx.text, s);
+        let (w, h) = (line.width / s, line.height / s);
+        let x = if self.plain {
+            b.x
+        } else {
+            b.x + (b.w - w) / 2.0
+        };
+        let x = (x * s).round() / s;
+        let y = ((b.y + (b.h - h) / 2.0) * s).round() / s;
+        cx.scene.push_clip(b);
+        cx.text.paint_line(cx.scene, &line, (x, y));
+        cx.scene.pop_clip();
+        if self.plain && self.hover && self.on_click.is_some() {
+            cx.scene.quad(Quad::fill(
+                Rect::new(x, y + h - 1.0, w.min(b.w), 1.0),
+                self.color.get(),
+            ));
+        }
+    }
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if self.on_click.is_none() {
+            return false;
+        }
+        match event {
+            Event::MouseEntered | Event::MouseMoved { .. } => {
+                if !self.hover {
+                    self.hover = true;
+                    cx.set_needs_display();
+                }
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Pointer);
+                }
+                true
+            }
+            Event::MouseExited => {
+                self.hover = false;
+                cx.set_needs_display();
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
+                true
+            }
+            Event::MouseDown { .. } => {
+                if let Some(f) = &mut self.on_click {
+                    f(cx);
+                }
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        self.tooltip.clone()
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        if self.on_click.is_some() {
+            cx.node.set_role(accesskit::Role::Button);
+            cx.node.add_action(accesskit::Action::Click);
+        } else {
+            cx.node.set_role(accesskit::Role::Label);
+        }
+        match &self.tooltip {
+            Some(t) => cx.node.set_label(format!("{} ({t})", self.text)),
+            None => cx.node.set_label(self.text.as_str()),
+        }
+    }
+    oxide_ui::impl_as_any!();
+}
+
+/// An icon, optionally named (its tooltip) and clickable (a gear).
+pub struct Glyph {
+    icon: Icon,
+    size: f32,
+    name: Option<&'static str>,
+    on_click: Option<Click>,
+    hover: bool,
+}
+
+impl Glyph {
+    fn new(icon: Icon, size: f32) -> Self {
+        Self {
+            icon,
+            size,
+            name: None,
+            on_click: None,
+            hover: false,
+        }
+    }
+    fn named(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
+        self
+    }
+    fn on_click(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+}
+
+impl Widget for Glyph {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: Size {
+                width: Dimension::length(self.size),
+                height: Dimension::length(self.size),
+            },
+            ..Default::default()
+        }
+    }
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (self.size, self.size)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        if self.hover && self.on_click.is_some() {
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0),
+                    theme::HOVER_STRONG.get(),
+                )
+                .rounded(4.0),
+            );
+        }
+        cx.text
+            .paint_icon(cx.scene, &self.icon, (b.x, b.y), self.size, 1.0);
+    }
+    fn overdraw(&self) -> f32 {
+        2.0
+    }
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if self.on_click.is_none() {
+            return false;
+        }
+        match event {
+            Event::MouseEntered | Event::MouseMoved { .. } => {
+                if !self.hover {
+                    self.hover = true;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                self.hover = false;
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                if let Some(f) = &mut self.on_click {
+                    f(cx);
+                }
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        self.name.map(str::to_string)
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        if self.on_click.is_some() {
+            cx.node.set_role(accesskit::Role::Button);
+            cx.node.add_action(accesskit::Action::Click);
+        } else {
+            cx.node.set_role(accesskit::Role::Image);
+        }
+        if let Some(n) = self.name {
+            cx.node.set_label(n);
+        }
+    }
+    oxide_ui::impl_as_any!();
+}
+
+/// An icon in a disc: an event's mark on the rail, the merge box's state.
+pub struct Disc {
+    icon: Icon,
+    size: f32,
+    fill: Option<Token>,
+}
+
+impl Disc {
+    fn new(icon: Icon, size: f32, fill: Option<Token>) -> Self {
+        Self { icon, size, fill }
+    }
+}
+
+impl Widget for Disc {
+    fn style(&self) -> Style {
+        Glyph::new(self.icon.clone(), self.size).style()
+    }
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (self.size, self.size)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let r = b.w / 2.0;
+        // The page's background first: the rail stops at the disc.
+        cx.scene.quad(Quad::fill(b, theme::BG.get()).rounded(r));
+        let fill = self.fill.unwrap_or(theme::FILL);
+        cx.scene.quad(Quad::fill(b, fill.get()).rounded(r));
+        let i = (self.size * 0.55).clamp(12.0, 20.0);
+        cx.text.paint_icon(
+            cx.scene,
+            &self.icon,
+            (b.x + (b.w - i) / 2.0, b.y + (b.h - i) / 2.0),
+            i,
+            1.0,
+        );
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Image);
+    }
+    oxide_ui::impl_as_any!();
+}
+
+/// The conversation's column: a rail runs down it behind the events and
+/// cards, as GitHub's timeline.
+pub struct Rail;
+
+impl Rail {
+    fn new() -> Self {
+        Rail
+    }
+}
+
+impl Widget for Rail {
+    fn style(&self) -> Style {
+        grow(column_style(16.0))
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.scene.quad(Quad::fill(
+            Rect::new(b.x + RAIL_X - 1.0, b.y + 8.0, 2.0, (b.h - 8.0).max(0.0)),
+            theme::BORDER.get(),
+        ));
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::List);
+        cx.node.set_label("Conversation");
+    }
+    oxide_ui::impl_as_any!();
+}
+
+/// GitHub's page tabs: a title and a count each, the chosen one
+/// underlined.
+pub struct PageTabs {
+    items: Vec<(String, usize)>,
+    selected: usize,
+    hover: Option<usize>,
+    on_select: Option<Box<dyn FnMut(usize)>>,
+    /// Each tab's left and width, from the last draw or measure.
+    spans: Vec<(f32, f32)>,
+}
+
+const TAB_H: f32 = 40.0;
+const TAB_PAD: f32 = 12.0;
+
+impl PageTabs {
+    fn new(items: Vec<(String, usize)>, selected: usize) -> Self {
+        Self {
+            items,
+            selected,
+            hover: None,
+            on_select: None,
+            spans: Vec::new(),
+        }
+    }
+    fn on_select(mut self, f: impl FnMut(usize) + 'static) -> Self {
+        self.on_select = Some(Box::new(f));
+        self
+    }
+    fn lines(
+        &self,
+        text: &mut oxide_render::TextSystem,
+        scale: f32,
+    ) -> Vec<(ShapedLine, ShapedLine)> {
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let mut small = ui_style(theme::UI_FONT_SIZE - 1.0);
+        small.weight = 600.0;
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, (t, n))| {
+                let mut st = style.clone();
+                if i == self.selected {
+                    st.weight = 600.0;
+                }
+                (
+                    text.shape_line(t, &[], theme::TEXT.get(), &st, scale),
+                    text.shape_line(&n.to_string(), &[], theme::TEXT_MUTED.get(), &small, scale),
+                )
+            })
+            .collect()
+    }
+    fn layout(&mut self, lines: &[(ShapedLine, ShapedLine)], scale: f32) -> f32 {
+        let mut x = 0.0;
+        self.spans.clear();
+        for (t, n) in lines {
+            let w = TAB_PAD * 2.0 + t.width / scale + 6.0 + n.width / scale + 12.0;
+            self.spans.push((x, w));
+            x += w;
+        }
+        x
+    }
+    fn at(&self, x: f32) -> Option<usize> {
+        self.spans.iter().position(|(l, w)| x >= *l && x < l + w)
+    }
+}
+
+impl Widget for PageTabs {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 1.0,
+            min_size: Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::auto(),
+            },
+            ..Default::default()
+        }
+    }
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let lines = self.lines(cx.text, cx.scale);
+        (self.layout(&lines, cx.scale), TAB_H)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let lines = self.lines(cx.text, s);
+        self.layout(&lines, s);
+        cx.scene.push_clip(b);
+        for (i, (t, n)) in lines.iter().enumerate() {
+            let (l, w) = self.spans[i];
+            let x0 = b.x + l;
+            if self.hover == Some(i) {
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(x0 + 2.0, b.y + 4.0, w - 4.0, b.h - 10.0),
+                        theme::HOVER.get(),
+                    )
+                    .rounded(6.0),
+                );
+            }
+            let ty = ((b.y + (b.h - 3.0 - t.height / s) / 2.0) * s).round() / s;
+            let tx = ((x0 + TAB_PAD) * s).round() / s;
+            cx.text.paint_line(cx.scene, t, (tx, ty));
+            // The count in a bubble.
+            let nx = tx + t.width / s + 6.0;
+            let nw = n.width / s + 12.0;
+            let bh = 18.0;
+            let by = b.y + (b.h - 3.0 - bh) / 2.0;
+            cx.scene
+                .quad(Quad::fill(Rect::new(nx, by, nw, bh), theme::FILL.get()).rounded(bh / 2.0));
+            let ny = ((by + (bh - n.height / s) / 2.0) * s).round() / s;
+            cx.text
+                .paint_line(cx.scene, n, (((nx + 6.0) * s).round() / s, ny));
+            if i == self.selected {
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(x0 + 4.0, b.y + b.h - 2.0, w - 8.0, 2.0),
+                        theme::ACCENT.get(),
+                    )
+                    .rounded(1.0),
+                );
+            }
+        }
+        cx.scene.pop_clip();
+    }
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseMoved { pos, .. } => {
+                let h = self.at(pos.0 - cx.bounds().x);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } => {
+                if let Some(i) = self.at(pos.0 - cx.bounds().x)
+                    && let Some(f) = &mut self.on_select
+                {
+                    f(i);
+                }
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::TabList);
+        let names: Vec<String> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, (t, n))| {
+                if i == self.selected {
+                    format!("{t} ({n}, selected)")
+                } else {
+                    format!("{t} ({n})")
+                }
+            })
+            .collect();
+        cx.node.set_label(names.join(", "));
+    }
+    oxide_ui::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_fetched_at_one_size() {
+        assert_eq!(
+            avatar_url("https://avatars.githubusercontent.com/u/1?v=4"),
+            "https://avatars.githubusercontent.com/u/1?v=4&s=80"
+        );
+        assert_eq!(
+            avatar_url("https://a.example/x"),
+            "https://a.example/x?s=80"
+        );
+        assert_eq!(avatar_url(""), "");
+    }
+
+    fn page(tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>) -> Page {
+        let data = github_pr::parse_page(
+            &github_pr::tests::fixture()["data"],
+            &crate::github::Repo {
+                server: "https://github.com".into(),
+                owner: "octo".into(),
+                name: "hello".into(),
+                remote: "origin".into(),
+            },
+        )
+        .unwrap();
+        let env = Env {
+            styler: Rc::new(|_: &str, _: &str| Vec::new()),
+            images: Rc::new(|_: &str| None),
+            now: github_pr::unix("2026-12-03T12:00:00Z").unwrap(),
+        };
+        let p = Page::new(tree, data, shared, &env, "rebase");
+        tree.set_root(p.host);
+        p
+    }
+
+    /// Wide, the sidebar is beside the timeline; narrow, above it. The
+    /// column is never wider than GitHub's.
+    #[test]
+    fn the_sidebar_goes_above_the_timeline_when_narrow() {
+        let mut tree = WidgetTree::new();
+        let shared = Rc::default();
+        let mut p = page(&mut tree, &shared);
+        assert_eq!(p.method, "merge", "rebase isn't allowed here");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1800.0, 900.0), 1.0, &mut text);
+        p.fit(&mut tree);
+        tree.layout((1800.0, 900.0), 1.0, &mut text);
+        let (row, side) = p.row.unwrap();
+        let main = tree.children(row)[0];
+        let (m, s, d) = (tree.frame(main), tree.frame(side), tree.frame(p.doc));
+        assert!(d.w <= PAGE_WIDTH + 0.5, "{d:?}");
+        assert!((d.x - (1800.0 - d.w) / 2.0).abs() < 1.0, "centred: {d:?}");
+        assert!(
+            s.x > m.x + m.w - 1.0 && (s.w - SIDEBAR_W).abs() < 0.5,
+            "{m:?} {s:?}"
+        );
+        tree.layout((760.0, 900.0), 1.0, &mut text);
+        assert!(p.fit(&mut tree));
+        tree.layout((760.0, 900.0), 1.0, &mut text);
+        let (m, s) = (tree.frame(main), tree.frame(side));
+        assert!(s.y + s.h <= m.y + 0.5, "above: {m:?} {s:?}");
+        assert!((s.w - m.w).abs() < 0.5, "as wide: {m:?} {s:?}");
+    }
+
+    /// The tabs switch pages, and what's typed in the comment box stays
+    /// through a rebuild.
+    #[test]
+    fn tabs_switch_and_the_draft_stays() {
+        let mut tree = WidgetTree::new();
+        let shared: Rc<RefCell<Shared>> = Rc::default();
+        let mut p = page(&mut tree, &shared);
+        let env = Env {
+            styler: Rc::new(|_: &str, _: &str| Vec::new()),
+            images: Rc::new(|_: &str| None),
+            now: 0,
+        };
+        *p.draft.borrow_mut() = "Looks good".into();
+        p.ask(&mut tree, PageAsk::Tab(Tab::Checks), &shared, &env);
+        assert!(p.row.is_none() && p.composer.is_none());
+        p.ask(&mut tree, PageAsk::Tab(Tab::Conversation), &shared, &env);
+        let c = p.composer.unwrap();
+        assert_eq!(tree.get_mut::<TextField>(c).unwrap().text(), "Looks good");
+        // Squash: its confirmation, titled from the pull request.
+        p.ask(&mut tree, PageAsk::Confirm(Some("squash")), &shared, &env);
+        assert_eq!(p.merge_text.borrow().0, "Say hello by name (#7)");
+        assert!(p.merge_text.borrow().1.contains("* Borrow the name"));
+    }
+
+    #[test]
+    fn a_label_reads_on_its_colour() {
+        assert_eq!(text_on(hex("ffffff")), Color::hex(0x1f2328));
+        assert_eq!(text_on(hex("d73a4a")), Color::hex(0xffffff));
+        assert_eq!(
+            repo_of("https://github.com/octo/hello/pull/7"),
+            "octo/hello"
+        );
+    }
+}

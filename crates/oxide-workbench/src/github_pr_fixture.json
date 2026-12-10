@@ -1,0 +1,87 @@
+{
+  "data": {
+    "viewer": { "login": "me", "avatarUrl": "https://avatars.example/me" },
+    "repository": {
+      "mergeCommitAllowed": true,
+      "squashMergeAllowed": true,
+      "rebaseMergeAllowed": false,
+      "pullRequest": {
+        "id": "PR_7",
+        "author": { "login": "ann", "avatarUrl": "https://avatars.example/ann" },
+        "authorAssociation": "MEMBER",
+        "body": "Adds **greetings** to the service.\n\n- `hello` answers by name\n- tests for it\n\n```rust\nfn hello(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n```",
+        "createdAt": "2026-12-01T09:00:00Z",
+        "lastEditedAt": null,
+        "reactionGroups": [
+          { "content": "THUMBS_UP", "viewerHasReacted": true, "reactors": { "totalCount": 2 } },
+          { "content": "HEART", "viewerHasReacted": false, "reactors": { "totalCount": 0 } }
+        ],
+        "number": 7,
+        "title": "Say hello by name",
+        "state": "OPEN",
+        "isDraft": false,
+        "merged": false,
+        "url": "https://github.com/octo/hello/pull/7",
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "headRefName": "feat",
+        "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "headRepository": { "nameWithOwner": "octo/hello" },
+        "baseRefName": "main",
+        "baseRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "additions": 120,
+        "deletions": 8,
+        "changedFiles": 4,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "viewerCanUpdate": true,
+        "labels": { "nodes": [ { "name": "bug", "color": "d73a4a" }, { "name": "enhancement", "color": "a2eeef" } ] },
+        "assignees": { "nodes": [ { "login": "ann", "avatarUrl": "https://avatars.example/ann" } ] },
+        "milestone": { "title": "1.0" },
+        "reviewRequests": { "nodes": [ { "requestedReviewer": { "login": "carol", "avatarUrl": "https://avatars.example/carol" } } ] },
+        "latestOpinionatedReviews": { "nodes": [ { "state": "CHANGES_REQUESTED", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" } } ] },
+        "participants": { "nodes": [
+          { "login": "ann", "avatarUrl": "https://avatars.example/ann" },
+          { "login": "bob", "avatarUrl": "https://avatars.example/bob" }
+        ] },
+        "commits": {
+          "totalCount": 2,
+          "nodes": [ { "commit": { "statusCheckRollup": {
+            "state": "PENDING",
+            "contexts": { "nodes": [
+              { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/octo/hello/actions/runs/1", "startedAt": "2026-12-03T10:00:00Z", "completedAt": "2026-12-03T10:02:05Z", "checkSuite": { "app": { "name": "GitHub Actions" }, "workflowRun": { "workflow": { "name": "CI" } } } },
+              { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/octo/hello/actions/runs/2", "startedAt": "2026-12-03T10:00:00Z", "completedAt": "2026-12-03T10:00:45Z", "checkSuite": { "app": { "name": "GitHub Actions" }, "workflowRun": { "workflow": { "name": "CI" } } } },
+              { "__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": "https://github.com/octo/hello/actions/runs/3", "startedAt": "2026-12-03T10:00:00Z", "completedAt": null, "checkSuite": { "app": { "name": "GitHub Actions" }, "workflowRun": { "workflow": { "name": "CI" } } } },
+              { "__typename": "StatusContext", "context": "deploy/preview", "state": "SUCCESS", "description": "Deployed", "targetUrl": "https://preview.example/7" }
+            ] }
+          } } } ]
+        },
+        "reviewThreads": { "nodes": [ {
+          "id": "THREAD_1",
+          "isResolved": false,
+          "isOutdated": false,
+          "path": "src/hello.rs",
+          "line": 12,
+          "originalLine": 12,
+          "comments": { "nodes": [
+            { "id": "RC_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "This should borrow the name.", "createdAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "@@ -8,6 +8,9 @@ impl Greeter {\n     pub fn new() -> Self {\n         Self\n     }\n+    pub fn hello(&self, name: String) -> String {\n+        format!(\"Hello, {name}!\")\n+    }", "pullRequestReview": { "id": "REVIEW_1" } },
+            { "id": "RC_2", "author": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "authorAssociation": "MEMBER", "body": "Good point, done.", "createdAt": "2026-12-02T12:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "", "pullRequestReview": { "id": "REVIEW_2" } }
+          ] }
+        } ] },
+        "timelineItems": {
+          "pageInfo": { "hasNextPage": false, "endCursor": "X" },
+          "nodes": [
+            { "__typename": "PullRequestCommit", "commit": { "oid": "1111111111111111111111111111111111111111", "messageHeadline": "Say hello", "committedDate": "2026-12-01T08:55:00Z", "url": "https://github.com/octo/hello/commit/1111111", "author": { "name": "Ann Smith", "user": null }, "statusCheckRollup": { "state": "SUCCESS" } } },
+            { "__typename": "LabeledEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-01T09:01:00Z", "label": { "name": "enhancement", "color": "a2eeef" } },
+            { "__typename": "ReviewRequestedEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-01T09:02:00Z", "requestedReviewer": { "login": "bob" } },
+            { "__typename": "IssueComment", "id": "IC_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "Thanks! Looking now.", "createdAt": "2026-12-02T10:00:00Z", "lastEditedAt": "2026-12-02T10:05:00Z", "reactionGroups": [ { "content": "HOORAY", "viewerHasReacted": false, "reactors": { "totalCount": 1 } } ] },
+            { "__typename": "PullRequestReview", "id": "REVIEW_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "One change, then it's good.", "createdAt": "2026-12-02T10:59:00Z", "submittedAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "state": "CHANGES_REQUESTED" },
+            { "__typename": "HeadRefForcePushedEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-02T12:30:00Z", "beforeCommit": { "abbreviatedOid": "2222222" }, "afterCommit": { "abbreviatedOid": "3333333" } },
+            { "__typename": "PullRequestCommit", "commit": { "oid": "3333333333333333333333333333333333333333", "messageHeadline": "Borrow the name", "committedDate": "2026-12-02T12:29:00Z", "url": "https://github.com/octo/hello/commit/3333333", "author": { "name": "Ann", "user": { "login": "ann", "avatarUrl": "https://avatars.example/ann" } }, "statusCheckRollup": { "state": "FAILURE" } } },
+            { "__typename": "CrossReferencedEvent", "actor": { "login": "dave", "avatarUrl": "https://avatars.example/dave" }, "createdAt": "2026-12-03T09:00:00Z", "source": { "number": 9, "title": "Greet in French too", "url": "https://github.com/octo/hello/issues/9" } }
+          ]
+        }
+      }
+    }
+  }
+}
