@@ -3,7 +3,7 @@ id: mcp-server
 title: The IDE's MCP server
 group: Agents
 order: 71
-summary: OxIDE's tools for coding agents (problems, symbols, rename, reformat, build, call hierarchy, run configurations, the Terminal, files, search and git), inside OxIDE and for MCP clients outside it, with Auto-Configure and brave mode.
+summary: OxIDE's tools for coding agents (problems, symbols, rename, reformat, build, call hierarchy, run configurations, the Terminal, files, search, git and pull requests), inside OxIDE and for MCP clients outside it, with Auto-Configure and brave mode.
 ---
 OxIDE offers its own tools to coding agents through the Model Context Protocol (MCP), so an agent can check its work with what the IDE knows instead of guessing: the problems the editor shows, the declarations of symbols, a rename that reaches every reference, the project's build. The tools have the names IntelliJ's MCP server gives them, so agents that know those know these.
 
@@ -26,6 +26,9 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 | `list_directory_tree`, `search_file`, `search_text`, `search_regex` | The project's files as a tree, and searches through Find in Files' index, including text you haven't saved. |
 | `read_file`, `create_new_file`, `replace_text_in_file`, `apply_patch` | Reading and changing files as the editor has them. Every change goes through your open editors, and [Local History](doc:local-history) keeps what each file was. `apply_patch` checks the whole patch first: if any part doesn't fit, nothing is changed. It deletes only files (never a folder), to the Trash. |
 | `get_repositories`, `git_status` | The project's repository, its branch and remotes, and the files changed. |
+| `push_branch` | Pushes a branch (the current one unless another is named) as **Git ▸ Push** does: to its upstream, or to `origin` under its own name, setting the upstream. It never forces: if the remote branch has commits yours hasn't, it's refused and nothing is asked. You're asked first (see below). |
+| `create_pull_request` | Creates a pull request on GitHub, as **Create Pull Request** in the [Pull Requests window](doc:git#pull-requests) does, with the GitHub account you've logged in to OxIDE with (**Git ▸ Manage GitHub Accounts…**). It proposes a branch (the current one unless another is named) for the repository's default branch, or the base it's given, with the title, description and draft setting the agent gives. If the remote doesn't have all of the branch, it's pushed first. A branch that already has an open pull request is told which one, and nothing is created. You're asked first. |
+| `list_pull_requests` | The repository's pull requests on GitHub (open, closed or all), most recently updated first, with each one's number, title, status, author, branch, base and page; or only those from one branch. |
 | `xdebug_list_breakpoints`, `xdebug_add_breakpoint`, `xdebug_remove_breakpoint` | The [breakpoints](doc:debugger) in the editor's gutter: listed, added on a line (with a condition, or a message to log instead of stopping) and removed. |
 | `xdebug_start_debug_session` | Debugs a run configuration and waits until the program stops at a breakpoint or ends, answering with where it stopped. You're asked first, as for a run. |
 | `xdebug_get_state` | The session's state: running or stopped and why, the stopped thread's stack, and the selected frame's variables (another frame's when it's named). |
@@ -51,9 +54,11 @@ Before an agent runs a command in the Terminal or a run configuration, debugs on
 
 After an agent writes a build file (a build script, the project's manifest, the build tool's settings), the next problems check that saves files asks too, because checking runs the build. **Don't Check** gives the problems found without it.
 
-Tick **Don't ask again** in that dialog, or turn on **Run shell commands and run configurations without confirmation (brave mode)** in **Settings ▸ Tools ▸ MCP Server**, to let agents run and build without asking.
+Before an agent pushes a branch or creates a pull request, OxIDE asks **Publish on the Agent's Behalf?** first. It shows exactly what would happen: the branch, the remote and branch it goes to (and whether that's new there, and whether the repository's `pre-push` hook runs), the commits pushed, and for a pull request the repository, the base, the title and the description. **Push** or **Create Pull Request** does just that; **Cancel**, which Return presses, does nothing.
 
-In a project open in [Safe Mode](doc:project-security#safe-mode), these tools, and the ones that need a language server, a formatter, a preview or the build tool, wait until you trust the project.
+Tick **Don't ask again** in either dialog, or turn on **Run shell commands and run configurations without confirmation (brave mode)** in **Settings ▸ Tools ▸ MCP Server**, to let agents run, build, push and create pull requests without asking.
+
+In a project open in [Safe Mode](doc:project-security#safe-mode), these tools (pushing too: a push runs the repository's `pre-push` hook), and the ones that need a language server, a formatter, a preview or the build tool, wait until you trust the project.
 
 ## Agents inside OxIDE
 
