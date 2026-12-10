@@ -163,7 +163,9 @@ fn a_component_inspects_and_acts() {
     let e = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "__OXIDE_SPIN__");
     assert!(e.is_err());
     let took = t.elapsed();
-    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    // Interrupted rather than left spinning: generous, for a loaded CI
+    // runner (9.3 s on one, instrumented for coverage, its cores shared).
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     assert_eq!(
         (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO x")
             .unwrap()

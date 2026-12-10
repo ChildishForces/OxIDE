@@ -1221,7 +1221,7 @@ mod tests {
         };
         let mut tree = crate::kit::WidgetTree::new();
         let list =
-            tree.add(PopupList::new(vec![item(None), item(Some("JetBrains Mono"))], 0).ui_font());
+            tree.add(PopupList::new(vec![item(None), item(Some("Menlo, monospace"))], 0).ui_font());
         tree.set_root(list);
         let mut text = oxide_render::TextSystem::new();
         tree.layout((400.0, 200.0), 2.0, &mut text);
