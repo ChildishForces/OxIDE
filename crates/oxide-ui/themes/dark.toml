@@ -290,6 +290,7 @@ draft = "#80858d"
 merged = "#a26ee0"
 closed = "#e5534b"
 pill_text = "#ffffff"
+strip = "#1b1c1f"
 
 [agent]
 added = "#5fb865"

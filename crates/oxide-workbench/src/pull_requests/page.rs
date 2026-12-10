@@ -1175,7 +1175,7 @@ impl Builder<'_> {
             Panel::new(padded(row_style(6.0), 16.0, 8.0)).background(if mine {
                 Paint::Faded(theme::ACCENT, 0.1)
             } else {
-                theme::FILL_SUBTLE.into()
+                theme::PR_STRIP.into()
             }),
         );
         self.add(
@@ -1668,7 +1668,7 @@ impl Builder<'_> {
                 "At least one approving review is required to merge.".to_string(),
             ),
             _ => (
-                None,
+                Some(oxide_ui::icons::test_passed()),
                 "No review required",
                 if d.reviewers.is_empty() {
                     "No one has been asked to review.".to_string()
@@ -1740,7 +1740,7 @@ impl Builder<'_> {
             if page.checks_open {
                 let list = self.tree.add_child(
                     card,
-                    Panel::new(padded(column_style(0.0), 16.0, 4.0)).background(theme::FILL_SUBTLE),
+                    Panel::new(padded(column_style(0.0), 16.0, 4.0)).background(theme::PR_STRIP),
                 );
                 for c in &d.checks {
                     self.check_row(list, c);
@@ -1808,7 +1808,7 @@ impl Builder<'_> {
         // Merge, or confirm it.
         let foot = self.tree.add_child(
             card,
-            Panel::new(padded(column_style(8.0), 16.0, 12.0)).background(theme::FILL_SUBTLE),
+            Panel::new(padded(column_style(8.0), 16.0, 12.0)).background(theme::PR_STRIP),
         );
         match page.confirm {
             Some(m) => {
