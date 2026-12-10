@@ -344,8 +344,9 @@ pub struct Visuals {
     pub right_margin: Option<usize>,
     /// ⌘-wheel and pinch change the font size.
     pub zoom_gestures: bool,
-    /// The caret line's problem drawn after the line (D-598).
-    pub inline_problems: bool,
+    /// What's drawn after the caret's line (D-598, D-1152): its problem,
+    /// its blame, or nothing.
+    pub after_caret_line: AfterCaretLine,
     /// Zero-width, direction and other invisible characters drawn as
     /// chips with their names (S23).
     pub special_chars: bool,
@@ -354,6 +355,18 @@ pub struct Visuals {
     /// The code under the mouse previewed beside the scrollbar (S23,
     /// IntelliJ's lens mode).
     pub scrollbar_lens: bool,
+}
+
+/// What's drawn after the caret's line (D-1152).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AfterCaretLine {
+    /// Its problem, an error before a warning (D-598).
+    #[default]
+    Problem,
+    /// Who last changed it, when and why: the owner's text
+    /// ([`EditorView::set_caret_blame`]).
+    Blame,
+    Nothing,
 }
 
 /// When the gutter shows the arrows of blocks that can fold (S23).
@@ -374,7 +387,7 @@ impl Default for Visuals {
             whitespace: false,
             right_margin: None,
             zoom_gestures: false,
-            inline_problems: true,
+            after_caret_line: AfterCaretLine::Problem,
             special_chars: true,
             fold_arrows: FoldArrows::Hover,
             scrollbar_lens: true,
@@ -1121,6 +1134,14 @@ pub struct EditorView {
     /// and text stay as F2 left them. (Its index, the caret, the version.)
     problem_shown: Option<(usize, usize, u64)>,
     tooltip_rect: Option<Rect>,
+    /// The caret line's blame (D-1152): its line and text, drawn after it
+    /// when `Visuals::after_caret_line` says so.
+    caret_blame: Option<(usize, String)>,
+    /// Where it was last drawn: its row and its span from `text_x()`, for
+    /// the mouse over it.
+    caret_blame_span: Option<(usize, f32, f32)>,
+    /// Since when the mouse has been over it.
+    caret_blame_hover: Option<Instant>,
     dragging: bool,
     /// Dragging the scrollbar thumb: where in the thumb it was grabbed.
     thumb_grab: Option<f32>,
@@ -3164,6 +3185,9 @@ impl EditorView {
             annotation_menus: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
+            caret_blame: None,
+            caret_blame_span: None,
+            caret_blame_hover: None,
             link: None,
             link_candidate: None,
             snippet: None,
@@ -4824,14 +4848,98 @@ impl EditorView {
     /// The problem drawn after `line` (D-598): the caret's line's, an
     /// error before a warning, its first line; not with several carets.
     pub fn inline_problem(&self, line: usize) -> Option<&EditorDiagnostic> {
-        if !self.visuals.inline_problems
-            || self.buffer.has_extra_carets()
-            || self.buffer.char_to_line_col(self.buffer.caret()).0 != line
-        {
+        if self.visuals.after_caret_line != AfterCaretLine::Problem || !self.on_caret_line(line) {
             return None;
         }
         let on = self.diagnostics.iter().filter(|d| d.line == line);
         on.clone().find(|d| d.error).or_else(|| on.clone().next())
+    }
+
+    /// Whether `line` is the caret's, with one caret.
+    fn on_caret_line(&self, line: usize) -> bool {
+        !self.buffer.has_extra_carets()
+            && self.buffer.char_to_line_col(self.buffer.caret()).0 == line
+    }
+
+    /// The caret line's blame (D-1152): `line`'s, from whoever knows it
+    /// (`None`: not known). Drawn after the line while the caret is on
+    /// it, if `Visuals::after_caret_line` is `Blame`. Returns the rows to
+    /// repaint.
+    pub fn set_caret_blame(&mut self, blame: Option<(usize, String)>) -> Vec<Rect> {
+        if blame == self.caret_blame {
+            return Vec::new();
+        }
+        let rows = self
+            .caret_blame
+            .iter()
+            .chain(&blame)
+            .map(|(l, _)| self.row_rect(*l))
+            .collect();
+        self.caret_blame = blame;
+        rows
+    }
+
+    /// The blame drawn after `line`, if any (D-1152).
+    pub fn inline_blame(&self, line: usize) -> Option<&str> {
+        if self.visuals.after_caret_line != AfterCaretLine::Blame || !self.on_caret_line(line) {
+            return None;
+        }
+        self.caret_blame
+            .as_ref()
+            .filter(|(l, _)| *l == line)
+            .map(|(_, t)| t.as_str())
+    }
+
+    /// The caret line's text drawn after it, its colour, and whether it's
+    /// its blame (italic) rather than its problem's first line.
+    fn after_caret_text(&self, line: usize) -> Option<(&str, Color, bool)> {
+        if let Some(d) = self.inline_problem(line) {
+            let color = match d.look() {
+                Look::Error | Look::Auto => ERROR.get(),
+                Look::Warning => theme::WARNING.get(),
+                _ => d.underline().0,
+            };
+            return Some((d.message.lines().next().unwrap_or("").trim(), color, false));
+        }
+        self.inline_blame(line)
+            .map(|t| (t, theme::EDITOR_INLINE_BLAME.get(), true))
+    }
+
+    /// The caret line's blame's line once the mouse has rested on it for
+    /// `delay` (D-1152): for a popup about its commit.
+    pub fn inline_blame_hovered(&self, delay: std::time::Duration) -> Option<usize> {
+        let since = self.caret_blame_hover?;
+        let (line, _) = self.caret_blame.as_ref()?;
+        (since.elapsed() >= delay && self.inline_blame(*line).is_some()).then_some(*line)
+    }
+
+    /// Where the caret line's blame is drawn (window px), if it is.
+    pub fn inline_blame_rect(&self) -> Option<Rect> {
+        let (row, x0, x1) = self.caret_blame_span?;
+        let (line, _) = self.caret_blame.as_ref()?;
+        self.inline_blame(*line)?;
+        let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+        Some(Rect::new(self.text_x() + x0, y, x1 - x0, self.line_h))
+    }
+
+    /// The mouse over the caret line's blame or not (D-1152); a frame when
+    /// the popup's delay is up.
+    fn set_inline_blame_hover(&mut self, cx: &mut EventCx, pos: Option<(f32, f32)>) {
+        let over = pos.is_some_and(|p| {
+            contains(&self.content_rect(), p)
+                && self.inline_blame_rect().is_some_and(|r| contains(&r, p))
+        });
+        if over == self.caret_blame_hover.is_some() {
+            return;
+        }
+        self.caret_blame_hover = over.then(Instant::now);
+        if over {
+            let b = self.bounds;
+            cx.set_needs_display_in_at(
+                Rect::new(b.x, b.y, 1.0, 1.0),
+                Instant::now() + ANNOTATION_HOVER_DELAY,
+            );
+        }
     }
 
     /// The places related to the error at the caret (S21: a borrow and
@@ -8778,23 +8886,30 @@ impl Widget for EditorView {
                     x += shaped_v.width / s;
                 }
             }
-            // The caret line's problem after it (D-598), after any debug
-            // value.
-            if let Some(d) = self.inline_problem(line) {
-                let msg = d.message.lines().next().unwrap_or("").trim();
-                let color = match d.look() {
-                    Look::Error | Look::Auto => ERROR.get(),
-                    Look::Warning => theme::WARNING.get(),
-                    _ => d.underline().0,
-                };
+            // The caret line's problem or blame after it (D-598, D-1152),
+            // after any debug value.
+            if let Some((msg, color, blame)) = self.after_caret_text(line) {
                 let after = self
                     .debug_values
                     .iter()
                     .find(|(l, _)| *l == line)
                     .map_or(0.0, |(_, v)| (v.chars().count() as f32 + 3.0) * self.char_w);
-                let shaped_m = cx.text.shape_line(msg, &[], color, &self.style, s);
-                cx.text
-                    .paint_line(cx.scene, &shaped_m, (end_x + after + 3.0 * self.char_w, y));
+                let style = SpanStyle {
+                    color,
+                    italic: blame,
+                    ..Default::default()
+                };
+                let shaped_m =
+                    cx.text
+                        .shape_line_styled(msg, &[(0..msg.len(), style)], color, &self.style, s);
+                let x = end_x + after + 3.0 * self.char_w;
+                cx.text.paint_line(cx.scene, &shaped_m, (x, y));
+                // Where the blame is, for the mouse over it.
+                if blame {
+                    let base = self.text_x();
+                    let span = (row, x - base, x + shaped_m.width / s - base);
+                    self.caret_blame_span = Some(span);
+                }
             }
             // The labels of the related places on this line (S21), after
             // the debug value and the problem.
@@ -8814,9 +8929,7 @@ impl Widget for EditorView {
                         .iter()
                         .find(|(l, _)| *l == line)
                         .map_or(0.0, |(_, v)| chars(v))
-                        + self.inline_problem(line).map_or(0.0, |d| {
-                            chars(d.message.lines().next().unwrap_or("").trim())
-                        });
+                        + self.after_caret_text(line).map_or(0.0, |(t, ..)| chars(t));
                     let text = format!("← {}", labels.join(" · "));
                     let style = SpanStyle {
                         color: theme::EDITOR_RELATED_TEXT.get(),
@@ -9848,6 +9961,7 @@ impl Widget for EditorView {
                 self.set_gutter_hover(cx, in_gutter);
                 let over_annotation = self.annotation_line_at(*pos);
                 self.set_annotation_hover(cx, over_annotation);
+                self.set_inline_blame_hover(cx, Some(*pos));
                 // Over a number: its breakpoint dot fades in (D-242).
                 let over = self.number_line(*pos);
                 self.set_number_hover(cx, over);
@@ -9925,6 +10039,7 @@ impl Widget for EditorView {
                 self.set_table_hover(cx, None);
                 self.set_gutter_hover(cx, false);
                 self.set_annotation_hover(cx, None);
+                self.set_inline_blame_hover(cx, None);
                 self.set_number_hover(cx, None);
                 self.hover = None;
                 self.link = None;
@@ -12014,11 +12129,62 @@ mod tests {
         e.buffer.set_caret(12, false);
         assert!(e.inline_problem(1).is_some());
         let v = Visuals {
-            inline_problems: false,
+            after_caret_line: AfterCaretLine::Nothing,
             ..Visuals::default()
         };
         e.set_visuals(v);
         assert!(e.inline_problem(1).is_none(), "off");
+    }
+
+    /// The caret line's blame (D-1152): drawn instead of its problem when
+    /// the visuals say so, only on the line it's for while the caret is
+    /// there with no other carets; setting it repaints the rows.
+    #[test]
+    fn inline_blame_follows_the_caret() {
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = 2;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_diagnostics(vec![EditorDiagnostic {
+            runtime: false,
+            look: Default::default(),
+            line: 1,
+            start: 4,
+            end: 5,
+            message: "unused variable: `b`".into(),
+            error: false,
+        }]);
+        e.buffer.set_caret(12, false);
+        let rows = e.set_caret_blame(Some((1, "Ann Lee, 2 years ago • Initial commit".into())));
+        assert_eq!(rows.len(), 1, "its row repainted");
+        assert!(
+            e.set_caret_blame(Some((1, "Ann Lee, 2 years ago • Initial commit".into())))
+                .is_empty()
+        );
+        assert!(e.inline_blame(1).is_none(), "the problem by default");
+        assert!(e.inline_problem(1).is_some());
+        e.set_visuals(Visuals {
+            after_caret_line: AfterCaretLine::Blame,
+            ..Visuals::default()
+        });
+        assert!(e.inline_problem(1).is_none(), "one or the other");
+        assert_eq!(
+            e.after_caret_text(1).map(|(t, _, blame)| (t, blame)),
+            Some(("Ann Lee, 2 years ago • Initial commit", true))
+        );
+        e.buffer.set_caret(0, false);
+        assert!(
+            e.inline_blame(0).is_none() && e.inline_blame(1).is_none(),
+            "another line"
+        );
+        e.buffer.set_caret(12, false);
+        e.buffer.add_carets([1]);
+        assert!(e.inline_blame(1).is_none(), "not with several carets");
+        e.buffer.clear_extra_carets();
+        e.buffer.set_caret(12, false);
+        assert!(e.inline_blame(1).is_some());
+        assert!(
+            e.inline_blame_hovered(Duration::ZERO).is_none(),
+            "not hovered"
+        );
     }
 
     #[test]
@@ -12031,7 +12197,7 @@ mod tests {
             whitespace: true,
             right_margin: Some(80),
             zoom_gestures: false,
-            inline_problems: true,
+            after_caret_line: AfterCaretLine::Problem,
             special_chars: true,
             fold_arrows: FoldArrows::Hover,
             scrollbar_lens: true,

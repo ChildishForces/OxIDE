@@ -769,6 +769,7 @@ impl Settings {
                 }
             }
         }
+        replaced(&mut self.global, &mut self.unknown);
         self.error = None;
         self.version += 1;
     }
@@ -966,6 +967,23 @@ fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
                 .map(|f| (f.clone(), f.clone())),
         )
         .collect()
+}
+
+/// What's drawn after the caret's line (D-1152): `problem`, `blame` or
+/// `nothing`.
+pub const AFTER_CARET_LINE: &str = "editor.after_caret_line";
+
+/// Settings that replaced others (D-1152): a value set for the old key,
+/// read from the file (where nothing declares it now), carries over to
+/// the new one unless that's set too; the old key goes at the next save.
+fn replaced(global: &mut BTreeMap<String, Value>, unknown: &mut BTreeMap<String, Value>) {
+    // `editor.inline_problems = false` (D-598): nothing after the line.
+    if let Some(v) = unknown.remove("editor.inline_problems")
+        && !global.contains_key(AFTER_CARET_LINE)
+        && v == Value::Bool(false)
+    {
+        global.insert(AFTER_CARET_LINE.into(), Value::from("nothing"));
+    }
 }
 
 /// The platform's own settings (D-160).
@@ -1592,13 +1610,20 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("Where the language server tells locals and parameters apart, each name gets its own color from the scheme's eight (variable.rainbow.1 to 8 in Editor ▸ Color Scheme), the same name the same color, so each is easy to follow."),
-        // The caret line's problem after the line (D-598).
-        SettingDef::bool(
-            "editor.inline_problems",
-            "Show the problem at the caret after its line",
+        // What's drawn after the caret's line (D-598, D-1152): its
+        // problem, its Git blame, or nothing.
+        SettingDef::choice(
+            AFTER_CARET_LINE,
+            "After the caret's line, show",
             "Editor/General",
-            true,
-        ),
+            &[
+                ("problem", "Its problem"),
+                ("blame", "Its Git blame"),
+                ("nothing", "Nothing"),
+            ],
+            "problem",
+        )
+        .help("Its problem: the first line of the error or warning on it (rest the mouse on the underline for all of it). Its Git blame: who last changed the line, when, and the commit's message; rest the mouse on it for the commit's details."),
         // The Structure window's switches and File Structure's narrowing
         // (S23).
         SettingDef::bool("structure.sort_alphabetically", "Sort alphabetically", "Editor/General", false)
@@ -2776,7 +2801,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.line_numbers", "Appearance"),
         ("editor.whitespace", "Appearance"),
         ("editor.semantic_highlighting", "Appearance"),
-        ("editor.inline_problems", "Appearance"),
+        (AFTER_CARET_LINE, "Appearance"),
         ("editor.special_chars", "Appearance"),
         ("editor.scrollbar_lens", "Appearance"),
         ("editor.method_separators", "Appearance"),
@@ -2919,6 +2944,33 @@ mod tests {
         // Back to the default: not stored.
         s.set("editor.minimap", Some(Value::Bool(true)), Scope::Global);
         assert_eq!(s.get_in("editor.minimap", Scope::Global), None);
+    }
+
+    /// The problem checkbox turned off (D-598) carries over as Nothing
+    /// after the caret's line (D-1152), and the old key isn't written
+    /// again; on (or the new one set too), the new setting's own value.
+    #[test]
+    fn a_replaced_setting_carries_over() {
+        let d = dir();
+        let f = d.join("settings.toml");
+        std::fs::write(&f, "[editor]\ninline_problems = false\n").unwrap();
+        let mut s = Settings::default();
+        s.load(&f);
+        assert_eq!(s.text(AFTER_CARET_LINE), "nothing");
+        s.save().unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("inline_problems"), "{text}");
+        assert!(text.contains("after_caret_line = \"nothing\""), "{text}");
+        std::fs::write(&f, "[editor]\ninline_problems = true\n").unwrap();
+        s.load(&f);
+        assert_eq!(s.text(AFTER_CARET_LINE), "problem");
+        std::fs::write(
+            &f,
+            "[editor]\ninline_problems = false\nafter_caret_line = \"blame\"\n",
+        )
+        .unwrap();
+        s.load(&f);
+        assert_eq!(s.text(AFTER_CARET_LINE), "blame");
     }
 
     #[test]

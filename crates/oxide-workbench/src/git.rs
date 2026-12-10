@@ -569,6 +569,8 @@ pub struct Git {
     asked: HashMap<WidgetId, u64>,
     /// Each editor's hunks, as last applied.
     pub hunks: HashMap<WidgetId, Vec<Hunk>>,
+    /// The text version each editor's hunks are for (D-1152).
+    pub hunks_version: HashMap<WidgetId, u64>,
     /// Operations running: their titles.
     pub running: Vec<String>,
     /// The project folder: where to look for a repository again (one may
@@ -618,6 +620,7 @@ impl Git {
             branches: Branches::default(),
             asked: HashMap::new(),
             hunks: HashMap::new(),
+            hunks_version: HashMap::new(),
             running: Vec::new(),
             project: root.to_path_buf(),
             staging: Default::default(),
@@ -1237,6 +1240,7 @@ impl Git {
     pub fn retain(&mut self, open: &[WidgetId]) {
         self.asked.retain(|e, _| open.contains(e));
         self.hunks.retain(|e, _| open.contains(e));
+        self.hunks_version.retain(|e, _| open.contains(e));
     }
 
     /// Run `op` (a `git` command) off the UI thread; `title` for the
@@ -1516,6 +1520,26 @@ impl Git {
     }
 }
 
+/// Current line `line`'s `HEAD` line, through the hunks (`None` if it
+/// was added or changed since `HEAD`): [`head_lines`]' for one line,
+/// without the rest (D-1152).
+pub fn head_line(hunks: &[Hunk], line: usize) -> Option<usize> {
+    // How many more lines there are now than at `HEAD`, before `line`.
+    let mut shift: isize = 0;
+    for h in hunks {
+        let n = &h.marker.lines;
+        if line < n.start {
+            break;
+        }
+        if n.contains(&line) {
+            return None;
+        }
+        let replaced = h.old_text.split_inclusive('\n').count();
+        shift += n.len() as isize - replaced as isize;
+    }
+    usize::try_from(line as isize - shift).ok()
+}
+
 /// Each current line's `HEAD` line, through the hunks (`None` for lines
 /// added or changed since `HEAD`): for blame on the text as it is now.
 pub fn head_lines(hunks: &[Hunk], line_count: usize) -> Vec<Option<usize>> {
@@ -1568,8 +1592,15 @@ mod tests {
             head_lines(&h, 6),
             [Some(0), None, Some(2), None, Some(3), Some(4)]
         );
+        // One line at a time, the same.
+        for (i, want) in head_lines(&h, 6).into_iter().enumerate() {
+            assert_eq!(head_line(&h, i), want, "line {i}");
+        }
         // A deletion shifts what follows.
         let h = hunks("a\nb\nc\n", "a\nc\n");
+        for (i, want) in head_lines(&h, 3).into_iter().enumerate() {
+            assert_eq!(head_line(&h, i), want, "line {i}, after a deletion");
+        }
         assert_eq!(head_lines(&h, 3), [Some(0), Some(2), Some(3)]);
     }
 

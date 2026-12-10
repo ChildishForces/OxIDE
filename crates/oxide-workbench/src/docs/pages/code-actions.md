@@ -239,7 +239,7 @@ Every save removes the spaces and tabs at the ends of the lines you've changed s
 The language server's errors and warnings show in the editor as you work:
 
 - **A wavy underline** marks the code with the problem. Rest the mouse on it to read the message.
-- **The message after the line:** the problem on the caret's line (an error before a warning) is written after the line in the problem's color. Turn it off with **Show the problem at the caret after its line** in Settings ▸ Editor ▸ General ▸ Appearance.
+- **The message after the line:** the problem on the caret's line (an error before a warning) is written after the line in the problem's color. To show the line's Git blame there instead, or nothing, change **After the caret's line, show** in Settings ▸ Editor ▸ General ▸ Appearance.
 - **Error Description:** {{action:editor.showErrorDescription}} (**View** menu) shows the problem at the caret in full, with where it came from. If the language server links a page explaining it (a compiler's error code, a lint's documentation), its code is a link to that page.
 - **Faded code** is code the language server says is unused or inactive (switched off by conditional compilation, for instance). **Struck-through** names are deprecated. Their colors are **Syntax ▸ diagnostic.unnecessary** and **diagnostic.deprecated** in Settings ▸ Editor ▸ Color Scheme (see [Editing colors in Settings](doc:appearance#editing-colors-in-settings)).
 - **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden. Rest the mouse on a mark to read its problem beside it, and click it to go there.

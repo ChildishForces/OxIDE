@@ -626,6 +626,14 @@ Recent lines have a stronger blue background, and older ones fade. Rest the mous
 
 These choices are also in Settings ▸ Version Control ▸ Git ▸ Annotate, and dates follow the date format in Settings ▸ Appearance.
 
+## Inline blame
+
+To see who last changed the line you're on without opening the annotations, set **After the caret's line, show** to **Its Git blame** in Settings ▸ Editor ▸ General ▸ Appearance (it's off by default: the line's problem shows there instead). The caret's line then ends with its author, how long ago they changed it and the commit's message, in faded italics. A line you've changed since the last commit says **Not committed yet**; while you type, it waits until your change has been compared with the last commit. With several carets it shows nothing.
+
+![Inline blame: the author, how long ago, and the commit's message after the caret's line](screenshot:inline-blame)
+
+Rest the mouse on it to see its commit (message, author and email, date, hash), as with an annotation. It works with the change markers in the gutter turned off too. With **Use pretty formatting** off in Settings ▸ Appearance & Behavior ▸ System Settings ▸ Date Formats, it shows the date instead of how long ago.
+
 ## GitHub
 
 ### Accounts

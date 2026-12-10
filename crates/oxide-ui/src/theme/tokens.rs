@@ -279,6 +279,8 @@ tokens! {
     /// label and the bracket joining them.
     EDITOR_RELATED = "editor.related";
     EDITOR_RELATED_TEXT = "editor.related_text";
+    /// The caret line's blame drawn after it (D-1152): who, when, why.
+    EDITOR_INLINE_BLAME = "editor.inline_blame";
     /// Whitespace shown, the right margin, and the line over a function
     /// (D-589).
     EDITOR_WHITESPACE = "editor.whitespace";

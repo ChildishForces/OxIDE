@@ -283,6 +283,17 @@ section = "annotate-with-git-blame"
 settle = 5
 input = "action:git.annotate;wait:2500"
 
+[[shot]]
+name = "inline-blame"
+crop = [300, 145, 980, 175]
+page = "git"
+section = "inline-blame"
+open = ["src/routes/todos.rs:13:9"]
+size = "1700x560"
+settings = "[editor]\nafter_caret_line = \"blame\"\n"
+settle = 5
+input = "wait:1500"
+
 # ── Run and debug ──────────────────────────────────────────────────────
 
 [[shot]]
