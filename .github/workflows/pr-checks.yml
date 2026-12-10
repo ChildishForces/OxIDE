@@ -56,7 +56,9 @@ jobs:
   # The tests run once, instrumented (cargo llvm-cov), so the same run gives
   # their result and the coverage (D-1154). The report is made and posted
   # even when tests fail, then the tests' result, then the floor, decide the
-  # job.
+  # job. Doctests aren't run: `cargo llvm-cov` runs `cargo test --tests`
+  # (doctests need nightly's `--doctests`), and the workspace has none
+  # (D-1154); add a `cargo test --workspace --doc` step when it does.
   test:
     name: Tests and coverage
     runs-on: macos-26
