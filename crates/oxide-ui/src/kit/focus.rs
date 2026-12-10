@@ -137,12 +137,15 @@ mod tests {
         assert!(!f.set(true), "no change");
         assert!(f.is_animating());
         assert!(f.progress() < 0.5, "just begun");
-        std::thread::sleep(DURATION / 2);
+        // Time passes by moving the change's start back, not by sleeping: a
+        // loaded machine (CI's) oversleeps past the whole change.
+        let ago = |d: Duration| Instant::now().checked_sub(d).unwrap();
+        f.since = Some(ago(DURATION / 2));
         let mid = f.progress();
         assert!(mid > 0.5 && mid < 1.0, "eased out: {mid}");
         f.set(false);
         assert!((f.progress() - mid).abs() < 0.1, "turns back from there");
-        std::thread::sleep(DURATION + Duration::from_millis(10));
+        f.since = Some(ago(DURATION + Duration::from_millis(10)));
         assert_eq!(f.progress(), 0.0);
         assert!(!f.is_animating());
         let (w, c) = border_at(1.0, theme::CONTROL_BORDER.get());
