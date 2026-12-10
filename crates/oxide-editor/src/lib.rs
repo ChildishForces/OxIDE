@@ -11777,7 +11777,7 @@ mod tests {
             )
         };
         let labels = vec![
-            Some("Chris  2d".to_string()),
+            Some("Sam  2d".to_string()),
             None,
             Some("Ann  3w".to_string()),
         ];

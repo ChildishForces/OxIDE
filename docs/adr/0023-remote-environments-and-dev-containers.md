@@ -1,11 +1,11 @@
 # ADR 0023: Remote environments and Dev Containers
 
-- **Status:** Question 2 decided: option 1, OxIDE's own Dev Container implementation over the `docker` CLI (Chris, 2026-12-02, D-892). Question 1 deferred (D-894): the spike's findings are in [`remote-spike-report.md`](../remote-spike-report.md), for revisiting with S17 or the Dev Container flow; Docker integration is built first. Before that, Chris asked whether OxIDE can have a headless workbench (option A); a spike measures A's frame-streaming form (A2) before he chooses between it and B (D-892). Proposed 2026-12-02. Covers S18 (Dev Containers and Docker) and the part of S17 (remote development) that S18 rests on: how OxIDE splits between the local window and the machine the code lives on.
+- **Status:** Question 2 decided: option 1, OxIDE's own Dev Container implementation over the `docker` CLI (maintainer, 2026-12-02, D-892). Question 1 deferred (D-894): the spike's findings are in [`remote-spike-report.md`](../remote-spike-report.md), for revisiting with S17 or the Dev Container flow; Docker integration is built first. Before that, the maintainer asked whether OxIDE can have a headless workbench (option A); a spike measures A's frame-streaming form (A2) before they choose between it and B (D-892). Proposed 2026-12-02. Covers S18 (Dev Containers and Docker) and the part of S17 (remote development) that S18 rests on: how OxIDE splits between the local window and the machine the code lives on.
 - **Builds on:** D-581, D-582 (the roadmap: S17 and S18 each start with an ADR), D-444 (the Terminal's SSH tabs), D-397 and D-398 (Dockerfile, Compose and `devcontainer.json` as languages), D-767 (`oxide-net`, the one HTTP client), ADR 0021 (languages own their tooling).
 
 ## Context
 
-Chris asked for Dev Containers next. RustRover's feature (GAPS.md §7):
+The maintainer asked for Dev Containers next. RustRover's feature (GAPS.md §7):
 
 - **Starting one:** a gutter action on `devcontainer.json` ("Create Dev Container and Mount Sources…" / "…and Clone Sources"), or the welcome screen with a local `devcontainer.json` or a Git URL, on local Docker or Docker over SSH.
 - **What it does:** builds the image (Dockerfile, image or Compose; Features; lifecycle commands), starts the container and opens the project *inside* it. The terminal, builds, runs, tests, the debugger, language servers and Git all run in the container, against the container's toolchain.
@@ -31,7 +31,7 @@ The whole workbench (analysis, editors' state, index, Git, processes) runs headl
 - **For:** everything runs next to the code; a slow link only carries UI. Exactly RustRover / JetBrains Gateway.
 - **Against:** OxIDE has no headless workbench: the workbench *is* a widget tree drawn by one process. Splitting it means a UI protocol through every widget (the editor, trees, popups, the terminal) and shipping a Linux build of OxIDE's backend into every container and server. Many months before the first container opens; it would also change how every later feature is built.
 
-### A2. Thin client by streaming frames (added after Chris's question)
+### A2. Thin client by streaming frames (added after the maintainer's question)
 
 Rather than splitting the workbench, the whole of OxIDE runs headless in the container, unchanged, and the host's boundary is what crosses the link: the local app is a thin window that forwards input (keys as keystrokes and text, mouse, scroll, IME) and draws the frames it gets back. A frame is already a display list of two primitives (instanced SDF quads, atlas glyph sprites) plus the backdrop blur, with damage rects and scroll blits; the backend sends the glyph bitmaps it adds to its atlas, so the client's atlas matches. The host already runs headless (snapshots).
 

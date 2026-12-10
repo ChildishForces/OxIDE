@@ -1,4 +1,4 @@
-//! One MCP token per client app (D-777, Chris's D-766): each client OxIDE
+//! One MCP token per client app (D-777, the maintainer's D-766): each client OxIDE
 //! sets up for its MCP server (a coding agent's CLI through Auto-Configure,
 //! or another client named when its configuration is copied) gets its own
 //! random token, so one app's access can be revoked without touching the

@@ -145,7 +145,7 @@ impl LanguageProfile for RustProfile {
                 "CARGO_TARGET_DIR".to_string(),
                 root.join("target").display().to_string(),
             )],
-            // Clippy after every save, autosaves included (D-125, Chris's
+            // Clippy after every save, autosaves included (D-125, the maintainer's
             // choice); results are pushed per file.
             server_settings: Vec::new(),
             // The Cargo page in Settings (D-160): on-save checks configure

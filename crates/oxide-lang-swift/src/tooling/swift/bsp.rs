@@ -1,6 +1,6 @@
 //! OxIDE as sourcekit-lsp's build server for Xcode projects (ADR 0016,
 //! D-341): `oxide --bsp <container>`, started by sourcekit-lsp from the
-//! project's `buildServer.json` (written only when Chris agrees, see
+//! project's `buildServer.json` (written only when the maintainer agrees, see
 //! [`write_config`]), speaking the Build Server Protocol over standard
 //! input and output (LSP's framing).
 //!
@@ -157,7 +157,7 @@ pub fn is_ours(root: &Path) -> bool {
         .is_some_and(|v| v["name"] == "OxIDE")
 }
 
-/// Write the project's `buildServer.json` (Chris said yes, or it's
+/// Write the project's `buildServer.json` (maintainer said yes, or it's
 /// OxIDE's already and needs the program or container brought up to
 /// date). Returns whether the file changed.
 pub fn write_config(root: &Path, container: &Path) -> std::io::Result<bool> {
@@ -178,7 +178,7 @@ fn decisions() -> Option<PathBuf> {
     )
 }
 
-/// Whether Chris said Not Now for `root`.
+/// Whether the maintainer said Not Now for `root`.
 pub fn declined(root: &Path) -> bool {
     decisions()
         .and_then(|p| std::fs::read_to_string(p).ok())

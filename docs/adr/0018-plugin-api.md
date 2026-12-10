@@ -1,6 +1,6 @@
 # ADR 0018: The plugin API — one language API, loaded natively or as WASM
 
-- **Status:** accepted (Chris, 2026-11-26). Each choice was the recommended option:
+- **Status:** accepted (maintainer, 2026-11-26). Each choice was the recommended option:
   - option C of [`plugin-research.md`](../plugin-research.md), Part 1;
   - v1 is language packs plus inspections and actions;
   - OxIDE asks once per plugin before running a program it names;
@@ -16,7 +16,7 @@
 
 ## Context
 
-Every language in OxIDE is a Rust crate linked into the binary (`oxide-lang-*`, implementing `oxide_workbench::language::Language`). Chris asked whether language support should come through plugins too. The findings ([`plugin-research.md`](../plugin-research.md), Part 1) showed:
+Every language in OxIDE is a Rust crate linked into the binary (`oxide-lang-*`, implementing `oxide_workbench::language::Language`). The maintainer asked whether language support should come through plugins too. The findings ([`plugin-research.md`](../plugin-research.md), Part 1) showed:
 - the cost is confined to opening files;
 - the harder questions are the sandbox, native integrations, UI and the API's surface.
 

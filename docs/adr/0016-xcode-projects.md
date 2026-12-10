@@ -1,13 +1,13 @@
 # ADR 0016: Xcode projects in a folder-first IDE
 
-- **Status:** accepted (Chris, 2026-11-25), each the recommended option. Logged as D-335.
+- **Status:** accepted (maintainer, 2026-11-25), each the recommended option. Logged as D-335.
 - **Builds on:** D-127 (a project is a folder; a file opens the project a profile says it belongs to), D-070/ADR 0006 (profiles), ADR 0011 (run configuration templates), D-331 to D-334 (Swift, SwiftPM, previews).
 
 ## Context
 
 Every language in OxIDE opens a folder. Swift projects are either folder-shaped (SwiftPM packages, phase 2) or shaped by an Xcode workspace or project: files belong to targets, you run a *scheme* on a *destination*, a workspace can hold several projects and packages, and older projects arrange files in groups that needn't match the folders. sourcekit-lsp understands an Xcode project only through a build server that gives each file's compiler arguments.
 
-What's on this Mac: Chris's two apps (Noise Machine, Watcher) are Xcode 16+ projects (`objectVersion = 77`) built on **synchronized folders** (`PBXFileSystemSynchronizedRootGroup`, five each, two or three plain groups): their folders are what Xcode's navigator shows. A `.xcodeproj` is a folder on disk, so `profile::project_root` would make the bundle itself the root if one were opened from the Finder.
+What the maintainer's own apps look like: two Xcode 16+ projects (`objectVersion = 77`) built on **synchronized folders** (`PBXFileSystemSynchronizedRootGroup`, five each, two or three plain groups): their folders are what Xcode's navigator shows. A `.xcodeproj` is a folder on disk, so `profile::project_root` would make the bundle itself the root if one were opened from the Finder.
 
 ## Decision
 

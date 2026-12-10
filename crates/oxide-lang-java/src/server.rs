@@ -104,7 +104,7 @@ pub fn platform() -> ServerDownload {
     }
 }
 
-/// JetBrains Runtime 25 (D-477, Chris's choice): what the server runs on
+/// JetBrains Runtime 25 (D-477, the maintainer's choice): what the server runs on
 /// when the machine has no JDK 25 or newer. JBR 25.0.5.1 b635.102, the
 /// line IntelliJ 2026.3 bundles; its plain build (no JCEF: the server is
 /// headless). Checksums are JetBrains' SHA-512s.

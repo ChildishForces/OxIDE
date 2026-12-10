@@ -6,7 +6,7 @@
 //! ADR 0006: language crates hold what a language is, not its tooling.
 //! They may name their language server and the files it loads projects
 //! from, but never run a build tool or name its commands, with one
-//! exception (D-174, Chris): their run configuration templates, in
+//! exception (D-174, the maintainer): their run configuration templates, in
 //! `src/run.rs`, which run and debug the language's programs with its
 //! tools.
 

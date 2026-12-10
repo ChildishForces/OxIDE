@@ -25,7 +25,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 memchr = "2"
 # TeX math drawn in the preview (S25): pure Rust, MIT OR Apache-2.0, with
 # STIX Two Math's outlines (OFL-1.1). 2.1 for Rust 1.98 (3.x needs 1.99).
-# Export to PDF (S25, Chris's choice): typst's writer, pure Rust, MIT OR
+# Export to PDF (S25, the maintainer's choice): typst's writer, pure Rust, MIT OR
 # Apache-2.0; fonts read for it with ttf-parser; pictures decoded and the
 # streams compressed.
 pdf-writer = "0.15"

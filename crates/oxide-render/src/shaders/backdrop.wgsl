@@ -90,7 +90,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     // 1 at the top edge, 0 at the bottom. The mask fades out from the top
-    // with a quad-out curve (Chris, D-138): 1 - easeOutQuad(1 - t) = t²,
+    // with a quad-out curve (maintainer, D-138): 1 - easeOutQuad(1 - t) = t²,
     // so the blur builds gently from the bottom edge and is strongest at
     // the top.
     // Upside down (D-223): strongest at the bottom edge instead.

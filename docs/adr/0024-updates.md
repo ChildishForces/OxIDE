@@ -1,6 +1,6 @@
 # ADR 0024: Updates: OxIDE's own updater, a signed feed on a host of ours, Stable and EAP
 
-- **Status:** accepted (Chris, 2026-12-09, D-1129). Each choice was the recommended option: OxIDE's own updater in Rust (A1), a static host of ours (B1), Stable and EAP channels (C1), full downloads first and patches after (D1).
+- **Status:** accepted (maintainer, 2026-12-09, D-1129). Each choice was the recommended option: OxIDE's own updater in Rust (A1), a static host of ours (B1), Stable and EAP channels (C1), full downloads first and patches after (D1).
 - **Builds on:** D-375 (the signed, notarized app and DMG), D-1104 and D-1110 (CI builds the DMG when a release is published), D-1115 (a release's tag sets the version), D-1118 (release candidates), D-582 (updates and distribution are the last stage, S20), D-766 and D-767 (`oxide-net`, the one HTTP client).
 
 ## Context
@@ -29,7 +29,7 @@ IntelliJ's behavior, which is the reference:
 
 ### B. Where the feed and downloads live
 
-- **B1. A static host of ours (chosen):** object storage under a domain of Chris's. CI uploads each feed and archive there. Clients know only the feed's URL, so the storage behind it can move. Cloudflare R2 is recommended because it has no egress fees: each full update is about 100 MB a user.
+- **B1. A static host of ours (chosen):** object storage under a domain of the maintainer's. CI uploads each feed and archive there. Clients know only the feed's URL, so the storage behind it can move. Cloudflare R2 is recommended because it has no egress fees: each full update is about 100 MB a user.
 - B2. GitHub Releases. The downloads must be public, so either the repository or a separate releases repository would have to be public.
 - B3. The website (`oxide-site`). That would tie updates to the site's deployments.
 
@@ -117,7 +117,7 @@ IntelliJ's behavior, which is the reference:
 - **`macos-rc.yml`:** notarizes and publishes to `eap.json` only.
 - **Adding and signing:** `cargo xtask feed add` adds a release's download to a feed, and `cargo xtask feed sign` signs it with the key in the `UPDATE_SIGNING_KEY` secret (D-1130).
 - **The other secrets:** the storage's credentials.
-- **The key:** made once by Chris (`cargo xtask update-key generate`), kept in his password manager and in the secret. Its public half goes into the source.
+- **The key:** made once by the maintainer (`cargo xtask update-key generate`), kept in their password manager and in the secret. Its public half goes into the source.
 
 ### Where the code lives
 
@@ -125,10 +125,10 @@ IntelliJ's behavior, which is the reference:
 - **`oxide-workbench`:** the settings page, the actions, the notification, the dialog and the What's New tab.
 - **`oxide-app`:** `--finish-update`, the relaunch, and deleting the old bundle.
 
-## What's needed from Chris
+## What's needed from the maintainer
 
 - **The host:** the storage account and bucket, the domain (for example `updates.<site's domain>`), and credentials for CI.
-- **The signing key:** made and stored by Chris, then set as a repository secret.
+- **The signing key:** made and stored by the maintainer, then set as a repository secret.
 
 Building the feed, the checks and the UI can go ahead without these, testing against a local feed (`OXIDE_UPDATE_FEED`). Publishing waits for them.
 

@@ -1,6 +1,6 @@
 # ADR 0001: UI framework model
 
-- **Status:** **accepted: Option B, AppKit-style retained widgets** (Chris, 2026-11-21). See "Decision" at the end; it supersedes the recommendation below.
+- **Status:** **accepted: Option B, AppKit-style retained widgets** (maintainer, 2026-11-21). See "Decision" at the end; it supersedes the recommendation below.
 - **Date:** 2026-11-20 (proposed); 2026-11-21 (accepted)
 
 ## Context
@@ -99,7 +99,7 @@ A view function builds a view tree from app state. The framework diffs it agains
 
 ## Decision (2026-11-21)
 
-**Option B, modelled on AppKit**, chosen by Chris. He knows AppKit well, it gives a good developer experience, and it has the best performance and energy profile on macOS. The recommendation for A above is superseded.
+**Option B, modelled on AppKit**, chosen by the maintainer. They know AppKit well, it gives a good developer experience, and it has the best performance and energy profile on macOS. The recommendation for A above is superseded.
 
 **Why B is the energy-efficient choice.** The retained-versus-immediate question has two parts. How state is structured barely affects energy, and both models sleep at 0% when idle. **How much is redrawn when something changes** is what matters. Under A, our current full-window repaints cost about 0.7% CPU just to blink the caret. Under B, each widget knows it's dirty, so redrawing only dirty rectangles and caching widgets as textures come naturally, which is exactly where AppKit's efficiency comes from.
 

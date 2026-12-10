@@ -10,7 +10,7 @@ When the project lives in a container, on a server or in WSL, the language serve
 - **B, a local UI and a small agent.** The app stays local, and a helper on the other side (`oxide-remote`) serves files and processes. VS Code and Zed work this way.
 - **C, `docker exec` per process,** with the sources mounted: a cheap first step, but limited to local Docker.
 
-Chris asked whether OxIDE could have a headless workbench (option A). Two ways to get one:
+The maintainer asked whether OxIDE could have a headless workbench (option A). Two ways to get one:
 
 - **A1, separate the workbench's state from its widgets.** Measured: the workbench is 172k lines; 944 of its 3,713 functions take the widget tree; there are 828 direct widget reads, 564 of them of `EditorView`, because a file's text lives in its editor widget. This is a rewrite of most of the workbench, and every later feature would be built in two halves.
 - **A2, stream frames.** All of OxIDE runs headless where the code is, unchanged, and what crosses the link is the host's boundary: input goes in, frames come out. OxIDE's frames are already compact display lists (two primitives, damage rects, scroll blits). The services (language servers, Git, the terminal, the debugger, the index) never touch the widget tree.

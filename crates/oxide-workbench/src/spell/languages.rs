@@ -1,4 +1,4 @@
-//! More natural languages for spelling (S23, Chris's choice: downloaded on
+//! More natural languages for spelling (S23, the maintainer's choice: downloaded on
 //! request): LibreOffice's Hunspell dictionaries (its `dictionaries`
 //! repository), listed here with their files and licences. Nothing is
 //! bundled: a language added on Settings ▸ Editor ▸ Natural Languages has
