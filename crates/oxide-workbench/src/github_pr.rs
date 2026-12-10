@@ -312,7 +312,8 @@ reactionGroups{content viewerHasReacted reactors{totalCount}}";
 
 const ACTOR: &str = "actor{login avatarUrl} createdAt";
 
-fn timeline_nodes() -> String {
+fn timeline_nodes(teams: bool) -> String {
+    let team = team(teams);
     format!(
         "pageInfo{{hasNextPage endCursor}} nodes{{__typename \
 ... on IssueComment{{{COMMENT} viewerCanDelete}} \
@@ -323,7 +324,7 @@ fn timeline_nodes() -> String {
 ... on UnlabeledEvent{{{ACTOR} label{{name color}}}} \
 ... on AssignedEvent{{{ACTOR} assignee{{... on User{{login}}}}}} \
 ... on UnassignedEvent{{{ACTOR} assignee{{... on User{{login}}}}}} \
-... on ReviewRequestedEvent{{{ACTOR} requestedReviewer{{... on User{{login}} ... on Team{{name}}}}}} \
+... on ReviewRequestedEvent{{{ACTOR} requestedReviewer{{__typename ... on User{{login}} {team}}}}} \
 ... on MergedEvent{{{ACTOR} commit{{abbreviatedOid}} mergeRefName}} \
 ... on ClosedEvent{{{ACTOR}}} \
 ... on ReopenedEvent{{{ACTOR}}} \
@@ -335,7 +336,8 @@ fn timeline_nodes() -> String {
     )
 }
 
-fn page_query() -> String {
+fn page_query(teams: bool) -> String {
+    let team = team(teams);
     format!(
         "query($o:String!,$r:String!,$n:Int!){{viewer{{login avatarUrl}} \
 repository(owner:$o,name:$r){{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
@@ -343,7 +345,7 @@ pullRequest(number:$n){{{COMMENT} number title state isDraft merged url updatedA
 headRefName headRefOid headRepository{{nameWithOwner}} baseRefName baseRefOid \
 additions deletions changedFiles mergeable mergeStateStatus reviewDecision viewerCanUpdate \
 labels(first:50){{nodes{{name color}}}} assignees(first:20){{nodes{{login avatarUrl}}}} milestone{{title number}} \
-reviewRequests(first:20){{nodes{{requestedReviewer{{... on User{{login avatarUrl}} ... on Team{{name}}}}}}}} \
+reviewRequests(first:20){{nodes{{requestedReviewer{{__typename ... on User{{login avatarUrl}} {team}}}}}}} \
 latestOpinionatedReviews(first:20){{nodes{{state author{{login avatarUrl}}}}}} \
 participants(first:30){{nodes{{login avatarUrl}}}} \
 commits(last:1){{totalCount nodes{{commit{{statusCheckRollup{{state contexts(first:100){{nodes{{__typename \
@@ -353,16 +355,38 @@ reviewThreads(first:100){{nodes{{id isResolved isOutdated path line originalLine
 viewerCanResolve viewerCanUnresolve viewerCanReply \
 comments(first:50){{nodes{{{COMMENT} viewerCanDelete diffHunk pullRequestReview{{id}}}}}}}}}} \
 timelineItems(first:100){{{}}}}}}}}}",
-        timeline_nodes()
+        timeline_nodes(teams)
     )
 }
 
-fn more_query() -> String {
+fn more_query(teams: bool) -> String {
     format!(
         "query($o:String!,$r:String!,$n:Int!,$after:String){{repository(owner:$o,name:$r){{\
 pullRequest(number:$n){{timelineItems(first:100,after:$after){{{}}}}}}}}}",
-        timeline_nodes()
+        timeline_nodes(teams)
     )
+}
+
+/// A team's name in a query, when the token may read it: GitHub gives
+/// teams only to tokens with `read:org`, and fails the whole query
+/// without it (`gh`'s token often lacks it). Without, a team shows as
+/// "a team".
+fn team(teams: bool) -> &'static str {
+    if teams { "... on Team{name}" } else { "" }
+}
+
+/// Whether this run's token was refused teams' names: asked once, then
+/// not again (until [`allow_teams`], after the token gains `read:org`).
+static NO_TEAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask for teams' names again: the token may read them now.
+pub fn allow_teams() {
+    NO_TEAMS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether GitHub refused a query for a scope the token lacks.
+pub fn scope_error(e: &str) -> bool {
+    e.contains("required scopes") || e.contains("INSUFFICIENT_SCOPES")
 }
 
 /// The most pages of the timeline read (100 entries each).
@@ -371,7 +395,16 @@ const MAX_PAGES: usize = 20;
 /// Pull request `n`'s page.
 pub fn pr_page(api: &str, token: &str, repo: &Repo, n: u64) -> Result<PrPage, String> {
     let vars = serde_json::json!({ "o": repo.owner, "r": repo.name, "n": n });
-    let mut d = graphql(api, token, &page_query(), vars)?;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut teams = !NO_TEAMS.load(Relaxed);
+    let mut d = match graphql(api, token, &page_query(teams), vars.clone()) {
+        Err(e) if teams && scope_error(&e) => {
+            NO_TEAMS.store(true, Relaxed);
+            teams = false;
+            graphql(api, token, &page_query(false), vars)?
+        }
+        r => r?,
+    };
     let mut pages = 1;
     loop {
         let info = d["repository"]["pullRequest"]["timelineItems"]["pageInfo"].clone();
@@ -381,7 +414,7 @@ pub fn pr_page(api: &str, token: &str, repo: &Repo, n: u64) -> Result<PrPage, St
         let more = graphql(
             api,
             token,
-            &more_query(),
+            &more_query(teams),
             serde_json::json!({ "o": repo.owner, "r": repo.name, "n": n, "after": info["endCursor"] }),
         )?;
         let items = &more["repository"]["pullRequest"]["timelineItems"];
@@ -557,7 +590,11 @@ fn event(v: &Value) -> Option<Event> {
         x["login"]
             .as_str()
             .or(x["name"].as_str())
-            .unwrap_or("someone")
+            .unwrap_or(if x["__typename"] == "Team" {
+                "a team"
+            } else {
+                "someone"
+            })
             .to_string()
     };
     Some(match v["__typename"].as_str()? {
@@ -633,7 +670,11 @@ pub fn parse_page(d: &Value, repo: &Repo) -> Option<PrPage> {
                 login: r["login"]
                     .as_str()
                     .or(r["name"].as_str())
-                    .unwrap_or("")
+                    .unwrap_or(if r["__typename"] == "Team" {
+                        "a team"
+                    } else {
+                        ""
+                    })
                     .to_string(),
                 avatar: s(&r["avatarUrl"]),
             }
@@ -1049,6 +1090,26 @@ pub(crate) mod tests {
             name: "hello".into(),
             remote: "origin".into(),
         }
+    }
+
+    #[test]
+    fn a_token_without_read_org_still_gets_the_page() {
+        // GitHub fails the whole query over a team's name without
+        // `read:org`; the page asks again without teams.
+        let refused = r#"{"data":null,"errors":[{"type":"INSUFFICIENT_SCOPES","message":"Your token has not been granted the required scopes to execute this query."}]}"#;
+        let (api, log) = crate::github::tests::mock(vec![
+            ("POST", "/graphql#Team{name}", 200, refused.to_string()),
+            ("POST", "/graphql", 200, fixture().to_string()),
+        ]);
+        allow_teams();
+        let p = pr_page(&api, "t", &repo(), 7).unwrap();
+        assert_eq!(p.pr.number, 7);
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log[0].contains("Team{name}") && !log[1].contains("Team"));
+        assert!(scope_error(
+            "Your token has not been granted the required scopes"
+        ));
     }
 
     #[test]

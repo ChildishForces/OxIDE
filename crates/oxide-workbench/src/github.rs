@@ -1091,7 +1091,11 @@ pub(crate) mod tests {
                 let path = p.split('?').next().unwrap_or(p);
                 let (status, json) = routes
                     .iter()
-                    .find(|(rm, rp, _, _)| *rm == m && *rp == path)
+                    // `path#text`: only when the body holds `text`.
+                    .find(|(rm, rp, _, _)| {
+                        let (rp, want) = rp.split_once('#').unwrap_or((rp, ""));
+                        *rm == m && rp == path && body.contains(want)
+                    })
                     .map_or(
                         (404, r#"{"message":"Not Found"}"#.to_string()),
                         |(_, _, st, j)| (*st, j.clone()),

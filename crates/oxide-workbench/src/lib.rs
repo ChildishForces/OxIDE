@@ -31855,6 +31855,8 @@ impl Workbench {
             return;
         }
         if let Ok(a) = &result {
+            // A new token may read teams' names (`read:org`).
+            github_pr::allow_teams();
             if !self.github_accounts.contains(a) {
                 self.github_accounts.push(a.clone());
             }
