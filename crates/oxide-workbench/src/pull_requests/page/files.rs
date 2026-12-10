@@ -124,7 +124,11 @@ pub struct FilesUi {
     tree: WidgetId,
     scroll: WidgetId,
     doc: WidgetId,
+    /// The sticky header's backing: the page's color, square, so the
+    /// card under it doesn't show past its rounded corners.
     sticky: WidgetId,
+    /// The sticky header itself, in its backing.
+    sticky_head: WidgetId,
     /// The tree's nodes' files (none for a folder).
     nodes: Rc<RefCell<Vec<Option<String>>>>,
     tree_key: Option<Vec<String>>,
@@ -212,8 +216,9 @@ impl FilesState {
         let s = shared.clone();
         tree.add_child(
             side,
+            // As tall as the files' headers, beside them.
             SearchField::new("Filter files\u{2026}")
-                .small()
+                .sized(HEAD, 6.0)
                 .on_change(move |_, text| {
                     s.borrow_mut().asks.push(PrAsk::Page(
                         n,
@@ -286,10 +291,19 @@ impl FilesState {
                 flex_direction: FlexDirection::Column,
                 ..Default::default()
             })
+            .background(theme::BG)
+            .over_content(),
+        );
+        let sticky_head = tree.add_child(
+            sticky,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                ..Default::default()
+            })
             .background(theme::PR_STRIP)
             .border(1.0, theme::BORDER)
-            .rounded(6.0)
-            .over_content(),
+            .rounded(6.0),
         );
         tree.set_hidden(sticky, true);
         self.ui = Some(FilesUi {
@@ -299,6 +313,7 @@ impl FilesState {
             scroll,
             doc,
             sticky,
+            sticky_head,
             nodes,
             tree_key: None,
             cards: Vec::new(),
@@ -549,13 +564,13 @@ impl FilesState {
             return;
         }
         ui.sticky_shows = shows;
-        let sticky = ui.sticky;
-        for c in b.tree.children(sticky).to_vec() {
+        let (sticky, head) = (ui.sticky, ui.sticky_head);
+        for c in b.tree.children(head).to_vec() {
             b.tree.remove(c);
         }
         b.tree.set_hidden(sticky, file.is_none());
         if let Some(f) = file {
-            b.file_header(sticky, &f, false, true);
+            b.file_header(head, &f, false, true);
         }
         let r = b.tree.frame(sticky);
         b.tree.invalidate(r);
