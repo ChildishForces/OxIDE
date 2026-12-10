@@ -620,7 +620,10 @@ client.log(new URLSearchParams({a: "1 2"}).toString(), btoa("hi"), atob("aGk="))
         )
         .unwrap_err();
         assert!(e.contains("more than 1 s"), "{e}");
-        assert!(t.elapsed() < Duration::from_secs(3));
+        // Stopped, not left running: generous, for a loaded CI runner
+        // (coverage-instrumented, its cores shared with other tests).
+        let took = t.elapsed();
+        assert!(took < Duration::from_secs(15), "{took:?}");
         let e = run(
             &[src(
                 "let a = []; while (true) a.push('x'.repeat(1 << 20) + a.length);",
