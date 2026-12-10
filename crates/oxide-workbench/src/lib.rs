@@ -3187,6 +3187,8 @@ pub struct Workbench {
     /// the system's secret store. And the accounts dialog, open.
     github_accounts: Vec<github::Account>,
     accounts_dialog: Option<github_dialogs::AccountsDialog>,
+    /// Grant GitHub Access (D-1149), while it shows.
+    scopes_dialog: Option<github_dialogs::ScopesDialog>,
     /// The repository's GitHub remote, if it has one (looked up when the
     /// project opens and when its remotes change).
     github_repo: Option<github::Repo>,
@@ -5333,6 +5335,7 @@ impl Workbench {
             remotes_dialog: None,
             github_accounts: Vec::new(),
             accounts_dialog: None,
+            scopes_dialog: None,
             github_repo: None,
             shallow: false,
             unregistered_roots: Vec::new(),
@@ -27030,6 +27033,8 @@ impl Workbench {
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
                 git::Done::WorktreeIncludes(includes) => self.show_new_worktree(tree, includes),
                 git::Done::GitHubLogin(result) => self.github_logged_in(tree, result),
+                git::Done::GhCode(r) => self.gh_code(tree, r),
+                git::Done::GhGranted(r) => self.gh_granted(tree, r),
                 git::Done::GitHubRepo(r) => {
                     self.git_log.set_github(r.is_some());
                     self.github_repo = r;
@@ -27365,6 +27370,7 @@ impl Workbench {
         self.run_conflicts_dialog(tree);
         self.run_worktree_dialog(tree);
         self.run_accounts_dialog(tree);
+        self.run_scopes_dialog(tree);
         self.run_gitlab_dialog(tree);
         self.run_pull_requests(tree);
         self.run_reviews(tree);
@@ -29645,6 +29651,22 @@ impl Workbench {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
+        // GitHub turned a request down for a scope the token lacks: the
+        // notice offers to add it (D-1149).
+        if let Some(n) = self.notice.clone()
+            && self.notifications.is_new(&n)
+            && let Some(scope) = github::missing_scope(&n)
+        {
+            self.notifications.post(
+                &n,
+                now,
+                &format!("github_scope:{scope}"),
+                vec![
+                    "Grant Access with GitHub CLI…".into(),
+                    "Token Settings".into(),
+                ],
+            );
+        }
         self.notifications.observe(self.notice.as_deref(), now);
         self.run_notification_links(tree);
         let toggle = Action(format!("toolwindow.{}", notifications::ID).into());
@@ -31769,6 +31791,108 @@ impl Workbench {
 
     /// A login checked (S15): the account kept (replacing one with the
     /// same login on that server), or the form again with why not.
+    /// The account a scope is granted to: the repository's, else the
+    /// default.
+    fn scope_account(&self) -> Option<github::Account> {
+        self.github_repo
+            .as_ref()
+            .and_then(|r| self.github_account(&r.server))
+            .or_else(|| self.github_accounts.first().cloned())
+    }
+
+    /// Grant GitHub Access (D-1149): the dialog, and the GitHub CLI asked
+    /// for a code once it's checked to be the same account.
+    fn show_scopes_dialog(&mut self, tree: &mut WidgetTree, scope: &str) {
+        if self.scopes_dialog.is_some() {
+            return;
+        }
+        let Some(account) = self.scope_account() else {
+            self.notice = Some("Not logged in to GitHub.".into());
+            return;
+        };
+        self.scopes_dialog = Some(github_dialogs::ScopesDialog::show(
+            tree,
+            account.clone(),
+            scope,
+        ));
+        let scope = scope.to_string();
+        self.git.spawn_free(move || {
+            git::Done::GhCode(
+                github::check_cli_account(&account)
+                    .and_then(|()| oxide_git::forge::GhRefresh::start(&account.server, &scope)),
+            )
+        });
+    }
+
+    fn run_scopes_dialog(&mut self, tree: &mut WidgetTree) {
+        use github_dialogs::ScopesAsk;
+        let Some(d) = self.scopes_dialog.as_mut() else {
+            return;
+        };
+        match d.sync(tree) {
+            Some(ScopesAsk::Approve(c)) => {
+                oxide_ui::clipboard::set(&c.code);
+                let _ = oxide_ui::open_url(&c.url);
+            }
+            Some(ScopesAsk::Open(url)) => {
+                let _ = oxide_ui::open_url(&url);
+            }
+            Some(ScopesAsk::Cancel) => self.scopes_dialog = None,
+            None => {}
+        }
+    }
+
+    /// The CLI's code: shown, then its approval waited for off the UI
+    /// thread. A code for a dialog since closed stops the CLI.
+    fn gh_code(
+        &mut self,
+        tree: &mut WidgetTree,
+        r: Result<
+            (
+                std::sync::Arc<oxide_git::forge::GhRefresh>,
+                oxide_git::forge::DeviceCode,
+            ),
+            String,
+        >,
+    ) {
+        let Some(d) = self.scopes_dialog.as_mut() else {
+            if let Ok((refresh, _)) = r {
+                refresh.cancel();
+            }
+            return;
+        };
+        let waiter = r.as_ref().ok().map(|(w, _)| w.clone());
+        let account = d.account.clone();
+        d.code_ready(tree, r);
+        if let Some(w) = waiter {
+            self.git.spawn_free(move || {
+                git::Done::GhGranted(w.wait().and_then(|()| github::keep_cli_token(&account)))
+            });
+        }
+    }
+
+    /// Approved: the dialog closed, the new token in use, and what failed
+    /// for want of the scope asked again. Else why not, in the dialog.
+    fn gh_granted(&mut self, tree: &mut WidgetTree, r: Result<github::Account, String>) {
+        let Some(d) = self.scopes_dialog.as_mut() else {
+            return;
+        };
+        match r {
+            Ok(a) => {
+                tree.close_overlay(d.overlay);
+                let scope = d.scope.clone();
+                self.scopes_dialog = None;
+                self.github_logged_in(tree, Ok(a.clone()));
+                self.notice = Some(format!("GitHub access granted: {scope} for {}", a.login));
+                if self.github_repo.is_some() {
+                    self.refresh_prs();
+                    self.refresh_pr_tabs();
+                }
+            }
+            Err(e) => d.failed(tree, &e),
+        }
+    }
+
     fn github_logged_in(&mut self, tree: &mut WidgetTree, result: Result<github::Account, String>) {
         // A log-out's forgetting: nothing to say.
         if result.as_ref().is_err_and(|e| e.is_empty()) {
@@ -32953,6 +33077,16 @@ impl Workbench {
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
+            // A scope GitHub said the token lacks (D-1149): added through
+            // the GitHub CLI, or by hand on the token settings page.
+            if let Some(scope) = key.strip_prefix("github_scope:") {
+                if link == 0 {
+                    self.show_scopes_dialog(tree, scope);
+                } else if let Some(a) = self.scope_account() {
+                    oxide_ui::open_url(&github_dialogs::token_settings_url(&a.server));
+                }
+                continue;
+            }
             // A language server's Show Log (D-1120).
             if let Some(i) = key.strip_prefix("lsp_log:").and_then(|i| i.parse().ok()) {
                 let _ = link;
@@ -38938,6 +39072,117 @@ pub(crate) mod tests {
             settings::Scope::Global,
         );
         assert!(wb.search_tint(&mut tree).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Grant GitHub Access (D-1149): a refusal for a scope offers it in
+    /// its notification; the dialog shows the GitHub CLI's code, Copy Code
+    /// and Open GitHub, and closes once it's approved; a failure says why
+    /// and offers the token settings; Cancel stops the CLI.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_scope_is_granted_through_the_github_cli() {
+        use github_dialogs::ScopesAsk;
+        let (mut tree, mut wb, dir) = bench();
+        let me = github::Account {
+            server: "github.com".into(),
+            login: "me".into(),
+        };
+        wb.github_accounts = vec![me.clone()];
+        wb.notice = Some(
+            "GitHub: Your token has not been granted the required scopes to execute this query. \
+The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], \
+but your token has only been granted the: ['repo'] scopes."
+                .into(),
+        );
+        wb.run_notifications(&mut tree);
+        wb.run_notifications(&mut tree);
+        let items = wb.notifications.store.borrow().items.clone();
+        assert_eq!(items.len(), 1, "kept once");
+        assert_eq!(items[0].key, "github_scope:read:org");
+        assert_eq!(
+            items[0].actions,
+            ["Grant Access with GitHub CLI…", "Token Settings"]
+        );
+        wb.notifications
+            .store
+            .borrow_mut()
+            .clicked
+            .push(("github_scope:read:org".into(), 0));
+        wb.run_notification_links(&mut tree);
+        let d = wb.scopes_dialog.as_mut().expect("the dialog");
+        assert_eq!(
+            (d.account.clone(), d.scope.as_str()),
+            (me.clone(), "read:org")
+        );
+        // The CLI's code (a stand-in for gh), shown.
+        let gh = dir.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\necho '! First copy your one-time code: ABCD-1234' >&2\nsleep 30\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = oxide_git::forge::GhRefresh::start_with(
+            &[gh.to_str().unwrap()],
+            "github.com",
+            "read:org",
+        );
+        let refresh = r.as_ref().unwrap().0.clone();
+        d.code_ready(&mut tree, r);
+        assert_eq!(
+            d.status_for_tests(&mut tree),
+            (
+                "ABCD-1234".into(),
+                "Waiting for you to approve it on GitHub…".into()
+            )
+        );
+        d.press_for_tests(0);
+        match d.sync(&mut tree) {
+            Some(ScopesAsk::Approve(c)) => {
+                assert_eq!(c.code, "ABCD-1234");
+                assert_eq!(c.url, "https://github.com/login/device");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Approved: closed, the token in use, said.
+        wb.gh_granted(&mut tree, Ok(me.clone()));
+        assert!(wb.scopes_dialog.is_none());
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("GitHub access granted: read:org for me")
+        );
+        refresh.cancel();
+        // The CLI can't: why, and the token settings instead.
+        wb.show_scopes_dialog(&mut tree, "read:org");
+        let d = wb.scopes_dialog.as_mut().unwrap();
+        d.failed(
+            &mut tree,
+            "The GitHub CLI is signed in as you, not me (gh auth switch).",
+        );
+        assert_eq!(
+            d.status_for_tests(&mut tree).1,
+            "The GitHub CLI is signed in as you, not me (gh auth switch)."
+        );
+        d.press_for_tests(0);
+        assert_eq!(
+            d.sync(&mut tree),
+            Some(ScopesAsk::Open("https://github.com/settings/tokens".into()))
+        );
+        // Canceled: gone, and a code arriving after stops its CLI.
+        d.press_for_tests(1);
+        assert_eq!(d.sync(&mut tree), Some(ScopesAsk::Cancel));
+        wb.run_scopes_dialog(&mut tree);
+        wb.scopes_dialog = None;
+        let r = oxide_git::forge::GhRefresh::start_with(
+            &[gh.to_str().unwrap()],
+            "github.com",
+            "read:org",
+        );
+        let late = r.as_ref().unwrap().0.clone();
+        wb.gh_code(&mut tree, r);
+        assert!(late.wait().is_err(), "stopped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

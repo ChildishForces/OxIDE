@@ -241,6 +241,20 @@ pub enum Done {
     CopyUrl(Result<String, String>),
     /// A GitHub login checked and its token kept (S15), or why not.
     GitHubLogin(Result<crate::github::Account, String>),
+    /// Grant GitHub Access (D-1149): the GitHub CLI's one-time code (and
+    /// its refresh, to wait on), or why it can't.
+    GhCode(
+        Result<
+            (
+                std::sync::Arc<oxide_git::forge::GhRefresh>,
+                oxide_git::forge::DeviceCode,
+            ),
+            String,
+        >,
+    ),
+    /// The code approved and the CLI's new token kept for the account,
+    /// or why not.
+    GhGranted(Result<crate::github::Account, String>),
     /// How many files `.worktreeinclude` names (New Worktree, S15).
     WorktreeIncludes(usize),
     /// Update Project's result (S15).

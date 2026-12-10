@@ -615,3 +615,198 @@ impl ReviewersDialog {
         self.choice.set(Some(0));
     }
 }
+
+/// What Grant GitHub Access asks of the workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopesAsk {
+    /// The code copied and GitHub's page for it opened.
+    Approve(oxide_git::forge::DeviceCode),
+    /// A web page to open (the token settings, when the CLI can't help).
+    Open(String),
+    /// Closed: the CLI stopped, its token as it was.
+    Cancel,
+}
+
+/// Grant GitHub Access (D-1149): a scope GitHub said the token lacks,
+/// added through the GitHub CLI's device flow. It shows the one-time code
+/// `gh auth refresh` gives, Copy Code and Open GitHub, and waits for the
+/// approval in the browser; the workbench then keeps the CLI's new token
+/// for the account. Where the CLI can't (not installed, a different
+/// account, `GH_TOKEN` set), it says why and offers the token settings.
+pub struct ScopesDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    ask: WidgetId,
+    code: WidgetId,
+    status: WidgetId,
+    pub account: Account,
+    pub scope: String,
+    device: Option<oxide_git::forge::DeviceCode>,
+    /// The CLI's refresh under way: stopped on Cancel.
+    pub refresh: Option<std::sync::Arc<oxide_git::forge::GhRefresh>>,
+    /// The CLI couldn't: the first button opens the token settings.
+    failed: bool,
+}
+
+impl ScopesDialog {
+    pub fn show(tree: &mut WidgetTree, account: Account, scope: &str) -> Self {
+        let ids: Rc<Cell<Option<(WidgetId, WidgetId, WidgetId)>>> = Rc::default();
+        let ids2 = ids.clone();
+        let lines = [
+            format!(
+                "GitHub turned down a request: the token for {} lacks the {scope} scope.",
+                account.login
+            ),
+            "The GitHub CLI can add it to its token, which OxIDE then uses.".to_string(),
+        ];
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Grant GitHub Access",
+            &lines,
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let pad = oxide_ui::kit::taffy::LengthPercentageAuto::length;
+                let ask = tree.add_child(
+                    body,
+                    Label::new("Enter this code on GitHub to approve it:")
+                        .color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                );
+                let code = tree.add_child(
+                    body,
+                    Label::new("…")
+                        .size(24.0)
+                        .bold()
+                        .color(oxide_ui::theme::UI_TEXT)
+                        .with_style(Style {
+                            margin: oxide_ui::kit::taffy::Rect {
+                                left: pad(0.0),
+                                right: pad(0.0),
+                                top: pad(14.0),
+                                bottom: pad(10.0),
+                            },
+                            ..Default::default()
+                        }),
+                );
+                let status = tree.add_child(
+                    body,
+                    Label::new("Asking the GitHub CLI for a code…")
+                        .color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                );
+                ids2.set(Some((ask, code, status)));
+            })),
+            &["Copy Code and Open GitHub", "Cancel"],
+            0,
+            1,
+        );
+        Dialog::set_default_enabled(tree, overlay, false);
+        let (ask, code, status) = ids.get().expect("the dialog's body is built");
+        Self {
+            overlay,
+            ask,
+            choice,
+            code,
+            status,
+            account,
+            scope: scope.to_string(),
+            device: None,
+            refresh: None,
+            failed: false,
+        }
+    }
+
+    fn say(&self, tree: &mut WidgetTree, text: &str, error: bool) {
+        if let Some(l) = tree.get_mut::<Label>(self.status) {
+            l.set_text(text);
+            l.set_color(if error {
+                oxide_ui::theme::ERROR_TEXT
+            } else {
+                oxide_ui::theme::UI_TEXT_SECONDARY
+            });
+        }
+    }
+
+    /// The CLI couldn't: why, and the token settings offered instead.
+    pub fn failed(&mut self, tree: &mut WidgetTree, why: &str) {
+        self.refresh = None;
+        self.failed = true;
+        if let Some(l) = tree.get_mut::<Label>(self.ask) {
+            l.set_text(
+                "The GitHub CLI can't add it: add the scope to the token on GitHub instead.",
+            );
+        }
+        tree.set_hidden(self.code, true);
+        self.say(tree, why.trim(), true);
+        if let Some(b) = Dialog::button(tree, self.overlay, 0)
+            && let Some(b) = tree.get_mut::<oxide_ui::kit::widgets::Button>(b)
+        {
+            b.set_title("Open Token Settings");
+        }
+        Dialog::set_default_enabled(tree, self.overlay, true);
+    }
+
+    /// The CLI's code, or why there's none.
+    pub fn code_ready(
+        &mut self,
+        tree: &mut WidgetTree,
+        r: Result<
+            (
+                std::sync::Arc<oxide_git::forge::GhRefresh>,
+                oxide_git::forge::DeviceCode,
+            ),
+            String,
+        >,
+    ) {
+        match r {
+            Ok((refresh, device)) => {
+                if let Some(l) = tree.get_mut::<Label>(self.code) {
+                    l.set_text(device.code.clone());
+                }
+                self.say(tree, "Waiting for you to approve it on GitHub…", false);
+                self.refresh = Some(refresh);
+                self.device = Some(device);
+                Dialog::set_default_enabled(tree, self.overlay, true);
+            }
+            Err(e) => self.failed(tree, &e),
+        }
+    }
+
+    /// The button pressed, if one was.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<ScopesAsk> {
+        match self.choice.take()? {
+            0 if self.failed => Some(ScopesAsk::Open(token_settings_url(&self.account.server))),
+            0 => self.device.clone().map(ScopesAsk::Approve),
+            _ => {
+                if let Some(r) = self.refresh.take() {
+                    r.cancel();
+                }
+                tree.close_overlay(self.overlay);
+                Some(ScopesAsk::Cancel)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn press_for_tests(&self, i: usize) {
+        self.choice.set(Some(i));
+    }
+
+    #[cfg(test)]
+    pub fn status_for_tests(&self, tree: &mut WidgetTree) -> (String, String) {
+        let mut text = |id| {
+            tree.get_mut_quiet::<Label>(id)
+                .map(|l| l.text().to_string())
+                .unwrap_or_default()
+        };
+        (text(self.code), text(self.status))
+    }
+}
+
+/// `server`'s page of personal access tokens (to add a scope by hand).
+pub fn token_settings_url(server: &str) -> String {
+    let host = if server.starts_with("http") {
+        server.trim_end_matches('/').to_string()
+    } else {
+        format!("https://{server}")
+    };
+    format!("{host}/settings/tokens")
+}

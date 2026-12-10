@@ -766,6 +766,52 @@ pub fn graphql_url(api: &str) -> String {
     }
 }
 
+/// Before Grant GitHub Access asks the GitHub CLI (D-1149): whether its
+/// account on `a`'s server is `a`, since its token is what OxIDE keeps.
+pub fn check_cli_account(a: &Account) -> Result<(), String> {
+    // Tests never ask the user's own GitHub CLI (or GitHub).
+    if cfg!(test) {
+        return Err("The GitHub CLI isn't asked in tests.".into());
+    }
+    let t = oxide_git::forge::gh_token(&a.server).ok_or_else(|| {
+        format!(
+            "The GitHub CLI isn't installed or isn't signed in to {} (gh auth login).",
+            a.server
+        )
+    })?;
+    let who = whoami(&a.server, &t)?;
+    if who.login != a.login {
+        return Err(format!(
+            "The GitHub CLI is signed in as {}, not {} (gh auth switch).",
+            who.login, a.login
+        ));
+    }
+    Ok(())
+}
+
+/// After the CLI's refresh: its new token kept for `a`.
+pub fn keep_cli_token(a: &Account) -> Result<Account, String> {
+    check_cli_account(a)?;
+    let t = oxide_git::forge::gh_token(&a.server).ok_or("The GitHub CLI has no token.")?;
+    store_token(a, &t)?;
+    Ok(a.clone())
+}
+
+/// The scope GitHub said a token lacks, from its refusal ("… requires one
+/// of the following scopes: ['read:org', 'read:discussion'], but your token
+/// has only been granted …"): the first it names.
+pub fn missing_scope(e: &str) -> Option<String> {
+    let list = e.split_once("following scopes:")?.1;
+    let list = &list[..list.find(']')?];
+    let first = list.split(',').next()?;
+    let scope = first
+        .trim()
+        .trim_start_matches('[')
+        .trim()
+        .trim_matches(['\'', '"']);
+    (!scope.is_empty()).then(|| scope.to_string())
+}
+
 /// A GraphQL query or mutation: its `data`, or GitHub's first error.
 pub fn graphql(api: &str, token: &str, query: &str, vars: Value) -> Result<Value, String> {
     let v = call(
@@ -1050,6 +1096,16 @@ pub(crate) mod tests {
 
     /// Sync Fork (S19), its Git part: `upstream` added the first time and
     /// reused after, fetched, and the branch rebased onto it.
+    #[test]
+    fn a_refusal_names_the_scope_missing() {
+        let e = "Your token has not been granted the required scopes to execute this query. \
+The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], \
+but your token has only been granted the: ['repo', 'user', 'workflow', 'write:packages'] scopes.";
+        assert_eq!(missing_scope(e).as_deref(), Some("read:org"));
+        assert_eq!(missing_scope("Not Found"), None);
+        assert_eq!(missing_scope("following scopes: []"), None);
+    }
+
     #[test]
     fn a_fork_syncs_with_its_original() {
         let base = std::env::temp_dir().join(format!("oxide-sync-fork-{}", std::process::id()));

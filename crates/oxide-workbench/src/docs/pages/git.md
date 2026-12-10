@@ -637,6 +637,13 @@ These choices are also in Settings ▸ Version Control ▸ Git ▸ Annotate, and
 
 Tokens are kept in your system's secret store (the Keychain on macOS, the Credential Manager on Windows, the Secret Service on Linux), never in OxIDE's files. To keep them nowhere, set **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Passwords** to **Do not save, forget passwords after restart**: tokens are then kept only while OxIDE runs, and you log in again after a restart. **−** logs an account out and forgets its token; **Set as Default** puts it first.
 
+#### When a token lacks a scope
+
+A token without a scope a request needs (often `read:org`, which the GitHub CLI's token may not have) makes GitHub turn the request down. The notification says which scope is missing and offers:
+
+- **Grant Access with GitHub CLI…**: the GitHub CLI adds the scope to its token. The dialog shows GitHub's one-time code; **Copy Code and Open GitHub** copies it and opens GitHub's page to enter it. Once you approve it there, OxIDE keeps the CLI's new token for your account, closes the dialog and reloads what failed. **Cancel** stops the CLI, which keeps its token as it was. If the CLI can't do it (it isn't installed, it's signed in to another account, or its token comes from the `GH_TOKEN` variable), the dialog says why and offers **Open Token Settings**.
+- **Token Settings**: opens GitHub's token settings, to add the scope by hand.
+
 ### Sharing a project on GitHub
 
 {{action:git.shareOnGitHub}} (Git ▸ GitHub) puts a project that isn't on GitHub yet into a new repository there. Give the **Repository name** (the project folder's to start with), whether it's **Private**, the **Remote** to add for it (`origin`, or `github` when the project has an `origin` already), an optional **Description**, and with several accounts, which to **Share by**. OxIDE creates the repository on your account, adds the remote and pushes the current branch to it, with your own Git credentials as every push. A project not in Git yet gets a repository first; one without commits asks which files go into the first commit (**Add Files for Initial Commit**) and its message. Without an account, it opens GitHub Accounts to log in first.
