@@ -2774,36 +2774,51 @@ impl Glyph {
     }
 }
 
+/// Room round a clickable glyph's icon: its hover's rounded square, and
+/// what a click hits, inside its bounds (so a repaint covers it).
+const GLYPH_PAD: f32 = 4.0;
+
+impl Glyph {
+    /// Its square: the icon, and room round it when it's a button.
+    fn side(&self) -> f32 {
+        if self.on_click.is_some() {
+            self.size + 2.0 * GLYPH_PAD
+        } else {
+            self.size
+        }
+    }
+}
+
 impl Widget for Glyph {
     fn style(&self) -> Style {
+        let side = self.side();
         Style {
             flex_shrink: 0.0,
             size: Size {
-                width: Dimension::length(self.size),
-                height: Dimension::length(self.size),
+                width: Dimension::length(side),
+                height: Dimension::length(side),
             },
             ..Default::default()
         }
     }
     fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        (self.size, self.size)
+        let side = self.side();
+        (side, side)
     }
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         if self.hover && self.on_click.is_some() {
-            cx.scene.quad(
-                Quad::fill(
-                    Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0),
-                    theme::HOVER_STRONG.get(),
-                )
-                .rounded(4.0),
-            );
+            cx.scene
+                .quad(Quad::fill(b, theme::HOVER_STRONG.get()).rounded(6.0));
         }
-        cx.text
-            .paint_icon(cx.scene, &self.icon, (b.x, b.y), self.size, 1.0);
-    }
-    fn overdraw(&self) -> f32 {
-        2.0
+        let inset = (b.w - self.size) / 2.0;
+        cx.text.paint_icon(
+            cx.scene,
+            &self.icon,
+            (b.x + inset, b.y + inset),
+            self.size,
+            1.0,
+        );
     }
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         if self.on_click.is_none() {
@@ -2823,6 +2838,10 @@ impl Widget for Glyph {
                 true
             }
             Event::MouseDown { .. } => {
+                // A menu it opens takes the mouse: no exit comes, so the
+                // hover goes now (it shows again when the mouse moves).
+                self.hover = false;
+                cx.set_needs_display();
                 if let Some(f) = &mut self.on_click {
                     f(cx);
                 }

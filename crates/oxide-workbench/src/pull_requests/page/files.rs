@@ -1623,15 +1623,15 @@ impl Widget for PatchView {
                 Row::Line(line, words) => {
                     let (bg, edge, word, mark) = match line.kind {
                         Kind::Added => (
-                            Some(Paint::from(theme::DIFF_ADDED)),
-                            Some(Paint::Faded(theme::DIFF_STRIPE_ADDED, 0.45)),
-                            Paint::from(theme::DIFF_ADDED_WORD),
+                            Some(Paint::Faded(theme::DIFF_ADDED, 0.65)),
+                            Some(Paint::Faded(theme::DIFF_STRIPE_ADDED, 0.3)),
+                            Paint::Faded(theme::DIFF_ADDED_WORD, 0.85),
                             "+",
                         ),
                         Kind::Removed => (
-                            Some(Paint::from(theme::DIFF_DELETED)),
-                            Some(Paint::Faded(theme::DIFF_STRIPE_DELETED, 0.45)),
-                            Paint::from(theme::DIFF_REMOVED_WORD),
+                            Some(Paint::Faded(theme::DIFF_DELETED, 0.65)),
+                            Some(Paint::Faded(theme::DIFF_STRIPE_DELETED, 0.3)),
+                            Paint::Faded(theme::DIFF_REMOVED_WORD, 0.85),
                             "\u{2212}",
                         ),
                         Kind::Context => (None, None, Paint::Faded(theme::ACCENT, 0.0), " "),
