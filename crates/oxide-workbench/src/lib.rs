@@ -32044,6 +32044,20 @@ impl Workbench {
     fn refresh_prs(&mut self) {
         let state = self.pull_requests.state();
         self.prs_listed = true;
+        // The list from REST's answer in a file (`OXIDE_PR_LIST`, each
+        // with its `additions` and `deletions`): snapshots and the
+        // documentation's screenshots, without an account (D-1151).
+        if let Some(f) = std::env::var_os("OXIDE_PR_LIST")
+            && let Ok(text) = std::fs::read_to_string(&f)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let prs = v
+                .as_array()
+                .map(|a| a.iter().filter_map(github::parse_pr).collect())
+                .unwrap_or_default();
+            self.pull_requests.set_prs(prs, None);
+            return;
+        }
         self.with_github(move |_, api, token, repo, account| {
             git::Done::Prs(
                 github::list_prs(api, token, repo, state).map(|p| (p, account.login.clone())),
