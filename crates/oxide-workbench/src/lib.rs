@@ -18316,11 +18316,20 @@ impl Workbench {
                 title,
                 icon,
             } => {
+                // Focus the chat already gave a part of it (a new session's
+                // prompt, one with something added to it) stays there:
+                // selecting the tab would move it to the tab's container.
+                let keep = tree
+                    .focused()
+                    .filter(|&f| tree.is_descendant_or_self(f, *container));
                 if !self.select_tab(tree, *container) {
                     let path = self.root_dir.join(tab_name(title));
                     let i = self.editors.add_widget(tree, &path, *container);
                     self.editors.docs[i].icon = icon.clone();
                     self.editors.refresh_tabs(tree);
+                }
+                if keep.is_some() {
+                    tree.set_focus(keep);
                 }
             }
             agents::Effect::AgentMenu { agents: _, at } => {
@@ -48605,6 +48614,7 @@ pub(crate) mod tests {
             TabDrag::Drop {
                 from: 2,
                 pos: front,
+                slot: Some(0),
             },
         );
         assert_eq!(names(&wb.editors), ["c.txt", "a.txt", "b.txt"]);
@@ -48614,7 +48624,6 @@ pub(crate) mod tests {
         let left = wb.other_groups[0].tab_bar;
         let l = tree.frame(left);
         let end = (l.x + l.w - 60.0, l.y + l.h / 2.0);
-                slot: Some(0),
         wb.drag_tab(&mut tree, TabDrag::Move { from: 2, pos: end });
         layout(&mut tree);
         let room = |tree: &mut WidgetTree, id| {
@@ -48677,15 +48686,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn changes_on_disk_reload_clean_documents_and_skip_our_own_saves() {
-        let (mut tree, mut wb, dir) = bench();
-        let a = dir.join("a.txt");
-        wb.open(&mut tree, &a).unwrap();
-        let editor = wb.editors.docs[0].editor;
-        let text =
-            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
-        let status = |tree: &mut WidgetTree, wb: &Workbench| {
     /// A tab dragged with the mouse and let go lands where its target was
     /// shown, though the bar's own drop is handled later, from a queue,
     /// when the bar has let go of the drag (D-1136): dragged left over a
@@ -48740,6 +48740,15 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn changes_on_disk_reload_clean_documents_and_skip_our_own_saves() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let text =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
+        let status = |tree: &mut WidgetTree, wb: &Workbench| {
             tree.get_mut::<Label>(wb.status_left)
                 .unwrap()
                 .text()
@@ -50305,6 +50314,35 @@ pub(crate) mod tests {
         assert!(v.tree.mounts.is_empty(), "nothing mounted in it");
         // A hidden root over the projects (D-1077): this one's row alone.
         assert_eq!(v.tree.nodes.len(), 2, "the project's row alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new agent session's prompt has the focus, to type in at once:
+    /// selecting its new tab doesn't take it to the tab's container.
+    #[test]
+    fn a_new_agent_session_focuses_its_prompt() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_agents(vec![agents::AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        }]);
+        tree.set_focus(None);
+        for e in wb.agents.new_session(&mut tree, Some(0)) {
+            wb.agent_effect(&mut tree, e);
+        }
+        assert_eq!(tree.focused(), wb.agents.composer(0));
+        assert!(tree.focused().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

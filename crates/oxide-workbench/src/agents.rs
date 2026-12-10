@@ -1849,6 +1849,12 @@ impl Agents {
     }
 
     /// Agent Sessions' list of sessions, once built.
+    /// Chat `i`'s prompt field.
+    #[cfg(test)]
+    pub fn composer(&self, i: usize) -> Option<WidgetId> {
+        self.chats.get(i).map(|c| c.composer)
+    }
+
     #[cfg(test)]
     pub fn panel_list(&self) -> Option<WidgetId> {
         self.panel.borrow().map(|(_, list)| list)
@@ -2796,6 +2802,8 @@ impl Agents {
             }
             self.panel_dirty = true;
         }
+        // Its prompt focused, to type in at once.
+        tree.set_focus(Some(self.chats[i].composer));
         vec![self.show_effect(i)]
     }
 
