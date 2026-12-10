@@ -1,7 +1,7 @@
 //! A pull request's page (D-1148), as GitHub draws it: a column at most
 //! 1280 px wide, centred in the tab. The title and state are on top, and
-//! under them the Conversation, Commits and Checks tabs (Files changed
-//! opens the review). The conversation is a timeline down a rail: a card
+//! under them the Conversation, Commits, Checks and Files changed tabs
+//! (Files changed in `files.rs`). The conversation is a timeline down a rail: a card
 //! for each comment beside its author's avatar, a line for each thing that
 //! happened, reviews with their threads, the merge box and a comment box at
 //! the end. A sidebar to the right (above, when the tab is narrow) lists
@@ -28,10 +28,13 @@ use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetI
 use oxide_ui::theme::{self, Paint, Token};
 
 use super::format::{self, Format};
+
+mod files;
 use super::{MenuItem, PrAsk, Shared};
 use crate::github_pr::{
     self, CheckState, Comment, Event as PrEvent, Item, PageThread, Person, PrPage,
 };
+pub use files::FilesAsk;
 
 /// The page's column at its widest, padding included (GitHub's 1280 px
 /// container).
@@ -57,6 +60,8 @@ pub enum Tab {
     Conversation,
     Commits,
     Checks,
+    /// Files changed (D-1150).
+    Files,
 }
 
 /// What a page's own controls change (handled by the page, through the
@@ -83,6 +88,8 @@ pub enum PageAsk {
     Quote(String),
     /// A formatting toolbar's button, on its field's selection.
     Format(Field, Format),
+    /// The Files changed tab's own controls.
+    Files(FilesAsk),
 }
 
 /// The page's text fields, which keep the focus through a rebuild.
@@ -91,7 +98,12 @@ pub enum Field {
     Composer,
     Editor,
     Reply,
+    /// A comment on a line in Files changed.
+    Line,
 }
+
+/// A file's icon by its name.
+pub type IconFor = Rc<dyn Fn(&str) -> Icon>;
 
 /// What the page needs from the workbench to draw: how code is coloured
 /// and where pictures come from.
@@ -100,6 +112,8 @@ pub struct Env {
     pub styler: CodeStyler,
     pub images: ImageLoader,
     pub now: i64,
+    /// A file's icon by its name.
+    pub icons: IconFor,
 }
 
 /// A pull request's page in its tab.
@@ -110,7 +124,11 @@ pub struct Page {
     /// at the right) and its info line.
     bar: WidgetId,
     info: WidgetId,
+    /// The page's column's scroll view, and the column.
+    scroll: WidgetId,
     doc: WidgetId,
+    /// Files changed: its files, state and widgets.
+    pub files: files::FilesState,
     /// The timeline and the sidebar, side by side or stacked.
     row: Option<(WidgetId, WidgetId)>,
     narrow: Option<bool>,
@@ -179,12 +197,16 @@ impl Page {
         let scroll = tree.add_child(host, ScrollView::new());
         let doc = tree.add_child(scroll, Panel::new(page_style()));
         let method = allowed(&data, method);
+        let mut fs = files::FilesState::default();
+        fs.area(tree, host, shared, data.pr.number);
         let mut page = Self {
             data,
             host,
             bar,
             info,
+            scroll,
             doc,
+            files: fs,
             row: None,
             narrow: None,
             tab: Tab::Conversation,
@@ -231,6 +253,10 @@ impl Page {
             return;
         }
         self.method = allowed(&data, self.method);
+        // Pushed to: its files read again.
+        if data.pr.head_sha != self.data.pr.head_sha {
+            self.files.asked = false;
+        }
         self.data = data;
         self.build(tree, shared, env);
     }
@@ -242,6 +268,7 @@ impl Page {
             Some(Field::Composer) => &self.draft,
             Some(Field::Editor) => &self.edit_text,
             Some(Field::Reply) => &self.reply_text,
+            Some(Field::Line) => &self.files.line_text,
             None => return false,
         };
         !text.borrow().is_empty()
@@ -254,6 +281,7 @@ impl Page {
             (Field::Composer, self.composer),
             (Field::Editor, self.editor),
             (Field::Reply, self.replier),
+            (Field::Line, self.files.line_field),
         ]
         .into_iter()
         .find(|(_, w)| *w == Some(f))
@@ -274,6 +302,7 @@ impl Page {
                 Field::Composer => (self.composer, &self.draft),
                 Field::Editor => (self.editor, &self.edit_text),
                 Field::Reply => (self.replier, &self.reply_text),
+                Field::Line => (self.files.line_field, &self.files.line_text),
             };
             if let Some(id) = id
                 && let Some(tf) = tree.get_mut::<TextField>(id)
@@ -282,6 +311,18 @@ impl Page {
                 tf.replace(e.range, &e.text, e.select);
                 *text.borrow_mut() = tf.text().to_string();
                 tree.set_focus(Some(id));
+            }
+            return;
+        }
+        if let PageAsk::Files(a) = ask {
+            let focus = matches!(a, FilesAsk::Comment(Some(_)));
+            let (asks, rebuild) = self.files.ask(tree, a, &self.data.pr);
+            shared.borrow_mut().asks.extend(asks);
+            if focus {
+                self.focus_next = Some(Field::Line);
+            }
+            if rebuild {
+                self.build(tree, shared, env);
             }
             return;
         }
@@ -344,7 +385,7 @@ impl Page {
                 self.focus_next = id.is_some().then_some(Field::Reply);
                 self.replying = id;
             }
-            PageAsk::Format(..) => unreachable!("handled above"),
+            PageAsk::Format(..) | PageAsk::Files(_) => unreachable!("handled above"),
             PageAsk::Quote(body) => {
                 let quoted: String = body
                     .trim_end()
@@ -429,6 +470,50 @@ impl Page {
         true
     }
 
+    /// Each frame: Files changed's sticky header and the tree follow the
+    /// scroll.
+    pub fn frame(&mut self, tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>, env: &Env) {
+        if self.tab != Tab::Files {
+            return;
+        }
+        if let Some(f) = self.files.focus_later.take()
+            && tree.contains(f)
+        {
+            tree.set_focus(Some(f));
+        }
+        let mut b = Builder::new(tree, shared, env, &self.data.pr);
+        self.files.frame_with(&mut b);
+    }
+
+    /// Files changed's files read (or why not).
+    pub fn set_files(
+        &mut self,
+        tree: &mut WidgetTree,
+        files: Vec<crate::pr_files::ChangedFile>,
+        shared: &Rc<RefCell<Shared>>,
+        env: &Env,
+    ) {
+        self.files.set_files(files);
+        if self.tab == Tab::Files {
+            self.build(tree, shared, env);
+        }
+    }
+
+    /// A file's new version, for showing more of it.
+    pub fn set_text(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &str,
+        text: &str,
+        shared: &Rc<RefCell<Shared>>,
+        env: &Env,
+    ) {
+        self.files.set_text(path, text);
+        if self.tab == Tab::Files {
+            self.build(tree, shared, env);
+        }
+    }
+
     /// The page made again from its data.
     pub fn build(&mut self, tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>, env: &Env) {
         let refocus = self.focus_next.take().or(self.focused(tree));
@@ -440,16 +525,8 @@ impl Page {
         self.composer = None;
         self.editor = None;
         self.replier = None;
-        let mut b = Builder {
-            tree,
-            shared: shared.clone(),
-            env,
-            avatars: Vec::new(),
-            docs: Vec::new(),
-            composer: None,
-            editor: None,
-            replier: None,
-        };
+        self.files.line_field = None;
+        let mut b = Builder::new(tree, shared, env, &self.data.pr);
         if let Some(l) = b.tree.get_mut::<Label>(self.info) {
             l.set_text(info_line(&self.data, env.now));
         }
@@ -459,8 +536,18 @@ impl Page {
             }
         }
         b.actions(self.bar, &self.data);
-        b.header(self.doc, &self.data);
-        b.tabs(self.doc, &self.data, self.tab);
+        // Files changed fills the tab below the header bar; the others
+        // are the centred column.
+        let files_area = self.files.ui.as_ref().map(|u| u.area);
+        let on_files = self.tab == Tab::Files;
+        b.tree.set_hidden(self.scroll, on_files);
+        if let Some(a) = files_area {
+            b.tree.set_hidden(a, !on_files);
+        }
+        if !on_files {
+            b.header(self.doc, &self.data);
+            b.tabs(self.doc, &self.data, self.tab);
+        }
         match self.tab {
             Tab::Conversation => {
                 let row = b.tree.add_child(
@@ -515,19 +602,36 @@ impl Page {
                 b.checks_page(self.doc, &self.data);
                 self.row = None;
             }
+            Tab::Files => {
+                if !self.files.asked {
+                    self.files.asked = true;
+                    b.shared
+                        .borrow_mut()
+                        .asks
+                        .push(PrAsk::Files(self.data.pr.clone()));
+                }
+                b.files_tab(self);
+                self.row = None;
+            }
         }
         self.avatars = std::mem::take(&mut b.avatars);
         self.docs = std::mem::take(&mut b.docs);
         self.composer = b.composer;
         self.editor = b.editor;
         self.replier = b.replier;
+        self.files.line_field = b.line_field;
         let field = match refocus {
             Some(Field::Composer) => self.composer,
             Some(Field::Editor) => self.editor,
             Some(Field::Reply) => self.replier,
+            Some(Field::Line) => self.files.line_field,
             None => None,
         };
-        if let Some(f) = field {
+        if refocus == Some(Field::Line) && field.is_some() {
+            // Laid out first: focusing reveals it, which needs its frame
+            // (a new field's is nowhere yet, and the files would jump).
+            self.files.focus_later = field;
+        } else if let Some(f) = field {
             tree.set_focus(Some(f));
         }
         tree.set_needs_layout();
@@ -728,11 +832,38 @@ struct Builder<'a> {
     tree: &'a mut WidgetTree,
     shared: Rc<RefCell<Shared>>,
     env: &'a Env,
+    /// The pull request the page is for.
+    pr: crate::github::Pr,
+    number: u64,
     avatars: Vec<(String, WidgetId)>,
     docs: Vec<WidgetId>,
     composer: Option<WidgetId>,
     editor: Option<WidgetId>,
     replier: Option<WidgetId>,
+    line_field: Option<WidgetId>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(
+        tree: &'a mut WidgetTree,
+        shared: &Rc<RefCell<Shared>>,
+        env: &'a Env,
+        pr: &crate::github::Pr,
+    ) -> Self {
+        Builder {
+            tree,
+            shared: shared.clone(),
+            env,
+            pr: pr.clone(),
+            number: pr.number,
+            avatars: Vec::new(),
+            docs: Vec::new(),
+            composer: None,
+            editor: None,
+            replier: None,
+            line_field: None,
+        }
+    }
 }
 
 impl Builder<'_> {
@@ -886,6 +1017,13 @@ impl Builder<'_> {
                     .menu_titled("Checkout options"),
             );
         }
+        // IntelliJ's review: the files' diffs side by side, as tabs.
+        self.add(
+            bar,
+            Button::new("Open in Review")
+                .size(ButtonSize::Compact)
+                .on_click(self.asker(PrAsk::Review(pr.clone()))),
+        );
         self.add(
             bar,
             Button::new("Open in Browser")
@@ -908,7 +1046,7 @@ impl Builder<'_> {
         );
     }
 
-    fn tabs(&mut self, parent: WidgetId, d: &PrPage, tab: Tab) {
+    fn tabs(&mut self, parent: WidgetId, d: &PrPage, tab: Tab) -> WidgetId {
         let n = d.pr.number;
         let row = self.panel(parent, row_style(0.0));
         let items = vec![
@@ -921,9 +1059,9 @@ impl Builder<'_> {
             Tab::Conversation => 0,
             Tab::Commits => 1,
             Tab::Checks => 2,
+            Tab::Files => 3,
         };
         let s = self.shared.clone();
-        let pr = d.pr.clone();
         // The kit's tab bar (no closing, no dragging), each with its count.
         let items = items
             .into_iter()
@@ -938,7 +1076,7 @@ impl Builder<'_> {
                 0 => PrAsk::Page(n, PageAsk::Tab(Tab::Conversation)),
                 1 => PrAsk::Page(n, PageAsk::Tab(Tab::Commits)),
                 2 => PrAsk::Page(n, PageAsk::Tab(Tab::Checks)),
-                _ => PrAsk::Review(pr.clone()),
+                _ => PrAsk::Page(n, PageAsk::Tab(Tab::Files)),
             };
             s.borrow_mut().asks.push(ask);
         });
@@ -947,13 +1085,14 @@ impl Builder<'_> {
         self.add(row, spacer());
         self.add(
             row,
-            Label::new(format!("+{}", d.additions)).color(theme::VCS_ADDED),
+            Label::new(format!("+{}", d.additions)).color(theme::AGENT_ADDED),
         );
         self.add(
             row,
-            Label::new(format!("  \u{2212}{}", d.deletions)).color(theme::VCS_DELETED),
+            Label::new(format!("  \u{2212}{}", d.deletions)).color(theme::AGENT_REMOVED),
         );
         self.add(parent, Hairline(theme::BORDER.into()));
+        row
     }
 
     // ── The conversation ──
@@ -1489,14 +1628,33 @@ impl Builder<'_> {
     /// A thread on a line: the file, the lines it's about, its comments;
     /// folded when resolved, until it's opened.
     fn thread(&mut self, parent: WidgetId, t: &PageThread, page: &Page) {
+        self.thread_with(parent, t, page, false);
+    }
+
+    /// A thread, in the conversation (its file and the lines above it) or
+    /// under its line in Files changed (`in_diff`).
+    fn thread_with(&mut self, parent: WidgetId, t: &PageThread, page: &Page, in_diff: bool) {
         let n = page.data.pr.number;
         let card = self.card(parent, theme::BORDER);
         let head = self.card_header(card, false);
-        let mut path = Label::new(t.path.clone()).text_style(mono()).elide();
-        if let Some(l) = t.line {
-            path.set_tooltip(Some(format!("{}:{l}", t.path)));
+        if in_diff {
+            let side = if t.side == "LEFT" { "L" } else { "R" };
+            let n = t.comments.len();
+            self.add(
+                head,
+                muted(format!(
+                    "Line {side}{} \u{b7} {n} comment{}",
+                    t.line.unwrap_or(0),
+                    if n == 1 { "" } else { "s" }
+                )),
+            );
+        } else {
+            let mut path = Label::new(t.path.clone()).text_style(mono()).elide();
+            if let Some(l) = t.line {
+                path.set_tooltip(Some(format!("{}:{l}", t.path)));
+            }
+            self.add(head, path);
         }
-        self.add(head, path);
         if t.outdated {
             self.add(head, badge("Outdated"));
         }
@@ -1518,7 +1676,7 @@ impl Builder<'_> {
         if !open {
             return;
         }
-        if !t.hunk.is_empty() {
+        if !t.hunk.is_empty() && !in_diff {
             let lines: Vec<&str> = t.hunk.lines().collect();
             let tail = lines[lines.len().saturating_sub(4)..].join("\n");
             let hunk = self.panel(card, padded(column_style(0.0), 8.0, 4.0));
@@ -2778,7 +2936,16 @@ mod tests {
         assert_eq!(avatar_url(""), "");
     }
 
-    fn page(tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>) -> Page {
+    pub(super) fn test_env() -> Env {
+        Env {
+            styler: Rc::new(|_: &str, _: &str| Vec::new()),
+            images: Rc::new(|_: &str| None),
+            now: 0,
+            icons: Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
+        }
+    }
+
+    pub(super) fn page(tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>) -> Page {
         let data = github_pr::parse_page(
             &github_pr::tests::fixture()["data"],
             &crate::github::Repo {
@@ -2793,6 +2960,7 @@ mod tests {
             styler: Rc::new(|_: &str, _: &str| Vec::new()),
             images: Rc::new(|_: &str| None),
             now: github_pr::unix("2026-12-03T12:00:00Z").unwrap(),
+            icons: Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
         };
         let p = Page::new(tree, data, shared, &env, "rebase");
         tree.set_root(p.host);
@@ -2835,11 +3003,7 @@ mod tests {
         let mut tree = WidgetTree::new();
         let shared: Rc<RefCell<Shared>> = Rc::default();
         let mut p = page(&mut tree, &shared);
-        let env = Env {
-            styler: Rc::new(|_: &str, _: &str| Vec::new()),
-            images: Rc::new(|_: &str| None),
-            now: 0,
-        };
+        let env = test_env();
         *p.draft.borrow_mut() = "Looks good".into();
         p.ask(&mut tree, PageAsk::Tab(Tab::Checks), &shared, &env);
         assert!(p.row.is_none() && p.composer.is_none());
@@ -2861,11 +3025,7 @@ mod tests {
         let mut tree = WidgetTree::new();
         let shared: Rc<RefCell<Shared>> = Rc::default();
         let mut p = page(&mut tree, &shared);
-        let env = Env {
-            styler: Rc::new(|_: &str, _: &str| Vec::new()),
-            images: Rc::new(|_: &str| None),
-            now: 0,
-        };
+        let env = test_env();
         let c = p.composer.expect("the comment box");
         {
             let f = tree.get_mut::<TextField>(c).unwrap();
@@ -2893,11 +3053,7 @@ mod tests {
         let mut tree = WidgetTree::new();
         let shared: Rc<RefCell<Shared>> = Rc::default();
         let mut p = page(&mut tree, &shared);
-        let env = Env {
-            styler: Rc::new(|_: &str, _: &str| Vec::new()),
-            images: Rc::new(|_: &str| None),
-            now: 0,
-        };
+        let env = test_env();
         assert!(p.editor.is_none() && p.replier.is_none());
         p.ask(&mut tree, PageAsk::Edit(Some("IC_1".into())), &shared, &env);
         let e = p.editor.expect("the editor");

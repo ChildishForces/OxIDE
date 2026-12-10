@@ -674,9 +674,9 @@ Double-click a pull request (or press Enter) to open it in a tab, laid out as it
 
 ![A pull request's page: its title and state, the Conversation, Commits and Checks tabs, comment cards down the timeline and the sidebar](screenshot:pull-request-page)
 
-- **The header bar** at the top, which stays put while the page scrolls: the repository and number, its state and when it last changed, then **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository) and **Open in Browser**.
+- **The header bar** at the top, which stays put while the page scrolls: the repository and number, its state and when it last changed, then **Checkout** (its ▾ also offers **Checkout in Worktree**, which puts it in a new worktree beside the repository), **Open in Review** (the review, below) and **Open in Browser**.
 - **The title**: its title and number, its state (Open, Draft, Merged or Closed), and who wants to merge how many commits from which branch into which (click a branch's name to copy it).
-- **Conversation**, **Commits** and **Checks**, the page's tabs, with how many of each; **Files changed** opens its review (see below). The lines it adds and removes are on the right.
+- **Conversation**, **Commits**, **Checks** and **Files changed**, the page's tabs, with how many of each. The lines it adds and removes are on the right.
 - **The conversation**, oldest first, down a timeline:
   - the description and each comment in a card beside its author's picture, with who wrote it and when, their role in the repository, and the reactions it has (click one to add or take back yours; the smiley adds another). Its **⋯** offers **Copy Link**, **Quote Reply** (quotes it in the comment box), and **Edit** and **Delete** where GitHub lets you: editing turns the card into a field with its text, and **Update Comment** saves it;
   - reviews: approved, changes requested or commented, with their text and the threads they started on lines (the file, the lines around it, the replies). Under each thread, **Reply…** opens a field to answer in it, and **Resolve Conversation** resolves it (**Unresolve Conversation** opens it again); **Open in Review** shows it in the review. Resolved threads are folded: **Show resolved** opens one;
@@ -686,11 +686,26 @@ Double-click a pull request (or press Enter) to open it in a tab, laid out as it
 - **The comment box**, at the very end (**Add a comment**): write in Markdown (**Preview** shows how it reads), then **Comment**. The toolbar beside **Write** and **Preview** formats what's selected, or the line the cursor is on, as GitHub's does: heading, bold, italic, quote, code (a fenced block over several lines), link, numbered, bulleted and task lists, and **@** and **#** to mention someone or reference an issue or pull request. Editing a comment and replying in a thread have the same toolbar. **Close Pull Request** closes it (**Close with Comment** once you've written something); a closed one offers **Reopen Pull Request**.
 - **The sidebar**, beside the conversation (above it in a narrow tab): the reviewers and what each said, the assignees, the labels, the milestone and the participants. The gears change the reviewers (Request Reviews), assignees, labels or milestone (a menu of the repository's open milestones, soonest due first, or **No milestone**).
 
+### Files changed
+
+![A pull request's Files changed: the files as a tree at the left, each file's diff in a card with a thread under its line](screenshot:pull-request-files)
+
+**Files changed** shows every change in the pull request, as GitHub's does:
+
+- **The files** as a tree at the left, in their status's color. **Filter files…** narrows the tree and the diffs to the files whose path has what you type. Click a file to go to its diff; the tree follows as you scroll.
+- **Each file's diff** in a card: its header has the file's path (the button beside it copies it; a renamed file shows both names), how many lines it adds and removes with five blocks for the share of each, **Viewed**, and **⋮**: **Open in Editor**, **Show Diff Side by Side**, **Copy Path** and **View File on GitHub**. Click the arrow to fold or unfold the file. The header of the file you're reading stays at the top while you scroll through it.
+- **The diff** is unified: removed lines in red and added ones in green, each with its line number in the old and new versions, colored as code, with the words that changed within a line brighter. Click a hunk's `@@` row to show 20 more lines of the file above it (or all, if fewer are hidden); the arrow at the end shows more below. Scroll sideways over a long line to read the rest.
+- **Viewed** marks the file viewed (on GitHub too) and folds it; files you marked before start folded. How many you've viewed is beside the tabs.
+- **Comments:** point at a line and click its **+** to comment on it, or drag down the **+**s to comment on several lines. The comment box has the formatting toolbar and **Insert a suggestion**, which puts the lines in a `suggestion` block to edit. **Add Single Comment** posts it now; **Start a Review** keeps it for your review (shown under its line as pending, with **Delete**). Conversations already on a line show under it, with **Reply…** and **Resolve Conversation**.
+- **Review Changes** (beside the tabs; **Finish Your Review** once you've kept comments, with how many) submits your review: **Approve**, **Request Changes** or **Comment**, with what you write, and the comments you kept.
+
+Kept comments stay with the page until you submit them; closing its tab drops them.
+
 While any of its checks are still running, the page is read again every 30 seconds, so the checks and the merge box keep up. What you're typing (in the comment box, a comment you're editing or a reply) isn't touched: new data waits until you've left it.
 
 ### Reviewing a pull request
 
-**Files changed** in a pull request's tab opens its review: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
+**Open in Review** in a pull request's header bar (or under a conversation) opens its review, IntelliJ's: the changed files (with how many lines each adds and removes), each ticked once you've viewed it (your viewed marks are GitHub's, so they're the same on the web), **Submit Review…** and **Refresh**.
 
 Double-click a file to see its change: the base on the left, the pull request on the right. Each conversation on a line shows over that line (resolved or not, who began it, how many replies); click it to read it all and **Reply…**, **Resolve** (or **Unresolve**), react with 👍 or ❤, or **Apply Suggestion** when a comment suggests a change (with the pull request checked out, the suggested lines replace the line in your copy).
 

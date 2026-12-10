@@ -10,7 +10,7 @@
 mod format;
 mod page;
 
-pub use page::{Env, PageAsk};
+pub use page::{Env, FilesAsk, PageAsk};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -113,6 +113,22 @@ pub enum PrAsk {
     DeleteBranch(Pr),
     /// No account for the server: Manage GitHub Accounts….
     LogIn,
+    /// Files changed (D-1150): its files read.
+    Files(Pr),
+    /// A file marked viewed, or not.
+    Viewed(Pr, String, bool),
+    /// A file's new version, to show more of it.
+    FileText(Pr, String),
+    /// A comment on lines, posted now.
+    LineComment(Pr, crate::github::NewComment),
+    /// Submit a review, with the comments kept for it.
+    SubmitReview(Pr, Vec<crate::github::NewComment>),
+    /// A file of the pull request opened in the editor (its path in the
+    /// repository).
+    OpenFile(String),
+    /// A file's diff side by side, base against the pull request.
+    FileDiff(Pr, String),
+    OpenUrl(String),
 }
 
 /// A row of a page's menu: its title and what it asks (`None`: a
@@ -346,6 +362,8 @@ pub struct PullRequests {
     pictures: Rc<Pictures>,
     /// How code in comments is coloured (the workbench's grammars).
     styler: Option<CodeStyler>,
+    /// Files' icons, by name.
+    icons: Option<page::IconFor>,
     /// The merge method last chosen, by repository (`owner/name`).
     methods: HashMap<String, &'static str>,
 }
@@ -494,10 +512,16 @@ impl PullRequests {
         }
     }
 
-    /// How code in comments is coloured, and how to wake the UI when a
-    /// picture arrives.
-    pub fn set_env(&mut self, styler: CodeStyler, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+    /// How code in comments is coloured, files' icons, and how to wake
+    /// the UI when a picture arrives.
+    pub fn set_env(
+        &mut self,
+        styler: CodeStyler,
+        icons: page::IconFor,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
         self.styler = Some(styler);
+        self.icons = Some(icons);
         *self.pictures.wake.borrow_mut() = wake;
     }
 
@@ -511,6 +535,10 @@ impl PullRequests {
                 .unwrap_or_else(|| Rc::new(|_: &str, _: &str| Vec::new())),
             images,
             now: crate::github_pr::now(),
+            icons: self
+                .icons
+                .clone()
+                .unwrap_or_else(|| Rc::new(|_: &str| oxide_ui::icons::folder().clone())),
         }
     }
 
@@ -552,6 +580,27 @@ impl PullRequests {
         }
     }
 
+    /// Page `n`'s changed files read.
+    pub fn set_files(
+        &mut self,
+        tree: &mut WidgetTree,
+        n: u64,
+        files: Vec<crate::pr_files::ChangedFile>,
+    ) {
+        let env = self.env();
+        if let Some(p) = self.pages.iter_mut().find(|p| p.number() == n) {
+            p.set_files(tree, files, &self.shared, &env);
+        }
+    }
+
+    /// A file's new version arrived, for page `n`.
+    pub fn set_text(&mut self, tree: &mut WidgetTree, n: u64, path: &str, text: &str) {
+        let env = self.env();
+        if let Some(p) = self.pages.iter_mut().find(|p| p.number() == n) {
+            p.set_text(tree, path, text, &self.shared, &env);
+        }
+    }
+
     /// The pages whose checks are still running: when the next is due to
     /// be read again, and those due now.
     pub fn checks_due(&self, now: std::time::Instant) -> Option<(std::time::Instant, Vec<u64>)> {
@@ -576,6 +625,7 @@ impl PullRequests {
         let env = self.env();
         for p in &mut self.pages {
             p.fit(tree);
+            p.frame(tree, &self.shared, &env);
             if p.waiting.is_some() && !p.typing(tree) {
                 let data = p.waiting.take().expect("checked");
                 p.set_data(tree, data, &self.shared, &env);

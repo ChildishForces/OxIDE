@@ -47,6 +47,10 @@ pub struct ScrollView {
     /// isn't blitted (the fade would ride along) but repainted with each
     /// scroll. The colour reaches at most the given opacity at the foot.
     bottom_fade: Option<(f32, crate::theme::Paint, f32)>,
+    /// A band this tall along its top that isn't blitted but repainted
+    /// with each scroll (D-1150): something laid over it (a sticky
+    /// header) stays put while the content scrolls under it.
+    pinned_top: f32,
 }
 
 impl Default for ScrollView {
@@ -71,6 +75,7 @@ impl ScrollView {
             top_hairline: false,
             hairline_color: crate::theme::SHELL.into(),
             bottom_fade: None,
+            pinned_top: 0.0,
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -194,6 +199,25 @@ impl ScrollView {
         self
     }
 
+    /// Keep the top `height` px out of blits (D-1150): what's laid over
+    /// them (a sticky header, a sibling placed there) isn't carried along
+    /// by a scroll; the band is repainted instead.
+    pub fn pinned_top(mut self, height: f32) -> Self {
+        self.pinned_top = height.max(0.0);
+        self
+    }
+
+    /// The pinned band, whole device pixels tall.
+    fn pinned_rect(&self) -> Option<Rect> {
+        if self.pinned_top <= 0.0 {
+            return None;
+        }
+        let b = self.bounds;
+        let s = self.device_scale();
+        let h = ((self.pinned_top * s).ceil() / s).min(b.h);
+        Some(Rect::new(b.x, b.y, b.w, h))
+    }
+
     /// The fade's band, from a device pixel's edge to the bottom.
     fn fade_rect(&self) -> Option<Rect> {
         let (h, ..) = self.bottom_fade?;
@@ -241,6 +265,8 @@ impl ScrollView {
         } else {
             0.0
         };
+        // The pinned band too (D-1150).
+        let top = self.pinned_rect().map_or(top, |p| top.max(p.h));
         Rect::new(
             b.x,
             b.y + top,
@@ -303,6 +329,9 @@ impl ScrollView {
         }
         if let Some(f) = self.fade_rect() {
             cx.set_needs_display_in(f);
+        }
+        if let Some(p) = self.pinned_rect() {
+            cx.set_needs_display_in(p);
         }
         cx.accessibility_changed();
     }
@@ -661,6 +690,41 @@ mod tests {
         assert!(tree.scroll((20.0, b.y + 10.0), 0.0, 30.0, true));
         let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
         assert_eq!(v.offset().1, 30.0);
+    }
+
+    /// A pinned band (D-1150): kept out of the blit, and repainted with
+    /// each scroll, so a header laid over it never rides along.
+    #[test]
+    fn a_pinned_band_never_rides_a_blit() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let scroll = tree.add_child(root, ScrollView::new().pinned_top(36.0));
+        let doc = tree.add_child(
+            scroll,
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                flex_shrink: 0.0,
+                ..Default::default()
+            }),
+        );
+        for _ in 0..30 {
+            tree.add_child(doc, boxed(40.0));
+        }
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        tree.take_blits();
+        assert!(tree.scroll((20.0, 100.0), 0.0, 30.0, true));
+        let blits = tree.take_blits();
+        assert_eq!(blits.len(), 1);
+        assert_eq!(blits[0].rect.y, 36.0, "the band isn't blitted");
+        let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert_eq!(v.pinned_rect(), Some(Rect::new(0.0, 0.0, 400.0, 36.0)));
     }
 
     /// The top hairline (D-433): its device pixel's row is kept out of the

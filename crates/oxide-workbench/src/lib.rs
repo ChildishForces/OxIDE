@@ -150,6 +150,7 @@ mod partial;
 mod paste_checks;
 pub mod plugins_page;
 pub mod postfix;
+mod pr_files;
 mod pr_review;
 mod preview_look;
 mod preview_panel;
@@ -1909,6 +1910,13 @@ enum ReviewDialog {
     /// A reply to a thread's first comment.
     Reply(history_dialogs::MessageDialog, u64, u64),
     Submit(pr_review::SubmitDialog, u64),
+    /// A page's review (D-1150), with the comments kept on its Files
+    /// changed.
+    Page(
+        pr_review::SubmitDialog,
+        Box<github::Pr>,
+        Vec<github::NewComment>,
+    ),
 }
 
 /// A pull request's file before and after (S15): the pull request's head
@@ -9474,6 +9482,7 @@ impl Workbench {
                     line,
                     side: side.to_string(),
                     body: String::new(),
+                    start_line: None,
                 };
                 self.review_dialog = Some(ReviewDialog::Comment(
                     history_dialogs::MessageDialog::show(tree, title, &initial, title),
@@ -27073,6 +27082,35 @@ impl Workbench {
                     self.refresh_pr_tabs();
                     self.git.refresh();
                 }
+                git::Done::PrFiles(n, r) => match r {
+                    Ok(files) => self.pull_requests.set_files(tree, n, files),
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::PrFileText(n, path, r) => match r {
+                    Ok((_, new)) => self.pull_requests.set_text(tree, n, &path, &new),
+                    Err(e) => {
+                        self.notice = Some(format!("Can't show more of {path}: {}", first_line(&e)))
+                    }
+                },
+                git::Done::PrQuiet(r) => {
+                    if let Err(e) = r {
+                        self.notice = Some(format!("GitHub: {}", first_line(&e)));
+                    }
+                }
+                git::Done::PageReviewed(n, r) => {
+                    match r {
+                        Ok(m) => {
+                            self.notice = Some(m);
+                            self.pull_requests.page_ask(
+                                tree,
+                                n,
+                                pull_requests::PageAsk::Files(pull_requests::FilesAsk::Submitted),
+                            );
+                        }
+                        Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                    }
+                    self.refresh_pr_tabs();
+                }
                 git::Done::PrPage(r) => match r {
                     Ok(page) => {
                         self.show_pr_page(tree, *page);
@@ -32224,6 +32262,59 @@ impl Workbench {
                 oxide_ui::open_url(&pr.url);
             }
             PrAsk::Review(pr) => self.review_pr(tree, pr),
+            PrAsk::Files(pr) => {
+                // From a file (`OXIDE_PR_FILES`, REST's answer): snapshots
+                // and the documentation's screenshots (D-1150).
+                if let Some(f) = std::env::var_os("OXIDE_PR_FILES")
+                    && let Ok(text) = std::fs::read_to_string(&f)
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+                {
+                    let files = pr_files::parse_files(&v);
+                    self.pull_requests.set_files(tree, pr.number, files);
+                    return;
+                }
+                self.with_github(move |_, api, token, repo, _| {
+                    git::Done::PrFiles(pr.number, pr_files::pr_files(api, token, repo, &pr))
+                });
+            }
+            PrAsk::Viewed(pr, path, on) => self.with_github(move |_, api, token, _, _| {
+                git::Done::PrQuiet(github::mark_viewed(api, token, &pr, &path, on))
+            }),
+            PrAsk::FileText(pr, path) => self.with_github(move |root, _, _, repo, _| {
+                let r = review_texts(root, repo, &pr, &path);
+                git::Done::PrFileText(pr.number, path, r)
+            }),
+            PrAsk::LineComment(pr, c) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github::comment_line(api, token, repo, &pr, &c))
+            }),
+            PrAsk::SubmitReview(pr, comments) => {
+                let n = comments.len();
+                self.review_dialog = Some(ReviewDialog::Page(
+                    pr_review::SubmitDialog::show(tree, n),
+                    Box::new(pr),
+                    comments,
+                ));
+            }
+            PrAsk::OpenFile(path) => {
+                let root = self
+                    .git
+                    .repo
+                    .as_ref()
+                    .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                let file = root.join(&path);
+                if file.exists() {
+                    self.jump(tree, &file, None);
+                } else {
+                    self.notice = Some(format!("{path} isn't in the working copy"));
+                }
+            }
+            PrAsk::FileDiff(pr, file) => self.with_github(move |root, _, _, repo, _| {
+                let r = review_texts(root, repo, &pr, &file);
+                git::Done::ReviewDiff(pr.number, file, r)
+            }),
+            PrAsk::OpenUrl(url) => {
+                let _ = oxide_ui::open_url(&url);
+            }
             PrAsk::Timeline(pr) => {
                 // Already open: brought forward, and read again.
                 let path = self.pr_tab_path(pr.number);
@@ -32504,7 +32595,11 @@ impl Workbench {
                     std::sync::Arc::new(move || w.wake());
                 f
             });
-            self.pull_requests.set_env(self.syntax.code_styler(), wake);
+            let icons = self.file_icons.clone();
+            let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> =
+                Rc::new(move |name: &str| language::icon_for_name(&icons.borrow(), name));
+            self.pull_requests
+                .set_env(self.syntax.code_styler(), icon_for, wake);
         }
         let n = page.pr.number;
         let path = self.pr_tab_path(n);
@@ -32857,6 +32952,17 @@ impl Workbench {
                 self.with_github(move |_, api, token, repo, _| {
                     let r = github::reply(api, token, repo, n, to, &body);
                     git::Done::ReviewOp(pr, r)
+                });
+            }
+            ReviewDialog::Page(s, pr, comments) => {
+                let Some(answer) = s.sync(tree) else { return };
+                let (pr, comments) = ((**pr).clone(), comments.clone());
+                self.review_dialog = None;
+                let Some((event, body)) = answer else { return };
+                self.with_github(move |_, api, token, repo, _| {
+                    let r = github::submit_review(api, token, repo, &pr, event, &body, &comments)
+                        .map(|_| "Review submitted".to_string());
+                    git::Done::PageReviewed(pr.number, r)
                 });
             }
             ReviewDialog::Submit(s, n) => {

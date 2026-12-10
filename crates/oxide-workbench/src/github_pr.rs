@@ -159,6 +159,8 @@ pub struct PageThread {
     pub outdated: bool,
     pub path: String,
     pub line: Option<u64>,
+    /// `RIGHT`: the line is the new version's; `LEFT`: the old's.
+    pub side: String,
     /// The diff around the line, as GitHub shows above the thread.
     pub hunk: String,
     /// The review its first comment belongs to (GraphQL id).
@@ -351,7 +353,7 @@ participants(first:30){{nodes{{login avatarUrl}}}} \
 commits(last:1){{totalCount nodes{{commit{{statusCheckRollup{{state contexts(first:100){{nodes{{__typename \
 ... on CheckRun{{name status conclusion detailsUrl startedAt completedAt checkSuite{{app{{name}} workflowRun{{workflow{{name}}}}}}}} \
 ... on StatusContext{{context state description targetUrl}}}}}}}}}}}}}} \
-reviewThreads(first:100){{nodes{{id isResolved isOutdated path line originalLine \
+reviewThreads(first:100){{nodes{{id isResolved isOutdated path line originalLine diffSide \
 viewerCanResolve viewerCanUnresolve viewerCanReply \
 comments(first:50){{nodes{{{COMMENT} viewerCanDelete diffHunk pullRequestReview{{id}}}}}}}}}} \
 timelineItems(first:100){{{}}}}}}}}}",
@@ -736,6 +738,7 @@ pub fn parse_page(d: &Value, repo: &Repo) -> Option<PrPage> {
                 outdated: t["isOutdated"].as_bool().unwrap_or(false),
                 path: s(&t["path"]),
                 line: t["line"].as_u64().or(t["originalLine"].as_u64()),
+                side: s(&t["diffSide"]),
                 hunk: first.map(|c| s(&c["diffHunk"])).unwrap_or_default(),
                 review: first
                     .map(|c| s(&c["pullRequestReview"]["id"]))

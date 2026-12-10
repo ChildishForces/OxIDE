@@ -67,6 +67,7 @@
           "path": "src/hello.rs",
           "line": 12,
           "originalLine": 12,
+          "diffSide": "RIGHT",
           "comments": { "nodes": [
             { "__typename": "PullRequestReviewComment", "id": "RC_1", "url": "https://github.com/acme/hello/pull/7#discussion_r1", "viewerCanUpdate": false, "viewerCanDelete": false, "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "This should borrow the name.", "createdAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "@@ -8,6 +8,9 @@ impl Greeter {\n     pub fn new() -> Self {\n         Self\n     }\n+    pub fn hello(&self, name: String) -> String {\n+        format!(\"Hello, {name}!\")\n+    }", "pullRequestReview": { "id": "REVIEW_1" } },
             { "id": "RC_2", "author": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "authorAssociation": "MEMBER", "body": "Good point, done.", "createdAt": "2026-12-02T12:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "", "pullRequestReview": { "id": "REVIEW_2" } }
