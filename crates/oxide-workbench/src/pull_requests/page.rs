@@ -2368,9 +2368,7 @@ impl Builder<'_> {
                     .on_click(move |cx| {
                         // The menu's right edge under the gear's.
                         let b = cx.bounds();
-                        s.borrow_mut()
-                            .asks
-                            .push(ask((b.x + b.w - 260.0, b.y + b.h + 4.0)));
+                        s.borrow_mut().asks.push(ask((b.x + b.w, b.y + b.h + 4.0)));
                     }),
             );
         }
@@ -2462,7 +2460,7 @@ impl Builder<'_> {
                         s.borrow_mut().asks.push(PrAsk::Milestones(
                             p.clone(),
                             on,
-                            (b.x + b.w - 220.0, b.y + b.h + 2.0),
+                            (b.x + b.w, b.y + b.h + 4.0),
                         ));
                     }),
             );

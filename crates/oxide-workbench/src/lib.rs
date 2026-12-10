@@ -27196,7 +27196,12 @@ impl Workbench {
                                 .checked(on == Some(m.number)),
                             );
                         }
-                        self.pr_menu(tree, items, at);
+                        self.pr_menu(tree, items, (at.0 - 1.0, at.1));
+                        // Its top right under the gear's (as the sidebar's
+                        // other menus).
+                        if let Some((m, ..)) = &self.ctx_menu {
+                            tree.align_overlay_end(*m);
+                        }
                     }
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
@@ -32589,7 +32594,10 @@ impl Workbench {
             .heading(heading)
             .searchable(filter)
             .ticking(tick);
-        let menu = ContextMenu::show_menu(tree, menu, at);
+        // Its top right at the gear's bottom right (the anchor is a
+        // point 1 px wide).
+        let menu = ContextMenu::show_menu(tree, menu, (at.0 - 1.0, at.1));
+        tree.align_overlay_end(menu);
         self.pr_pick = Some(PrPick {
             menu,
             chosen,
@@ -41386,9 +41394,16 @@ but your token has only been granted the: ['repo'] scopes."
         // Its gear's menu (D-1150): bob ticked, then the menu closed.
         wb.pr_ask(
             &mut tree,
-            pull_requests::PrAsk::Reviewers(pr7.clone(), Vec::new(), (10.0, 10.0)),
+            pull_requests::PrAsk::Reviewers(pr7.clone(), Vec::new(), (600.0, 40.0)),
         );
         wait(&mut wb, &mut tree, &|wb| wb.pr_pick.is_some());
+        // Its top right at the gear's bottom right.
+        {
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((1400.0, 900.0), 1.0, &mut text);
+            let f = tree.frame(wb.pr_pick.as_ref().unwrap().menu);
+            assert_eq!((f.x + f.w, f.y), (600.0, 40.0), "{f:?}");
+        }
         let (menu, bob) = {
             let p = wb.pr_pick.as_ref().unwrap();
             let i = p
