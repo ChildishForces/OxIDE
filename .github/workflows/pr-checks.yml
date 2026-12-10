@@ -2,7 +2,8 @@
 # the ones CLAUDE.md asks for before every commit:
 #   cargo fmt --all --check
 #   cargo clippy --workspace --release --all-targets   (zero warnings)
-#   cargo test --workspace
+#   cargo test --workspace                             (under cargo llvm-cov)
+# and comments the tests' coverage on the pull request (D-1154).
 # Formatting on Linux (it builds nothing); lints and tests on macOS, the
 # platform OxIDE is built for first (D-003), as the DMG is. The title is
 # checked by pr-title.yml.
@@ -52,15 +53,82 @@ jobs:
           cache-on-failure: true
       - run: cargo clippy --workspace --release --all-targets -- -D warnings
 
+  # The tests run once, instrumented (cargo llvm-cov), so the same run gives
+  # their result and the coverage (D-1154). The report is made and posted
+  # even when tests fail, then the tests' result, then the floor, decide the
+  # job.
   test:
-    name: Tests
+    name: Tests and coverage
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      pull-requests: write # the coverage comment
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The base's history, for the lines the pull request changes.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: test
+          shared-key: test-coverage
           cache-on-failure: true
-      - run: cargo test --workspace
+
+      - name: Run the tests, instrumented
+        id: tests
+        continue-on-error: true
+        run: cargo llvm-cov --no-report --workspace --no-fail-fast
+
+      - name: Coverage reports
+        if: always()
+        run: |
+          ignore='(spikes|fixtures|plugins|servers)/'
+          cargo llvm-cov report --lcov --output-path target/lcov.info --ignore-filename-regex "$ignore"
+          cargo llvm-cov report --html --output-dir target/coverage --ignore-filename-regex "$ignore"
+
+      - name: The comment
+        if: always() && hashFiles('target/lcov.info') != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          base=()
+          [ -n "$BASE" ] && base=(--base "$BASE")
+          cargo xtask coverage report --lcov target/lcov.info "${base[@]}" \
+            --run-url "$RUN_URL" --out target/coverage-comment.md
+          cat target/coverage-comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('target/lcov.info') != ''
+        with:
+          name: coverage-${{ github.event.pull_request.number || github.run_number }}
+          path: |
+            target/lcov.info
+            target/coverage/html
+
+      # A pull request from a fork gets a read-only token: the comment is
+      # then skipped with a warning, and the run's summary still has it.
+      - name: Post the comment
+        if: always() && github.event_name == 'pull_request' && hashFiles('target/coverage-comment.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          cargo xtask coverage comment --pr "$PR" --file target/coverage-comment.md \
+            || echo "::warning::Couldn't post the coverage comment (a fork's read-only token?); it's in the run's summary"
+
+      - name: The tests passed
+        if: steps.tests.outcome != 'success'
+        run: |
+          echo "::error::Tests failed: see 'Run the tests, instrumented'"
+          exit 1
+
+      - name: Coverage is over the floor
+        run: cargo xtask coverage check --lcov target/lcov.info
