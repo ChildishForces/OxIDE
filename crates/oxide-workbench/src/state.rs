@@ -20,6 +20,10 @@ const RECENT_MAX: usize = 20;
 /// Linux `$XDG_DATA_HOME/oxide` (or `~/.local/share/oxide`), Windows
 /// `%APPDATA%\OxIDE`. `OXIDE_STATE_DIR` overrides it (tests, snapshots).
 pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(d) = TEST_DATA_DIR.with(|d| d.borrow().clone()) {
+        return Some(d);
+    }
     if let Some(d) = std::env::var_os("OXIDE_STATE_DIR") {
         return Some(PathBuf::from(d));
     }
@@ -29,6 +33,28 @@ pub fn data_dir() -> Option<PathBuf> {
         return Some(std::env::temp_dir().join(format!("oxide-test-state-{}", std::process::id())));
     }
     platform_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own data folder, for this thread only: setting
+    /// `OXIDE_STATE_DIR` instead would move every test's that runs
+    /// meanwhile (a save landing in one folder, its read in another).
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Run `f` with the data folder an empty `dir` of this test's own
+/// (removed before and after), on this thread only.
+#[cfg(test)]
+pub(crate) fn with_test_data_dir<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
+    let _ = std::fs::remove_dir_all(dir);
+    TEST_DATA_DIR.with(|d| *d.borrow_mut() = Some(dir.to_path_buf()));
+    let out = f();
+    TEST_DATA_DIR.with(|d| *d.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(dir);
+    out
 }
 
 static EPHEMERAL_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -600,21 +626,17 @@ mod tests {
     #[test]
     fn recent_projects_newest_first_without_repeats() {
         let dir = std::env::temp_dir().join(format!("oxide-state-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        // SAFETY: tests in this module run on one thread at a time here;
-        // no other test reads OXIDE_STATE_DIR.
-        unsafe { std::env::set_var("OXIDE_STATE_DIR", &dir) };
-        opened(Path::new("/a")).unwrap();
-        opened(Path::new("/b")).unwrap();
-        opened(Path::new("/a")).unwrap();
-        assert_eq!(recent(), [PathBuf::from("/a"), PathBuf::from("/b")]);
-        let ws = Workspace {
-            active: Some(0),
-            ..Default::default()
-        };
-        ws.save(Path::new("/a")).unwrap();
-        assert_eq!(Workspace::load(Path::new("/a")), Some(ws));
-        unsafe { std::env::remove_var("OXIDE_STATE_DIR") };
-        let _ = std::fs::remove_dir_all(&dir);
+        with_test_data_dir(&dir, || {
+            opened(Path::new("/a")).unwrap();
+            opened(Path::new("/b")).unwrap();
+            opened(Path::new("/a")).unwrap();
+            assert_eq!(recent(), [PathBuf::from("/a"), PathBuf::from("/b")]);
+            let ws = Workspace {
+                active: Some(0),
+                ..Default::default()
+            };
+            ws.save(Path::new("/a")).unwrap();
+            assert_eq!(Workspace::load(Path::new("/a")), Some(ws));
+        });
     }
 }
