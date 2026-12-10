@@ -122,7 +122,7 @@ fn exposure() -> (BTreeSet<String>, bool) {
 }
 
 /// The router's own tools (S19).
-fn router_tools() -> Vec<Value> {
+pub(crate) fn router_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "find_tools",
@@ -139,8 +139,8 @@ fn router_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string" },
-                    "arguments": { "type": "object" },
+                    "name": { "type": "string", "description": "The tool's name, as find_tools gives it." },
+                    "arguments": { "type": "object", "description": "The tool's arguments, as its input schema says." },
                     "projectPath": { "type": "string", "description": "The project's folder, when several are open in OxIDE." },
                 },
                 "required": ["name"],

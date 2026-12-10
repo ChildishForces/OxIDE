@@ -229,6 +229,7 @@ fn the_platform_pages_hold_together() {
         "reference-settings",
         "reference-languages",
         "reference-run-types",
+        "reference-mcp-tools",
         "plugins",
         "plugin-interface",
     ];
@@ -348,4 +349,108 @@ fn repeated_anchors_count_up() {
         ],
         ["rust", "json", "rust-1", "rust-2"]
     );
+}
+
+/// The MCP tools' reference (D-1147): every tool the server offers is in
+/// a group (none falls to "Other tools"), every name a group lists is a
+/// tool, every tool that asks first is one, and a tool's section has its
+/// description, its marks and its parameters, required ones first.
+#[test]
+fn the_mcp_tools_reference_lists_every_tool() {
+    let tools = crate::agent_tools::every_tool();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let grouped: Vec<&str> = reference::MCP_GROUPS
+        .iter()
+        .flat_map(|g| g.2.iter().copied())
+        .collect();
+    for n in &names {
+        assert!(grouped.contains(n), "{n} is in no group of the reference");
+    }
+    for n in &grouped {
+        assert!(
+            names.contains(n),
+            "the reference groups {n}, which isn't a tool"
+        );
+    }
+    for n in crate::ide_tools::ASKS_FIRST {
+        assert!(names.contains(n), "{n} asks first but isn't a tool");
+    }
+    // Every parameter says what it is (agents read these too).
+    for t in &tools {
+        for (k, p) in t["inputSchema"]["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                p["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.trim().is_empty()),
+                "{}'s {k} has no description",
+                t["name"]
+            );
+        }
+    }
+    let page = reference::mcp_tools(&tools);
+    assert!(!page.body.contains("## Other tools"));
+    for n in &names {
+        assert!(
+            page.body.contains(&format!("\n### {n}\n")),
+            "{n} has a section"
+        );
+    }
+    let section = |n: &str| {
+        let from = page.body.find(&format!("\n### {n}\n")).unwrap() + 1;
+        let rest = &page.body[from..];
+        let end = rest[4..].find("\n##").map_or(rest.len(), |e| e + 4);
+        rest[..end].to_string()
+    };
+    let pr = section("create_pull_request");
+    assert!(
+        pr.contains("*Asks you first (unless brave mode is on); waits for trust in Safe Mode.*"),
+        "{pr}"
+    );
+    assert!(pr.contains("| `title` | string | Yes |"), "{pr}");
+    assert!(
+        pr.find("`title`").unwrap() < pr.find("`base`").unwrap(),
+        "required first: {pr}"
+    );
+    let list = section("list_pull_requests");
+    assert!(list.contains("*Only reads.*"), "{list}");
+    assert!(list.contains("One of `open`, `closed`, `all`."), "{list}");
+    let lint = section("lint_files");
+    assert!(
+        lint.contains("| `filePaths` | array of strings | Yes |"),
+        "{lint}"
+    );
+    assert!(section("git_status").contains("No parameters."));
+    assert!(section("preview_show").contains("| `preview` | string or integer | No |"));
+    // Assembled with the rest: found by search, and its links resolve.
+    let docs = assemble(Vec::new(), &table(), &[]);
+    assert!(docs.find("reference-mcp-tools").is_some());
+    let read = docs
+        .read_markdown("reference-mcp-tools", Some("create_pull_request"))
+        .unwrap();
+    assert!(read.contains("GitHub"), "{read}");
+    assert!(
+        docs.search_markdown("push branch", 5)
+            .contains("reference-mcp-tools")
+    );
+    // Every link on it leads somewhere (with the platform's pages there).
+    let docs = assemble(platform_pages(), &table(), &[]);
+    let mut rest = page.body.as_str();
+    while let Some(at) = rest.find("](doc:") {
+        let tail = &rest[at + 6..];
+        let end = tail.find(')').unwrap();
+        let (id, section) = match tail[..end].split_once('#') {
+            Some((id, s)) => (id, Some(s)),
+            None => (&tail[..end], None),
+        };
+        assert!(
+            docs.read_markdown(id, section).is_ok(),
+            "doc:{} doesn't resolve",
+            &tail[..end]
+        );
+        rest = &tail[end..];
+    }
 }

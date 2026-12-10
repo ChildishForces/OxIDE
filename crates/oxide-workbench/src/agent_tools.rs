@@ -99,7 +99,7 @@ pub fn list() -> Value {
                         "type": "string",
                         "description": "A device's name or id, as preview_status lists them.",
                     },
-                    "appearance": { "type": "string", "enum": ["light", "dark"] },
+                    "appearance": { "type": "string", "enum": ["light", "dark"], "description": "Light or dark appearance (default: as it is)." },
                 },
             },
         },
@@ -120,6 +120,14 @@ pub fn list() -> Value {
         t.extend(crate::ide_tools::tools());
     }
     json!({ "tools": tools })
+}
+
+/// Every tool any client can be offered: a session's, and router mode's
+/// own (for the reference page, D-1147).
+pub fn every_tool() -> Vec<Value> {
+    let mut all = list()["tools"].as_array().cloned().unwrap_or_default();
+    all.extend(crate::mcp_server::router_tools());
+    all
 }
 
 /// The tools as the network server (D-693) lists them: each takes

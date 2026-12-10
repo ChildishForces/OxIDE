@@ -64,7 +64,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "xdebug_start_debug_session",
             "Debug a run configuration (as get_run_configurations names it) and wait until the program stops at a breakpoint, ends, or the time's up; answers with the session's state. The user may be asked first.",
-            json!({ "configurationName": { "type": "string" }, "timeout": timeout() }),
+            json!({ "configurationName": { "type": "string", "description": "The run configuration's name, as get_run_configurations lists it." }, "timeout": timeout() }),
             &["configurationName"],
             false,
         ),
@@ -79,7 +79,7 @@ pub fn tools() -> Vec<Value> {
             "xdebug_evaluate",
             "Evaluate an expression in the stopped program's selected frame (or frameIndex's), as Evaluate Expression does, and answer with its value and fields.",
             json!({
-                "expression": { "type": "string" },
+                "expression": { "type": "string", "description": "The expression, in the debugged program's language." },
                 "frameIndex": { "type": "integer", "description": "A frame of the stack, 0 the innermost (optional)." },
             }),
             &["expression"],
@@ -89,7 +89,7 @@ pub fn tools() -> Vec<Value> {
             "xdebug_control",
             "Resume, pause, step over, step into, step out of the current line or function, or stop the debug session; waits until the program stops again (or ends, or the time's up) and answers with the state.",
             json!({
-                "action": { "type": "string", "enum": ["resume", "pause", "step_over", "step_into", "step_out", "stop"] },
+                "action": { "type": "string", "enum": ["resume", "pause", "step_over", "step_into", "step_out", "stop"], "description": "What to do: resume until the next breakpoint, pause, step over the line, into the call on it, out of the function, or stop the session." },
                 "timeout": timeout(),
             }),
             &["action"],

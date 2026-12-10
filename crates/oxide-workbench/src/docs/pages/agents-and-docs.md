@@ -53,4 +53,5 @@ With **Settings ▸ Tools ▸ MCP Server** on, `oxide mcp` connects to the runni
 - "In OxIDE, how do I …?" Agents search by the words in your question, so name the feature if you know it.
 - "What's the shortcut for …?" The answer comes from the [actions reference](doc:reference-actions).
 - "Which setting controls …?" The answer comes from the [settings reference](doc:reference-settings), with the setting's key in `settings.toml`.
+- "Which tool would let you …?" Agents can read the [MCP tools reference](doc:reference-mcp-tools) for every tool the IDE offers them and its parameters.
 - "How do I write a plugin that adds a language?" See [Plugins](doc:plugins).

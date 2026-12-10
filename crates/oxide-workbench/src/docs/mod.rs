@@ -241,6 +241,7 @@ pub fn assemble_with(
     pages.extend(contributed);
     pages.push(reference::actions(actions));
     pages.push(reference::settings(settings));
+    pages.push(reference::mcp_tools(&crate::agent_tools::every_tool()));
     Docs::build(pages, &Context { actions, exe })
 }
 
