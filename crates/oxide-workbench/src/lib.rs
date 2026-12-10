@@ -2282,7 +2282,7 @@ type ShareAsk = (
 /// A profile's Problems tab's answer (S23): the tab, each file's problems.
 type ProblemTabAnswer = (usize, Vec<(PathBuf, Vec<oxide_lsp::Diagnostic>)>);
 
-/// A local variable's estimated lifetime (S23, Chris's choice: an
+/// A local variable's estimated lifetime (S23, the maintainer's choice: an
 /// estimate) from the uses highlighted at the caret (chars, sorted or
 /// not): the first is where it's declared if the syntax says a variable
 /// is declared there; it's in use to the last one's line and held to its
@@ -3682,7 +3682,7 @@ const LEFT_SPLIT_SIZE: f32 = 320.0;
 const GROUP_MIN: f32 = 120.0;
 
 /// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
-/// than the side rails (D-148, Chris's choice; supersedes D-133 for the
+/// than the side rails (D-148, the maintainer's choice; supersedes D-133 for the
 /// bottom edge).
 const STATUS_BAR: f32 = 27.0;
 
@@ -4743,7 +4743,7 @@ impl Workbench {
                 None => {
                     tree.add_child(
                         header,
-                        // Bold, as Chris asked (D-189).
+                        // Bold, as the maintainer asked (D-189).
                         Label::new(tw.title.clone())
                             .size(13.0)
                             .bold()

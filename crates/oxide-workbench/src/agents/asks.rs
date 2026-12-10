@@ -1,5 +1,5 @@
 //! A session's summary and commit message, written by its agent out of
-//! sight (D-1077, Chris's choice): the session is forked, the fork asked,
+//! sight (D-1077, the maintainer's choice): the session is forked, the fork asked,
 //! its answer taken, and the fork deleted, so the agent knows why it made
 //! its changes and the session's transcript and context stay as they
 //! were. An agent that can't fork is asked in a new session instead,

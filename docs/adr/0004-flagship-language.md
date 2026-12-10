@@ -1,6 +1,6 @@
 # ADR 0004: The flagship language
 
-- **Status:** accepted (Chris, 2026-11-21): **Rust first**, delivered as the first **ecosystem mode** (see Decision).
+- **Status:** accepted (maintainer, 2026-11-21): **Rust first**, delivered as the first **ecosystem mode** (see Decision).
 - **Builds on:** PLAN §1 (strategy), §2.6 (two backends: LSP and native), §2.15 (porting from IntelliJ CE), §4 Phase 3
 
 ## Context
@@ -43,7 +43,7 @@ Like B, but harder: K2's front end isn't in CE in a portable form, and there's n
 ### E. No flagship yet: LSP only through Phase 2
 Defer the choice; build the platform on LSP for everything. Cheapest now, but Phase 1 lacks the differentiator, and the salsa core has no real consumer to prove it.
 
-## Decision (Chris)
+## Decision (maintainer)
 
 **Rust, as recommended, and framed as a mode.** Like Illustrator's workspace switcher, OxIDE gets a **mode switcher**: choosing a mode turns the IDE into an ecosystem-focused product. "Rust" mode is what RustRover is (automatic Cargo sync, Cargo tool window, Rust run configurations, rust-analyzer intelligence). Other modes (Java, Python, TypeScript…) come later on the same platform.
 
@@ -64,7 +64,7 @@ It fits the architecture already built, keeps the product pure Rust, gives us an
 
 ## Consequences (if A)
 
-> **Superseded in part by D-065 (Chris):** rust-analyzer runs **out of process, over LSP** (the user's rustup binary), not embedded via `ra_ap_*`. A crash mustn't take down the IDE, and weekly `ra_ap` breakage isn't worth it. Measured over LSP on a typical Axum service: completion ~1–3 ms, diagnostics <1 ms while typing. An `ra_ap` helper process comes back only if a deep feature needs the semantic model. The in-process plan below is kept for the record.
+> **Superseded in part by D-065 (maintainer):** rust-analyzer runs **out of process, over LSP** (the user's rustup binary), not embedded via `ra_ap_*`. A crash mustn't take down the IDE, and weekly `ra_ap` breakage isn't worth it. Measured over LSP on a typical Axum service: completion ~1–3 ms, diagnostics <1 ms while typing. An `ra_ap` helper process comes back only if a deep feature needs the semantic model. The in-process plan below is kept for the record.
 
 - **Phase 0 exit spike:** embed `ra_ap_ide` in `editor-spike` on the analysis thread. Measure:
   - load time for this workspace;

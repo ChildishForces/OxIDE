@@ -1,6 +1,6 @@
 # ADR 0013: Secondary windows (popups that leave the IDE window)
 
-- **Status:** accepted (Chris, 2026-11-23): option 1, owned stacking, remembered per project. Logged as D-197. Chris asked for Find and Replace in Files to be a window that can be dragged outside the IDE, as IntelliJ's is.
+- **Status:** accepted (maintainer, 2026-11-23): option 1, owned stacking, remembered per project. Logged as D-197. The maintainer asked for Find and Replace in Files to be a window that can be dragged outside the IDE, as IntelliJ's is.
 - **Builds on:** ADR 0001 (retained widgets), D-052 (overlays as kit layers), D-191 (the Find in Files popup).
 
 ## Context
@@ -28,7 +28,7 @@ IntelliJ's Find in Files is a real window. It's owned by the IDE frame, borderle
 
 **Recommendation:** option 1, starting with Find and Replace in Files. Search Everywhere (which IntelliJ also lets you move) and the Evaluate dialog can follow on the same mechanism; small transient popups (completion, tooltips) stay overlays.
 
-## Chris's answers
+## The maintainer's answers
 
 - **Approach:** option 1, real secondary windows.
 - **Stacking:** owned by the IDE window, as IntelliJ's: always above it, but it stays put when the IDE window moves. (Not attached as a macOS child window that moves with it.)
@@ -49,4 +49,4 @@ IntelliJ's Find in Files is a real window. It's owned by the IDE frame, borderle
 
 ## Addendum: titled windows (D-324)
 
-Chris asked for Settings as "a true window with traffic lights (maximise disabled)". `WindowSpec` gained a style: `Popup` (as above) or `Titled`, a window with the system's frame and buttons, its title bar transparent over the content, the zoom button optional. Settings is the first; it isn't dismissed by a click back in the IDE (it's an ordinary window beside it, as OpenIDEA's), but it stays owned by and above the IDE window like the popups.
+The maintainer asked for Settings as "a true window with traffic lights (maximise disabled)". `WindowSpec` gained a style: `Popup` (as above) or `Titled`, a window with the system's frame and buttons, its title bar transparent over the content, the zoom button optional. Settings is the first; it isn't dismissed by a click back in the IDE (it's an ordinary window beside it, as OpenIDEA's), but it stays owned by and above the IDE window like the popups.

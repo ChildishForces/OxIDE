@@ -29,15 +29,15 @@ What's still to come for OxIDE. Finished work isn't kept here: each item is remo
 
 Importance, where given (High, Medium, Low), is the RustRover review's, for a daily Rust IDE.
 
-## Waiting on Chris's decisions
+## Waiting on the maintainers' decisions
 
-Each of these starts with an ADR whose options and recommendation Chris chooses between.
+Each of these starts with an ADR whose options and recommendation the maintainers choose between.
 
 ### S17. Remote development
 
 **Goal:** Working on a project on another machine over SSH, in WSL2, with SSH configurations, and with ports forwarded both ways.
 
-**Notes:** **Starts with an ADR, and Chris chooses** how OxIDE splits: a thin client with a backend on the remote machine (RustRover's way), or a local UI with remote files, processes and language servers. Its options and a recommendation come first, and the stage's work follows the decision. The split decides what S18's containers build on.
+**Notes:** **Starts with an ADR, and the maintainers choose** how OxIDE splits: a thin client with a backend on the remote machine (RustRover's way), or a local UI with remote files, processes and language servers. Its options and a recommendation come first, and the stage's work follows the decision. The split decides what S18's containers build on.
 
 - [ ] **Remote development over SSH (thin client and remote backend)** (High)
 - [ ] SSH configurations (Medium)
@@ -71,7 +71,7 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** Starting a Dev Container from `devcontainer.json` (mounting or cloning the sources), from the welcome screen or a Git repository, on local or remote Docker, and Docker integration with registries.
 
-**Notes:** **Starts with an ADR, and Chris chooses:** how containers are run (the Docker CLI, its API, or the Dev Container CLI) and how much of S17's remote backend they share.
+**Notes:** **Starts with an ADR, and the maintainers choose:** how containers are run (the Docker CLI, its API, or the Dev Container CLI) and how much of S17's remote backend they share.
 
 **Needs:** S17's ADR, and whatever of S17 it decides containers rest on.
 
@@ -90,13 +90,13 @@ Low gaps placed here by S19 (D-918):
 
 ### Settings sync across machines
 
-- [ ] Settings sync across machines (Backup and Sync) (large): nothing exists; it needs a hosted service, so it starts with a decision for Chris on where settings would be kept
+- [ ] Settings sync across machines (Backup and Sync) (large): nothing exists; it needs a hosted service, so it starts with a decision for the maintainers on where settings would be kept
 
 ### S20. Updates and distribution
 
-**Goal:** update checks, patch updates and What's New, at the very end (Chris, D-582).
+**Goal:** update checks, patch updates and What's New, at the very end (maintainer, D-582).
 
-**Notes:** decided in [ADR 0024](docs/adr/0024-updates.md) (D-1129): OxIDE's own updater, in Rust; a signed feed per channel on a static host of ours; Stable and EAP; full downloads first, then patches. Publishing waits on Chris's host, domain, CI credentials and signing key. Everything else is built and tested against a local feed (`OXIDE_UPDATE_FEED`).
+**Notes:** decided in [ADR 0024](docs/adr/0024-updates.md) (D-1129): OxIDE's own updater, in Rust; a signed feed per channel on a static host of ours; Stable and EAP; full downloads first, then patches. Publishing waits on the maintainers' host, domain, CI credentials and signing key. Everything else is built and tested against a local feed (`OXIDE_UPDATE_FEED`).
 
 **Needs:** everything else on this roadmap.
 
@@ -113,7 +113,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Packaging for Windows (an installer) and Linux (AppImage or Flatpak), beside macOS's signed DMG (D-375). Each ships `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`, as the Mac's app does (D-1102), and fills in muda's About metadata (license and credits) for its About dialog.
 - [ ] Continuous integration that runs the checks and holds the performance budgets on reference projects (startup, keystroke latency, indexing), with a corpus of real projects for regression tests.
 - [ ] Energy measured with `powermetrics` (needs sudo), then the full back-buffer copy removed (D-047).
-- [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs Chris). The accessibility tree as macOS exposes it already checks out (D-915, D-916).
+- [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs a person at the keyboard). The accessibility tree as macOS exposes it already checks out (D-915, D-916).
 
 ## Languages and editors
 
@@ -135,7 +135,7 @@ Low gaps placed here by S19 (D-918):
 
 ## Plugins
 
-- [ ] A design system and a public component API for plugins' UI, starting with an ADR (Chris, D-061).
+- [ ] A design system and a public component API for plugins' UI, starting with an ADR (maintainer, D-061).
 - [ ] **On hold:** OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567). The native interface (C ABI or Rust ABI) is undecided; a Rust-dylib spike comes first.
 
 ## Small follow-ups
@@ -159,7 +159,7 @@ Not scheduled: one area to loop back to, and two that are Phase 5.
 
 ### L1. AI in the editor
 
-**Left for now (Chris, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions and AI provider setup (AI commit messages came with the agents, D-1077). When it comes back, it starts with an ADR for Chris: which models and providers (local, an API, agents over ACP), and what leaves the machine.
+**Left for now (maintainer, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions and AI provider setup (AI commit messages came with the agents, D-1077). When it comes back, it starts with an ADR for the maintainer: which models and providers (local, an API, agents over ACP), and what leaves the machine.
 
 - [ ] Full Line code completion (Medium)
 - [ ] **Inline code completion (single line and whole block)** (High)

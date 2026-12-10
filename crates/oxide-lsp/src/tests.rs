@@ -421,7 +421,7 @@ fn rust_analyzer_diagnostics_and_completion() {
         "AppError's enum, above the alias: {locations:?}"
     );
 
-    // Chris's case: `StatusCode` next to `NOT_FOUND` in the user's code
+    // The maintainer's case: `StatusCode` next to `NOT_FOUND` in the user's code
     // resolves to `http`'s struct (the constant itself is declared by a
     // macro, with no `StatusCode` near it).
     let (srow, sline) = err_text

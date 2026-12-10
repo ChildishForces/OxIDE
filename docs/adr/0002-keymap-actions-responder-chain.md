@@ -1,6 +1,6 @@
 # ADR 0002: Keymap, actions and the responder chain
 
-- **Status:** accepted (Chris, 2026-11-21)
+- **Status:** accepted (maintainer, 2026-11-21)
 - **Builds on:** ADR 0001 (AppKit-style widgets), D-053
 
 ## Context

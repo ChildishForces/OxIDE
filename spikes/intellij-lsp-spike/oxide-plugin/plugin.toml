@@ -16,4 +16,5 @@ highlights = "queries/highlights.scm"
 line_comment = "//"
 
 [language.server]
-command = "/Users/chris/Development/OxIDE/spikes/intellij-lsp-spike/run-server.sh"
+# Set to this spike's `run-server.sh` in your checkout.
+command = "/path/to/OxIDE/spikes/intellij-lsp-spike/run-server.sh"

@@ -1,6 +1,6 @@
 # ADR 0011: Run configuration templates belong to languages
 
-- **Status:** accepted (Chris, 2026-11-22). Logged as D-174. Supersedes part of ADR 0006 (language crates run no tools) and moves ADR 0010's configuration types from profiles to languages.
+- **Status:** accepted (maintainer, 2026-11-22). Logged as D-174. Supersedes part of ADR 0006 (language crates run no tools) and moves ADR 0010's configuration types from profiles to languages.
 - **Builds on:** ADR 0006 (languages and profiles), ADR 0009 (the debugger), ADR 0010 (run configurations).
 
 ## Context
@@ -9,7 +9,7 @@ ADR 0006 split a language (always active: grammar, server, runnables) from its t
 
 That split didn't fit run configurations well. The language already owns its debug adapter (ADR 0009), and running and debugging a language's programs is part of what the language is in the IDE; a profile is better at OxIDE's extensions around a tool: tool windows, syncing the project, fetching dependencies, linting on save.
 
-## Decision (Chris)
+## Decision (maintainer)
 
 **All run configuration templates live with the language.** A language crate contributes its configuration types (`LanguageContributions::config_types`): their fields, the commands they run, how they're debugged, and the configuration each runnable (the gutter ▶) makes. Rust's is Cargo. **Profiles keep OxIDE's extensions** (tool windows, project sync, excluded folders, project-file icons, server settings, actions and background tasks), and no longer contribute run configurations.
 

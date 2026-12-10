@@ -1,11 +1,11 @@
 # ADR 0005: Syntax highlighting
 
-- **Status:** accepted (Chris, 2026-11-21): **option A**, tree-sitter for syntax plus LSP semantic tokens for meaning, with user grammars loadable as WASM. Logged as D-072.
+- **Status:** accepted (maintainer, 2026-11-21): **option A**, tree-sitter for syntax plus LSP semantic tokens for meaning, with user grammars loadable as WASM. Logged as D-072.
 - **Builds on:** D-070 (Language Profiles), D-065/D-068 (language servers over LSP), D-043 (WASM plugins)
 
 ## Context
 
-Chris's requirements (2026-11-21):
+The maintainer's requirements (2026-11-21):
 1. **Quality on a par with the IntelliJ platform.**
 2. **Extensible:** people can add a language later (their own LSP plus highlighting) without us shipping code.
 3. **Prefer existing standards** over our own formats; lean towards Rust where that doesn't conflict. Writing our own lexers is ruled out: "building a lexer is no small feat."
@@ -37,7 +37,7 @@ Any choice needs both layers. The semantic layer has a standard: **LSP semantic 
 - **Cost:** none for purity. Weaker structure, and slower.
 
 ### C. Our own lexers per language (IntelliJ's approach)
-Ruled out by Chris: too much work per language, and not a standard.
+Ruled out by the maintainer: too much work per language, and not a standard.
 
 ## Recommendation: A, tree-sitter plus LSP semantic tokens, grammars loadable as WASM
 

@@ -1855,7 +1855,7 @@ mod verify {
                 }
             }),
         ));
-        // Chris's report (D-067): runs of single-character caret and
+        // The maintainer's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((
             "click mid-line for the runs",
@@ -2083,7 +2083,7 @@ mod verify {
                 let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
                 let n = e.buffer.line_count();
                 let labels = (0..n)
-                    .map(|l| (l % 7 != 3).then(|| format!("2{}/11/2026 Chris", l % 10)))
+                    .map(|l| (l % 7 != 3).then(|| format!("2{}/11/2026 Sam", l % 10)))
                     .collect();
                 if e.set_annotations(Some(labels)) {
                     let f = t.frame(editor);

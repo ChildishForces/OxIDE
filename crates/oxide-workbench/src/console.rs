@@ -395,7 +395,7 @@ pub enum Kind {
     System,
 }
 
-/// Standard error: a light red, sampled from Chris's reference (D-183).
+/// Standard error: a light red, sampled from the maintainer's reference (D-183).
 pub const RED: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_RED;
 pub const GREY: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_GREY;
 pub const GREEN: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_GREEN;

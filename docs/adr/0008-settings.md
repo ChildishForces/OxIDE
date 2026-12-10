@@ -1,13 +1,13 @@
 # ADR 0008: Settings
 
-- **Status:** accepted (Chris, 2026-11-22). Logged as D-159.
+- **Status:** accepted (maintainer, 2026-11-22). Logged as D-159.
 - **Builds on:** D-070 / ADR 0006 (languages and profiles contribute features, settings pages among them), ADR 0003 (declarative views for forms and settings), D-105 (remembered project state).
 
 ## Context
 
 Choices had piled up in code and defaults: the minimap, sticky headers, Clippy on save, the git binary, indents, fonts. Phase 1 needs a way for the user to change them, and a model that languages and profiles contribute to.
 
-## Decision (Chris)
+## Decision (maintainer)
 
 1. **Storage: the UI over a readable file.** The Settings dialog is the main way in. Global settings live in `settings.toml` in OxIDE's data folder (`~/Library/Application Support/OxIDE` on macOS; `OXIDE_STATE_DIR` in tests), written as nested TOML tables (`[editor] minimap = true`). It may be edited by hand, and edits apply live. Only values that differ from the defaults are written.
 2. **Scopes: global, with per-project overrides** for settings that make sense per project (indent, Clippy on save, excluded folders…), stored with the project's remembered state (IntelliJ's IDE vs project settings). A project value wins over the global one.

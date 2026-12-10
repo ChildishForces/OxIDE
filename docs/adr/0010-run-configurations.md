@@ -1,13 +1,13 @@
 # ADR 0010: Run configurations
 
-- **Status:** accepted (Chris, 2026-11-22). Logged as D-170.
+- **Status:** accepted (maintainer, 2026-11-22). Logged as D-170.
 - **Builds on:** D-142 (run markers and the Run window), ADR 0006 (languages and profiles), ADR 0009 (the debugger).
 
 ## Context
 
 Until now a "run configuration" was only what a gutter ▶ produced on the spot: a command with no name to choose, nothing to edit, nothing kept. Debugging needs more: running the same test again under the debugger, with arguments or environment variables changed, without hunting for its ▶. IntelliJ's model is named configurations of a type (Cargo, Application, Shell Script…), a selector in the title bar, temporary ones made by the ▶, and the Edit Configurations dialog.
 
-## Decision (Chris)
+## Decision (maintainer)
 
 1. **The run widget is in the title bar** (IntelliJ's New UI): the selected configuration with a dropdown, then Run, Debug and Stop.
 2. **The first version covers all four:** temporary configurations from a ▶ (selected when made, kept up to five, can be saved); the Edit Configurations dialog (a list beside a form: name, the type's fields, working directory, environment variables; add, copy, remove); configuration types from profiles (Cargo) plus a platform type for any program; the Run…/Debug… popups (⌃⌥R / ⌃⌥D) with Edit Configurations… at the bottom.

@@ -1,4 +1,4 @@
-//! Export to PDF (S25, Chris's choice: OxIDE's own layout written with
+//! Export to PDF (S25, the maintainer's choice: OxIDE's own layout written with
 //! `pdf-writer`): the document set on A4 pages as the preview draws it:
 //! headings, paragraphs with bold, italic, code and links (clickable),
 //! lists and task lists, quotes, code blocks, rules, tables, images, and
