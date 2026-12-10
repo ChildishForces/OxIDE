@@ -7962,6 +7962,7 @@ impl Workbench {
     /// name asked for or a deletion confirmed is acted on.
     fn run_context_menus(&mut self, tree: &mut WidgetTree) {
         self.run_pr_pick(tree);
+        self.pull_requests.run_filter(tree);
         let requests: Vec<(PathBuf, (f32, f32))> =
             self.handle.menu_queue.borrow_mut().drain(..).collect();
         if let Some((path, at)) = requests.into_iter().last() {
@@ -24285,6 +24286,15 @@ impl Workbench {
         // Any action closes Context Info.
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
+        }
+        // The Pull Requests window's Filter (D-1151), under its button.
+        if *action == pull_requests::FILTER {
+            let at = self.menu_anchor.unwrap_or_else(|| {
+                let f = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+                (f.x + 40.0, f.y + 80.0)
+            });
+            self.pull_requests.show_filter(tree, at);
+            return Some(true);
         }
         // The Structure window's switches (S23).
         if let Some((_, key, _)) = structure::SWITCHES.iter().find(|(a, ..)| a == action) {
