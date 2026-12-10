@@ -22,6 +22,7 @@ OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, se
 - [Developing OxIDE](#developing-oxide)
 - [Documentation](#documentation)
 - [Packaging a release](#packaging-a-release)
+- [Contributing](#contributing)
 - [License](#license)
 
 ---
@@ -261,6 +262,10 @@ Every pull request to `main` is checked by two more workflows (D-1153), whose re
 
 `.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`cargo xtask app --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
 
+## Contributing
+
+Contributions are welcome: bug reports, documentation, languages and code. [`CONTRIBUTING.md`](CONTRIBUTING.md) explains how, [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) is how we treat each other, and [`SECURITY.md`](SECURITY.md) is how to report a vulnerability privately.
+
 ## License
 
-Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `cargo xtask notices` writes as the app is packaged (D-1102, D-1106, D-1130); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`).
+Apache License 2.0 (D-1101): see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The licenses of the third-party software OxIDE includes (its crates, grammars, icons and fonts) are in `THIRD-PARTY-NOTICES.txt`, which `cargo xtask notices` writes as the app is packaged (D-1102, D-1106, D-1130); the app carries all three in its Resources, and About OxIDE says so. The crates are still `publish = false`: they aren't on crates.io. Code ported from IntelliJ Community (Apache-2.0) and intellij-rust (MIT) keeps those licenses' notices, and IntelliJ's New UI icons are Apache-2.0 (see `crates/oxide-ui/icons/README.md`). The OxIDE name and logo aren't covered by the license: [`TRADEMARKS.md`](TRADEMARKS.md) says how they may be used.
