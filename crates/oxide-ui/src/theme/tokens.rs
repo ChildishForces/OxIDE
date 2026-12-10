@@ -414,6 +414,9 @@ tokens! {
     PR_CLOSED = "pull_request.closed";
     /// The text on a state's pill.
     PR_PILL_TEXT = "pull_request.pill_text";
+    /// A card's header strip and footer on the page (who and when, the
+    /// merge button's row, Write and Preview): a shade off the page.
+    PR_STRIP = "pull_request.strip";
 
     // ── Agents ──
     /// Lines added and removed in an agent's edits.
