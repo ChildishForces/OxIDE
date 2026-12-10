@@ -254,7 +254,7 @@ This builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg` for Apple Silicon (m
 - **What it needs:** secrets of the `release` environment (Settings ▸ Environments ▸ release), not repository secrets, so no other workflow can read them. The run fails without them; they're listed, with how to make each, at the top of the workflow:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate as a base64 `.p12`, and its password;
   - `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`: an App Store Connect API key, for notarization;
-  - `RELEASE_DEPLOY_KEY`: a deploy key with write access, which `main`'s ruleset lets bypass pull requests, for the version commit.
+  - `RELEASE_APP_KEY` (a secret) and `RELEASE_APP_CLIENT_ID` (a variable): the private key and Client ID of the release GitHub App, which has Contents read and write on this repository only and is on `main`'s ruleset's bypass list. The version commit is made as its bot, with a token minted just before it (an hour's token; the build takes about that long).
 
 Every pull request to `main` is checked by two more workflows (D-1153), whose results show on the pull request:
 

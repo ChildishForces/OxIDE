@@ -28,11 +28,15 @@
 #   NOTARY_KEY_ID               that key's ID (the XXXX in AuthKey_XXXX.p8)
 #   NOTARY_ISSUER_ID            the Issuer ID shown above the Team Keys (none
 #                               for an Individual key: leave it empty)
-#   RELEASE_DEPLOY_KEY          the private half of a deploy key with write
-#                               access (Settings > Deploy keys), which `main`'s
-#                               ruleset lets bypass pull requests: the version
-#                               commit (D-1131) is pushed with it. Only a
+#   RELEASE_APP_KEY             the private key (.pem) of the release GitHub
+#                               App: installed on this repository only, with
+#                               Contents read and write, and on `main`'s
+#                               ruleset's bypass list. The version commit
+#                               (D-1131) is made as its bot with a token
+#                               minted from it just before the commit. Only a
 #                               release's run needs it.
+# and a variable (the same page, Environment variables):
+#   RELEASE_APP_CLIENT_ID       that app's Client ID (on the app's page)
 name: macOS DMG
 
 on:
@@ -59,11 +63,11 @@ jobs:
       KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
       OXIDE_NOTARY_KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
     steps:
-      # With the deploy key, so the version commit can reach `main` past its
-      # ruleset (D-1158); without one, checkout uses the run's token.
+      # No credentials kept: the repository is public, and the version commit
+      # pushes with the release app's token instead (D-1158).
       - uses: actions/checkout@v5
         with:
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          persist-credentials: false
 
       - name: Check the secrets
         env:
@@ -207,17 +211,36 @@ jobs:
       # made from (D-1131), once the DMG is built and attached: Cargo.toml and
       # Cargo.lock stay in step with what's released. "[skip ci]" in the
       # message, so the commit starts no workflow.
+      # A token of the release GitHub App, minted here rather than at the
+      # start: it lasts an hour, and the build takes about that long. The app
+      # is on `main`'s ruleset's bypass list, so its push needs no pull
+      # request (D-1158).
+      - name: Mint the release app's token
+        id: app
+        if: github.event_name == 'release'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+
       - name: Commit the version
         if: github.event_name == 'release'
         env:
           BRANCH: ${{ github.event.release.target_commitish }}
           VERSION: ${{ steps.version.outputs.version }}
-          HAS_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+          TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::RELEASE_DEPLOY_KEY isn't set in the release environment, so the version commit can't reach $BRANCH past its ruleset (see the top of macos-dmg.yml). The DMG is attached; commit the version with \`cargo xtask commit-version $VERSION --branch $BRANCH\` from a maintainer's machine."
-            exit 1
-          fi
+          # As the app's bot (its noreply address needs the bot's user ID).
+          bot="$SLUG[bot]"
+          id=$(gh api "/users/$bot" --jq .id)
+          export GIT_AUTHOR_NAME="$bot" GIT_COMMITTER_NAME="$bot"
+          export GIT_AUTHOR_EMAIL="$id+$bot@users.noreply.github.com" GIT_COMMITTER_EMAIL="$id+$bot@users.noreply.github.com"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          trap 'git config --local --unset-all http.https://github.com/.extraheader || true' EXIT
           cargo xtask commit-version "$VERSION" --branch "$BRANCH"
 
       - name: Remove the keychain
