@@ -47,7 +47,9 @@ output and exit code (the user may be asked first). `search_text`, `search_regex
 (unsaved editor text included; Local History keeps what they were; paths outside the project \
 are refused); `get_all_open_file_paths` and \
 `open_file_in_editor` show what the user is looking at; `get_repositories` and `git_status` \
-give version control's state. The debugger's tools: `xdebug_add_breakpoint`, \
+give version control's state; `push_branch` pushes a branch, `create_pull_request` creates a pull \
+request on GitHub (pushing its branch first) and `list_pull_requests` lists them, with the \
+user's GitHub account (the user is asked first). The debugger's tools: `xdebug_add_breakpoint`, \
 `xdebug_remove_breakpoint` and `xdebug_list_breakpoints` manage breakpoints; \
 `xdebug_start_debug_session` debugs a run configuration and waits for it to stop; \
 `xdebug_get_state` gives the stack and variables, `xdebug_evaluate` evaluates an expression in a \
@@ -318,6 +320,7 @@ pub fn tools() -> Vec<Value> {
         ),
     ]
     .into_iter()
+    .chain(crate::ide_tools_git::tools())
     .chain(crate::ide_tools_debug::tools())
     .collect()
 }
@@ -1042,12 +1045,19 @@ pub(crate) enum Wait {
         lines: usize,
         mode: String,
     },
-    /// Asking whether to run something (not in brave mode).
+    /// Asking whether to run something (not in brave mode), or to
+    /// publish as a plan says (a push, a pull request).
     Confirm {
         call: ToolCall,
         overlay: WidgetId,
         choice: std::rc::Rc<std::cell::Cell<Option<usize>>>,
         brave: std::rc::Rc<std::cell::Cell<bool>>,
+        plan: Option<Box<crate::ide_tools_git::GitPlan>>,
+    },
+    /// A push's or pull request's plan being worked out (D-1146).
+    Plan {
+        call: ToolCall,
+        plan: crate::ide_tools_git::PlanRx,
     },
 }
 
@@ -1160,7 +1170,7 @@ impl Workbench {
         }
     }
 
-    fn tool_fail(&self, call: &ToolCall, why: impl Into<String>) {
+    pub(crate) fn tool_fail(&self, call: &ToolCall, why: impl Into<String>) {
         self.answer_tool(call, text(why, true));
     }
 
@@ -1203,7 +1213,11 @@ impl Workbench {
     }
 
     /// Answer `call` with what `work` gives, run on a worker.
-    fn answer_on_worker(&self, call: ToolCall, work: impl FnOnce() -> Value + Send + 'static) {
+    pub(crate) fn answer_on_worker(
+        &self,
+        call: ToolCall,
+        work: impl FnOnce() -> Value + Send + 'static,
+    ) {
         let tx = self.tool_results.0.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
@@ -1772,6 +1786,7 @@ impl Workbench {
                 }
             }
             "apply_patch" => self.tool_apply_patch(tree, &call),
+            "push_branch" | "create_pull_request" | "list_pull_requests" => self.git_tool(call),
             "get_repositories" => {
                 let Some(repo) = &self.git.repo else {
                     return self.answer_tool(
@@ -2313,12 +2328,14 @@ impl Workbench {
             Ok(x) => x,
             Err(e) => return self.tool_fail(&call, e),
         };
-        let (overlay, choice, brave) = consent_dialog(tree, &first, &rows, &["Run", "Cancel"]);
+        let (overlay, choice, brave) =
+            consent_dialog(tree, RUN_TITLE, &first, &rows, &["Run", "Cancel"]);
         self.tool_waits.push(Wait::Confirm {
             call,
             overlay,
             choice,
             brave,
+            plan: None,
         });
     }
 
@@ -2448,6 +2465,10 @@ impl Workbench {
     /// waits moved on: each frame and wake while there are any.
     pub(crate) fn run_tool_waits(&mut self, tree: &mut WidgetTree) {
         while let Ok((call, v)) = self.tool_results.1.try_recv() {
+            // A push changes what the IDE shows of the branches.
+            if crate::ide_tools_git::PUBLISHING.contains(&call.name.as_str()) {
+                self.git.refresh();
+            }
             self.answer_tool(&call, v);
         }
         self.take_remote_calls(tree);
@@ -2539,6 +2560,7 @@ impl Workbench {
                     );
                     ask = Some(consent_dialog(
                         tree,
+                        RUN_TITLE,
                         &first,
                         &[("Build file".into(), self.rel(&file))],
                         &["Check", "Don't Check"],
@@ -2848,17 +2870,34 @@ impl Workbench {
                     }),
                 }
             }
+            Wait::Plan { call, plan } => match plan.try_recv() {
+                Ok(Ok(p)) => {
+                    self.git_plan_ready(tree, call, p);
+                    None
+                }
+                Ok(Err(e)) => {
+                    self.tool_fail(&call, e);
+                    None
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => Some(Wait::Plan { call, plan }),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.tool_fail(&call, "Working out what to do failed.");
+                    None
+                }
+            },
             Wait::Confirm {
                 call,
                 overlay,
                 choice,
                 brave,
+                plan,
             } => match choice.get() {
                 None if tree.is_overlay(overlay) => Some(Wait::Confirm {
                     call,
                     overlay,
                     choice,
                     brave,
+                    plan,
                 }),
                 Some(0) => {
                     tree.close_overlay(overlay);
@@ -2870,12 +2909,20 @@ impl Workbench {
                         );
                         self.save_settings();
                     }
-                    self.run_confirmed(tree, call);
+                    match plan {
+                        Some(p) => self.carry_out_plan(call, *p),
+                        None => self.run_confirmed(tree, call),
+                    }
                     None
                 }
                 _ => {
                     tree.close_overlay(overlay);
-                    self.tool_fail(&call, "The user didn't allow it to run.");
+                    let why = if plan.is_some() {
+                        "The user didn't allow it."
+                    } else {
+                        "The user didn't allow it to run."
+                    };
+                    self.tool_fail(&call, why);
                     None
                 }
             },
@@ -3472,7 +3519,10 @@ impl Workbench {
     }
 }
 
-/// The consent dialog (D-700): "Run on the Agent's Behalf?", `first`,
+/// The consent dialogs' title for running (D-700).
+pub(crate) const RUN_TITLE: &str = "Run on the Agent's Behalf?";
+
+/// The consent dialog (D-700): `title` ("Run on the Agent's Behalf?"), `first`,
 /// then each of `rows` (a label, then its text shown as it is, every
 /// character visible, in the monospace font) in a box that wraps and
 /// scrolls, so nothing in it can push the rest away; "Don't ask again";
@@ -3480,6 +3530,7 @@ impl Workbench {
 /// overlay, the choice, and whether brave mode was asked for.
 pub(crate) fn consent_dialog(
     tree: &mut WidgetTree,
+    title: &str,
     first: &str,
     rows: &[(String, String)],
     buttons: &[&str],
@@ -3569,7 +3620,7 @@ pub(crate) fn consent_dialog(
     let last = buttons.len().saturating_sub(1);
     let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
         tree,
-        "Run on the Agent's Behalf?",
+        title,
         &[first],
         Some(content),
         buttons,
@@ -3886,6 +3937,94 @@ mod tests {
 
     /// Running something asks first; Cancel answers that it wasn't
     /// allowed; brave mode doesn't ask.
+    /// `push_branch` through the workbench (D-1146): what would be pushed
+    /// worked out, then asked about; Cancel pushes nothing, Push pushes
+    /// exactly that; in Safe Mode the call waits for trust.
+    #[test]
+    fn a_push_is_asked_about_then_done() {
+        let base = std::env::temp_dir().join(format!("oxide-tools-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        g(&base, &["clone", "-q", "up.git", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        g(&dir, &["symbolic-ref", "HEAD", "refs/heads/feat"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        g(&dir, &["add", "."]);
+        g(&dir, &["commit", "-qm", "Feature"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            Vec::new(),
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let args = json!({ "branch": "feat" });
+        let asked = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            assert!(call(wb, tree, "push_branch", args.clone(), 0).is_none());
+            for _ in 0..250 {
+                wb.run_tool_waits(tree);
+                if matches!(wb.tool_waits.last(), Some(Wait::Confirm { .. })) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("no question");
+        };
+        asked(&mut wb, &mut tree);
+        let Some(Wait::Confirm { choice, plan, .. }) = wb.tool_waits.last() else {
+            unreachable!()
+        };
+        let p = plan.as_ref().expect("a plan");
+        assert!(p.first.contains("wants to push a branch"), "{}", p.first);
+        let push = p.push.as_ref().unwrap();
+        assert_eq!(
+            (push.remote.as_str(), push.target.as_str()),
+            ("origin", "feat")
+        );
+        choice.set(Some(1));
+        wb.run_tool_waits(&mut tree);
+        assert!(wb.tool_waits.is_empty());
+        assert!(oxide_git::cli::git(&base.join("up.git"), &["rev-parse", "feat"]).is_err());
+        // Allowed: pushed, and answered so.
+        asked(&mut wb, &mut tree);
+        let Some(Wait::Confirm { choice, .. }) = wb.tool_waits.last() else {
+            unreachable!()
+        };
+        choice.set(Some(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(Wait::Confirm { call, .. }) = wb.tool_waits.last() {
+            let crate::agent_tools::Caller::Remote(n) = call.from else {
+                unreachable!()
+            };
+            wb.remote_replies.borrow_mut().insert(n, tx);
+        }
+        let mut answer = None;
+        for _ in 0..250 {
+            wb.run_tool_waits(&mut tree);
+            if let Ok(v) = rx.try_recv() {
+                answer = Some(v);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (t, err) = body(&answer.expect("answered"));
+        assert!(!err && t.contains("Pushed feat to origin/feat"), "{t}");
+        assert_eq!(
+            g(&base.join("up.git"), &["log", "-1", "--format=%s", "feat"]),
+            "Feature"
+        );
+        // Safe Mode: held, nothing worked out.
+        wb.enter_safe_mode(&mut tree, false);
+        assert!(call(&mut wb, &mut tree, "push_branch", args.clone(), 0).is_none());
+        assert!(wb.tool_waits.is_empty());
+        assert_eq!(wb.safe.held.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn runs_are_asked_about_unless_brave() {
         let (mut tree, mut wb, dir) = bench("runs");
