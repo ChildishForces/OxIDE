@@ -3172,7 +3172,14 @@ mod tests {
         let deck = tree.add_child(root, Panel::new(Style::default()));
         let mut run = Run::default();
         run.ids.set(Some((bar, deck)));
-        run.project = std::env::temp_dir().join(format!("oxide-kept-runs-{}", std::process::id()));
+        run.project = std::path::PathBuf::from("/p/kept-runs");
+        // Its own data folder: no run kept before (a process with the
+        // same id may have left one), none another test keeps meanwhile.
+        let data = std::env::temp_dir().join(format!("oxide-kept-runs-{}", std::process::id()));
+        crate::state::with_test_data_dir(&data, || kept_run_opens(&mut tree, &mut run));
+    }
+
+    fn kept_run_opens(tree: &mut WidgetTree, run: &mut Run) {
         let mut kept = TestTree::default();
         kept.event(TestEvent::Started("m::t".into()));
         kept.event(TestEvent::Failed {
@@ -3185,7 +3192,7 @@ mod tests {
         let entries = crate::test_history::list(&run.project);
         assert_eq!(entries.len(), 1);
         let mut out = Outcome::default();
-        run.open_history(&mut tree, &entries[0], &mut out);
+        run.open_history(tree, &entries[0], &mut out);
         assert!(out.show);
         let tab = &run.tabs[0];
         assert!(tab.history && tab.exited && tab.program.is_none());
