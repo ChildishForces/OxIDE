@@ -1955,6 +1955,13 @@ enum PrDialog {
     Choices(github_dialogs::ReviewersDialog, github::Pr, &'static str),
     /// Create Pull Request, for the branch.
     Create(github_dialogs::CreatePrDialog, String),
+    /// Asked first (deleting a comment): the dialog, its answer, and what
+    /// its first button does (D-1148).
+    Confirm(
+        WidgetId,
+        Rc<std::cell::Cell<Option<usize>>>,
+        Box<pull_requests::PrAsk>,
+    ),
 }
 
 /// The GitHub remote's name (`origin` when it isn't known).
@@ -27090,6 +27097,38 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
+                git::Done::PrMilestones(pr, on, at, r) => match r {
+                    Ok(all) => {
+                        use pull_requests::{MenuItem, PrAsk};
+                        let mut items = vec![
+                            MenuItem::new("No milestone", PrAsk::SetMilestone(pr.clone(), None))
+                                .checked(on.is_none()),
+                            MenuItem::separator(),
+                        ];
+                        if all.is_empty() {
+                            items.pop();
+                        }
+                        for m in all {
+                            let title = match &m.due {
+                                Some(d) => format!(
+                                    "{}  \u{b7}  Due by {}",
+                                    m.title,
+                                    github_pr::long_date(d)
+                                ),
+                                None => m.title.clone(),
+                            };
+                            items.push(
+                                MenuItem::new(
+                                    title,
+                                    PrAsk::SetMilestone(pr.clone(), Some(m.number)),
+                                )
+                                .checked(on == Some(m.number)),
+                            );
+                        }
+                        self.pr_menu(tree, items, at);
+                    }
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
                 git::Done::PrCommit(oid, url, here) => {
                     if here {
                         self.show_tool_window(tree, &Action::new("toolwindow.git"), true);
@@ -32074,16 +32113,42 @@ impl Workbench {
                     }))
                 });
             }
-            PrAsk::Menu(items, at) => {
-                use oxide_ui::kit::widgets::MenuRow;
-                let mut acts = Vec::new();
-                let mut entries = Vec::new();
-                for (title, ask) in items {
-                    acts.push(CtxAct::PrAsk(Box::new(ask)));
-                    entries.push(MenuRow::new(&title, acts.len() - 1).into());
-                }
-                self.show_ctx_menu(tree, entries, acts, at);
+            PrAsk::Menu(items, at) => self.pr_menu(tree, items, at),
+            PrAsk::Copy(text) => oxide_ui::clipboard::set(&text),
+            PrAsk::EditComment { pr, kind, id, body } => {
+                self.with_github(move |_, api, token, _, _| {
+                    let _ = pr;
+                    git::Done::PrOp(github_pr::edit_comment(api, token, &kind, &id, &body))
+                })
             }
+            ask @ PrAsk::DeleteComment { .. } => {
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Delete Comment",
+                    &["Are you sure you want to delete this comment?"],
+                    &["Delete", "Cancel"],
+                    1,
+                    1,
+                );
+                self.pr_dialog = Some(PrDialog::Confirm(overlay, choice, Box::new(ask)));
+            }
+            PrAsk::ReplyInThread(pr, thread, body) => {
+                self.with_github(move |_, api, token, _, _| {
+                    let _ = pr;
+                    git::Done::PrOp(github_pr::reply_in_thread(api, token, &thread, &body))
+                })
+            }
+            PrAsk::ResolveThread(pr, thread, on) => self.with_github(move |_, api, token, _, _| {
+                let _ = pr;
+                git::Done::PrOp(github::resolve_thread(api, token, &thread, on))
+            }),
+            PrAsk::Milestones(pr, on, at) => self.with_github(move |_, api, token, repo, _| {
+                let r = github_pr::milestones(api, token, repo);
+                git::Done::PrMilestones(pr, on, at, r)
+            }),
+            PrAsk::SetMilestone(pr, m) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github_pr::set_milestone(api, token, repo, pr.number, m))
+            }),
             PrAsk::Page(n, a) => self.pull_requests.page_ask(tree, n, a),
             PrAsk::Merge(pr, method, title, message) => {
                 self.with_github(move |_, api, token, repo, _| {
@@ -32191,6 +32256,34 @@ impl Workbench {
         }
     }
 
+    /// A page's menu (D-1148): its rows as asks, separators between.
+    fn pr_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        items: Vec<pull_requests::MenuItem>,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts = Vec::new();
+        let mut entries = Vec::new();
+        for item in items {
+            let Some(ask) = item.ask else {
+                entries.push(MenuEntry::Separator);
+                continue;
+            };
+            acts.push(CtxAct::PrAsk(Box::new(ask)));
+            let mut row = MenuRow::new(&item.title, acts.len() - 1);
+            if item.checked {
+                row = row.icon(oxide_ui::icons::actions_checked());
+            }
+            if item.danger {
+                row = row.danger();
+            }
+            entries.push(row.into());
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
     /// The Pull Requests window's dialogs.
     fn run_pr_dialog(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.pr_dialog.as_mut() else {
@@ -32219,6 +32312,25 @@ impl Workbench {
                         git::Done::PrOp(github_pr::set_issue_list(
                             api, token, repo, pr.number, field, &names,
                         ))
+                    });
+                }
+            }
+            PrDialog::Confirm(overlay, choice, ask) => {
+                let Some(c) = choice.get() else {
+                    if !tree.is_overlay(*overlay) {
+                        self.pr_dialog = None;
+                    }
+                    return;
+                };
+                let overlay = *overlay;
+                let ask = std::mem::replace(ask, Box::new(pull_requests::PrAsk::LogIn));
+                tree.close_overlay(overlay);
+                self.pr_dialog = None;
+                if c == 0
+                    && let pull_requests::PrAsk::DeleteComment { kind, id, .. } = *ask
+                {
+                    self.with_github(move |_, api, token, _, _| {
+                        git::Done::PrOp(github_pr::delete_comment(api, token, &kind, &id))
                     });
                 }
             }
@@ -40710,6 +40822,13 @@ pub(crate) mod tests {
                 200,
                 github_pr::tests::fixture().to_string(),
             ),
+            (
+                "GET",
+                "/repos/octo/hello/milestones",
+                200,
+                r#"[{"number":1,"title":"1.0","due_on":"2026-12-31T08:00:00Z"},{"number":2,"title":"2.0","due_on":null}]"#.into(),
+            ),
+            ("PATCH", "/repos/octo/hello/issues/7", 200, "{}".into()),
         ]);
         let mut tree = WidgetTree::new();
         let mut wb = Workbench::build(
@@ -40784,6 +40903,75 @@ pub(crate) mod tests {
         let tab = dir.join("Pull Request #7");
         wait(&mut wb, &mut tree, &|wb| {
             wb.editors.docs.iter().any(|d| d.path == tab)
+        });
+        let doc = wb.editors.docs.iter().find(|d| d.path == tab).unwrap();
+        assert!(doc.icon.is_some(), "the pull request's icon on its tab");
+        // A comment edited.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::EditComment {
+                pr: pr7.clone(),
+                kind: "IssueComment".into(),
+                id: "IC_1".into(),
+                body: "Edited".into(),
+            },
+        );
+        wait(&mut wb, &mut tree, &|_| {
+            asked("updateIssueComment") && asked(r#""b":"Edited""#)
+        });
+        // Deleted, once you've said so.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::DeleteComment {
+                pr: pr7.clone(),
+                kind: "IssueComment".into(),
+                id: "IC_1".into(),
+            },
+        );
+        assert!(matches!(wb.pr_dialog, Some(PrDialog::Confirm(..))));
+        assert!(!asked("deleteIssueComment"));
+        if let Some(PrDialog::Confirm(_, choice, _)) = &wb.pr_dialog {
+            choice.set(Some(0));
+        }
+        wait(&mut wb, &mut tree, &|_| asked("deleteIssueComment"));
+        assert!(wb.pr_dialog.is_none());
+        // A reply in a thread, and the thread resolved.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::ReplyInThread(pr7.clone(), "THREAD_1".into(), "Done".into()),
+        );
+        wait(&mut wb, &mut tree, &|_| {
+            asked("addPullRequestReviewThreadReply")
+        });
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::ResolveThread(pr7.clone(), "THREAD_1".into(), true),
+        );
+        wait(&mut wb, &mut tree, &|_| asked("resolveReviewThread"));
+        // The milestones in a menu, the pull request's ticked; one chosen.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::Milestones(pr7.clone(), Some(1), (10.0, 10.0)),
+        );
+        wait(&mut wb, &mut tree, &|wb| wb.ctx_menu.is_some());
+        let asks: Vec<pull_requests::PrAsk> = wb
+            .ctx_menu
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter_map(|a| match a {
+                CtxAct::PrAsk(a) => Some((**a).clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asks,
+            [None, Some(1), Some(2)].map(|m| pull_requests::PrAsk::SetMilestone(pr7.clone(), m))
+        );
+        wb.pr_ask(&mut tree, asks[2].clone());
+        wait(&mut wb, &mut tree, &|_| {
+            asked(r#"PATCH /repos/octo/hello/issues/7 {"milestone":2}"#)
         });
         // Create: a new branch, pushed first.
         g(&dir, &["switch", "-q", "-c", "new"]);

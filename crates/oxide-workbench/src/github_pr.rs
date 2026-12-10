@@ -63,6 +63,15 @@ pub struct Comment {
     pub created: String,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
+    /// What GitHub calls it: `PullRequest` (the description),
+    /// `IssueComment`, `PullRequestReview` or `PullRequestReviewComment`;
+    /// which mutation edits it.
+    pub kind: String,
+    /// Its own page (Copy Link).
+    pub url: String,
+    /// You may edit it, or delete it.
+    pub can_edit: bool,
+    pub can_delete: bool,
 }
 
 /// A label: its name and colour (`rrggbb`).
@@ -155,6 +164,10 @@ pub struct PageThread {
     /// The review its first comment belongs to (GraphQL id).
     pub review: String,
     pub comments: Vec<Comment>,
+    /// You may resolve it, unresolve it, or reply in it.
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
+    pub can_reply: bool,
 }
 
 /// What happened to the pull request, besides comments and reviews.
@@ -254,6 +267,8 @@ pub struct PrPage {
     pub labels: Vec<Tag>,
     pub assignees: Vec<Person>,
     pub milestone: Option<String>,
+    /// The milestone's number, which setting it takes.
+    pub milestone_number: Option<u64>,
     pub reviewers: Vec<Reviewer>,
     pub participants: Vec<Person>,
     pub items: Vec<Item>,
@@ -292,7 +307,7 @@ impl PrPage {
     }
 }
 
-const COMMENT: &str = "id author{login avatarUrl} authorAssociation body createdAt lastEditedAt \
+const COMMENT: &str = "__typename id url viewerCanUpdate author{login avatarUrl} authorAssociation body createdAt lastEditedAt \
 reactionGroups{content viewerHasReacted reactors{totalCount}}";
 
 const ACTOR: &str = "actor{login avatarUrl} createdAt";
@@ -300,7 +315,7 @@ const ACTOR: &str = "actor{login avatarUrl} createdAt";
 fn timeline_nodes() -> String {
     format!(
         "pageInfo{{hasNextPage endCursor}} nodes{{__typename \
-... on IssueComment{{{COMMENT}}} \
+... on IssueComment{{{COMMENT} viewerCanDelete}} \
 ... on PullRequestReview{{{COMMENT} state submittedAt}} \
 ... on PullRequestCommit{{commit{{oid messageHeadline committedDate url author{{name user{{login avatarUrl}}}} statusCheckRollup{{state}}}}}} \
 ... on HeadRefForcePushedEvent{{{ACTOR} beforeCommit{{abbreviatedOid}} afterCommit{{abbreviatedOid}}}} \
@@ -327,7 +342,7 @@ repository(owner:$o,name:$r){{mergeCommitAllowed squashMergeAllowed rebaseMergeA
 pullRequest(number:$n){{{COMMENT} number title state isDraft merged url updatedAt \
 headRefName headRefOid headRepository{{nameWithOwner}} baseRefName baseRefOid \
 additions deletions changedFiles mergeable mergeStateStatus reviewDecision viewerCanUpdate \
-labels(first:50){{nodes{{name color}}}} assignees(first:20){{nodes{{login avatarUrl}}}} milestone{{title}} \
+labels(first:50){{nodes{{name color}}}} assignees(first:20){{nodes{{login avatarUrl}}}} milestone{{title number}} \
 reviewRequests(first:20){{nodes{{requestedReviewer{{... on User{{login avatarUrl}} ... on Team{{name}}}}}}}} \
 latestOpinionatedReviews(first:20){{nodes{{state author{{login avatarUrl}}}}}} \
 participants(first:30){{nodes{{login avatarUrl}}}} \
@@ -335,7 +350,8 @@ commits(last:1){{totalCount nodes{{commit{{statusCheckRollup{{state contexts(fir
 ... on CheckRun{{name status conclusion detailsUrl startedAt completedAt checkSuite{{app{{name}} workflowRun{{workflow{{name}}}}}}}} \
 ... on StatusContext{{context state description targetUrl}}}}}}}}}}}}}} \
 reviewThreads(first:100){{nodes{{id isResolved isOutdated path line originalLine \
-comments(first:50){{nodes{{{COMMENT} diffHunk pullRequestReview{{id}}}}}}}}}} \
+viewerCanResolve viewerCanUnresolve viewerCanReply \
+comments(first:50){{nodes{{{COMMENT} viewerCanDelete diffHunk pullRequestReview{{id}}}}}}}}}} \
 timelineItems(first:100){{{}}}}}}}}}",
         timeline_nodes()
     )
@@ -423,6 +439,10 @@ fn comment(v: &Value) -> Comment {
                 })
             })
             .collect(),
+        kind: s(&v["__typename"]),
+        url: s(&v["url"]),
+        can_edit: v["viewerCanUpdate"].as_bool().unwrap_or(false),
+        can_delete: v["viewerCanDelete"].as_bool().unwrap_or(false),
     }
 }
 
@@ -675,6 +695,9 @@ pub fn parse_page(d: &Value, repo: &Repo) -> Option<PrPage> {
                     .map(|c| s(&c["pullRequestReview"]["id"]))
                     .unwrap_or_default(),
                 comments: comments.into_iter().map(comment).collect(),
+                can_resolve: t["viewerCanResolve"].as_bool().unwrap_or(false),
+                can_unresolve: t["viewerCanUnresolve"].as_bool().unwrap_or(false),
+                can_reply: t["viewerCanReply"].as_bool().unwrap_or(false),
             }
         })
         .collect();
@@ -706,6 +729,7 @@ pub fn parse_page(d: &Value, repo: &Repo) -> Option<PrPage> {
         labels,
         assignees: nodes(&p["assignees"]).map(person).collect(),
         milestone: p["milestone"]["title"].as_str().map(str::to_string),
+        milestone_number: p["milestone"]["number"].as_u64(),
         reviewers,
         participants: nodes(&p["participants"]).map(person).collect(),
         items,
@@ -790,6 +814,107 @@ pub fn set_issue_list(
         "PATCH",
         &format!("repos/{}/issues/{n}", repo.full()),
         Some(&serde_json::json!({ field: names })),
+    )
+    .map(|_| String::new())
+}
+
+/// A comment's text changed: the description, a comment, a review's
+/// summary or a comment in a thread (its `kind`, GraphQL's type name).
+pub fn edit_comment(
+    api: &str,
+    token: &str,
+    kind: &str,
+    id: &str,
+    body: &str,
+) -> Result<String, String> {
+    let m = match kind {
+        "PullRequest" => {
+            "mutation($id:ID!,$b:String!){updatePullRequest(input:{pullRequestId:$id,body:$b}){clientMutationId}}"
+        }
+        "IssueComment" => {
+            "mutation($id:ID!,$b:String!){updateIssueComment(input:{id:$id,body:$b}){clientMutationId}}"
+        }
+        "PullRequestReview" => {
+            "mutation($id:ID!,$b:String!){updatePullRequestReview(input:{pullRequestReviewId:$id,body:$b}){clientMutationId}}"
+        }
+        "PullRequestReviewComment" => {
+            "mutation($id:ID!,$b:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$b}){clientMutationId}}"
+        }
+        other => return Err(format!("Can't edit a {other}")),
+    };
+    graphql(api, token, m, serde_json::json!({ "id": id, "b": body })).map(|_| String::new())
+}
+
+/// A comment deleted: one on the conversation, or one in a thread.
+pub fn delete_comment(api: &str, token: &str, kind: &str, id: &str) -> Result<String, String> {
+    let m = match kind {
+        "IssueComment" => "mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}",
+        "PullRequestReviewComment" => {
+            "mutation($id:ID!){deletePullRequestReviewComment(input:{id:$id}){clientMutationId}}"
+        }
+        other => return Err(format!("Can't delete a {other}")),
+    };
+    graphql(api, token, m, serde_json::json!({ "id": id })).map(|_| "Comment deleted".into())
+}
+
+/// A reply in a review thread (GraphQL's thread id).
+pub fn reply_in_thread(api: &str, token: &str, thread: &str, body: &str) -> Result<String, String> {
+    graphql(
+        api,
+        token,
+        "mutation($id:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$b}){clientMutationId}}",
+        serde_json::json!({ "id": thread, "b": body }),
+    )
+    .map(|_| String::new())
+}
+
+/// A milestone: its number and title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Milestone {
+    pub number: u64,
+    pub title: String,
+    /// When it's due (`2026-12-31T08:00:00Z`), if it is.
+    pub due: Option<String>,
+}
+
+/// The repository's open milestones, soonest due first (as GitHub lists
+/// them).
+pub fn milestones(api: &str, token: &str, repo: &Repo) -> Result<Vec<Milestone>, String> {
+    let v = crate::github::get(
+        api,
+        token,
+        &format!(
+            "repos/{}/milestones?state=open&sort=due_on&direction=asc&per_page=100",
+            repo.full()
+        ),
+    )?;
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(Milestone {
+                number: m["number"].as_u64()?,
+                title: s(&m["title"]),
+                due: m["due_on"].as_str().map(str::to_string),
+            })
+        })
+        .collect())
+}
+
+/// Set the pull request's milestone (its number), or clear it.
+pub fn set_milestone(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    milestone: Option<u64>,
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "PATCH",
+        &format!("repos/{}/issues/{n}", repo.full()),
+        Some(&serde_json::json!({ "milestone": milestone })),
     )
     .map(|_| String::new())
 }
@@ -944,6 +1069,10 @@ pub(crate) mod tests {
         assert!(!p.methods.rebase && p.methods.squash);
         assert_eq!(p.labels[0].color, "d73a4a");
         assert_eq!(p.milestone.as_deref(), Some("1.0"));
+        assert_eq!(p.milestone_number, Some(1));
+        // What you may do with each comment, and what edits it.
+        assert_eq!(p.description.kind, "PullRequest");
+        assert!(p.description.can_edit && !p.description.can_delete);
         // bob asked for changes; carol is asked.
         let rv: Vec<_> = p
             .reviewers
@@ -991,6 +1120,21 @@ pub(crate) mod tests {
         let threads: Vec<_> = p.threads_of(&review.id).collect();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].comments.len(), 2);
+        assert!(threads[0].can_resolve && threads[0].can_reply && !threads[0].can_unresolve);
+        let rc = &threads[0].comments[0];
+        assert_eq!(rc.kind, "PullRequestReviewComment");
+        assert!(rc.url.ends_with("#discussion_r1"));
+        assert!(!rc.can_edit && !rc.can_delete);
+        let ic = p
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Comment(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(ic.kind, "IssueComment");
+        assert!(ic.can_edit && ic.can_delete);
         assert_eq!(threads[0].line, Some(12));
         assert!(threads[0].hunk.starts_with("@@"));
         assert_eq!(

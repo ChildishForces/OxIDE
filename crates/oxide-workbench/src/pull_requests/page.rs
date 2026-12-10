@@ -27,7 +27,7 @@ use oxide_ui::kit::widgets::{
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme::{self, Paint, Token};
 
-use super::{PrAsk, Shared};
+use super::{MenuItem, PrAsk, Shared};
 use crate::github_pr::{
     self, CheckState, Comment, Event as PrEvent, Item, PageThread, Person, PrPage,
 };
@@ -72,6 +72,22 @@ pub enum PageAsk {
     Confirm(Option<&'static str>),
     /// The merge button's method.
     Method(&'static str),
+    /// A comment (its id) opened for editing, or the editor closed.
+    Edit(Option<String>),
+    /// A comment's new text (its id), shown at once while GitHub saves it.
+    Edited(String, String),
+    /// A thread's reply box (its id) opened, or closed.
+    Reply(Option<String>),
+    /// A comment quoted in the comment box (Quote Reply).
+    Quote(String),
+}
+
+/// The page's text fields, which keep the focus through a rebuild.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Composer,
+    Editor,
+    Reply,
 }
 
 /// What the page needs from the workbench to draw: how code is coloured
@@ -100,6 +116,16 @@ pub struct Page {
     draft: Rc<RefCell<String>>,
     merge_text: Rc<RefCell<(String, String)>>,
     composer: Option<WidgetId>,
+    /// The comment being edited (its id), its text and field.
+    editing: Option<String>,
+    edit_text: Rc<RefCell<String>>,
+    editor: Option<WidgetId>,
+    /// The thread being replied in (its id), the reply and its field.
+    replying: Option<String>,
+    reply_text: Rc<RefCell<String>>,
+    replier: Option<WidgetId>,
+    /// The field to focus once the page is built.
+    focus_next: Option<Field>,
     /// Avatars waiting for their pictures (the picture's address).
     pub avatars: Vec<(String, WidgetId)>,
     /// Documents whose pictures may arrive.
@@ -158,6 +184,13 @@ impl Page {
             draft: Rc::default(),
             merge_text: Rc::default(),
             composer: None,
+            editing: None,
+            edit_text: Rc::default(),
+            editor: None,
+            replying: None,
+            reply_text: Rc::default(),
+            replier: None,
+            focus_next: None,
             avatars: Vec::new(),
             docs: Vec::new(),
             waiting: None,
@@ -190,9 +223,29 @@ impl Page {
         self.build(tree, shared, env);
     }
 
-    /// The comment box has the focus and something in it.
+    /// One of the page's fields (the comment box, a comment being edited,
+    /// a reply) has the focus and something in it.
     pub fn typing(&self, tree: &WidgetTree) -> bool {
-        self.composer.is_some_and(|c| tree.focused() == Some(c)) && !self.draft.borrow().is_empty()
+        let text = match self.focused(tree) {
+            Some(Field::Composer) => &self.draft,
+            Some(Field::Editor) => &self.edit_text,
+            Some(Field::Reply) => &self.reply_text,
+            None => return false,
+        };
+        !text.borrow().is_empty()
+    }
+
+    /// Which of the page's fields has the focus.
+    fn focused(&self, tree: &WidgetTree) -> Option<Field> {
+        let f = tree.focused()?;
+        [
+            (Field::Composer, self.composer),
+            (Field::Editor, self.editor),
+            (Field::Reply, self.replier),
+        ]
+        .into_iter()
+        .find(|(_, w)| *w == Some(f))
+        .map(|(k, _)| k)
     }
 
     /// One of the page's own controls was used.
@@ -239,8 +292,78 @@ impl Page {
                 self.method = m;
                 self.confirm = None;
             }
+            PageAsk::Edit(id) => {
+                let body = id
+                    .as_deref()
+                    .and_then(|id| self.comment(id))
+                    .map(|c| c.body.clone());
+                *self.edit_text.borrow_mut() = body.unwrap_or_default();
+                self.focus_next = id.is_some().then_some(Field::Editor);
+                self.editing = id;
+            }
+            PageAsk::Edited(id, body) => {
+                if let Some(c) = self.comment_mut(&id) {
+                    c.body = body;
+                    c.edited = true;
+                }
+                self.editing = None;
+            }
+            PageAsk::Reply(id) => {
+                if id != self.replying {
+                    self.reply_text.borrow_mut().clear();
+                }
+                self.focus_next = id.is_some().then_some(Field::Reply);
+                self.replying = id;
+            }
+            PageAsk::Quote(body) => {
+                let quoted: String = body
+                    .trim_end()
+                    .lines()
+                    .map(|l| {
+                        if l.is_empty() {
+                            ">\n".to_string()
+                        } else {
+                            format!("> {l}\n")
+                        }
+                    })
+                    .collect();
+                let mut d = self.draft.borrow_mut();
+                if !d.trim().is_empty() {
+                    d.push_str("\n\n");
+                }
+                d.push_str(&quoted);
+                d.push('\n');
+                drop(d);
+                self.tab = Tab::Conversation;
+                self.preview = false;
+                self.focus_next = Some(Field::Composer);
+            }
         }
         self.build(tree, shared, env);
+    }
+
+    /// The comment with this id: the description, one on the
+    /// conversation, a review's or one in a thread.
+    fn comment(&self, id: &str) -> Option<&Comment> {
+        let d = &self.data;
+        std::iter::once(&d.description)
+            .chain(d.items.iter().filter_map(|i| match i {
+                Item::Comment(c) | Item::Review(c, _) => Some(c),
+                _ => None,
+            }))
+            .chain(d.threads.iter().flat_map(|t| &t.comments))
+            .find(|c| c.id == id)
+    }
+
+    fn comment_mut(&mut self, id: &str) -> Option<&mut Comment> {
+        let d = &mut self.data;
+        std::iter::once(&mut d.description)
+            .chain(d.items.iter_mut().filter_map(|i| match i {
+                Item::Comment(c) | Item::Review(c, _) => Some(c),
+                _ => None,
+            }))
+            .chain(d.threads.iter_mut().flat_map(|t| &mut t.comments))
+            .find(|c| c.id == id)
     }
 
     /// Side by side or stacked, as the tab's width says: whether it
@@ -278,13 +401,15 @@ impl Page {
 
     /// The page made again from its data.
     pub fn build(&mut self, tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>, env: &Env) {
-        let refocus = self.composer.is_some_and(|c| tree.focused() == Some(c));
+        let refocus = self.focus_next.take().or(self.focused(tree));
         for c in tree.children(self.doc).to_vec() {
             tree.remove(c);
         }
         self.avatars.clear();
         self.docs.clear();
         self.composer = None;
+        self.editor = None;
+        self.replier = None;
         let mut b = Builder {
             tree,
             shared: shared.clone(),
@@ -292,6 +417,8 @@ impl Page {
             avatars: Vec::new(),
             docs: Vec::new(),
             composer: None,
+            editor: None,
+            replier: None,
         };
         b.header(self.doc, &self.data);
         b.tabs(self.doc, &self.data, self.tab);
@@ -350,8 +477,16 @@ impl Page {
         self.avatars = std::mem::take(&mut b.avatars);
         self.docs = std::mem::take(&mut b.docs);
         self.composer = b.composer;
-        if refocus && let Some(c) = self.composer {
-            tree.set_focus(Some(c));
+        self.editor = b.editor;
+        self.replier = b.replier;
+        let field = match refocus {
+            Some(Field::Composer) => self.composer,
+            Some(Field::Editor) => self.editor,
+            Some(Field::Reply) => self.replier,
+            None => None,
+        };
+        if let Some(f) = field {
+            tree.set_focus(Some(f));
         }
         tree.set_needs_layout();
     }
@@ -540,6 +675,8 @@ struct Builder<'a> {
     avatars: Vec<(String, WidgetId)>,
     docs: Vec<WidgetId>,
     composer: Option<WidgetId>,
+    editor: Option<WidgetId>,
+    replier: Option<WidgetId>,
 }
 
 impl Builder<'_> {
@@ -559,6 +696,16 @@ impl Builder<'_> {
 
     /// A click that opens a menu of asks under what was clicked.
     fn menu(&self, items: Vec<(String, PrAsk)>) -> impl FnMut(&mut EventCx) + 'static {
+        self.menu_of(
+            items
+                .into_iter()
+                .map(|(t, a)| MenuItem::new(t, a))
+                .collect(),
+        )
+    }
+
+    /// A click that opens a menu of rows under what was clicked.
+    fn menu_of(&self, items: Vec<MenuItem>) -> impl FnMut(&mut EventCx) + 'static {
         let s = self.shared.clone();
         move |cx| {
             let b = cx.bounds();
@@ -746,7 +893,7 @@ impl Builder<'_> {
 
     fn conversation(&mut self, main: WidgetId, page: &Page) {
         let d = &page.data;
-        self.comment_row(main, &d.description, d, "opened this pull request");
+        self.comment_row(main, &d.description, page, "opened this pull request");
         let mut commits: Vec<&github_pr::Commit> = Vec::new();
         for item in &d.items {
             if let Item::Commit(c) = item {
@@ -757,7 +904,7 @@ impl Builder<'_> {
                 self.commit_group(main, &std::mem::take(&mut commits));
             }
             match item {
-                Item::Comment(c) => self.comment_row(main, c, d, "commented"),
+                Item::Comment(c) => self.comment_row(main, c, page, "commented"),
                 Item::Review(c, state) => self.review(main, c, state, page),
                 Item::Event { actor, at, what } => self.event(main, actor, at, what),
                 Item::Commit(_) => {}
@@ -772,7 +919,8 @@ impl Builder<'_> {
 
     /// A comment beside its author: their avatar, a card with who and
     /// when on top, the text, and its reactions.
-    fn comment_row(&mut self, parent: WidgetId, c: &Comment, d: &PrPage, verb: &str) {
+    fn comment_row(&mut self, parent: WidgetId, c: &Comment, page: &Page, verb: &str) {
+        let d = &page.data;
         let row = self.panel(parent, {
             let mut s = row_style(GUTTER);
             s.align_items = AlignItems::FLEX_START;
@@ -795,9 +943,116 @@ impl Builder<'_> {
             self.add(head, badge(a));
         }
         self.reaction_button(head, d.pr.number, &c.id);
+        self.comment_menu(head, c, page);
         let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
-        self.markdown(body, &c.body);
-        self.reactions(body, d.pr.number, c);
+        self.comment_body(body, c, page);
+    }
+
+    /// A comment's ⋯: Copy Link, Quote Reply, and Edit and Delete where
+    /// you may.
+    fn comment_menu(&mut self, head: WidgetId, c: &Comment, page: &Page) {
+        let pr = &page.data.pr;
+        let n = pr.number;
+        let mut items = Vec::new();
+        if !c.url.is_empty() {
+            items.push(MenuItem::new("Copy Link", PrAsk::Copy(c.url.clone())));
+        }
+        if !c.body.trim().is_empty() {
+            items.push(MenuItem::new(
+                "Quote Reply",
+                PrAsk::Page(n, PageAsk::Quote(c.body.clone())),
+            ));
+        }
+        if (c.can_edit || c.can_delete) && !items.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        if c.can_edit {
+            items.push(MenuItem::new(
+                "Edit",
+                PrAsk::Page(n, PageAsk::Edit(Some(c.id.clone()))),
+            ));
+        }
+        if c.can_delete {
+            items.push(
+                MenuItem::new(
+                    "Delete",
+                    PrAsk::DeleteComment {
+                        pr: pr.clone(),
+                        kind: c.kind.clone(),
+                        id: c.id.clone(),
+                    },
+                )
+                .danger(),
+            );
+        }
+        if items.is_empty() {
+            return;
+        }
+        let menu = self.menu_of(items);
+        self.add(
+            head,
+            Chip::new("\u{22ef}")
+                .color(theme::TEXT_MUTED)
+                .tooltip("More")
+                .on_click(menu),
+        );
+    }
+
+    /// A comment's text and reactions, or, while it's being edited, a
+    /// field with its text and Cancel and Update Comment.
+    fn comment_body(&mut self, parent: WidgetId, c: &Comment, page: &Page) {
+        let n = page.data.pr.number;
+        if page.editing.as_deref() != Some(c.id.as_str()) {
+            self.markdown(parent, &c.body);
+            self.reactions(parent, n, c);
+            return;
+        }
+        let text = page.edit_text.clone();
+        let t2 = text.clone();
+        let mut field = TextField::new("Leave a comment")
+            .max_lines(16)
+            .min_lines(4)
+            .on_change(move |_, s| *t2.borrow_mut() = s.to_string());
+        field.set_text(text.borrow().clone());
+        self.editor = Some(self.add(parent, field));
+        let buttons = self.panel(parent, {
+            let mut s = row_style(8.0);
+            s.justify_content = JustifyContent::FLEX_END;
+            s
+        });
+        self.add(
+            buttons,
+            Button::new("Cancel")
+                .outlined()
+                .on_click(self.asker(PrAsk::Page(n, PageAsk::Edit(None)))),
+        );
+        let (s, pr, kind, id) = (
+            self.shared.clone(),
+            page.data.pr.clone(),
+            c.kind.clone(),
+            c.id.clone(),
+        );
+        let description = kind == "PullRequest";
+        self.add(
+            buttons,
+            Button::new("Update Comment")
+                .default_button()
+                .on_click(move |_| {
+                    let body = text.borrow().clone();
+                    if body.trim().is_empty() && !description {
+                        return;
+                    }
+                    let mut sh = s.borrow_mut();
+                    sh.asks
+                        .push(PrAsk::Page(n, PageAsk::Edited(id.clone(), body.clone())));
+                    sh.asks.push(PrAsk::EditComment {
+                        pr: pr.clone(),
+                        kind: kind.clone(),
+                        id: id.clone(),
+                        body,
+                    });
+                }),
+        );
     }
 
     /// The reactions under a comment, each a pill you can add yourself to
@@ -1139,9 +1394,9 @@ impl Builder<'_> {
                 self.add(head, badge(a));
             }
             self.reaction_button(head, d.pr.number, &c.id);
+            self.comment_menu(head, c, page);
             let body = self.panel(card, padded(column_style(8.0), 16.0, 12.0));
-            self.markdown(body, &c.body);
-            self.reactions(body, d.pr.number, c);
+            self.comment_body(body, c, page);
         }
         for t in threads {
             self.thread(inner, t, page);
@@ -1203,14 +1458,87 @@ impl Builder<'_> {
             self.ago(who, "", &c.created);
             self.add(who, spacer());
             self.reaction_button(who, n, &c.id);
-            self.markdown(col, &c.body);
-            self.reactions(col, n, c);
+            self.comment_menu(who, c, page);
+            self.comment_body(col, c, page);
+        }
+        self.thread_foot(list, t, page);
+    }
+
+    /// Under a thread: Reply… (a field once opened, with Cancel and
+    /// Reply), Resolve Conversation or Unresolve Conversation, and the
+    /// thread in the review.
+    fn thread_foot(&mut self, list: WidgetId, t: &PageThread, page: &Page) {
+        let pr = &page.data.pr;
+        let n = pr.number;
+        self.add(list, Hairline(theme::BORDER.into()));
+        if t.can_reply && page.replying.as_deref() == Some(t.id.as_str()) {
+            let text = page.reply_text.clone();
+            let t2 = text.clone();
+            let mut field = TextField::new("Reply\u{2026}")
+                .max_lines(12)
+                .min_lines(3)
+                .on_change(move |_, s| *t2.borrow_mut() = s.to_string());
+            field.set_text(text.borrow().clone());
+            self.replier = Some(self.add(list, field));
+            let buttons = self.panel(list, {
+                let mut s = row_style(8.0);
+                s.justify_content = JustifyContent::FLEX_END;
+                s
+            });
+            self.add(
+                buttons,
+                Button::new("Cancel")
+                    .outlined()
+                    .on_click(self.asker(PrAsk::Page(n, PageAsk::Reply(None)))),
+            );
+            let (s, p, id) = (self.shared.clone(), pr.clone(), t.id.clone());
+            self.add(
+                buttons,
+                Button::new("Reply").default_button().on_click(move |_| {
+                    let body = text.borrow().trim().to_string();
+                    if body.is_empty() {
+                        return;
+                    }
+                    text.borrow_mut().clear();
+                    let mut sh = s.borrow_mut();
+                    sh.asks.push(PrAsk::Page(n, PageAsk::Reply(None)));
+                    sh.asks
+                        .push(PrAsk::ReplyInThread(p.clone(), id.clone(), body));
+                }),
+            );
+        } else if t.can_reply {
+            let row = self.panel(list, row_style(10.0));
+            self.avatar(row, &page.data.viewer, 24.0);
+            let open = self.asker(PrAsk::Page(n, PageAsk::Reply(Some(t.id.clone()))));
+            self.add(
+                row,
+                Chip::new("Reply\u{2026}")
+                    .field()
+                    .edge(theme::BORDER)
+                    .color(theme::TEXT_MUTED)
+                    .on_click(open),
+            );
         }
         let foot = self.panel(list, row_style(8.0));
+        if t.resolved && t.can_unresolve {
+            self.add(
+                foot,
+                Button::new("Unresolve Conversation")
+                    .outlined()
+                    .on_click(self.asker(PrAsk::ResolveThread(pr.clone(), t.id.clone(), false))),
+            );
+        } else if !t.resolved && t.can_resolve {
+            self.add(
+                foot,
+                Button::new("Resolve Conversation")
+                    .outlined()
+                    .on_click(self.asker(PrAsk::ResolveThread(pr.clone(), t.id.clone(), true))),
+            );
+        }
+        self.add(foot, spacer());
         self.add(
             foot,
-            Link::new("Reply in the review")
-                .on_click(self.asker(PrAsk::Review(page.data.pr.clone()))),
+            Link::new("Open in Review").on_click(self.asker(PrAsk::Review(pr.clone()))),
         );
     }
 
@@ -1746,7 +2074,23 @@ impl Builder<'_> {
         self.add(side, Hairline(theme::BORDER.into()));
         // Milestone.
         let sec = self.panel(side, column_style(8.0));
-        self.side_heading(sec, "Milestone", None);
+        let head = self.side_heading(sec, "Milestone", None);
+        if d.can_update {
+            let (s, p, on) = (self.shared.clone(), pr.clone(), d.milestone_number);
+            self.add(
+                head,
+                Glyph::new(oxide_ui::icons::general_settings().clone(), 16.0)
+                    .named("Edit")
+                    .on_click(move |cx| {
+                        let b = cx.bounds();
+                        s.borrow_mut().asks.push(PrAsk::Milestones(
+                            p.clone(),
+                            on,
+                            (b.x + b.w - 220.0, b.y + b.h + 2.0),
+                        ));
+                    }),
+            );
+        }
         self.add(
             sec,
             match &d.milestone {
@@ -1908,6 +2252,9 @@ pub struct Chip {
     color: Paint,
     /// No padding or pill: a clickable line of text.
     plain: bool,
+    /// A field's look: as wide as it can be, its text at the left, a
+    /// rounded rectangle (a thread's Reply… before it's opened).
+    field: bool,
     tooltip: Option<String>,
     on_click: Option<Click>,
     hover: bool,
@@ -1924,6 +2271,7 @@ impl Chip {
             edge: None,
             color: theme::TEXT.into(),
             plain: false,
+            field: false,
             tooltip: None,
             on_click: None,
             hover: false,
@@ -1959,6 +2307,11 @@ impl Chip {
     fn plain(mut self) -> Self {
         self.plain = true;
         self.style.weight = 600.0;
+        self
+    }
+    fn field(mut self) -> Self {
+        self.field = true;
+        self.height = 30.0;
         self
     }
     fn height(mut self, h: f32) -> Self {
@@ -2009,7 +2362,8 @@ impl Widget for Chip {
     }
     fn style(&self) -> Style {
         Style {
-            flex_shrink: if self.plain { 1.0 } else { 0.0 },
+            flex_grow: if self.field { 1.0 } else { 0.0 },
+            flex_shrink: if self.plain || self.field { 1.0 } else { 0.0 },
             min_size: Size {
                 width: LengthPercentageAuto::length(0.0),
                 height: LengthPercentageAuto::auto(),
@@ -2029,7 +2383,7 @@ impl Widget for Chip {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let r = b.h / 2.0;
+        let r = if self.field { 6.0 } else { b.h / 2.0 };
         if !self.plain {
             if let Some(f) = self.fill {
                 cx.scene.quad(Quad::fill(b, f.get()).rounded(r));
@@ -2049,6 +2403,8 @@ impl Widget for Chip {
         let (w, h) = (line.width / s, line.height / s);
         let x = if self.plain {
             b.x
+        } else if self.field {
+            b.x + 10.0
         } else {
             b.x + (b.w - w) / 2.0
         };
@@ -2549,6 +2905,71 @@ mod tests {
         p.ask(&mut tree, PageAsk::Confirm(Some("squash")), &shared, &env);
         assert_eq!(p.merge_text.borrow().0, "Say hello by name (#7)");
         assert!(p.merge_text.borrow().1.contains("* Borrow the name"));
+    }
+
+    /// A comment edited in place: its editor opens with its text, keeps
+    /// the focus through a rebuild, and Update shows the new text at once.
+    /// Quote Reply quotes into the comment box; a thread's Reply… opens a
+    /// field of its own.
+    #[test]
+    fn comments_edit_in_place_and_threads_take_replies() {
+        let mut tree = WidgetTree::new();
+        let shared: Rc<RefCell<Shared>> = Rc::default();
+        let mut p = page(&mut tree, &shared);
+        let env = Env {
+            styler: Rc::new(|_: &str, _: &str| Vec::new()),
+            images: Rc::new(|_: &str| None),
+            now: 0,
+        };
+        assert!(p.editor.is_none() && p.replier.is_none());
+        p.ask(&mut tree, PageAsk::Edit(Some("IC_1".into())), &shared, &env);
+        let e = p.editor.expect("the editor");
+        assert_eq!(tree.focused(), Some(e));
+        assert_eq!(
+            tree.get_mut::<TextField>(e).unwrap().text(),
+            "Thanks! Looking now."
+        );
+        *p.edit_text.borrow_mut() = "Thanks! Looking now, ann.".into();
+        assert!(p.typing(&tree), "new data waits while you edit");
+        p.build(&mut tree, &shared, &env);
+        let e = p.editor.unwrap();
+        assert_eq!(tree.focused(), Some(e), "the focus stays");
+        assert_eq!(
+            tree.get_mut::<TextField>(e).unwrap().text(),
+            "Thanks! Looking now, ann."
+        );
+        p.ask(
+            &mut tree,
+            PageAsk::Edited("IC_1".into(), "Thanks! Looking now, ann.".into()),
+            &shared,
+            &env,
+        );
+        assert!(p.editor.is_none());
+        assert_eq!(p.comment("IC_1").unwrap().body, "Thanks! Looking now, ann.");
+        // Quote Reply.
+        *p.draft.borrow_mut() = "Agreed.".into();
+        p.ask(
+            &mut tree,
+            PageAsk::Quote("One line\n\nAnother".into()),
+            &shared,
+            &env,
+        );
+        assert_eq!(
+            &*p.draft.borrow(),
+            "Agreed.\n\n> One line\n>\n> Another\n\n"
+        );
+        assert_eq!(tree.focused(), p.composer);
+        // A thread's reply.
+        p.ask(
+            &mut tree,
+            PageAsk::Reply(Some("THREAD_1".into())),
+            &shared,
+            &env,
+        );
+        assert!(p.replier.is_some());
+        assert_eq!(tree.focused(), p.replier);
+        p.ask(&mut tree, PageAsk::Reply(None), &shared, &env);
+        assert!(p.replier.is_none());
     }
 
     #[test]

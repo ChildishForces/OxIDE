@@ -49,7 +49,31 @@ pub enum PrAsk {
     Checkout(Pr),
     CheckoutWorktree(Pr),
     /// A menu of asks under (x, y) (window px).
-    Menu(Vec<(String, PrAsk)>, (f32, f32)),
+    Menu(Vec<MenuItem>, (f32, f32)),
+    /// Text copied (a comment's link).
+    Copy(String),
+    /// A comment's new text (GraphQL's type name and id; D-1148).
+    EditComment {
+        pr: Pr,
+        kind: String,
+        id: String,
+        body: String,
+    },
+    /// A comment deleted, once you've said so.
+    DeleteComment {
+        pr: Pr,
+        kind: String,
+        id: String,
+    },
+    /// A reply in a review thread (its GraphQL id).
+    ReplyInThread(Pr, String, String),
+    /// A thread resolved (`true`) or unresolved.
+    ResolveThread(Pr, String, bool),
+    /// The repository's milestones offered in a menu under (x, y), the
+    /// pull request's own ticked.
+    Milestones(Pr, Option<u64>, (f32, f32)),
+    /// The milestone set (its number), or cleared.
+    SetMilestone(Pr, Option<u64>),
     /// A page's own control: its tab, a fold, the merge method.
     Page(u64, PageAsk),
     /// Merge with `merge`, `squash` or `rebase`, with this commit title
@@ -86,6 +110,47 @@ pub enum PrAsk {
     DeleteBranch(Pr),
     /// No account for the server: Manage GitHub Accounts….
     LogIn,
+}
+
+/// A row of a page's menu: its title and what it asks (`None`: a
+/// separator), shown in red when it destroys something, ticked when it's
+/// what's chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuItem {
+    pub title: String,
+    pub ask: Option<PrAsk>,
+    pub danger: bool,
+    pub checked: bool,
+}
+
+impl MenuItem {
+    pub fn new(title: impl Into<String>, ask: PrAsk) -> Self {
+        Self {
+            title: title.into(),
+            ask: Some(ask),
+            danger: false,
+            checked: false,
+        }
+    }
+
+    pub fn separator() -> Self {
+        Self {
+            title: String::new(),
+            ask: None,
+            danger: false,
+            checked: false,
+        }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
 }
 
 #[derive(Default)]

@@ -6,6 +6,7 @@
       "squashMergeAllowed": true,
       "rebaseMergeAllowed": false,
       "pullRequest": {
+        "__typename": "PullRequest",
         "id": "PR_7",
         "author": { "login": "ann", "avatarUrl": "https://avatars.example/ann" },
         "authorAssociation": "MEMBER",
@@ -37,7 +38,7 @@
         "viewerCanUpdate": true,
         "labels": { "nodes": [ { "name": "bug", "color": "d73a4a" }, { "name": "enhancement", "color": "a2eeef" } ] },
         "assignees": { "nodes": [ { "login": "ann", "avatarUrl": "https://avatars.example/ann" } ] },
-        "milestone": { "title": "1.0" },
+        "milestone": { "title": "1.0", "number": 1 },
         "reviewRequests": { "nodes": [ { "requestedReviewer": { "login": "carol", "avatarUrl": "https://avatars.example/carol" } } ] },
         "latestOpinionatedReviews": { "nodes": [ { "state": "CHANGES_REQUESTED", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" } } ] },
         "participants": { "nodes": [
@@ -59,12 +60,15 @@
         "reviewThreads": { "nodes": [ {
           "id": "THREAD_1",
           "isResolved": false,
+          "viewerCanResolve": true,
+          "viewerCanUnresolve": false,
+          "viewerCanReply": true,
           "isOutdated": false,
           "path": "src/hello.rs",
           "line": 12,
           "originalLine": 12,
           "comments": { "nodes": [
-            { "id": "RC_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "This should borrow the name.", "createdAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "@@ -8,6 +8,9 @@ impl Greeter {\n     pub fn new() -> Self {\n         Self\n     }\n+    pub fn hello(&self, name: String) -> String {\n+        format!(\"Hello, {name}!\")\n+    }", "pullRequestReview": { "id": "REVIEW_1" } },
+            { "__typename": "PullRequestReviewComment", "id": "RC_1", "url": "https://github.com/acme/hello/pull/7#discussion_r1", "viewerCanUpdate": false, "viewerCanDelete": false, "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "This should borrow the name.", "createdAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "@@ -8,6 +8,9 @@ impl Greeter {\n     pub fn new() -> Self {\n         Self\n     }\n+    pub fn hello(&self, name: String) -> String {\n+        format!(\"Hello, {name}!\")\n+    }", "pullRequestReview": { "id": "REVIEW_1" } },
             { "id": "RC_2", "author": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "authorAssociation": "MEMBER", "body": "Good point, done.", "createdAt": "2026-12-02T12:00:00Z", "lastEditedAt": null, "reactionGroups": [], "diffHunk": "", "pullRequestReview": { "id": "REVIEW_2" } }
           ] }
         } ] },
@@ -74,7 +78,7 @@
             { "__typename": "PullRequestCommit", "commit": { "oid": "1111111111111111111111111111111111111111", "messageHeadline": "Say hello", "committedDate": "2026-12-01T08:55:00Z", "url": "https://github.com/octo/hello/commit/1111111", "author": { "name": "Ann Smith", "user": null }, "statusCheckRollup": { "state": "SUCCESS" } } },
             { "__typename": "LabeledEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-01T09:01:00Z", "label": { "name": "enhancement", "color": "a2eeef" } },
             { "__typename": "ReviewRequestedEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-01T09:02:00Z", "requestedReviewer": { "login": "bob" } },
-            { "__typename": "IssueComment", "id": "IC_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "Thanks! Looking now.", "createdAt": "2026-12-02T10:00:00Z", "lastEditedAt": "2026-12-02T10:05:00Z", "reactionGroups": [ { "content": "HOORAY", "viewerHasReacted": false, "reactors": { "totalCount": 1 } } ] },
+            { "__typename": "IssueComment", "id": "IC_1", "url": "https://github.com/acme/hello/pull/7#issuecomment-1", "viewerCanUpdate": true, "viewerCanDelete": true, "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "Thanks! Looking now.", "createdAt": "2026-12-02T10:00:00Z", "lastEditedAt": "2026-12-02T10:05:00Z", "reactionGroups": [ { "content": "HOORAY", "viewerHasReacted": false, "reactors": { "totalCount": 1 } } ] },
             { "__typename": "PullRequestReview", "id": "REVIEW_1", "author": { "login": "bob", "avatarUrl": "https://avatars.example/bob" }, "authorAssociation": "COLLABORATOR", "body": "One change, then it's good.", "createdAt": "2026-12-02T10:59:00Z", "submittedAt": "2026-12-02T11:00:00Z", "lastEditedAt": null, "reactionGroups": [], "state": "CHANGES_REQUESTED" },
             { "__typename": "HeadRefForcePushedEvent", "actor": { "login": "ann", "avatarUrl": "https://avatars.example/ann" }, "createdAt": "2026-12-02T12:30:00Z", "beforeCommit": { "abbreviatedOid": "2222222" }, "afterCommit": { "abbreviatedOid": "3333333" } },
             { "__typename": "PullRequestCommit", "commit": { "oid": "3333333333333333333333333333333333333333", "messageHeadline": "Borrow the name", "committedDate": "2026-12-02T12:29:00Z", "url": "https://github.com/octo/hello/commit/3333333", "author": { "name": "Ann", "user": { "login": "ann", "avatarUrl": "https://avatars.example/ann" } }, "statusCheckRollup": { "state": "FAILURE" } } },

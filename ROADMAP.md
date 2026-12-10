@@ -152,7 +152,6 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] A switch to hide TypeScript's suggestion diagnostics (D-1024).
 - [ ] XML: namespace-exact schema matching, `xs:key`/`xs:unique`, `xsi:type`, RELAX NG and Schematron (D-1018); Find by XPath across files, XSLT 2.0 and 3.0 (D-1019).
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
-- [ ] A pull request's page: editing comments and the description, a milestone picker, and Resolve and Reply on threads in the page itself (D-1148).
 
 ## Later
 

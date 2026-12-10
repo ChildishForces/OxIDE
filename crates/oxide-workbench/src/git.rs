@@ -226,6 +226,14 @@ pub enum Done {
         Vec<String>,
         Result<Vec<String>, String>,
     ),
+    /// The repository's milestones for a pull request's menu under a
+    /// point, with its own (D-1148).
+    PrMilestones(
+        crate::github::Pr,
+        Option<u64>,
+        (f32, f32),
+        Result<Vec<crate::github_pr::Milestone>, String>,
+    ),
     /// A pull request's commit (its hash and page), and whether it's in
     /// the repository here.
     PrCommit(String, String, bool),
