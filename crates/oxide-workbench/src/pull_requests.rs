@@ -2,26 +2,31 @@
 //! the repository's pull requests, filtered by state (Open, Closed,
 //! Merged, All), author (yours, or those asking for your review) and
 //! text, with + to create one. Double-click (or Enter) opens one in a tab
-//! of its own, as IntelliJ does: its details and conversation (comments,
-//! reviews, comments on lines) under what can be done with it: Checkout
-//! (or in a new worktree), Merge (a merge commit, squash or rebase),
-//! Close or Reopen, Request Reviews…, Comment…, Open in Browser and Delete
-//! Branch once it's merged or closed. The workbench does the asking (off
-//! the UI thread, through `github`).
+//! of its own, drawn as GitHub's page (D-1148, `page`): its conversation
+//! as cards down a timeline, its status checks, the merge box, a comment
+//! box and a sidebar of reviewers, assignees and labels. The workbench does
+//! the asking (off the UI thread, through `github` and `github_pr`).
+
+mod page;
+
+pub use page::{Env, PageAsk};
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Size, Style,
 };
-use oxide_ui::kit::widgets::doc_popup::DocPopup;
 use oxide_ui::kit::widgets::{
-    Button, IconBar, Label, ListView, Panel, PopUpButton, StyledRow, TextField, scroll_view,
+    Avatar, CodeStyler, DocImage, DocPopup, IconBar, ImageLoader, ImagesArrived, Label, ListView,
+    Panel, PopUpButton, StyledRow, TextField,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::github::Pr;
+use crate::github_pr::PrPage;
 use crate::{Anchor, ToolWindow};
 
 pub const ID: &str = "pullRequests";
@@ -43,20 +48,109 @@ pub enum PrAsk {
     Create,
     Checkout(Pr),
     CheckoutWorktree(Pr),
-    /// Merge with `merge`, `squash` or `rebase`; the menu under (x, y).
-    MergeMenu(Pr, (f32, f32)),
-    Close(Pr),
-    Reopen(Pr),
+    /// A menu of asks under (x, y) (window px).
+    Menu(Vec<MenuItem>, (f32, f32)),
+    /// Text copied (a comment's link).
+    Copy(String),
+    /// A comment's new text (GraphQL's type name and id; D-1148).
+    EditComment {
+        pr: Pr,
+        kind: String,
+        id: String,
+        body: String,
+    },
+    /// A comment deleted, once you've said so.
+    DeleteComment {
+        pr: Pr,
+        kind: String,
+        id: String,
+    },
+    /// A reply in a review thread (its GraphQL id).
+    ReplyInThread(Pr, String, String),
+    /// A thread resolved (`true`) or unresolved.
+    ResolveThread(Pr, String, bool),
+    /// The repository's milestones offered in a menu under (x, y), the
+    /// pull request's own ticked.
+    Milestones(Pr, Option<u64>, (f32, f32)),
+    /// The milestone set (its number), or cleared.
+    SetMilestone(Pr, Option<u64>),
+    /// A page's own control: its tab, a fold, the merge method.
+    Page(u64, PageAsk),
+    /// Merge with `merge`, `squash` or `rebase`, with this commit title
+    /// and message.
+    Merge(Pr, &'static str, String, String),
+    UpdateBranch(Pr),
+    /// A draft ready for review.
+    Ready(Pr),
+    /// Comment on the conversation.
+    PostComment(Pr, String),
+    /// Close (or reopen), commenting first if there's text.
+    CloseWith(Pr, String),
+    ReopenWith(Pr, String),
+    /// Your reaction to a comment (GraphQL's subject and content), added
+    /// or taken back.
+    React {
+        pr: u64,
+        subject: String,
+        content: String,
+        add: bool,
+    },
+    /// Choose the labels or assignees (those it has now).
+    Labels(Pr, Vec<String>),
+    Assignees(Pr, Vec<String>),
+    /// A commit (its hash and page): in the Git log if it's here, else
+    /// on GitHub.
+    OpenCommit(String, String),
     Reviewers(Pr),
     /// Its tab: its details and conversation.
     Timeline(Pr),
     /// Review it: its files, their diffs and threads.
     Review(Pr),
-    Comment(Pr),
     Browser(Pr),
     DeleteBranch(Pr),
     /// No account for the server: Manage GitHub Accounts….
     LogIn,
+}
+
+/// A row of a page's menu: its title and what it asks (`None`: a
+/// separator), shown in red when it destroys something, ticked when it's
+/// what's chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuItem {
+    pub title: String,
+    pub ask: Option<PrAsk>,
+    pub danger: bool,
+    pub checked: bool,
+}
+
+impl MenuItem {
+    pub fn new(title: impl Into<String>, ask: PrAsk) -> Self {
+        Self {
+            title: title.into(),
+            ask: Some(ask),
+            danger: false,
+            checked: false,
+        }
+    }
+
+    pub fn separator() -> Self {
+        Self {
+            title: String::new(),
+            ask: None,
+            danger: false,
+            checked: false,
+        }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
 }
 
 #[derive(Default)]
@@ -176,12 +270,81 @@ fn fill(dir: FlexDirection, grow: f32) -> Style {
     }
 }
 
+/// A picture decoded on a worker: its address and what it decoded to.
+type Decoded = (String, Option<crate::editors::Decoded>);
+
+/// Pictures for the pages (avatars, images in comments), fetched from
+/// the web on workers (`web_images`, D-768) and decoded there.
+#[derive(Default)]
+struct Pictures {
+    loaded: RefCell<HashMap<String, Option<Rc<DocImage>>>>,
+    done: Arc<Mutex<Vec<Decoded>>>,
+    wake: RefCell<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Pictures {
+    /// `src`'s picture if it's here; else it's fetched (once).
+    fn get(&self, src: &str) -> Option<Rc<DocImage>> {
+        if let Some(i) = self.loaded.borrow().get(src) {
+            return i.clone();
+        }
+        let url = crate::web_images::web_url(src)?;
+        if !crate::web_images::enabled() {
+            return None;
+        }
+        self.loaded.borrow_mut().insert(src.to_string(), None);
+        let (done, wake, src) = (
+            self.done.clone(),
+            self.wake.borrow().clone(),
+            src.to_string(),
+        );
+        crate::web_images::WebImages::shared().request(url, move |r| {
+            let decoded = r
+                .ok()
+                .and_then(|bytes| crate::editors::decode_bytes(&bytes, None));
+            done.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((src, decoded));
+            if let Some(w) = wake {
+                w();
+            }
+        });
+        None
+    }
+
+    /// What the workers decoded since: whether anything came.
+    fn take_done(&self) -> bool {
+        let done: Vec<_> = self
+            .done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        let any = !done.is_empty();
+        for (src, d) in done {
+            let image = d.and_then(crate::editors::Decoded::into_image);
+            self.loaded.borrow_mut().insert(src, image.map(Rc::new));
+        }
+        any
+    }
+}
+
+/// How often a page whose checks are still running is read again.
+pub const CHECKS_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct PullRequests {
     shared: Rc<RefCell<Shared>>,
     ids: Rc<RefCell<Option<Ids>>>,
     /// What the list last showed (redrawn when it changes).
     shown: Option<(Vec<usize>, Option<usize>, Option<String>)>,
+    /// The pull requests open in tabs, as pages.
+    pages: Vec<page::Page>,
+    pictures: Rc<Pictures>,
+    /// How code in comments is coloured (the workbench's grammars).
+    styler: Option<CodeStyler>,
+    /// The merge method last chosen, by repository (`owner/name`).
+    methods: HashMap<String, &'static str>,
 }
 
 impl PullRequests {
@@ -328,66 +491,133 @@ impl PullRequests {
         }
     }
 
-    /// A pull request's tab: what can be done with it, over its
-    /// conversation (`md`). Its asks go with the window's.
-    pub fn tab(&self, tree: &mut WidgetTree, pr: &Pr, md: &str) -> WidgetId {
-        let host = tree.add(Panel::new(Style {
-            size: Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::percent(1.0),
-            },
-            ..fill(FlexDirection::Column, 1.0)
-        }));
-        let mut bar = bar_style();
-        bar.flex_wrap = oxide_ui::kit::taffy::FlexWrap::Wrap;
-        bar.padding.top = LengthPercentage::length(8.0);
-        bar.padding.bottom = LengthPercentage::length(8.0);
-        let buttons = tree.add_child(host, Panel::new(bar));
-        let open = pr.state == "open";
-        let mut rows: Vec<(&str, Option<PrAsk>)> = Vec::new();
-        if open {
-            rows.push(("Review", Some(PrAsk::Review(pr.clone()))));
-            rows.push(("Checkout", Some(PrAsk::Checkout(pr.clone()))));
-            rows.push((
-                "Checkout in Worktree",
-                Some(PrAsk::CheckoutWorktree(pr.clone())),
-            ));
-            if !pr.draft {
-                rows.push(("Merge…", None));
-            }
-            rows.push(("Request Reviews…", Some(PrAsk::Reviewers(pr.clone()))));
-            rows.push(("Close", Some(PrAsk::Close(pr.clone()))));
-        } else {
-            if !pr.merged {
-                rows.push(("Reopen", Some(PrAsk::Reopen(pr.clone()))));
-            }
-            rows.push(("Delete Branch", Some(PrAsk::DeleteBranch(pr.clone()))));
+    /// How code in comments is coloured, and how to wake the UI when a
+    /// picture arrives.
+    pub fn set_env(&mut self, styler: CodeStyler, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.styler = Some(styler);
+        *self.pictures.wake.borrow_mut() = wake;
+    }
+
+    fn env(&self) -> Env {
+        let p = self.pictures.clone();
+        let images: ImageLoader = Rc::new(move |src: &str| p.get(src));
+        Env {
+            styler: self
+                .styler
+                .clone()
+                .unwrap_or_else(|| Rc::new(|_: &str, _: &str| Vec::new())),
+            images,
+            now: crate::github_pr::now(),
         }
-        rows.push(("Comment…", Some(PrAsk::Comment(pr.clone()))));
-        rows.push(("Open in Browser", Some(PrAsk::Browser(pr.clone()))));
-        for (i, (title, ask)) in rows.into_iter().enumerate() {
-            let (s, p) = (self.shared.clone(), pr.clone());
-            let mut b = Button::new(title).on_click(move |cx| {
-                let b = cx.bounds();
-                let ask = ask
-                    .clone()
-                    .unwrap_or_else(|| PrAsk::MergeMenu(p.clone(), (b.x, b.y + b.h + 2.0)));
-                s.borrow_mut().asks.push(ask);
-            });
-            if i == 0 {
-                b = b.default_button();
-            }
-            tree.add_child(buttons, b);
+    }
+
+    /// A pull request's page read: shown in its page if it has one open
+    /// (`None`), else a new page whose host goes in a new tab.
+    pub fn show_page(&mut self, tree: &mut WidgetTree, data: PrPage) -> Option<WidgetId> {
+        let env = self.env();
+        let n = data.pr.number;
+        self.pages.retain(|p| tree.contains(p.host));
+        if let Some(p) = self.pages.iter_mut().find(|p| p.number() == n) {
+            p.set_data(tree, data, &self.shared, &env);
+            return None;
         }
-        let body = tree.add_child(host, Panel::new(fill(FlexDirection::Column, 1.0)));
-        let (_, doc) = scroll_view(tree, body, Style::default());
-        tree.add_child(
-            doc,
-            DocPopup::embedded(md, None).document().on_link(|l| {
-                oxide_ui::open_url(l);
-            }),
-        );
-        host
+        let repo = page_repo(&data.pr.url);
+        let method = self.methods.get(&repo).copied().unwrap_or("merge");
+        let p = page::Page::new(tree, data, &self.shared, &env, method);
+        let host = p.host;
+        self.pages.push(p);
+        Some(host)
+    }
+
+    /// Page `n` is being read again (not due again for a while).
+    pub fn reading(&mut self, n: u64, now: std::time::Instant) {
+        if let Some(p) = self.pages.iter_mut().find(|p| p.number() == n) {
+            p.read_at = now;
+        }
+    }
+
+    /// A page's own control used.
+    pub fn page_ask(&mut self, tree: &mut WidgetTree, n: u64, ask: PageAsk) {
+        let env = self.env();
+        if let PageAsk::Method(m) = ask
+            && let Some(p) = self.pages.iter().find(|p| p.number() == n)
+        {
+            self.methods.insert(page_repo(&p.data.pr.url), m);
+        }
+        if let Some(p) = self.pages.iter_mut().find(|p| p.number() == n) {
+            p.ask(tree, ask, &self.shared, &env);
+        }
+    }
+
+    /// The pages whose checks are still running: when the next is due to
+    /// be read again, and those due now.
+    pub fn checks_due(&self, now: std::time::Instant) -> Option<(std::time::Instant, Vec<u64>)> {
+        let pending: Vec<&page::Page> = self.pages.iter().filter(|p| p.data.pending()).collect();
+        let next = pending.iter().map(|p| p.read_at + CHECKS_REFRESH).min()?;
+        let due = pending
+            .iter()
+            .filter(|p| p.read_at + CHECKS_REFRESH <= now)
+            .map(|p| p.number())
+            .collect();
+        Some((next, due))
+    }
+
+    /// The pages each frame: closed ones let go, each laid out for its
+    /// width, data that waited for you to stop typing shown, pictures
+    /// that arrived put in.
+    fn sync_pages(&mut self, tree: &mut WidgetTree) {
+        if self.pages.is_empty() {
+            return;
+        }
+        self.pages.retain(|p| tree.contains(p.host));
+        let env = self.env();
+        for p in &mut self.pages {
+            p.fit(tree);
+            if p.waiting.is_some() && !p.typing(tree) {
+                let data = p.waiting.take().expect("checked");
+                p.set_data(tree, data, &self.shared, &env);
+            }
+        }
+        if !self.pictures.take_done() {
+            return;
+        }
+        for p in &self.pages {
+            for (url, id) in &p.avatars {
+                let Some(Some(img)) = self.pictures.loaded.borrow().get(url).cloned() else {
+                    continue;
+                };
+                let (DocImage::Pixels(f) | DocImage::Scaled(f, _)) = &*img else {
+                    continue;
+                };
+                if let Some(a) = tree.get_mut::<Avatar>(*id)
+                    && !a.has_image()
+                {
+                    a.set_image(f.clone());
+                }
+            }
+            let clip = tree.frame(p.host);
+            for &d in &p.docs {
+                let arrived = tree
+                    .get_mut_quiet::<DocPopup>(d)
+                    .map(|d| d.images_arrived());
+                match arrived {
+                    Some(ImagesArrived::Repaint(rects)) => {
+                        let f = tree.frame(d);
+                        for r in rects {
+                            let r = oxide_render::Rect::new(f.x + r.x, f.y + r.y, r.w, r.h)
+                                .intersect(&clip);
+                            if r.w > 0.0 && r.h > 0.0 {
+                                tree.invalidate(r);
+                            }
+                        }
+                    }
+                    Some(ImagesArrived::Relayout) => {
+                        let _ = tree.get_mut::<DocPopup>(d);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// The pull requests listed (and who you are, for the filters).
@@ -424,6 +654,7 @@ impl PullRequests {
 
     /// Each frame: the list as the data says; what's asked.
     pub fn sync(&mut self, tree: &mut WidgetTree) -> Vec<PrAsk> {
+        self.sync_pages(tree);
         let asks = std::mem::take(&mut self.shared.borrow_mut().asks);
         let Some(ids) = *self.ids.borrow() else {
             return asks;
@@ -467,6 +698,16 @@ impl PullRequests {
         s.text = text.to_string();
         s.refilter();
     }
+}
+
+/// The repository a pull request's page is in (`owner/name`).
+fn page_repo(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split('/')
+        .skip(1)
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]

@@ -216,8 +216,27 @@ pub enum Done {
     Prs(Result<(Vec<crate::github::Pr>, String), String>),
     /// A pull request's operation done (S15): what to say, or why not.
     PrOp(Result<String, String>),
-    /// A pull request's conversation (S15), as Markdown.
-    PrTimeline(crate::github::Pr, Result<String, String>),
+    /// A pull request's page (D-1148), or why not.
+    PrPage(Result<Box<crate::github_pr::PrPage>, String>),
+    /// What a pull request's labels or assignees (the field) may be, and
+    /// what they are (D-1148).
+    PrChoices(
+        crate::github::Pr,
+        &'static str,
+        Vec<String>,
+        Result<Vec<String>, String>,
+    ),
+    /// The repository's milestones for a pull request's menu under a
+    /// point, with its own (D-1148).
+    PrMilestones(
+        crate::github::Pr,
+        Option<u64>,
+        (f32, f32),
+        Result<Vec<crate::github_pr::Milestone>, String>,
+    ),
+    /// A pull request's commit (its hash and page), and whether it's in
+    /// the repository here.
+    PrCommit(String, String, bool),
     /// Request Reviews…'s people (S15).
     PrCollaborators(crate::github::Pr, Result<Vec<String>, String>),
     /// A review's files and threads (S15).

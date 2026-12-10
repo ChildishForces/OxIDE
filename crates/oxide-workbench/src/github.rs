@@ -471,111 +471,6 @@ pub fn list_prs(api: &str, token: &str, repo: &Repo, state: &str) -> Result<Vec<
         .unwrap_or_default())
 }
 
-/// A pull request's conversation as Markdown, oldest first: its
-/// description, comments, reviews (approved, changes requested) and
-/// review comments on lines.
-pub fn timeline(api: &str, token: &str, repo: &Repo, pr: &Pr) -> Result<String, String> {
-    let r = repo.full();
-    let n = pr.number;
-    let comments = get(
-        api,
-        token,
-        &format!("repos/{r}/issues/{n}/comments?per_page=100"),
-    )?;
-    let reviews = get(
-        api,
-        token,
-        &format!("repos/{r}/pulls/{n}/reviews?per_page=100"),
-    )?;
-    let lines = get(
-        api,
-        token,
-        &format!("repos/{r}/pulls/{n}/comments?per_page=100"),
-    )?;
-    let mut items: Vec<(String, String)> = Vec::new();
-    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
-    for c in comments.as_array().into_iter().flatten() {
-        items.push((
-            s(&c["created_at"]),
-            format!(
-                "**{}** commented · {}\n\n{}",
-                s(&c["user"]["login"]),
-                day(&s(&c["created_at"])),
-                s(&c["body"])
-            ),
-        ));
-    }
-    for c in reviews.as_array().into_iter().flatten() {
-        let what = match c["state"].as_str().unwrap_or("") {
-            "APPROVED" => "approved these changes",
-            "CHANGES_REQUESTED" => "requested changes",
-            "DISMISSED" => "had a review dismissed",
-            "PENDING" => continue,
-            _ => "reviewed",
-        };
-        let body = s(&c["body"]);
-        items.push((
-            s(&c["submitted_at"]),
-            format!(
-                "**{}** {what} · {}{}",
-                s(&c["user"]["login"]),
-                day(&s(&c["submitted_at"])),
-                if body.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n\n{body}")
-                }
-            ),
-        ));
-    }
-    for c in lines.as_array().into_iter().flatten() {
-        let line = c["line"]
-            .as_u64()
-            .or(c["original_line"].as_u64())
-            .unwrap_or(0);
-        items.push((
-            s(&c["created_at"]),
-            format!(
-                "**{}** commented on `{}:{line}` · {}\n\n{}",
-                s(&c["user"]["login"]),
-                s(&c["path"]),
-                day(&s(&c["created_at"])),
-                s(&c["body"])
-            ),
-        ));
-    }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut md = format!(
-        "# {} #{}\n\n{} · **{}** wants to merge `{}` into `{}`\n\n",
-        pr.title,
-        pr.number,
-        pr.status(),
-        pr.author,
-        pr.head_ref,
-        pr.base_ref
-    );
-    if !pr.labels.is_empty() {
-        md.push_str(&format!("Labels: {}\n\n", pr.labels.join(", ")));
-    }
-    if !pr.reviewers.is_empty() {
-        md.push_str(&format!(
-            "Review requested from: {}\n\n",
-            pr.reviewers.join(", ")
-        ));
-    }
-    md.push_str(if pr.body.trim().is_empty() {
-        "*No description provided.*"
-    } else {
-        pr.body.trim()
-    });
-    for (_, item) in items {
-        md.push_str("\n\n---\n\n");
-        md.push_str(&item);
-    }
-    Ok(md)
-}
-
-/// One pull request, as it is now.
 /// Sync Fork (S19, IntelliJ's): the fork's original as the `upstream`
 /// remote (added, or the one there reused), fetched, and the current
 /// branch rebased onto the original's default branch.
@@ -611,11 +506,6 @@ pub fn sync_fork_with(root: &std::path::Path, url: &str, branch: &str) -> Result
         .map(|o| format!("Synced with upstream/{branch}\n{o}"))
 }
 
-pub fn get_pr(api: &str, token: &str, repo: &Repo, n: u64) -> Result<Pr, String> {
-    let v = get(api, token, &format!("repos/{}/pulls/{n}", repo.full()))?;
-    parse_pr(&v).ok_or_else(|| format!("No pull request #{n}"))
-}
-
 /// The repository's default branch (`main`).
 pub fn default_branch(api: &str, token: &str, repo: &Repo) -> Result<String, String> {
     let v = get(api, token, &format!("repos/{}", repo.full()))?;
@@ -646,20 +536,30 @@ pub fn create_pr(
     Ok(v["html_url"].as_str().unwrap_or("").to_string())
 }
 
-/// Merge a pull request: `merge`, `squash` or `rebase`.
+/// Merge a pull request: `merge`, `squash` or `rebase`, with the commit's
+/// title and message when given (else GitHub's).
 pub fn merge_pr(
     api: &str,
     token: &str,
     repo: &Repo,
     n: u64,
     method: &str,
+    title: &str,
+    message: &str,
 ) -> Result<String, String> {
+    let mut body = serde_json::json!({ "merge_method": method });
+    if !title.trim().is_empty() {
+        body["commit_title"] = title.trim().into();
+    }
+    if !message.trim().is_empty() {
+        body["commit_message"] = message.into();
+    }
     let v = call(
         api,
         token,
         "PUT",
         &format!("repos/{}/pulls/{n}/merge", repo.full()),
-        Some(&serde_json::json!({ "merge_method": method })),
+        Some(&body),
     )?;
     Ok(v["message"].as_str().unwrap_or("Merged").to_string())
 }
@@ -1102,6 +1002,9 @@ pub(crate) mod tests {
 The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], \
 but your token has only been granted the: ['repo', 'user', 'workflow', 'write:packages'] scopes.";
         assert_eq!(missing_scope(e).as_deref(), Some("read:org"));
+        // A pull request's page without teams' names (D-1149) says so.
+        let teams = "Team reviewers show as \"a team\": their names require one of the following scopes: ['read:org']";
+        assert_eq!(missing_scope(teams).as_deref(), Some("read:org"));
         assert_eq!(missing_scope("Not Found"), None);
         assert_eq!(missing_scope("following scopes: []"), None);
     }
@@ -1247,7 +1150,11 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
                 let path = p.split('?').next().unwrap_or(p);
                 let (status, json) = routes
                     .iter()
-                    .find(|(rm, rp, _, _)| *rm == m && *rp == path)
+                    // `path#text`: only when the body holds `text`.
+                    .find(|(rm, rp, _, _)| {
+                        let (rp, want) = rp.split_once('#').unwrap_or((rp, ""));
+                        *rm == m && rp == path && body.contains(want)
+                    })
                     .map_or(
                         (404, r#"{"message":"Not Found"}"#.to_string()),
                         |(_, _, st, j)| (*st, j.clone()),
@@ -1263,7 +1170,7 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
     }
 
     #[test]
-    fn pull_requests_and_their_timeline() {
+    fn pull_requests_and_their_pages() {
         let pr = r#"{"number":7,"title":"Add x","state":"open","draft":false,"merged_at":null,
             "user":{"login":"ann"},"head":{"ref":"feat","sha":"abc","repo":{"full_name":"octo/hello"}},
             "base":{"ref":"main"},"body":"Does x.","updated_at":"2026-11-30T10:00:00Z",
@@ -1272,18 +1179,11 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
         let (api, _) = mock(vec![
             ("GET", "/repos/octo/hello/pulls", 200, format!("[{pr}]")),
             (
-                "GET",
-                "/repos/octo/hello/issues/7/comments",
+                "POST",
+                "/graphql",
                 200,
-                r#"[{"user":{"login":"bob"},"created_at":"2026-11-30T11:00:00Z","body":"Nice."}]"#.into(),
+                crate::github_pr::tests::fixture().to_string(),
             ),
-            (
-                "GET",
-                "/repos/octo/hello/pulls/7/reviews",
-                200,
-                r#"[{"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-11-30T12:00:00Z","body":""}]"#.into(),
-            ),
-            ("GET", "/repos/octo/hello/pulls/7/comments", 200, "[]".into()),
         ]);
         let repo = repo_of("git@github.com:octo/hello.git").unwrap();
         let prs = list_prs(&api, "t", &repo, "open").unwrap();
@@ -1297,13 +1197,10 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
             (p.labels.clone(), p.reviewers.clone()),
             (vec!["bug".to_string()], vec!["bob".to_string()])
         );
-        let md = timeline(&api, "t", &repo, p).unwrap();
-        assert!(md.starts_with("# Add x #7"), "{md}");
-        let (c, a) = (
-            md.find("**bob** commented").unwrap(),
-            md.find("approved").unwrap(),
-        );
-        assert!(c < a, "oldest first");
+        // Its page, in one GraphQL query.
+        let page = crate::github_pr::pr_page(&api, "t", &repo, 7).unwrap();
+        assert_eq!(page.pr.title, "Say hello by name");
+        assert_eq!(page.items.len(), 8);
     }
 
     #[test]

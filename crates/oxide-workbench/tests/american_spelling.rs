@@ -13,6 +13,8 @@ use std::path::Path;
 const ALLOWED: &[(&str, &str)] = &[
     // GitHub Actions' function names and conclusions.
     ("oxide-lang-yaml/src/tooling/ci/github.rs", "cancelled"),
+    // GitHub's GraphQL check conclusion.
+    ("oxide-workbench/src/github_pr.rs", "CANCELLED"),
     // The Agent Client Protocol's outcome and stop reasons.
     ("oxide-acp/src/lib.rs", "cancelled"),
     ("oxide-workbench/src/agents.rs", "cancelled"),

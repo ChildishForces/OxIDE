@@ -281,6 +281,13 @@ conflict = "#ffd5cc"
 conflict_word = "#ffb3a3"
 stripe_conflict = "#ffc8bd"
 
+[pull_request]
+open = "#1f883d"
+draft = "#6e7781"
+merged = "#8250df"
+closed = "#cf222e"
+pill_text = "#ffffff"
+
 [agent]
 added = "green"
 removed = "red"

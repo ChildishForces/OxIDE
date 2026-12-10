@@ -96,6 +96,7 @@ mod git_worktrees;
 mod github;
 mod github_dialogs;
 mod github_gist;
+mod github_pr;
 mod github_share;
 mod gitlab;
 mod gitlab_ui;
@@ -1176,8 +1177,9 @@ pub(crate) enum CtxAct {
         side: &'static str,
         mode: u8,
     },
-    /// Merge a pull request (S15): `merge`, `squash` or `rebase`.
-    PrMerge(Box<github::Pr>, &'static str),
+    /// Something a pull request's page or window asks (D-1148): a menu's
+    /// choice (a merge method, a reaction, Checkout in Worktree).
+    PrAsk(Box<pull_requests::PrAsk>),
     /// Open on GitHub (S15): a file or folder, its lines (1-based) and the
     /// commit when given (else the newest one on the remote).
     OpenOnGitHub {
@@ -1948,10 +1950,18 @@ fn review_texts(
 
 /// The Pull Requests window's dialogs (S15).
 enum PrDialog {
-    Comment(history_dialogs::MessageDialog, github::Pr),
     Reviewers(github_dialogs::ReviewersDialog, github::Pr),
+    /// A pull request's labels or assignees (the field) to tick (D-1148).
+    Choices(github_dialogs::ReviewersDialog, github::Pr, &'static str),
     /// Create Pull Request, for the branch.
     Create(github_dialogs::CreatePrDialog, String),
+    /// Asked first (deleting a comment): the dialog, its answer, and what
+    /// its first button does (D-1148).
+    Confirm(
+        WidgetId,
+        Rc<std::cell::Cell<Option<usize>>>,
+        Box<pull_requests::PrAsk>,
+    ),
 }
 
 /// The GitHub remote's name (`origin` when it isn't known).
@@ -3189,6 +3199,9 @@ pub struct Workbench {
     accounts_dialog: Option<github_dialogs::AccountsDialog>,
     /// Grant GitHub Access (D-1149), while it shows.
     scopes_dialog: Option<github_dialogs::ScopesDialog>,
+    /// Said once a run: a page's teams show as "a team" for want of
+    /// `read:org`, with Grant Access offered (D-1149).
+    teams_noted: bool,
     /// The repository's GitHub remote, if it has one (looked up when the
     /// project opens and when its remotes change).
     github_repo: Option<github::Repo>,
@@ -3202,6 +3215,10 @@ pub struct Workbench {
     pull_requests: pull_requests::PullRequests,
     prs_listed: bool,
     pr_dialog: Option<PrDialog>,
+    /// The pull requests' pages know how to colour code and wake the UI.
+    pr_env_set: bool,
+    /// `OXIDE_PR_PAGE`'s page shown (or there's none).
+    pr_page_file_shown: bool,
     /// Pull requests being reviewed (S15), a thread's popup, its links
     /// clicked (the review's number, the link), and a review's dialog.
     reviews: Vec<pr_review::Review>,
@@ -5336,12 +5353,15 @@ impl Workbench {
             github_accounts: Vec::new(),
             accounts_dialog: None,
             scopes_dialog: None,
+            teams_noted: false,
             github_repo: None,
             shallow: false,
             unregistered_roots: Vec::new(),
             pull_requests,
             prs_listed: false,
             pr_dialog: None,
+            pr_env_set: false,
+            pr_page_file_shown: false,
             reviews: Vec::new(),
             review_popup: None,
             review_links: Rc::default(),
@@ -9462,12 +9482,7 @@ impl Workbench {
                     if mode == 1 { 1 } else { 0 },
                 ));
             }
-            CtxAct::PrMerge(pr, method) => self.with_github(move |_, api, token, repo, _| {
-                git::Done::PrOp(
-                    github::merge_pr(api, token, repo, pr.number, method)
-                        .map(|m| format!("#{}: {m}", pr.number)),
-                )
-            }),
+            CtxAct::PrAsk(ask) => self.pr_ask(tree, *ask),
             CtxAct::OpenOnGitHub {
                 path,
                 lines,
@@ -27058,10 +27073,88 @@ impl Workbench {
                     self.refresh_pr_tabs();
                     self.git.refresh();
                 }
-                git::Done::PrTimeline(pr, r) => match r {
-                    Ok(md) => self.show_pr_timeline(tree, &pr, &md),
+                git::Done::PrPage(r) => match r {
+                    Ok(page) => {
+                        self.show_pr_page(tree, *page);
+                        if github_pr::teams_refused() && !self.teams_noted {
+                            self.teams_noted = true;
+                            self.notice = Some(
+                                "GitHub: Team reviewers show as \"a team\": their names require one of the following scopes: ['read:org']"
+                                    .into(),
+                            );
+                        }
+                    }
                     Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
                 },
+                git::Done::PrChoices(pr, field, on, r) => match r {
+                    Ok(mut all) => {
+                        for o in &on {
+                            if !all.contains(o) {
+                                all.push(o.clone());
+                            }
+                        }
+                        let rows = all
+                            .into_iter()
+                            .map(|a| {
+                                let ticked = on.contains(&a);
+                                (a, ticked)
+                            })
+                            .collect();
+                        let (title, list) = if field == "labels" {
+                            ("Labels", "Labels")
+                        } else {
+                            ("Assignees", "Assignees")
+                        };
+                        self.pr_dialog = Some(PrDialog::Choices(
+                            github_dialogs::ReviewersDialog::show_titled(
+                                tree, title, list, "Apply", rows,
+                            ),
+                            pr,
+                            field,
+                        ));
+                    }
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::PrMilestones(pr, on, at, r) => match r {
+                    Ok(all) => {
+                        use pull_requests::{MenuItem, PrAsk};
+                        let mut items = vec![
+                            MenuItem::new("No milestone", PrAsk::SetMilestone(pr.clone(), None))
+                                .checked(on.is_none()),
+                            MenuItem::separator(),
+                        ];
+                        if all.is_empty() {
+                            items.pop();
+                        }
+                        for m in all {
+                            let title = match &m.due {
+                                Some(d) => format!(
+                                    "{}  \u{b7}  Due by {}",
+                                    m.title,
+                                    github_pr::long_date(d)
+                                ),
+                                None => m.title.clone(),
+                            };
+                            items.push(
+                                MenuItem::new(
+                                    title,
+                                    PrAsk::SetMilestone(pr.clone(), Some(m.number)),
+                                )
+                                .checked(on == Some(m.number)),
+                            );
+                        }
+                        self.pr_menu(tree, items, at);
+                    }
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::PrCommit(oid, url, here) => {
+                    if here {
+                        self.show_tool_window(tree, &Action::new("toolwindow.git"), true);
+                        self.git_log.select(tree, &oid);
+                    } else {
+                        oxide_ui::open_url(&url);
+                    }
+                }
                 git::Done::PrCollaborators(pr, r) => match r {
                     Ok(people) => {
                         let rows = people
@@ -31882,6 +31975,7 @@ impl Workbench {
                 tree.close_overlay(d.overlay);
                 let scope = d.scope.clone();
                 self.scopes_dialog = None;
+                self.teams_noted = false;
                 self.github_logged_in(tree, Ok(a.clone()));
                 self.notice = Some(format!("GitHub access granted: {scope} for {}", a.login));
                 if self.github_repo.is_some() {
@@ -31899,6 +31993,8 @@ impl Workbench {
             return;
         }
         if let Ok(a) = &result {
+            // A new token may read teams' names (`read:org`).
+            github_pr::allow_teams();
             if !self.github_accounts.contains(a) {
                 self.github_accounts.push(a.clone());
             }
@@ -32078,10 +32174,43 @@ impl Workbench {
         {
             self.refresh_prs();
         }
+        // A page from GraphQL's answer in a file (`OXIDE_PR_PAGE`), once:
+        // snapshots and the documentation's screenshots, without an
+        // account (D-1148).
+        if !self.pr_page_file_shown {
+            self.pr_page_file_shown = true;
+            if let Some(f) = std::env::var_os("OXIDE_PR_PAGE")
+                && let Ok(text) = std::fs::read_to_string(&f)
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                let repo = self.github_repo.clone().unwrap_or(github::Repo {
+                    server: "https://github.com".into(),
+                    owner: "octo".into(),
+                    name: "hello".into(),
+                    remote: "origin".into(),
+                });
+                let data = if v["data"].is_null() { &v } else { &v["data"] };
+                if let Some(page) = github_pr::parse_page(data, &repo) {
+                    self.show_pr_page(tree, page);
+                }
+            }
+        }
         for ask in self.pull_requests.sync(tree) {
             self.pr_ask(tree, ask);
         }
         self.run_pr_dialog(tree);
+        // Pages whose checks are still running, read again every 30 s
+        // (D-1148): a timed frame, never polling.
+        let now = std::time::Instant::now();
+        if let Some((_, due)) = self.pull_requests.checks_due(now) {
+            for n in due {
+                self.pull_requests.reading(n, now);
+                self.read_pr_page(n);
+            }
+            if let Some((next, _)) = self.pull_requests.checks_due(now) {
+                tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), next);
+            }
+        }
     }
 
     fn pr_ask(&mut self, tree: &mut WidgetTree, ask: pull_requests::PrAsk) {
@@ -32095,10 +32224,14 @@ impl Workbench {
                 oxide_ui::open_url(&pr.url);
             }
             PrAsk::Review(pr) => self.review_pr(tree, pr),
-            PrAsk::Timeline(pr) => self.with_github(move |_, api, token, repo, _| {
-                let r = github::timeline(api, token, repo, &pr);
-                git::Done::PrTimeline(pr, r)
-            }),
+            PrAsk::Timeline(pr) => {
+                // Already open: brought forward, and read again.
+                let path = self.pr_tab_path(pr.number);
+                if let Some(i) = self.editors.docs.iter().position(|d| d.path == path) {
+                    self.editors.select(tree, i);
+                }
+                self.read_pr_page(pr.number);
+            }
             PrAsk::Checkout(pr) => {
                 self.save_everything(tree);
                 self.with_github(move |root, _, _, repo, _| {
@@ -32120,47 +32253,115 @@ impl Workbench {
                     }))
                 });
             }
-            PrAsk::MergeMenu(pr, at) => {
-                use oxide_ui::kit::widgets::MenuRow;
-                let mut acts = Vec::new();
-                let mut entries = Vec::new();
-                for (title, method) in [
-                    ("Create a Merge Commit", "merge"),
-                    ("Squash and Merge", "squash"),
-                    ("Rebase and Merge", "rebase"),
-                ] {
-                    acts.push(CtxAct::PrMerge(Box::new(pr.clone()), method));
-                    entries.push(MenuRow::new(title, acts.len() - 1).into());
-                }
-                self.show_ctx_menu(tree, entries, acts, at);
+            PrAsk::Menu(items, at) => self.pr_menu(tree, items, at),
+            PrAsk::Copy(text) => oxide_ui::clipboard::set(&text),
+            PrAsk::EditComment { pr, kind, id, body } => {
+                self.with_github(move |_, api, token, _, _| {
+                    let _ = pr;
+                    git::Done::PrOp(github_pr::edit_comment(api, token, &kind, &id, &body))
+                })
             }
-            PrAsk::Close(pr) => self.with_github(move |_, api, token, repo, _| {
-                git::Done::PrOp(
-                    github::set_pr_state(api, token, repo, pr.number, "closed")
-                        .map(|_| format!("Closed pull request #{}", pr.number)),
-                )
+            ask @ PrAsk::DeleteComment { .. } => {
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Delete Comment",
+                    &["Are you sure you want to delete this comment?"],
+                    &["Delete", "Cancel"],
+                    1,
+                    1,
+                );
+                self.pr_dialog = Some(PrDialog::Confirm(overlay, choice, Box::new(ask)));
+            }
+            PrAsk::ReplyInThread(pr, thread, body) => {
+                self.with_github(move |_, api, token, _, _| {
+                    let _ = pr;
+                    git::Done::PrOp(github_pr::reply_in_thread(api, token, &thread, &body))
+                })
+            }
+            PrAsk::ResolveThread(pr, thread, on) => self.with_github(move |_, api, token, _, _| {
+                let _ = pr;
+                git::Done::PrOp(github::resolve_thread(api, token, &thread, on))
             }),
-            PrAsk::Reopen(pr) => self.with_github(move |_, api, token, repo, _| {
-                git::Done::PrOp(
-                    github::set_pr_state(api, token, repo, pr.number, "open")
-                        .map(|_| format!("Reopened pull request #{}", pr.number)),
-                )
+            PrAsk::Milestones(pr, on, at) => self.with_github(move |_, api, token, repo, _| {
+                let r = github_pr::milestones(api, token, repo);
+                git::Done::PrMilestones(pr, on, at, r)
             }),
+            PrAsk::SetMilestone(pr, m) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github_pr::set_milestone(api, token, repo, pr.number, m))
+            }),
+            PrAsk::Page(n, a) => self.pull_requests.page_ask(tree, n, a),
+            PrAsk::Merge(pr, method, title, message) => {
+                self.with_github(move |_, api, token, repo, _| {
+                    git::Done::PrOp(
+                        github::merge_pr(api, token, repo, pr.number, method, &title, &message)
+                            .map(|m| format!("#{}: {m}", pr.number)),
+                    )
+                })
+            }
+            PrAsk::UpdateBranch(pr) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github_pr::update_branch(api, token, repo, &pr))
+            }),
+            PrAsk::Ready(pr) => self.with_github(move |_, api, token, _, _| {
+                git::Done::PrOp(github_pr::mark_ready(api, token, &pr))
+            }),
+            PrAsk::PostComment(pr, body) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(github::comment(api, token, repo, pr.number, &body))
+            }),
+            ask @ (PrAsk::CloseWith(..) | PrAsk::ReopenWith(..)) => {
+                let (state, pr, body) = match ask {
+                    PrAsk::CloseWith(pr, body) => ("closed", pr, body),
+                    PrAsk::ReopenWith(pr, body) => ("open", pr, body),
+                    _ => return,
+                };
+                self.with_github(move |_, api, token, repo, _| {
+                    let r = if body.trim().is_empty() {
+                        Ok(String::new())
+                    } else {
+                        github::comment(api, token, repo, pr.number, &body)
+                    };
+                    git::Done::PrOp(r.and_then(|_| {
+                        github::set_pr_state(api, token, repo, pr.number, state).map(|_| {
+                            if state == "closed" {
+                                format!("Closed pull request #{}", pr.number)
+                            } else {
+                                format!("Reopened pull request #{}", pr.number)
+                            }
+                        })
+                    }))
+                });
+            }
+            PrAsk::React {
+                pr: _,
+                subject,
+                content,
+                add,
+            } => self.with_github(move |_, api, token, _, _| {
+                git::Done::PrOp(github_pr::toggle_reaction(
+                    api, token, &subject, &content, add,
+                ))
+            }),
+            PrAsk::Labels(pr, on) => self.with_github(move |_, api, token, repo, _| {
+                let r = github_pr::repo_labels(api, token, repo)
+                    .map(|all| all.into_iter().map(|t| t.name).collect());
+                git::Done::PrChoices(pr, "labels", on, r)
+            }),
+            PrAsk::Assignees(pr, on) => self.with_github(move |_, api, token, repo, _| {
+                let r = github::collaborators(api, token, repo);
+                git::Done::PrChoices(pr, "assignees", on, r)
+            }),
+            PrAsk::OpenCommit(oid, url) => {
+                let (o, u) = (oid.clone(), url.clone());
+                self.git.spawn(move |root| {
+                    let here =
+                        oxide_git::cli::git(root, &["cat-file", "-e", &format!("{o}^{{commit}}")])
+                            .is_ok();
+                    git::Done::PrCommit(o, u, here)
+                });
+            }
             PrAsk::Reviewers(pr) => self.with_github(move |_, api, token, repo, _| {
                 let r = github::collaborators(api, token, repo);
                 git::Done::PrCollaborators(pr, r)
             }),
-            PrAsk::Comment(pr) => {
-                self.pr_dialog = Some(PrDialog::Comment(
-                    history_dialogs::MessageDialog::show(
-                        tree,
-                        &format!("Comment on #{}", pr.number),
-                        "",
-                        "Comment",
-                    ),
-                    pr,
-                ));
-            }
             PrAsk::DeleteBranch(pr) => {
                 let ours = self
                     .github_repo
@@ -32195,25 +32396,40 @@ impl Workbench {
         }
     }
 
+    /// A page's menu (D-1148): its rows as asks, separators between.
+    fn pr_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        items: Vec<pull_requests::MenuItem>,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts = Vec::new();
+        let mut entries = Vec::new();
+        for item in items {
+            let Some(ask) = item.ask else {
+                entries.push(MenuEntry::Separator);
+                continue;
+            };
+            acts.push(CtxAct::PrAsk(Box::new(ask)));
+            let mut row = MenuRow::new(&item.title, acts.len() - 1);
+            if item.checked {
+                row = row.icon(oxide_ui::icons::actions_checked());
+            }
+            if item.danger {
+                row = row.danger();
+            }
+            entries.push(row.into());
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
     /// The Pull Requests window's dialogs.
     fn run_pr_dialog(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.pr_dialog.as_mut() else {
             return;
         };
         match d {
-            PrDialog::Comment(m, pr) => {
-                let Some(answer) = m.sync(tree) else { return };
-                let pr = pr.clone();
-                self.pr_dialog = None;
-                if let Some(body) = answer {
-                    self.with_github(move |_, api, token, repo, _| {
-                        git::Done::PrOp(
-                            github::comment(api, token, repo, pr.number, &body)
-                                .map(|_| format!("Commented on #{}", pr.number)),
-                        )
-                    });
-                }
-            }
             PrDialog::Reviewers(r, pr) => {
                 let Some(answer) = r.sync(tree) else { return };
                 let pr = pr.clone();
@@ -32224,6 +32440,37 @@ impl Workbench {
                             github::request_reviewers(api, token, repo, pr.number, &logins)
                                 .map(|_| format!("Asked {} to review", logins.join(", "))),
                         )
+                    });
+                }
+            }
+            PrDialog::Choices(r, pr, field) => {
+                let Some(answer) = r.sync(tree) else { return };
+                let (pr, field) = (pr.clone(), *field);
+                self.pr_dialog = None;
+                if let Some(names) = answer {
+                    self.with_github(move |_, api, token, repo, _| {
+                        git::Done::PrOp(github_pr::set_issue_list(
+                            api, token, repo, pr.number, field, &names,
+                        ))
+                    });
+                }
+            }
+            PrDialog::Confirm(overlay, choice, ask) => {
+                let Some(c) = choice.get() else {
+                    if !tree.is_overlay(*overlay) {
+                        self.pr_dialog = None;
+                    }
+                    return;
+                };
+                let overlay = *overlay;
+                let ask = std::mem::replace(ask, Box::new(pull_requests::PrAsk::LogIn));
+                tree.close_overlay(overlay);
+                self.pr_dialog = None;
+                if c == 0
+                    && let pull_requests::PrAsk::DeleteComment { kind, id, .. } = *ask
+                {
+                    self.with_github(move |_, api, token, _, _| {
+                        git::Done::PrOp(github_pr::delete_comment(api, token, &kind, &id))
                     });
                 }
             }
@@ -32244,14 +32491,35 @@ impl Workbench {
         }
     }
 
-    /// A pull request's conversation in a tab (S15).
-    fn show_pr_timeline(&mut self, tree: &mut WidgetTree, pr: &github::Pr, md: &str) {
-        let path = self.pr_tab_path(pr.number);
-        if let Some(i) = self.editors.docs.iter().position(|d| d.path == path) {
-            self.editors.close(tree, i);
+    /// A pull request's page read (D-1148): shown in its tab, which opens
+    /// the first time.
+    fn show_pr_page(&mut self, tree: &mut WidgetTree, page: github_pr::PrPage) {
+        if !self.pr_env_set {
+            self.pr_env_set = true;
+            let wake = self.waker.clone().map(|w| {
+                let f: std::sync::Arc<dyn Fn() + Send + Sync> =
+                    std::sync::Arc::new(move || w.wake());
+                f
+            });
+            self.pull_requests.set_env(self.syntax.code_styler(), wake);
         }
-        let host = self.pull_requests.tab(tree, pr, md);
-        self.editors.add_widget(tree, &path, host);
+        let n = page.pr.number;
+        let path = self.pr_tab_path(n);
+        if let Some(host) = self.pull_requests.show_page(tree, page) {
+            if let Some(i) = self.editors.docs.iter().position(|d| d.path == path) {
+                self.editors.close(tree, i);
+            }
+            let i = self.editors.add_widget(tree, &path, host);
+            self.editors.docs[i].icon = Some(oxide_ui::icons::tool_window_pull_requests().clone());
+            self.editors.refresh_tabs(tree);
+        }
+    }
+
+    /// Pull request `n`'s page read (off the UI thread).
+    fn read_pr_page(&mut self, n: u64) {
+        self.with_github(move |_, api, token, repo, _| {
+            git::Done::PrPage(github_pr::pr_page(api, token, repo, n).map(Box::new))
+        });
     }
 
     /// A pull request's tab's name.
@@ -32270,15 +32538,7 @@ impl Workbench {
             .filter_map(|d| d.path.to_string_lossy().strip_prefix(&prefix)?.parse().ok())
             .collect();
         for n in open {
-            self.with_github(move |_, api, token, repo, _| {
-                match github::get_pr(api, token, repo, n) {
-                    Ok(pr) => {
-                        let r = github::timeline(api, token, repo, &pr);
-                        git::Done::PrTimeline(pr, r)
-                    }
-                    Err(e) => git::Done::PrOp(Err(e)),
-                }
-            });
+            self.read_pr_page(n);
         }
     }
 
@@ -32324,7 +32584,9 @@ impl Workbench {
         };
         if !open {
             let host = self.reviews[i].tab(tree);
-            self.editors.add_widget(tree, &path, host);
+            let d = self.editors.add_widget(tree, &path, host);
+            self.editors.docs[d].icon = Some(oxide_ui::icons::tool_window_pull_requests().clone());
+            self.editors.refresh_tabs(tree);
         }
         self.reviews[i].pr = pr;
         self.reviews[i].set(tree, files, threads);
@@ -40816,18 +41078,18 @@ but your token has only been granted the: ['repo'] scopes."
                 "{}".into(),
             ),
             (
-                "GET",
-                "/repos/octo/hello/issues/7/comments",
+                "POST",
+                "/graphql",
                 200,
-                "[]".into(),
+                github_pr::tests::fixture().to_string(),
             ),
-            ("GET", "/repos/octo/hello/pulls/7/reviews", 200, "[]".into()),
             (
                 "GET",
-                "/repos/octo/hello/pulls/7/comments",
+                "/repos/octo/hello/milestones",
                 200,
-                "[]".into(),
+                r#"[{"number":1,"title":"1.0","due_on":"2026-12-31T08:00:00Z"},{"number":2,"title":"2.0","due_on":null}]"#.into(),
             ),
+            ("PATCH", "/repos/octo/hello/issues/7", 200, "{}".into()),
         ]);
         let mut tree = WidgetTree::new();
         let mut wb = Workbench::build(
@@ -40879,7 +41141,10 @@ but your token has only been granted the: ['repo'] scopes."
             oxide_git::cli::git(&dir, &["branch", "--show-current"]).unwrap_or_default() == "feat"
         });
         // Merge (squash).
-        wb.run_ctx_act(&mut tree, CtxAct::PrMerge(Box::new(pr7.clone()), "squash"));
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::Merge(pr7.clone(), "squash", String::new(), String::new()),
+        );
         wait(&mut wb, &mut tree, &|_| {
             asked(r#"PUT /repos/octo/hello/pulls/7/merge {"merge_method":"squash"}"#)
         });
@@ -40899,6 +41164,75 @@ but your token has only been granted the: ['repo'] scopes."
         let tab = dir.join("Pull Request #7");
         wait(&mut wb, &mut tree, &|wb| {
             wb.editors.docs.iter().any(|d| d.path == tab)
+        });
+        let doc = wb.editors.docs.iter().find(|d| d.path == tab).unwrap();
+        assert!(doc.icon.is_some(), "the pull request's icon on its tab");
+        // A comment edited.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::EditComment {
+                pr: pr7.clone(),
+                kind: "IssueComment".into(),
+                id: "IC_1".into(),
+                body: "Edited".into(),
+            },
+        );
+        wait(&mut wb, &mut tree, &|_| {
+            asked("updateIssueComment") && asked(r#""b":"Edited""#)
+        });
+        // Deleted, once you've said so.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::DeleteComment {
+                pr: pr7.clone(),
+                kind: "IssueComment".into(),
+                id: "IC_1".into(),
+            },
+        );
+        assert!(matches!(wb.pr_dialog, Some(PrDialog::Confirm(..))));
+        assert!(!asked("deleteIssueComment"));
+        if let Some(PrDialog::Confirm(_, choice, _)) = &wb.pr_dialog {
+            choice.set(Some(0));
+        }
+        wait(&mut wb, &mut tree, &|_| asked("deleteIssueComment"));
+        assert!(wb.pr_dialog.is_none());
+        // A reply in a thread, and the thread resolved.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::ReplyInThread(pr7.clone(), "THREAD_1".into(), "Done".into()),
+        );
+        wait(&mut wb, &mut tree, &|_| {
+            asked("addPullRequestReviewThreadReply")
+        });
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::ResolveThread(pr7.clone(), "THREAD_1".into(), true),
+        );
+        wait(&mut wb, &mut tree, &|_| asked("resolveReviewThread"));
+        // The milestones in a menu, the pull request's ticked; one chosen.
+        wb.pr_ask(
+            &mut tree,
+            pull_requests::PrAsk::Milestones(pr7.clone(), Some(1), (10.0, 10.0)),
+        );
+        wait(&mut wb, &mut tree, &|wb| wb.ctx_menu.is_some());
+        let asks: Vec<pull_requests::PrAsk> = wb
+            .ctx_menu
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter_map(|a| match a {
+                CtxAct::PrAsk(a) => Some((**a).clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asks,
+            [None, Some(1), Some(2)].map(|m| pull_requests::PrAsk::SetMilestone(pr7.clone(), m))
+        );
+        wb.pr_ask(&mut tree, asks[2].clone());
+        wait(&mut wb, &mut tree, &|_| {
+            asked(r#"PATCH /repos/octo/hello/issues/7 {"milestone":2}"#)
         });
         // Create: a new branch, pushed first.
         g(&dir, &["switch", "-q", "-c", "new"]);

@@ -69,6 +69,9 @@ pub struct TextField {
     /// Wrap and grow (D-407): up to this many lines (`None`: one line,
     /// scrolling sideways).
     multiline: Option<usize>,
+    /// A multiline field's least height, in lines (a comment box's room
+    /// to write before it grows).
+    min_lines: usize,
     /// How far the text is scrolled (logical px, whole device pixels):
     /// sideways for one line, down for several.
     scroll: f32,
@@ -126,6 +129,7 @@ impl TextField {
             caret_rect: None,
             width: Dimension::auto(),
             multiline: None,
+            min_lines: 1,
             scroll: 0.0,
             follow: false,
             row_h: 0.0,
@@ -388,6 +392,12 @@ impl TextField {
     /// [`multiline`](Self::multiline), growing up to `n` lines.
     pub fn max_lines(mut self, n: usize) -> Self {
         self.multiline = Some(n.max(1));
+        self
+    }
+
+    /// A multiline field at least `n` lines tall, empty or not.
+    pub fn min_lines(mut self, n: usize) -> Self {
+        self.min_lines = n.max(1);
         self
     }
 
@@ -664,7 +674,10 @@ impl Widget for TextField {
         );
         let (top, bottom) = line.line_box(0);
         let row = (bottom - top) / s;
-        let rows = line.row_count().min(most) as f32;
+        let rows = line
+            .row_count()
+            .max(self.min_lines)
+            .min(most.max(self.min_lines)) as f32;
         (w, (self.height() + (rows - 1.0) * row).ceil())
     }
 

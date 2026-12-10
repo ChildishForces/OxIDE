@@ -25,6 +25,9 @@ modified = "#e1d6f5"
 modified_word = "#cbb9ee"
 stripe_modified = "#cbb9ee"
 
+[pull_request]
+open = "#0969da"
+
 [agent]
 added = "#1f6fbf"
 diff_added = "rgba(31, 111, 191, 0.12)"

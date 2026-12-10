@@ -538,11 +538,23 @@ pub struct ReviewersDialog {
 
 impl ReviewersDialog {
     pub fn show(tree: &mut WidgetTree, people: Vec<(String, bool)>) -> Self {
+        Self::show_titled(tree, "Request Reviews", "Reviewers", "Request", people)
+    }
+
+    /// The same list for something else to tick (D-1148: a pull request's
+    /// labels or assignees): its title, the list's name and the button.
+    pub fn show_titled(
+        tree: &mut WidgetTree,
+        title: &str,
+        list: &'static str,
+        button: &str,
+        people: Vec<(String, bool)>,
+    ) -> Self {
         let people = Rc::new(RefCell::new(people));
         let p = people.clone();
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Request Reviews",
+            title,
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 let frame = tree.add_child(
@@ -570,7 +582,7 @@ impl ReviewersDialog {
                             })
                             .unwrap_or_default()
                     })
-                    .labeled("Reviewers")
+                    .labeled(list)
                     .on_check(move |cx, i| {
                         if let Some(x) = p2.borrow_mut().get_mut(i) {
                             x.1 = !x.1;
@@ -580,7 +592,7 @@ impl ReviewersDialog {
                 );
                 tree.set_focus(Some(id));
             })),
-            &["Request", "Cancel"],
+            &[button, "Cancel"],
             0,
             1,
         );

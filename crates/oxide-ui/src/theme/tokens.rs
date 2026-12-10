@@ -405,6 +405,16 @@ tokens! {
     MERGE_CONFLICT_WORD = "diff.conflict_word";
     MERGE_STRIPE_CONFLICT = "diff.stripe_conflict";
 
+    // ── Pull requests ──
+    /// A pull request's state, as GitHub colours it: its pill in the page's
+    /// header, its icons in the timeline and the merge box.
+    PR_OPEN = "pull_request.open";
+    PR_DRAFT = "pull_request.draft";
+    PR_MERGED = "pull_request.merged";
+    PR_CLOSED = "pull_request.closed";
+    /// The text on a state's pill.
+    PR_PILL_TEXT = "pull_request.pill_text";
+
     // ── Agents ──
     /// Lines added and removed in an agent's edits.
     AGENT_ADDED = "agent.added";
