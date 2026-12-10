@@ -1,0 +1,184 @@
+[
+ {
+  "number": 7,
+  "title": "Say hello by name",
+  "state": "open",
+  "draft": false,
+  "merged_at": null,
+  "user": {
+   "login": "ann"
+  },
+  "head": {
+   "ref": "branch-7",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-12-03T10:00:00Z",
+  "html_url": "https://github.com/octo/hello/pull/7",
+  "labels": [
+   {
+    "name": "enhancement"
+   }
+  ],
+  "requested_reviewers": [],
+  "node_id": "PR_7",
+  "additions": 120,
+  "deletions": 8
+ },
+ {
+  "number": 12,
+  "title": "Teach the greeter to answer in French, Spanish, German and Japanese, with tests for each",
+  "state": "open",
+  "draft": false,
+  "merged_at": null,
+  "user": {
+   "login": "bob"
+  },
+  "head": {
+   "ref": "branch-12",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-12-08T09:30:00Z",
+  "html_url": "https://github.com/octo/hello/pull/12",
+  "labels": [],
+  "requested_reviewers": [],
+  "node_id": "PR_12",
+  "additions": 1432,
+  "deletions": 215
+ },
+ {
+  "number": 11,
+  "title": "Fix the farewell's trailing space",
+  "state": "open",
+  "draft": false,
+  "merged_at": null,
+  "user": {
+   "login": "carol"
+  },
+  "head": {
+   "ref": "branch-11",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-12-09T16:12:00Z",
+  "html_url": "https://github.com/octo/hello/pull/11",
+  "labels": [
+   {
+    "name": "bug"
+   }
+  ],
+  "requested_reviewers": [],
+  "node_id": "PR_11",
+  "additions": 3,
+  "deletions": 3
+ },
+ {
+  "number": 10,
+  "title": "Draft: a configurable greeting",
+  "state": "open",
+  "draft": true,
+  "merged_at": null,
+  "user": {
+   "login": "ann"
+  },
+  "head": {
+   "ref": "branch-10",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-12-01T08:00:00Z",
+  "html_url": "https://github.com/octo/hello/pull/10",
+  "labels": [],
+  "requested_reviewers": [],
+  "node_id": "PR_10",
+  "additions": 58,
+  "deletions": 0
+ },
+ {
+  "number": 9,
+  "title": "Bump serde to 1.0.230",
+  "state": "closed",
+  "draft": false,
+  "merged_at": "2026-11-29T12:00:00Z",
+  "user": {
+   "login": "dependabot"
+  },
+  "head": {
+   "ref": "branch-9",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-11-28T12:00:00Z",
+  "html_url": "https://github.com/octo/hello/pull/9",
+  "labels": [],
+  "requested_reviewers": [],
+  "node_id": "PR_9",
+  "additions": 12,
+  "deletions": 12
+ },
+ {
+  "number": 8,
+  "title": "Try a greeting macro",
+  "state": "closed",
+  "draft": false,
+  "merged_at": null,
+  "user": {
+   "login": "bob"
+  },
+  "head": {
+   "ref": "branch-8",
+   "repo": {
+    "full_name": "octo/hello"
+   },
+   "sha": "abc"
+  },
+  "base": {
+   "ref": "main",
+   "sha": "def"
+  },
+  "body": "",
+  "updated_at": "2026-11-20T12:00:00Z",
+  "html_url": "https://github.com/octo/hello/pull/8",
+  "labels": [],
+  "requested_reviewers": [],
+  "node_id": "PR_8",
+  "additions": 210,
+  "deletions": 40
+ }
+]

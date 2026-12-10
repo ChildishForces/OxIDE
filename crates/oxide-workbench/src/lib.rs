@@ -7962,6 +7962,7 @@ impl Workbench {
     /// name asked for or a deletion confirmed is acted on.
     fn run_context_menus(&mut self, tree: &mut WidgetTree) {
         self.run_pr_pick(tree);
+        self.pull_requests.run_filter(tree);
         let requests: Vec<(PathBuf, (f32, f32))> =
             self.handle.menu_queue.borrow_mut().drain(..).collect();
         if let Some((path, at)) = requests.into_iter().last() {
@@ -24286,6 +24287,15 @@ impl Workbench {
         if let Some(o) = self.context_info.take() {
             tree.close_overlay(o);
         }
+        // The Pull Requests window's Filter (D-1151), under its button.
+        if *action == pull_requests::FILTER {
+            let at = self.menu_anchor.unwrap_or_else(|| {
+                let f = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+                (f.x + 40.0, f.y + 80.0)
+            });
+            self.pull_requests.show_filter(tree, at);
+            return Some(true);
+        }
         // The Structure window's switches (S23).
         if let Some((_, key, _)) = structure::SWITCHES.iter().find(|(a, ..)| a == action) {
             let on = !self.settings.bool(key);
@@ -32049,6 +32059,20 @@ impl Workbench {
     fn refresh_prs(&mut self) {
         let state = self.pull_requests.state();
         self.prs_listed = true;
+        // The list from REST's answer in a file (`OXIDE_PR_LIST`, each
+        // with its `additions` and `deletions`): snapshots and the
+        // documentation's screenshots, without an account (D-1151).
+        if let Some(f) = std::env::var_os("OXIDE_PR_LIST")
+            && let Ok(text) = std::fs::read_to_string(&f)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let prs = v
+                .as_array()
+                .map(|a| a.iter().filter_map(github::parse_pr).collect())
+                .unwrap_or_default();
+            self.pull_requests.set_prs(prs, None);
+            return;
+        }
         self.with_github(move |_, api, token, repo, account| {
             git::Done::Prs(
                 github::list_prs(api, token, repo, state).map(|p| (p, account.login.clone())),

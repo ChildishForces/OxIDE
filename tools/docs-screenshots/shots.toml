@@ -220,6 +220,19 @@ settle = 5
 input = "action:toolwindow.git;wait:2000;click:415,615;wait:1500"
 
 [[shot]]
+name = "pull-request-list"
+page = "git"
+section = "pull-requests"
+size = "1400x800"
+crop = [40, 44, 300, 380]
+open = []
+settle = 3
+input = "action:toolwindow.pullRequests;wait:800"
+[shot.env]
+# The list from REST's answer in a file (D-1151): no account needed.
+OXIDE_PR_LIST = "$REPO/crates/oxide-workbench/src/github_prs_fixture.json"
+
+[[shot]]
 name = "pull-request-page"
 page = "git"
 section = "pull-requests"
