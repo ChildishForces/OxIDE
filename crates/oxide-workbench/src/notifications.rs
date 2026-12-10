@@ -529,6 +529,11 @@ impl Notifications {
             .notify_with(Level::of(n), &title, &body, now, key, actions);
     }
 
+    /// Whether `notice` isn't the one last kept (so it's yet to be kept).
+    pub fn is_new(&self, notice: &str) -> bool {
+        self.last_notice.as_deref() != Some(notice.trim())
+    }
+
     /// The links clicked since the last call: each notification's key and
     /// the link's place.
     pub fn take_clicked(&self) -> Vec<(String, usize)> {

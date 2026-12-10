@@ -69,6 +69,9 @@ pub struct TextField {
     /// Wrap and grow (D-407): up to this many lines (`None`: one line,
     /// scrolling sideways).
     multiline: Option<usize>,
+    /// A multiline field's least height, in lines (a comment box's room
+    /// to write before it grows).
+    min_lines: usize,
     /// How far the text is scrolled (logical px, whole device pixels):
     /// sideways for one line, down for several.
     scroll: f32,
@@ -126,6 +129,7 @@ impl TextField {
             caret_rect: None,
             width: Dimension::auto(),
             multiline: None,
+            min_lines: 1,
             scroll: 0.0,
             follow: false,
             row_h: 0.0,
@@ -391,6 +395,12 @@ impl TextField {
         self
     }
 
+    /// A multiline field at least `n` lines tall, empty or not.
+    pub fn min_lines(mut self, n: usize) -> Self {
+        self.min_lines = n.max(1);
+        self
+    }
+
     pub fn is_multiline(&self) -> bool {
         self.multiline.is_some()
     }
@@ -429,6 +439,29 @@ impl TextField {
             self.shaped = None;
             self.follow = true;
         }
+    }
+
+    /// The selection (bytes), or the caret's empty range.
+    pub fn selection(&self) -> std::ops::Range<usize> {
+        self.input
+            .selection()
+            .unwrap_or(self.input.caret..self.input.caret)
+    }
+
+    /// Replace `range` with `text` as an edit the user can undo, then
+    /// select `select` (bytes in the new text): a formatting toolbar's
+    /// change (bold around the selection). Doesn't call `on_change`.
+    /// Through `tree.get_mut` the field is measured again and repainted.
+    pub fn replace(
+        &mut self,
+        range: std::ops::Range<usize>,
+        text: &str,
+        select: std::ops::Range<usize>,
+    ) {
+        self.select(range);
+        self.input.insert(text);
+        self.shaped = None;
+        self.select(select);
     }
 
     /// Select `range` (bytes, clamped to char boundaries in the text),
@@ -664,7 +697,10 @@ impl Widget for TextField {
         );
         let (top, bottom) = line.line_box(0);
         let row = (bottom - top) / s;
-        let rows = line.row_count().min(most) as f32;
+        let rows = line
+            .row_count()
+            .max(self.min_lines)
+            .min(most.max(self.min_lines)) as f32;
         (w, (self.height() + (rows - 1.0) * row).ceil())
     }
 

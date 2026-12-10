@@ -19,7 +19,8 @@
 #   trust     OXIDE_SNAPSHOT_TRUST (`ask` shows the trust dialog)
 #   recent    recent projects to make and list (`name` or `name@branch`)
 #   files     files to put in the home folder first: { "path" = "text" }
-#   env       more environment ({ NAME = "value" }; `~` is your own home)
+#   env       more environment ({ NAME = "value" }; `~` is your own home,
+#             `$REPO` this repository)
 #   video     seconds of video to record too (D-1064): the window's last
 #             seconds, encoded beside the pictures as NAME.light.mp4 and
 #             NAME.dark.mp4 (the picture is its poster); the input should end
@@ -217,6 +218,46 @@ page = "git"
 section = "the-log"
 settle = 5
 input = "action:toolwindow.git;wait:2000;click:415,615;wait:1500"
+
+[[shot]]
+name = "pull-request-list"
+page = "git"
+section = "pull-requests"
+size = "1400x800"
+crop = [40, 44, 300, 380]
+open = []
+settle = 3
+input = "action:toolwindow.pullRequests;wait:800"
+[shot.env]
+# The list from REST's answer in a file (D-1151): no account needed.
+OXIDE_PR_LIST = "$REPO/crates/oxide-workbench/src/github_prs_fixture.json"
+
+[[shot]]
+name = "pull-request-page"
+page = "git"
+section = "pull-requests"
+size = "1400x900"
+crop = [306, 44, 1094, 820]
+open = []
+settle = 4
+[shot.env]
+# A pull request's page from GitHub's answer in a file (D-1148): no
+# account needed.
+OXIDE_PR_PAGE = "$REPO/crates/oxide-workbench/src/github_pr_fixture.json"
+
+[[shot]]
+name = "pull-request-files"
+page = "git"
+section = "files-changed"
+size = "1400x900"
+crop = [306, 44, 1094, 820]
+open = []
+settle = 5
+input = "click:715,244;wait:1500"
+[shot.env]
+# Its Files changed, from REST's answer in a file too (D-1150).
+OXIDE_PR_PAGE = "$REPO/crates/oxide-workbench/src/github_pr_fixture.json"
+OXIDE_PR_FILES = "$REPO/crates/oxide-workbench/src/github_pr_files_fixture.json"
 
 [[shot]]
 name = "branches-popup"

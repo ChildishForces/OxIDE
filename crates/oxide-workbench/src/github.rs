@@ -404,6 +404,9 @@ pub struct Pr {
     /// GraphQL's id (review threads, viewed marks), and the base's commit.
     pub node_id: String,
     pub base_sha: String,
+    /// The lines it adds and removes, once known (the list reads them
+    /// apart, D-1151).
+    pub lines: Option<(u64, u64)>,
 }
 
 impl Pr {
@@ -452,6 +455,7 @@ pub fn parse_pr(v: &Value) -> Option<Pr> {
         reviewers: strs(&v["requested_reviewers"], "login"),
         node_id: s(&v["node_id"]),
         base_sha: s(&v["base"]["sha"]),
+        lines: v["additions"].as_u64().zip(v["deletions"].as_u64()),
     })
 }
 
@@ -466,116 +470,48 @@ pub fn list_prs(api: &str, token: &str, repo: &Repo, state: &str) -> Result<Vec<
             repo.full()
         ),
     )?;
-    Ok(v.as_array()
+    let mut prs: Vec<Pr> = v
+        .as_array()
         .map(|a| a.iter().filter_map(parse_pr).collect())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    // The list has no line counts: one GraphQL query reads them all. The
+    // list stands without them if it fails.
+    let _ = read_lines(api, token, repo, &mut prs);
+    Ok(prs)
 }
 
-/// A pull request's conversation as Markdown, oldest first: its
-/// description, comments, reviews (approved, changes requested) and
-/// review comments on lines.
-pub fn timeline(api: &str, token: &str, repo: &Repo, pr: &Pr) -> Result<String, String> {
-    let r = repo.full();
-    let n = pr.number;
-    let comments = get(
-        api,
-        token,
-        &format!("repos/{r}/issues/{n}/comments?per_page=100"),
-    )?;
-    let reviews = get(
-        api,
-        token,
-        &format!("repos/{r}/pulls/{n}/reviews?per_page=100"),
-    )?;
-    let lines = get(
-        api,
-        token,
-        &format!("repos/{r}/pulls/{n}/comments?per_page=100"),
-    )?;
-    let mut items: Vec<(String, String)> = Vec::new();
-    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
-    for c in comments.as_array().into_iter().flatten() {
-        items.push((
-            s(&c["created_at"]),
-            format!(
-                "**{}** commented · {}\n\n{}",
-                s(&c["user"]["login"]),
-                day(&s(&c["created_at"])),
-                s(&c["body"])
-            ),
-        ));
+/// Each pull request's added and removed lines, by one GraphQL query of
+/// aliases (`p7: pullRequest(number: 7)`), into `prs` (D-1151).
+fn read_lines(api: &str, token: &str, repo: &Repo, prs: &mut [Pr]) -> Result<(), String> {
+    if prs.is_empty() {
+        return Ok(());
     }
-    for c in reviews.as_array().into_iter().flatten() {
-        let what = match c["state"].as_str().unwrap_or("") {
-            "APPROVED" => "approved these changes",
-            "CHANGES_REQUESTED" => "requested changes",
-            "DISMISSED" => "had a review dismissed",
-            "PENDING" => continue,
-            _ => "reviewed",
-        };
-        let body = s(&c["body"]);
-        items.push((
-            s(&c["submitted_at"]),
+    let fields: String = prs
+        .iter()
+        .map(|p| {
             format!(
-                "**{}** {what} · {}{}",
-                s(&c["user"]["login"]),
-                day(&s(&c["submitted_at"])),
-                if body.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n\n{body}")
-                }
-            ),
-        ));
-    }
-    for c in lines.as_array().into_iter().flatten() {
-        let line = c["line"]
-            .as_u64()
-            .or(c["original_line"].as_u64())
-            .unwrap_or(0);
-        items.push((
-            s(&c["created_at"]),
-            format!(
-                "**{}** commented on `{}:{line}` · {}\n\n{}",
-                s(&c["user"]["login"]),
-                s(&c["path"]),
-                day(&s(&c["created_at"])),
-                s(&c["body"])
-            ),
-        ));
-    }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut md = format!(
-        "# {} #{}\n\n{} · **{}** wants to merge `{}` into `{}`\n\n",
-        pr.title,
-        pr.number,
-        pr.status(),
-        pr.author,
-        pr.head_ref,
-        pr.base_ref
+                "p{n}: pullRequest(number: {n}) {{ additions deletions }} ",
+                n = p.number
+            )
+        })
+        .collect();
+    let query = format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields}}} }}"
     );
-    if !pr.labels.is_empty() {
-        md.push_str(&format!("Labels: {}\n\n", pr.labels.join(", ")));
+    let v = graphql(
+        api,
+        token,
+        &query,
+        serde_json::json!({ "owner": repo.owner, "name": repo.name }),
+    )?;
+    let r = &v["repository"];
+    for p in prs.iter_mut() {
+        let x = &r[format!("p{}", p.number)];
+        p.lines = x["additions"].as_u64().zip(x["deletions"].as_u64());
     }
-    if !pr.reviewers.is_empty() {
-        md.push_str(&format!(
-            "Review requested from: {}\n\n",
-            pr.reviewers.join(", ")
-        ));
-    }
-    md.push_str(if pr.body.trim().is_empty() {
-        "*No description provided.*"
-    } else {
-        pr.body.trim()
-    });
-    for (_, item) in items {
-        md.push_str("\n\n---\n\n");
-        md.push_str(&item);
-    }
-    Ok(md)
+    Ok(())
 }
 
-/// One pull request, as it is now.
 /// Sync Fork (S19, IntelliJ's): the fork's original as the `upstream`
 /// remote (added, or the one there reused), fetched, and the current
 /// branch rebased onto the original's default branch.
@@ -611,11 +547,6 @@ pub fn sync_fork_with(root: &std::path::Path, url: &str, branch: &str) -> Result
         .map(|o| format!("Synced with upstream/{branch}\n{o}"))
 }
 
-pub fn get_pr(api: &str, token: &str, repo: &Repo, n: u64) -> Result<Pr, String> {
-    let v = get(api, token, &format!("repos/{}/pulls/{n}", repo.full()))?;
-    parse_pr(&v).ok_or_else(|| format!("No pull request #{n}"))
-}
-
 /// The repository's default branch (`main`).
 pub fn default_branch(api: &str, token: &str, repo: &Repo) -> Result<String, String> {
     let v = get(api, token, &format!("repos/{}", repo.full()))?;
@@ -646,20 +577,30 @@ pub fn create_pr(
     Ok(v["html_url"].as_str().unwrap_or("").to_string())
 }
 
-/// Merge a pull request: `merge`, `squash` or `rebase`.
+/// Merge a pull request: `merge`, `squash` or `rebase`, with the commit's
+/// title and message when given (else GitHub's).
 pub fn merge_pr(
     api: &str,
     token: &str,
     repo: &Repo,
     n: u64,
     method: &str,
+    title: &str,
+    message: &str,
 ) -> Result<String, String> {
+    let mut body = serde_json::json!({ "merge_method": method });
+    if !title.trim().is_empty() {
+        body["commit_title"] = title.trim().into();
+    }
+    if !message.trim().is_empty() {
+        body["commit_message"] = message.into();
+    }
     let v = call(
         api,
         token,
         "PUT",
         &format!("repos/{}/pulls/{n}/merge", repo.full()),
-        Some(&serde_json::json!({ "merge_method": method })),
+        Some(&body),
     )?;
     Ok(v["message"].as_str().unwrap_or("Merged").to_string())
 }
@@ -704,6 +645,24 @@ pub fn request_reviewers(
         api,
         token,
         "POST",
+        &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
+        Some(&serde_json::json!({ "reviewers": logins })),
+    )
+    .map(|_| String::new())
+}
+
+/// Ask `logins` not to review after all (their requests withdrawn).
+pub fn remove_reviewers(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    logins: &[String],
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "DELETE",
         &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
         Some(&serde_json::json!({ "reviewers": logins })),
     )
@@ -764,6 +723,52 @@ pub fn graphql_url(api: &str) -> String {
         Some(host) => format!("{host}/api/graphql"),
         None => format!("{}/graphql", api.trim_end_matches('/')),
     }
+}
+
+/// Before Grant GitHub Access asks the GitHub CLI (D-1149): whether its
+/// account on `a`'s server is `a`, since its token is what OxIDE keeps.
+pub fn check_cli_account(a: &Account) -> Result<(), String> {
+    // Tests never ask the user's own GitHub CLI (or GitHub).
+    if cfg!(test) {
+        return Err("The GitHub CLI isn't asked in tests.".into());
+    }
+    let t = oxide_git::forge::gh_token(&a.server).ok_or_else(|| {
+        format!(
+            "The GitHub CLI isn't installed or isn't signed in to {} (gh auth login).",
+            a.server
+        )
+    })?;
+    let who = whoami(&a.server, &t)?;
+    if who.login != a.login {
+        return Err(format!(
+            "The GitHub CLI is signed in as {}, not {} (gh auth switch).",
+            who.login, a.login
+        ));
+    }
+    Ok(())
+}
+
+/// After the CLI's refresh: its new token kept for `a`.
+pub fn keep_cli_token(a: &Account) -> Result<Account, String> {
+    check_cli_account(a)?;
+    let t = oxide_git::forge::gh_token(&a.server).ok_or("The GitHub CLI has no token.")?;
+    store_token(a, &t)?;
+    Ok(a.clone())
+}
+
+/// The scope GitHub said a token lacks, from its refusal ("… requires one
+/// of the following scopes: ['read:org', 'read:discussion'], but your token
+/// has only been granted …"): the first it names.
+pub fn missing_scope(e: &str) -> Option<String> {
+    let list = e.split_once("following scopes:")?.1;
+    let list = &list[..list.find(']')?];
+    let first = list.split(',').next()?;
+    let scope = first
+        .trim()
+        .trim_start_matches('[')
+        .trim()
+        .trim_matches(['\'', '"']);
+    (!scope.is_empty()).then(|| scope.to_string())
 }
 
 /// A GraphQL query or mutation: its `data`, or GitHub's first error.
@@ -884,6 +889,26 @@ pub struct NewComment {
     pub line: usize,
     pub side: String,
     pub body: String,
+    /// A comment on several lines: the first (on the same side; D-1150).
+    pub start_line: Option<usize>,
+}
+
+impl NewComment {
+    /// As the API takes it: the line, its side, and the first line of a
+    /// range.
+    fn json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "path": self.path,
+            "line": self.line,
+            "side": self.side,
+            "body": self.body,
+        });
+        if let Some(s) = self.start_line.filter(|s| *s < self.line) {
+            v["start_line"] = s.into();
+            v["start_side"] = self.side.clone().into();
+        }
+        v
+    }
 }
 
 /// Add Single Comment: a comment on a line, posted now.
@@ -899,13 +924,11 @@ pub fn comment_line(
         token,
         "POST",
         &format!("repos/{}/pulls/{}/comments", repo.full(), pr.number),
-        Some(&serde_json::json!({
-            "body": c.body,
-            "commit_id": pr.head_sha,
-            "path": c.path,
-            "line": c.line,
-            "side": c.side,
-        })),
+        Some(&{
+            let mut v = c.json();
+            v["commit_id"] = pr.head_sha.clone().into();
+            v
+        }),
     )
     .map(|_| String::new())
 }
@@ -996,10 +1019,7 @@ pub fn submit_review(
     body: &str,
     comments: &[NewComment],
 ) -> Result<String, String> {
-    let comments: Vec<Value> = comments
-        .iter()
-        .map(|c| serde_json::json!({ "path": c.path, "line": c.line, "side": c.side, "body": c.body }))
-        .collect();
+    let comments: Vec<Value> = comments.iter().map(NewComment::json).collect();
     call(
         api,
         token,
@@ -1050,6 +1070,19 @@ pub(crate) mod tests {
 
     /// Sync Fork (S19), its Git part: `upstream` added the first time and
     /// reused after, fetched, and the branch rebased onto it.
+    #[test]
+    fn a_refusal_names_the_scope_missing() {
+        let e = "Your token has not been granted the required scopes to execute this query. \
+The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], \
+but your token has only been granted the: ['repo', 'user', 'workflow', 'write:packages'] scopes.";
+        assert_eq!(missing_scope(e).as_deref(), Some("read:org"));
+        // A pull request's page without teams' names (D-1149) says so.
+        let teams = "Team reviewers show as \"a team\": their names require one of the following scopes: ['read:org']";
+        assert_eq!(missing_scope(teams).as_deref(), Some("read:org"));
+        assert_eq!(missing_scope("Not Found"), None);
+        assert_eq!(missing_scope("following scopes: []"), None);
+    }
+
     #[test]
     fn a_fork_syncs_with_its_original() {
         let base = std::env::temp_dir().join(format!("oxide-sync-fork-{}", std::process::id()));
@@ -1191,7 +1224,11 @@ pub(crate) mod tests {
                 let path = p.split('?').next().unwrap_or(p);
                 let (status, json) = routes
                     .iter()
-                    .find(|(rm, rp, _, _)| *rm == m && *rp == path)
+                    // `path#text`: only when the body holds `text`.
+                    .find(|(rm, rp, _, _)| {
+                        let (rp, want) = rp.split_once('#').unwrap_or((rp, ""));
+                        *rm == m && rp == path && body.contains(want)
+                    })
                     .map_or(
                         (404, r#"{"message":"Not Found"}"#.to_string()),
                         |(_, _, st, j)| (*st, j.clone()),
@@ -1207,7 +1244,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pull_requests_and_their_timeline() {
+    fn pull_requests_and_their_pages() {
         let pr = r#"{"number":7,"title":"Add x","state":"open","draft":false,"merged_at":null,
             "user":{"login":"ann"},"head":{"ref":"feat","sha":"abc","repo":{"full_name":"octo/hello"}},
             "base":{"ref":"main"},"body":"Does x.","updated_at":"2026-11-30T10:00:00Z",
@@ -1215,19 +1252,19 @@ pub(crate) mod tests {
             "requested_reviewers":[{"login":"bob"}]}"#;
         let (api, _) = mock(vec![
             ("GET", "/repos/octo/hello/pulls", 200, format!("[{pr}]")),
+            // The list's line counts, by alias (D-1151).
             (
-                "GET",
-                "/repos/octo/hello/issues/7/comments",
+                "POST",
+                "/graphql#p7: pullRequest",
                 200,
-                r#"[{"user":{"login":"bob"},"created_at":"2026-11-30T11:00:00Z","body":"Nice."}]"#.into(),
+                r#"{"data":{"repository":{"p7":{"additions":12,"deletions":3}}}}"#.into(),
             ),
             (
-                "GET",
-                "/repos/octo/hello/pulls/7/reviews",
+                "POST",
+                "/graphql",
                 200,
-                r#"[{"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-11-30T12:00:00Z","body":""}]"#.into(),
+                crate::github_pr::tests::fixture().to_string(),
             ),
-            ("GET", "/repos/octo/hello/pulls/7/comments", 200, "[]".into()),
         ]);
         let repo = repo_of("git@github.com:octo/hello.git").unwrap();
         let prs = list_prs(&api, "t", &repo, "open").unwrap();
@@ -1241,13 +1278,11 @@ pub(crate) mod tests {
             (p.labels.clone(), p.reviewers.clone()),
             (vec!["bug".to_string()], vec!["bob".to_string()])
         );
-        let md = timeline(&api, "t", &repo, p).unwrap();
-        assert!(md.starts_with("# Add x #7"), "{md}");
-        let (c, a) = (
-            md.find("**bob** commented").unwrap(),
-            md.find("approved").unwrap(),
-        );
-        assert!(c < a, "oldest first");
+        assert_eq!(p.lines, Some((12, 3)), "its lines, read apart");
+        // Its page, in one GraphQL query.
+        let page = crate::github_pr::pr_page(&api, "t", &repo, 7).unwrap();
+        assert_eq!(page.pr.title, "Say hello by name");
+        assert_eq!(page.items.len(), 8);
     }
 
     #[test]

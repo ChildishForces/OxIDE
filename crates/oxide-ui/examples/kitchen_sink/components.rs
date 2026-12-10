@@ -8,11 +8,12 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup, DragHandle,
-    FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView, MemoryTable,
-    MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, Prose,
-    RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar,
-    TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip, scroll_view, split_view,
+    Avatar, Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup,
+    DragHandle, FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView,
+    MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
+    ProgressBar, Prose, RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider,
+    Spinner, TabBar, TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip,
+    scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -127,6 +128,30 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use a link for the main action of a dialog: use a button.",
                 "Write \"click here\".",
+            ],
+        },
+        Story {
+            group: "Content",
+            name: "Avatar",
+            icon: icons::general_user,
+            lead: "A person in a circle: their picture once it has arrived, until then their login's initial on a color that login always gets. GitHub's authors beside their comments in a pull request's page.",
+            api: "kit::widgets::Avatar",
+            refs: &["D-1148"],
+            knobs: &[
+                Knob::Text("Login", "octocat"),
+                Knob::Choice("Size", &["20", "26", "40"], 2),
+                Knob::Toggle("Picture", false),
+            ],
+            play: Some(play_avatar),
+            code: code_avatar,
+            gallery: Some(avatars),
+            dos: &[
+                "Fetch the picture off the UI thread and hand it over with set_image.",
+                "Put the login beside it, or in a tooltip: the picture alone may not say who.",
+            ],
+            donts: &[
+                "Use it for things that aren't people (projects have their own tiles).",
+                "Draw a picture larger than it was fetched: it blurs.",
             ],
         },
         Story {
@@ -485,7 +510,7 @@ pub fn stories() -> Vec<Story> {
             group: "Navigation",
             name: "Tabs",
             icon: icons::tool_window_project,
-            lead: "Tab bars: open documents in the editor, views in a tool window. Icons, modified and working marks, a dot when one waits for you, close buttons; drag to reorder.",
+            lead: "Tab bars: open documents in the editor, views in a tool window or a page. Icons, modified and working marks, a dot when one waits for you, a count, close buttons; drag to reorder (only bars given on_reorder or on_drag).",
             api: "kit::widgets::TabBar",
             refs: &["D-358", "D-369", "D-474"],
             knobs: &[
@@ -827,6 +852,7 @@ pub fn stories() -> Vec<Story> {
             knobs: &[
                 Knob::Choice("Show", &["Menu", "List", "Tooltip"], 0),
                 Knob::Toggle("Menu footer", false),
+                Knob::Toggle("Picker (ticking)", false),
                 Knob::Text("Tooltip", "Run 'All Tests'  ⌃R"),
             ],
             play: Some(play_popups),
@@ -1066,6 +1092,70 @@ fn links(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         Label::new("No run configurations.").color(theme::UI_TEXT_MUTED),
     );
     tree.add_child(b, Link::new("Add one"));
+}
+
+// ── Avatar ─────────────────────────────────────────────────────────────
+
+/// A picture to stand in for one fetched: a soft diagonal blend.
+fn sample_picture() -> oxide_render::Frame {
+    let n = 80u32;
+    let mut px = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let t = (x + y) as f32 / (2 * n) as f32;
+            px.extend_from_slice(&[
+                (90.0 + 120.0 * t) as u8,
+                (140.0 - 40.0 * t) as u8,
+                (210.0 - 60.0 * t) as u8,
+                255,
+            ]);
+        }
+    }
+    oxide_render::Frame {
+        width: n,
+        height: n,
+        pixels: px.into(),
+        dirty: None,
+    }
+}
+
+fn play_avatar(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _cx: &Ctx) {
+    let size: f32 = k.choice("Size").parse().unwrap_or(40.0);
+    let mut a = Avatar::new(k.text("Login").to_string(), size);
+    if k.on("Picture") {
+        a.set_image(sample_picture());
+    }
+    tree.add_child(at, a);
+}
+
+fn code_avatar(k: &Knobs) -> String {
+    let mut s = format!(
+        "Avatar::new({}, {}.0)",
+        lit(k.text("Login")),
+        k.choice("Size")
+    );
+    if k.on("Picture") {
+        s +=
+            "\n// later, once it's fetched:\ntree.get_mut::<Avatar>(id).unwrap().set_image(frame);";
+    }
+    s
+}
+
+fn avatars(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(
+        tree,
+        doc,
+        "Initials until the picture arrives, a color per login",
+    );
+    for login in ["ann", "bob", "carol", "dave", "erin", "frank"] {
+        tree.add_child(b, Avatar::new(login, 40.0));
+    }
+    let b = section(tree, doc, "With a picture, at 20, 26 and 40 px");
+    for size in [20.0, 26.0, 40.0] {
+        let mut a = Avatar::new("octocat", size);
+        a.set_image(sample_picture());
+        tree.add_child(b, a);
+    }
 }
 
 // ── Disclosure ─────────────────────────────────────────────────────────
@@ -2071,6 +2161,29 @@ fn tabs(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     tab_bar(tree, b, &cx.requests, true, false, tab_items(6, true));
     let b = section(tree, doc, "Every close button shown (always_show_close)");
     tab_bar(tree, b, &cx.requests, false, true, tab_items(6, true));
+    // Views of one thing, each with a count (a pull request's page):
+    // no closing, no dragging (neither `on_close` nor `on_reorder`).
+    let b = section(tree, doc, "Counts (badge), not closable or draggable");
+    let holder = tree.add_child(b, Panel::new(sized(560.0, 40.0)));
+    let r1 = cx.requests.clone();
+    let mut bar = TabBar::new().on_select(move |_, i| log(&r1, format!("Tab {i} selected")));
+    bar.set_tabs(
+        [
+            ("Conversation", 4),
+            ("Commits", 2),
+            ("Checks", 4),
+            ("Files changed", 12),
+        ]
+        .into_iter()
+        .map(|(t, n)| TabItem {
+            title: t.into(),
+            badge: Some(n.to_string()),
+            ..Default::default()
+        })
+        .collect(),
+        Some(0),
+    );
+    tree.add_child(holder, bar);
 }
 
 // ── List ───────────────────────────────────────────────────────────────
@@ -3117,6 +3230,27 @@ pub fn menu_entries() -> Vec<MenuEntry> {
     ]
 }
 
+/// A label picker's rows: each label's colour as a dot, the first ticked.
+fn picker_entries() -> Vec<MenuEntry> {
+    [("bug", "d73a4a"), ("enhancement", "a2eeef"), ("documentation", "0075ca")]
+        .iter()
+        .enumerate()
+        .map(|(i, (name, hex))| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5.5" fill="#{hex}"/></svg>"##
+            );
+            let mut row = MenuRow::new(*name, i);
+            if let Some(dot) = oxide_render::Icon::from_svg(svg.as_bytes()) {
+                row = row.mark(dot);
+            }
+            if i == 0 {
+                row = row.icon(icons::actions_checked());
+            }
+            MenuEntry::Item(row)
+        })
+        .collect()
+}
+
 fn popup_items() -> Vec<PopupItem> {
     ["Button", "ButtonGroup", "ButtonStyle", "Buttons"]
         .iter()
@@ -3131,8 +3265,17 @@ fn popup_items() -> Vec<PopupItem> {
 fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     match k.pick("Show") {
         0 => {
-            let menu = tree.add_child(at, Panel::new(sized(220.0, 250.0)));
-            let mut m = ContextMenu::new(menu_entries(), Rc::default());
+            let menu = tree.add_child(at, Panel::new(sized(260.0, 250.0)));
+            let mut m = if k.on("Picker (ticking)") {
+                // A picker (D-1150): a heading, a filter, rows with a
+                // colour mark, ticked as they're chosen; it stays open.
+                ContextMenu::new(picker_entries(), Rc::default())
+                    .heading("Apply labels to this pull request")
+                    .searchable("Filter labels")
+                    .ticking(icons::actions_checked())
+            } else {
+                ContextMenu::new(menu_entries(), Rc::default())
+            };
             if k.on("Menu footer") {
                 m = m.footer("Press ⌫ to clear the filter").on_delete(99);
             }
@@ -3155,6 +3298,7 @@ fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
 
 fn code_popups(k: &Knobs) -> String {
     match k.pick("Show") {
+        0 if k.on("Picker (ticking)") => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nlet menu = ContextMenu::new(entries, chosen.clone())\n    // A title over the filter and rows (D-1150).\n    .heading(\"Apply labels to this pull request\")\n    .searchable(\"Filter labels\")\n    // Rows tick as they're chosen; the menu stays open.\n    .ticking(icons::actions_checked());\n// Each row: MenuRow::new(name, i).mark(colour_dot)\nContextMenu::show_menu(tree, menu, at);\n// Read each choice from `chosen`; act once it's closed.".into(),
         0 if k.on("Menu footer") => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nlet menu = ContextMenu::new(entries, chosen.clone())\n    // A hint under the rows; ⌫ or ⌦ chooses 99 (D-436).\n    .footer(\"Press ⌫ to clear the filter\")\n    .on_delete(99);\nContextMenu::show_menu(tree, menu, at);".into(),
         0 => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nContextMenu::show(tree, vec![\n    MenuEntry::Item(MenuRow::new(\"Copy\", 0).icon(icons::general_copy()).keys(\"⌘C\")),\n    MenuEntry::Item(MenuRow::new(\"Paste\", 1).keys(\"⌘V\")),\n    MenuEntry::Separator,\n    MenuEntry::Item(MenuRow::new(\"Delete\", 5).danger()),\n], at, chosen.clone());\n// Read `chosen` on the next frame.".into(),
         1 => "PopupList::new(items, 1)\n    .on_accept(|cx, i| { /* insert item i */ })".into(),

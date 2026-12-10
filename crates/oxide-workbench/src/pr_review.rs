@@ -465,6 +465,7 @@ mod tests {
             line: 1,
             side: "LEFT".into(),
             body: "Why?".into(),
+            start_line: None,
         });
         let right = r.hints("a.rs", "RIGHT");
         assert_eq!(right.len(), 1);
