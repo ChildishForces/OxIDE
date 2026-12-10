@@ -630,6 +630,15 @@ impl FilesState {
         if ui.seen_offset == Some(offset) {
             return;
         }
+        // Cards just added aren't laid out yet (all at 0, so all would
+        // be "above the top", the last current): wait for their layout.
+        if ui
+            .cards
+            .first()
+            .is_some_and(|(_, c)| tree.frame(*c).h <= 0.0)
+        {
+            return;
+        }
         ui.seen_offset = Some(offset);
         let view = tree.frame(ui.scroll);
         // The last card starting at or above the top.
@@ -1998,6 +2007,47 @@ fn tree_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files arriving after the tab first showed (as they do from
+    /// GitHub): it stays at the top, the first file selected.
+    #[test]
+    fn files_arriving_late_start_at_the_top_with_the_first_selected() {
+        let shared = Rc::new(RefCell::new(super::super::Shared::default()));
+        let mut tree = WidgetTree::new();
+        let mut p = super::super::tests::page(&mut tree, &shared);
+        let env = super::super::tests::test_env();
+        p.ask(&mut tree, PageAsk::Tab(Tab::Files), &shared, &env);
+        lay_out_at(&mut tree, 500.0);
+        p.frame(&mut tree, &shared, &env);
+        p.set_files(&mut tree, fixture_files(), &shared, &env);
+        // A frame before the layout, as the app may run one.
+        p.frame(&mut tree, &shared, &env);
+        for _ in 0..3 {
+            lay_out_at(&mut tree, 500.0);
+            for a in std::mem::take(&mut shared.borrow_mut().asks) {
+                if let PrAsk::Page(_, ask) = a {
+                    p.ask(&mut tree, ask, &shared, &env);
+                }
+            }
+            p.frame(&mut tree, &shared, &env);
+        }
+        let ui = p.files.ui.as_ref().unwrap();
+        let offset = tree
+            .get_mut_quiet::<ScrollView>(ui.scroll)
+            .unwrap()
+            .offset()
+            .1;
+        assert_eq!(offset, 0.0, "at the top");
+        assert_eq!(ui.current.as_deref(), Some("docs/logo.png"));
+        let sel = tree
+            .get_mut_quiet::<TreeView>(ui.tree)
+            .unwrap()
+            .selected_node();
+        assert_eq!(
+            ui.nodes.borrow()[sel as usize].as_deref(),
+            Some("docs/logo.png")
+        );
+    }
 
     #[test]
     fn cards_follow_the_trees_order() {
