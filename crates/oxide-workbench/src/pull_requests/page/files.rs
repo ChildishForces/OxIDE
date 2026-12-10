@@ -124,8 +124,8 @@ pub struct FilesUi {
     tree: WidgetId,
     scroll: WidgetId,
     doc: WidgetId,
-    /// The sticky header's backing: the page's color, square, so the
-    /// card under it doesn't show past its rounded corners.
+    /// The sticky header's holder, with the page's color behind its top
+    /// half, so the card under it doesn't show past its top corners.
     sticky: WidgetId,
     /// The sticky header itself, in its backing.
     sticky_head: WidgetId,
@@ -291,8 +291,28 @@ impl FilesState {
                 flex_direction: FlexDirection::Column,
                 ..Default::default()
             })
-            .background(theme::BG)
             .over_content(),
+        );
+        // The page's color behind its top half: the card it covers
+        // doesn't show past its top corners, and the card's own end shows
+        // past its bottom ones as it's pushed out.
+        tree.add_child(
+            sticky,
+            Panel::new(Style {
+                position: Position::Absolute,
+                inset: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::length(0.0),
+                    bottom: LengthPercentageAuto::auto(),
+                },
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::length(HEAD / 2.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BG),
         );
         let sticky_head = tree.add_child(
             sticky,
