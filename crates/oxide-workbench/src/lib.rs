@@ -110,6 +110,7 @@ mod ide_tools;
 mod ide_tools_debug;
 mod ide_tools_git;
 mod import_dialog;
+mod inline_blame;
 mod inspect;
 mod inspect_code;
 pub mod inspections;
@@ -1526,7 +1527,11 @@ impl EditorLook {
                     .bool("editor.right_margin.show")
                     .then(|| s.int("editor.right_margin").max(1) as usize),
                 zoom_gestures: s.bool("editor.font.zoom_gestures"),
-                inline_problems: s.bool("editor.inline_problems"),
+                after_caret_line: match s.text(settings::AFTER_CARET_LINE).as_str() {
+                    "blame" => oxide_editor::AfterCaretLine::Blame,
+                    "nothing" => oxide_editor::AfterCaretLine::Nothing,
+                    _ => oxide_editor::AfterCaretLine::Problem,
+                },
                 special_chars: s.bool("editor.special_chars"),
                 scrollbar_lens: s.bool("editor.scrollbar_lens"),
                 fold_arrows: if !s.bool(settings::FOLD_OUTLINE) {
@@ -3103,6 +3108,8 @@ pub struct Workbench {
     blame_gen: u64,
     /// Hints over declarations: usages and authors (D-481).
     code_vision: code_vision::CodeVision,
+    /// The caret line's blame after it (D-1148).
+    inline_blame: inline_blame::InlineBlame,
     /// The Branches popup (D-318), when open, and what it remembers.
     branches_popup: Option<branches::popup::BranchesPopup>,
     branch_memory: branches::model::Memory,
@@ -5316,6 +5323,7 @@ impl Workbench {
             blames: std::collections::HashMap::new(),
             blame_gen: 0,
             code_vision: Default::default(),
+            inline_blame: Default::default(),
             branches_popup: None,
             branch_memory: Default::default(),
             name_dialog: None,
@@ -6700,6 +6708,7 @@ impl Workbench {
         oxide_git::cli::set_git_path(&s.text("git.path"));
         let colors = s.bool("git.status_colors");
         let markers = s.bool("git.change_markers");
+        self.inline_blame.on = s.text(settings::AFTER_CARET_LINE) == "blame";
         let colors_changed = colors != self.git_colors;
         self.git_colors = colors;
         if markers != self.git_markers {
@@ -26727,7 +26736,10 @@ impl Workbench {
                 }
                 // Blame worked out at the old HEAD is out of date: the hints'
                 // authors ask again (D-488).
-                git::Done::HeadMoved => self.code_vision.head_moved(),
+                git::Done::HeadMoved => {
+                    self.code_vision.head_moved();
+                    self.inline_blame.head_moved();
+                }
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
@@ -26844,10 +26856,13 @@ impl Workbench {
                     if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                         && e.buffer.version() == version
                     {
+                        // Asked for the caret line's blame alone (D-1148):
+                        // no markers.
+                        let shown = if self.git_markers { &hunks[..] } else { &[] };
                         let mut rects =
-                            e.set_change_markers(hunks.iter().map(|h| h.marker.clone()).collect());
+                            e.set_change_markers(shown.iter().map(|h| h.marker.clone()).collect());
                         // On the scrollbar too (S19, IntelliJ's).
-                        let marks = hunks
+                        let marks = shown
                             .iter()
                             .map(|h| {
                                 let m = &h.marker;
@@ -26870,6 +26885,7 @@ impl Workbench {
                             tree.invalidate(r);
                         }
                         self.git.hunks.insert(editor, hunks);
+                        self.git.hunks_version.insert(editor, version);
                         if self.annotate.contains_key(&editor) {
                             self.apply_annotations(tree, editor);
                         }
@@ -27560,6 +27576,7 @@ impl Workbench {
             .collect();
         self.annotate
             .retain(|e, _| open.contains(e) || diff_panes.contains(e));
+        self.run_inline_blame(tree);
         self.run_blame_views(tree);
         // A click on an annotation: its commit in the Log.
         for (editor, _) in self.annotate.clone() {
@@ -27588,7 +27605,9 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 continue;
             };
-            if self.git_markers {
+            // The hunks, for the markers and for the caret line's blame
+            // (D-1148), which needs them with the markers off too.
+            if self.git_markers || self.inline_blame.on {
                 let version = e.buffer.version();
                 let rope = e.buffer.rope().clone();
                 self.git.diff(editor, &path, version, &rope);
@@ -29173,6 +29192,12 @@ impl Workbench {
                 hovered = Some((editor, line));
             }
         }
+        // Else the caret line's blame (D-1148).
+        let mut inline = None;
+        if hovered.is_none() {
+            inline = self.inline_blame_hovered(tree);
+            hovered = inline.as_ref().map(|(e, l, ..)| (*e, *l));
+        }
         if hovered != self.blame_popup_muted {
             self.blame_popup_muted = None;
         }
@@ -29186,8 +29211,18 @@ impl Workbench {
         let Some((editor, line)) = hovered else {
             return;
         };
-        let Some((c, ..)) = self.blame_line(tree, editor, line) else {
-            return;
+        let (c, anchor) = match inline {
+            Some((_, _, c, anchor)) => (c, anchor),
+            None => {
+                let Some((c, ..)) = self.blame_line(tree, editor, line) else {
+                    return;
+                };
+                let anchor = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map(|e| e.annotation_rect(line))
+                    .unwrap_or_default();
+                (c, anchor)
+            }
         };
         let md = format!(
             "**{}**\n\n{} <{}> · {}\n\n`{}`{}",
@@ -29202,10 +29237,6 @@ impl Workbench {
                 String::new()
             }
         );
-        let anchor = tree
-            .get_mut_quiet::<EditorView>(editor)
-            .map(|e| e.annotation_rect(line))
-            .unwrap_or_default();
         // Issue ids and addresses as links (S24).
         let md = self.git_log.linker.borrow().1.markdown(&md);
         let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(&md, None);
@@ -39357,6 +39388,100 @@ pub(crate) mod tests {
             "{:?}",
             wb.notice
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The caret line's Git blame after it (D-1148), with the setting so:
+    /// who, how long ago and why for a committed line, Not committed yet
+    /// for one changed since, a line below an added one still its own;
+    /// with the change markers off too; nothing once the setting goes back
+    /// to the problem.
+    #[test]
+    fn the_caret_lines_blame_shows_after_it() {
+        let dir = std::env::temp_dir().join(format!("oxide-inline-blame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Ann Lee"]);
+        git(&["config", "user.email", "ann@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Initial commit"]);
+        let (dir, a) = (dir.canonicalize().unwrap(), a.canonicalize().unwrap());
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git.start_for_tests();
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        for (k, v) in [
+            (settings::AFTER_CARET_LINE, serde_json::Value::from("blame")),
+            ("git.change_markers", serde_json::Value::Bool(false)),
+        ] {
+            wb.settings.set(k, Some(v), settings::Scope::Global);
+        }
+        wb.apply_settings(&mut tree);
+        wb.open(&mut tree, &a).unwrap();
+        let ed = wb.editors.active().unwrap().editor;
+        let caret = |tree: &mut WidgetTree, line: usize| {
+            let e = tree.get_mut_quiet::<EditorView>(ed).unwrap();
+            let c = e.buffer.line_col_to_char(line, 0);
+            e.buffer.set_caret(c, false);
+        };
+        let shows = |tree: &mut WidgetTree, line: usize| {
+            let e = tree.get_mut_quiet::<EditorView>(ed).unwrap();
+            e.inline_blame(line).map(str::to_string)
+        };
+        let pump = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    line: usize,
+                    want: &dyn Fn(&str) -> bool| {
+            for _ in 0..400 {
+                // As each frame does.
+                wb.sync_minimap(tree);
+                wb.run_git(tree);
+                if shows(tree, line).is_some_and(|t| want(&t)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out: line {line} shows {:?}", shows(tree, line));
+        };
+        caret(&mut tree, 1);
+        pump(&mut wb, &mut tree, 1, &|t| {
+            t == "Ann Lee, just now • Initial commit"
+        });
+        assert!(shows(&mut tree, 0).is_none(), "the caret's line only");
+        {
+            let e = tree.get_mut_quiet::<EditorView>(ed).unwrap();
+            assert!(e.change_markers().is_empty(), "no markers with them off");
+        }
+        // A line added above the second: it isn't committed; the second
+        // (now the third) is still Ann's.
+        caret(&mut tree, 1);
+        tree.set_focus(Some(ed));
+        perform(&mut wb, &mut tree, &actions::INSERT_NEWLINE);
+        caret(&mut tree, 1);
+        pump(&mut wb, &mut tree, 1, &|t| t == inline_blame::NOT_COMMITTED);
+        caret(&mut tree, 2);
+        pump(&mut wb, &mut tree, 2, &|t| t.ends_with("• Initial commit"));
+        // Back to the problem: no blame.
+        wb.settings.set(
+            settings::AFTER_CARET_LINE,
+            Some(serde_json::Value::from("problem")),
+            settings::Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        wb.sync_minimap(&mut tree);
+        wb.run_git(&mut tree);
+        assert!(shows(&mut tree, 2).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

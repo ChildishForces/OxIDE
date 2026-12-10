@@ -558,7 +558,7 @@ impl Workbench {
         let visuals = oxide_editor::Visuals {
             line_numbers: false,
             right_margin: self.settings.bool("commit.show_margin").then_some(margin),
-            inline_problems: false,
+            after_caret_line: oxide_editor::AfterCaretLine::Nothing,
             ..Default::default()
         };
         if e.set_visuals(visuals) {
