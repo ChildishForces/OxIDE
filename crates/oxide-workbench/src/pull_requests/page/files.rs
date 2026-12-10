@@ -27,6 +27,8 @@ use crate::pr_files::{ChangedFile, Hunk, Kind, Line, parse_patch};
 pub const ROW: f32 = 20.0;
 /// A file's header's height (and the sticky one's).
 pub const HEAD: f32 = 40.0;
+/// The cards' (and the sticky header's) corner radius.
+const CORNER: f32 = 6.0;
 /// The tree's column.
 const TREE_W: f32 = 280.0;
 /// Lines shown per click on a hunk's `@@` row.
@@ -124,11 +126,19 @@ pub struct FilesUi {
     tree: WidgetId,
     scroll: WidgetId,
     doc: WidgetId,
-    /// The sticky header's holder, with the page's color behind its top
-    /// half, so the card under it doesn't show past its top corners.
+    /// The sticky header's holder (clipping), with the page's color
+    /// behind its top half, so the card under it doesn't show past its
+    /// top corners.
     sticky: WidgetId,
-    /// The sticky header itself, in its backing.
+    /// The sticky header itself, in its holder: its bottom runs past the
+    /// holder (clipped, so its bottom corners are square) except as its
+    /// card ends, where it ends with the card, its corners the card's.
     sticky_head: WidgetId,
+    /// Its bottom edge, drawn by the holder (the header's own is clipped
+    /// off), inset as the card's corners curve in under it.
+    sticky_edge: WidgetId,
+    /// How far the header runs past the holder, and the edge's inset.
+    sticky_end: (f32, f32),
     /// The tree's nodes' files (none for a folder).
     nodes: Rc<RefCell<Vec<Option<String>>>>,
     tree_key: Option<Vec<String>>,
@@ -152,21 +162,45 @@ impl FilesState {
         shared: &Rc<RefCell<Shared>>,
         n: u64,
     ) {
+        // The tab's width, centred: the page's column widens to it as the
+        // tab opens (`Page::widen`).
         let area = tree.add_child(
             host,
             Panel::new(Style {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
                 flex_basis: Dimension::length(0.0),
+                size: Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::auto(),
+                },
                 min_size: Size {
                     width: LengthPercentageAuto::length(0.0),
                     height: LengthPercentageAuto::length(0.0),
+                },
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::auto(),
+                    right: LengthPercentageAuto::auto(),
+                    top: LengthPercentageAuto::length(0.0),
+                    bottom: LengthPercentageAuto::length(0.0),
                 },
                 ..Default::default()
             }),
         );
         tree.set_hidden(area, true);
-        let top = tree.add_child(area, Panel::new(padded(column_style(12.0), 24.0, 16.0)));
+        // The page's header and tabs, where the other tabs have them.
+        let top = tree.add_child(
+            area,
+            Panel::new(Style {
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(PAGE_PAD),
+                    right: LengthPercentage::length(PAGE_PAD),
+                    top: LengthPercentage::length(24.0),
+                    bottom: LengthPercentage::length(16.0),
+                },
+                ..column_style(16.0)
+            }),
+        );
         let body = tree.add_child(
             area,
             Panel::new(Style {
@@ -182,7 +216,7 @@ impl FilesState {
                     height: LengthPercentage::length(0.0),
                 },
                 padding: oxide_ui::kit::taffy::Rect {
-                    left: LengthPercentage::length(24.0),
+                    left: LengthPercentage::length(PAGE_PAD),
                     right: LengthPercentage::length(0.0),
                     top: LengthPercentage::length(0.0),
                     bottom: LengthPercentage::length(0.0),
@@ -213,12 +247,29 @@ impl FilesState {
                 ..Default::default()
             }),
         );
+        // The filter and the tree in one bordered panel, the filter a
+        // bare field as tall as the files' headers, beside them.
+        let side = tree.add_child(
+            side,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BG)
+            .border(1.0, theme::BORDER)
+            .island(CORNER, theme::BG),
+        );
         let s = shared.clone();
         tree.add_child(
             side,
-            // As tall as the files' headers, beside them.
             SearchField::new("Filter files\u{2026}")
-                .sized(HEAD, 6.0)
+                .bare()
+                .sized(HEAD - 1.0, 0.0)
                 .on_change(move |_, text| {
                     s.borrow_mut().asks.push(PrAsk::Page(
                         n,
@@ -226,6 +277,7 @@ impl FilesState {
                     ))
                 }),
         );
+        tree.add_child(side, Hairline(theme::BORDER.into()));
         let nodes: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
         let (s, nd) = (shared.clone(), nodes.clone());
         let mut view = TreeView::new(
@@ -267,7 +319,7 @@ impl FilesState {
                 },
                 padding: oxide_ui::kit::taffy::Rect {
                     left: LengthPercentage::length(0.0),
-                    right: LengthPercentage::length(24.0),
+                    right: LengthPercentage::length(PAGE_PAD),
                     top: LengthPercentage::length(0.0),
                     bottom: LengthPercentage::length(48.0),
                 },
@@ -280,7 +332,7 @@ impl FilesState {
                 position: Position::Absolute,
                 inset: oxide_ui::kit::taffy::Rect {
                     left: LengthPercentageAuto::length(0.0),
-                    right: LengthPercentageAuto::length(24.0),
+                    right: LengthPercentageAuto::length(PAGE_PAD),
                     top: LengthPercentageAuto::length(0.0),
                     bottom: LengthPercentageAuto::auto(),
                 },
@@ -291,7 +343,8 @@ impl FilesState {
                 flex_direction: FlexDirection::Column,
                 ..Default::default()
             })
-            .over_content(),
+            .over_content()
+            .clipping(),
         );
         // The page's color behind its top half: the card it covers
         // doesn't show past its top corners, and the card's own end shows
@@ -318,12 +371,34 @@ impl FilesState {
             sticky,
             Panel::new(Style {
                 flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
+                flex_shrink: 0.0,
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::length(HEAD + CORNER),
+                },
                 ..Default::default()
             })
             .background(theme::PR_STRIP)
             .border(1.0, theme::BORDER)
-            .rounded(6.0),
+            .rounded(CORNER),
+        );
+        let sticky_edge = tree.add_child(
+            sticky,
+            Panel::new(Style {
+                position: Position::Absolute,
+                inset: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::auto(),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::length(1.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BORDER),
         );
         tree.set_hidden(sticky, true);
         self.ui = Some(FilesUi {
@@ -334,6 +409,8 @@ impl FilesState {
             doc,
             sticky,
             sticky_head,
+            sticky_edge,
+            sticky_end: (CORNER, 0.0),
             nodes,
             tree_key: None,
             cards: Vec::new(),
@@ -561,9 +638,12 @@ impl FilesState {
         // runs under it, then pushed up and out by the card's end, so it
         // never covers the next card.
         let mut shift = 0.0;
+        let mut left = CORNER;
         let sticky = under.and_then(|(p, c)| {
             let f = tree.frame(*c);
             shift = (f.y + f.h - (view.y + HEAD)).min(0.0);
+            // What's left of the card under the header's bottom.
+            left = (f.y + f.h - (view.y + HEAD)).max(0.0);
             (f.y < view.y && f.y + f.h > view.y).then(|| p.clone())
         });
         let file = sticky
@@ -571,6 +651,27 @@ impl FilesState {
             .and_then(|p| self.files.iter().flatten().find(|f| f.path == *p).cloned());
         let Some(ui) = &mut self.ui else { return };
         let shift = if file.is_some() { shift.round() } else { 0.0 };
+        // Masked by its card: square at the bottom while the card goes on
+        // under it, then ending with the card, its corners the card's.
+        let run = left.round().min(CORNER);
+        let dy = CORNER - 0.5 - run;
+        let inset = if dy > 0.0 {
+            CORNER - (CORNER * CORNER - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        if (run, inset) != ui.sticky_end {
+            ui.sticky_end = (run, inset);
+            if let Some(p) = tree.get_mut::<Panel>(ui.sticky_head) {
+                p.style.size.height = Dimension::length(HEAD + run);
+            }
+            if let Some(p) = tree.get_mut::<Panel>(ui.sticky_edge) {
+                p.style.inset.left = LengthPercentageAuto::length(inset);
+                p.style.inset.right = LengthPercentageAuto::length(inset);
+            }
+            let f = tree.frame(ui.sticky);
+            tree.invalidate(f);
+        }
         if shift != ui.sticky_shift {
             let before = b.tree.frame(ui.sticky);
             ui.sticky_shift = shift;
@@ -823,7 +924,7 @@ impl Builder<'_> {
         for c in self.tree.children(doc).to_vec() {
             self.tree.remove(c);
         }
-        self.compact_header(top, d);
+        self.header(top, d);
         let row = self.tabs(top, d, Tab::Files);
         self.files_tools(row, page);
         let fs = &page.files;
@@ -880,46 +981,6 @@ impl Builder<'_> {
             ui.seen_offset = None;
             ui.sticky_shows = None;
         }
-    }
-
-    /// The header in a line, as GitHub's over its files: the state, the
-    /// title and number, who wants to merge what.
-    fn compact_header(&mut self, parent: WidgetId, d: &PrPage) {
-        let pr = &d.pr;
-        let line = self.panel(parent, wrap_style(8.0));
-        let (state, fill) = match pr.status() {
-            "Merged" => ("Merged", theme::PR_MERGED),
-            "Closed" => ("Closed", theme::PR_CLOSED),
-            "Draft" => ("Draft", theme::PR_DRAFT),
-            _ => ("Open", theme::PR_OPEN),
-        };
-        self.add(
-            line,
-            Chip::new(state)
-                .fill(fill)
-                .color(theme::PR_PILL_TEXT)
-                .bold()
-                .height(24.0),
-        );
-        self.add(line, Label::new(pr.title.clone()).size(16.0).bold());
-        self.add(
-            line,
-            Label::new(format!("#{}", pr.number))
-                .size(16.0)
-                .color(theme::TEXT_MUTED),
-        );
-        self.add(line, bold(pr.author.clone()));
-        self.add(
-            line,
-            muted(if pr.merged {
-                "merged into"
-            } else {
-                "wants to merge into"
-            }),
-        );
-        self.branch(line, &pr.base_ref);
-        self.add(line, muted("from"));
-        self.branch(line, &pr.head_ref);
     }
 
     /// At the tabs' right, for the files: how many you've viewed, and
@@ -1607,6 +1668,7 @@ impl Widget for PatchView {
         let (nw, gutter) = (self.number_w(), self.gutter());
         let style = mono();
         let dragged = self.dragged();
+        let mut plus = None;
         for i in self.range.clone() {
             let r = self.row_rect(b, i);
             if !cx.scene.shows(r) {
@@ -1732,22 +1794,26 @@ impl Widget for PatchView {
                     }
                     cx.text.paint_line(cx.scene, l, (x0, text_y(l.height)));
                     cx.scene.pop_clip();
-                    // The hovered line's `+`.
                     if self.can_comment
                         && (self.hover == Some(i) && self.press.is_none() || self.press == Some(i))
                     {
-                        let p = self.plus_rect(b, i);
-                        cx.scene
-                            .quad(Quad::fill(p, theme::ACCENT.get()).rounded(4.0));
-                        let c = theme::TEXT_ON_ACCENT.get();
-                        let (cx0, cy0) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
-                        cx.scene
-                            .quad(Quad::fill(Rect::new(cx0 - 4.5, cy0 - 0.75, 9.0, 1.5), c));
-                        cx.scene
-                            .quad(Quad::fill(Rect::new(cx0 - 0.75, cy0 - 4.5, 1.5, 9.0), c));
+                        plus = Some(self.plus_rect(b, i));
                     }
                 }
             }
+        }
+        // The hovered line's `+`, on a layer of its own: over the line's
+        // marker and code (a layer draws its quads before its glyphs).
+        if let Some(p) = plus {
+            cx.scene.push_layer();
+            cx.scene
+                .quad(Quad::fill(p, theme::ACCENT.get()).rounded(4.0));
+            let c = theme::TEXT_ON_ACCENT.get();
+            let (cx0, cy0) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+            cx.scene
+                .quad(Quad::fill(Rect::new(cx0 - 4.5, cy0 - 0.75, 9.0, 1.5), c));
+            cx.scene
+                .quad(Quad::fill(Rect::new(cx0 - 0.75, cy0 - 4.5, 1.5, 9.0), c));
         }
     }
 

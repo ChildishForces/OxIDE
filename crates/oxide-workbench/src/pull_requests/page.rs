@@ -39,6 +39,8 @@ pub use files::FilesAsk;
 /// The page's column at its widest, padding included (GitHub's 1280 px
 /// container).
 pub const PAGE_WIDTH: f32 = 1280.0;
+/// The page's column's padding at either side.
+const PAGE_PAD: f32 = 32.0;
 /// The sidebar's width beside the timeline.
 const SIDEBAR_W: f32 = 256.0;
 /// Narrower than this, the sidebar goes above the timeline.
@@ -133,6 +135,9 @@ pub struct Page {
     row: Option<(WidgetId, WidgetId)>,
     narrow: Option<bool>,
     pub tab: Tab,
+    /// The column widening to the tab's width (to Files changed, true)
+    /// or narrowing back to the page's, since when.
+    widen: Option<(std::time::Instant, bool)>,
     preview: bool,
     resolved_open: HashSet<String>,
     checks_open: bool,
@@ -210,6 +215,7 @@ impl Page {
             row: None,
             narrow: None,
             tab: Tab::Conversation,
+            widen: None,
             preview: false,
             resolved_open: HashSet::new(),
             checks_open: false,
@@ -327,7 +333,13 @@ impl Page {
             return;
         }
         match ask {
-            PageAsk::Tab(t) => self.tab = t,
+            PageAsk::Tab(t) => {
+                // To or from Files changed: the column widens or narrows.
+                if (t == Tab::Files) != (self.tab == Tab::Files) {
+                    self.widen = Some((std::time::Instant::now(), t == Tab::Files));
+                }
+                self.tab = t;
+            }
             PageAsk::Preview(p) => self.preview = p,
             PageAsk::Resolved(id) => {
                 if !self.resolved_open.remove(&id) {
@@ -473,6 +485,7 @@ impl Page {
     /// Each frame: Files changed's sticky header and the tree follow the
     /// scroll.
     pub fn frame(&mut self, tree: &mut WidgetTree, shared: &Rc<RefCell<Shared>>, env: &Env) {
+        self.widen(tree);
         if self.tab != Tab::Files {
             return;
         }
@@ -483,6 +496,59 @@ impl Page {
         }
         let mut b = Builder::new(tree, shared, env, &self.data.pr);
         self.files.frame_with(&mut b);
+    }
+
+    /// The column's width: the page's (1280 px at most) on the other
+    /// tabs, the tab's on Files changed, eased from one to the other as
+    /// the tab changes; a frame at a time until it's there.
+    fn widen(&mut self, tree: &mut WidgetTree) {
+        let full = tree.frame(self.host).w;
+        let (w, more) = match self.widen {
+            Some((since, wide)) if full > PAGE_WIDTH => {
+                let d = theme::motion::duration(theme::motion::WIDEN);
+                let t = if d.is_zero() {
+                    1.0
+                } else {
+                    (since.elapsed().as_secs_f32() / d.as_secs_f32()).min(1.0)
+                };
+                let e = theme::motion::EASE_TRAVEL.at(t);
+                let (a, z) = if wide {
+                    (PAGE_WIDTH, full)
+                } else {
+                    (full, PAGE_WIDTH)
+                };
+                (Some((a + (z - a) * e).round()), t < 1.0)
+            }
+            _ => (None, false),
+        };
+        if !more {
+            self.widen = None;
+        }
+        let max = |w: Option<f32>| match w {
+            Some(w) => LengthPercentageAuto::length(w),
+            None => LengthPercentageAuto::auto(),
+        };
+        // At rest: the page's column at 1280 px, Files changed's at the
+        // tab's whole width.
+        let (doc, area) = match w {
+            Some(w) => (Some(w), Some(w)),
+            None => (Some(PAGE_WIDTH), None),
+        };
+        let area_id = self.files.ui.as_ref().map(|u| u.area);
+        for (id, w) in [(Some(self.doc), doc), (area_id, area)] {
+            let Some(id) = id else { continue };
+            // Measured again only when it changes.
+            let same = tree
+                .get_mut_quiet::<Panel>(id)
+                .is_none_or(|p| p.style.max_size.width == max(w));
+            if !same && let Some(p) = tree.get_mut::<Panel>(id) {
+                p.style.max_size.width = max(w);
+            }
+        }
+        if more {
+            let f = tree.frame(self.host);
+            tree.invalidate_at(f, std::time::Instant::now() + theme::motion::FRAME);
+        }
     }
 
     /// Files changed's files read (or why not).
@@ -634,6 +700,8 @@ impl Page {
         } else if let Some(f) = field {
             tree.set_focus(Some(f));
         }
+        // The first frame at the width it eases from.
+        self.widen(tree);
         tree.set_needs_layout();
     }
 }
@@ -698,8 +766,8 @@ fn page_style() -> Style {
             bottom: LengthPercentageAuto::length(0.0),
         },
         padding: oxide_ui::kit::taffy::Rect {
-            left: pad(32.0),
-            right: pad(32.0),
+            left: pad(PAGE_PAD),
+            right: pad(PAGE_PAD),
             top: pad(24.0),
             bottom: pad(48.0),
         },
