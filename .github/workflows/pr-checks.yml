@@ -7,9 +7,16 @@
 # Formatting on Linux (it builds nothing); lints and tests on macOS, the
 # platform OxIDE is built for first (D-003), as the DMG is. The title is
 # checked by pr-title.yml.
+#
+# It runs on main too, after each merge, only to save the build caches
+# there: a pull request can restore main's caches but not another pull
+# request's, and pull requests don't save their own, so their caches
+# don't push main's out of the repository's 10 GB (D-1164).
 name: PR Checks
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
@@ -18,10 +25,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its run still going.
+# A new push to a pull request cancels its run still going; main's runs
+# finish, to save their caches.
 concurrency:
   group: pr-checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,6 +59,7 @@ jobs:
         with:
           shared-key: clippy
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --release --all-targets -- -D warnings
 
   # The tests run once, instrumented (cargo llvm-cov), so the same run gives
@@ -81,6 +90,7 @@ jobs:
         with:
           shared-key: test-coverage
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run the tests, instrumented
         id: tests
