@@ -691,23 +691,16 @@ impl Reader<'_> {
                 _ => merged.push(r),
             }
         }
-        // One sweep: the addresses come in order too.
+        // The prose between them, each stretch scanned on its own: an
+        // address ends where code or a link follows without a space, and
+        // the next one may come straight after.
         let mut found = Vec::new();
-        let mut k = 0;
-        for r in bare_urls(&self.text) {
-            while merged.get(k).is_some_and(|m| m.end <= r.start) {
-                k += 1;
+        let mut from = 0;
+        for m in merged.iter().chain([&(self.text.len()..self.text.len())]) {
+            if from < m.start {
+                found.extend(bare_urls(&self.text, from..m.start));
             }
-            let end = match merged.get(k) {
-                Some(m) if m.start <= r.start => continue,
-                // Up to code or a link that follows without a space.
-                Some(m) => m.start.min(r.end),
-                None => r.end,
-            };
-            let end = r.start + url_len(&self.text[r.start..end]);
-            if end > r.start {
-                found.push(r.start..end);
-            }
+            from = from.max(m.end);
         }
         if found.is_empty() {
             return;
@@ -1584,9 +1577,14 @@ type WordAt = (usize, Option<usize>, Range<usize>);
 /// The web addresses (`http://`, `https://`) written out in `text`, as
 /// GitHub's autolinks find them (D-1161): from the scheme to the next space
 /// or `<`, less trailing punctuation and a `)` that closes no `(` in it.
-fn bare_urls(text: &str) -> Vec<Range<usize>> {
+///
+/// Only within `within` of `text`: each address ends by its end at the
+/// latest (where code or a link begins), and whether one starts a word is
+/// judged by the text before it, outside `within` too.
+fn bare_urls(text: &str, within: Range<usize>) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let mut from = 0;
+    let mut from = within.start;
+    let text = &text[..within.end];
     while let Some(i) = text[from..].find("http").map(|i| from + i) {
         let rest = &text[i..];
         let scheme = ["https://", "http://"]
@@ -4842,7 +4840,10 @@ mod tests {
     #[test]
     fn bare_web_addresses_are_links() {
         let found = |t: &str| -> Vec<String> {
-            bare_urls(t).into_iter().map(|r| t[r].to_string()).collect()
+            bare_urls(t, 0..t.len())
+                .into_iter()
+                .map(|r| t[r].to_string())
+                .collect()
         };
         assert_eq!(
             found("See https://a.io/x, and (http://b.io/wiki/F_(x)). Done."),
@@ -4888,6 +4889,11 @@ mod tests {
         assert_eq!(
             links("[https://a.io](https://a.io/real) and <https://b.io>"),
             ["https://a.io/real", "https://b.io"]
+        );
+        // An address cut short by code, and another straight after it.
+        assert_eq!(
+            links("https://a.io/`code`(https://b.io/)"),
+            ["https://a.io/", "https://b.io/"]
         );
         // The text around keeps its place: the link is the address.
         let p = DocPopup::new("Go to https://a.io now", None);

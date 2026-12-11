@@ -374,6 +374,18 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
+/// A `file://` URL's path as a path: on Windows, `file:///C:/x`'s path is
+/// `/C:/x`, and the `/` before its drive isn't part of it (as
+/// `oxide_net`'s file URLs have it).
+fn without_drive_slash(path: String, windows: bool) -> String {
+    let b = path.as_bytes();
+    if windows && b.len() > 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path[1..].to_string()
+    } else {
+        path
+    }
+}
+
 /// A link clicked in a message (D-1161): a web page goes to the browser; a
 /// file (`file://`, absolute, or relative to the session's folder `root`)
 /// opens in an editor, at the line its link names (`#L12`, `#L12-L20`,
@@ -401,6 +413,11 @@ fn open_link(url: &str, root: &Path) -> Option<Effect> {
     }
     let (path, frag) = raw.split_once('#').unwrap_or((raw, ""));
     let path = media::percent_decode(path);
+    let path = if url.starts_with("file://") {
+        without_drive_slash(path, cfg!(windows))
+    } else {
+        path
+    };
     // `#L12`, `#L12-L20`, `#L12C5`: GitHub's and editors' line anchors.
     let mut at = frag.strip_prefix('L').and_then(|l| {
         let l = l.split('-').next()?;
@@ -10769,6 +10786,14 @@ done"#,
             at("src/../src/main.rs:2"),
             Some((main.clone(), Some((1, 0))))
         );
+        // `file:///C:/x` is `C:/x` on Windows, and the path as it is
+        // elsewhere.
+        assert_eq!(without_drive_slash("/C:/w/a.rs".into(), true), "C:/w/a.rs");
+        assert_eq!(
+            without_drive_slash("/C:/w/a.rs".into(), false),
+            "/C:/w/a.rs"
+        );
+        assert_eq!(without_drive_slash("/usr/a.rs".into(), true), "/usr/a.rs");
         // `..` after a symbolic link goes up from where it points.
         #[cfg(unix)]
         {
