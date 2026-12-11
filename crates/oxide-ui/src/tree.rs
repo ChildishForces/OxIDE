@@ -1067,6 +1067,10 @@ pub struct TreeView {
     search_matched: bool,
     /// When the search field's caret blink last restarted.
     blink_epoch: std::time::Instant,
+    /// Whether the search field was last drawn focused (the tree and its
+    /// window): the blink restarts when it becomes so, the window's
+    /// return included, which sends the tree no `FocusGained`.
+    search_drawn_focused: bool,
     /// Bounds of the whole view (logical px), set by draw and events.
     pub bounds: Rect,
     style: TextStyle,
@@ -1320,6 +1324,7 @@ impl TreeView {
             search: None,
             search_matched: true,
             blink_epoch: std::time::Instant::now(),
+            search_drawn_focused: false,
             bounds: Rect::default(),
             style: TextStyle {
                 family: theme::ui_font().into(),
@@ -2907,6 +2912,11 @@ impl Widget for TreeView {
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
             // The caret blinks while the tree has the focus (D-1165).
             let mut show_caret = false;
+            if focused && !self.search_drawn_focused {
+                // Back from another window or app: the caret shows solid.
+                self.blink_epoch = std::time::Instant::now();
+            }
+            self.search_drawn_focused = focused;
             if focused {
                 let blink = theme::motion::CARET_BLINK;
                 let phase = self.blink_epoch.elapsed().as_millis() / blink.as_millis();
@@ -4138,6 +4148,45 @@ mod tests {
                 "{action:?} repaints the field: {damage:?}"
             );
         }
+    }
+
+    /// The window coming back shows the search caret solid: the blink
+    /// restarts though the tree gets no `FocusGained` (D-1165).
+    #[test]
+    fn the_search_caret_shows_when_the_window_returns() {
+        use crate::kit::WidgetTree;
+        use oxide_render::{Scene, TextSystem};
+        use std::time::{Duration, Instant};
+        let mut text = TextSystem::new();
+        let mut scene = Scene::new(1.0);
+        let mut view = sample();
+        view.search = Some(TextInput {
+            text: "x".into(),
+            caret: 1,
+            ..Default::default()
+        });
+        view.search_edited();
+        let mut t = WidgetTree::new();
+        let id = t.add(view);
+        t.set_root(id);
+        t.layout((300.0, 300.0), 1.0, &mut text);
+        t.set_focus(Some(id));
+        t.set_window_focused(true);
+        t.paint(&mut scene, &mut text);
+        // Away mid-blink, in an off phase.
+        t.set_window_focused(false);
+        t.invalidate_all();
+        t.paint(&mut scene, &mut text);
+        let away = Instant::now() - Duration::from_millis(600);
+        t.get_mut_quiet::<TreeView>(id).unwrap().blink_epoch = away;
+        // Back: the host repaints the focused widget, nothing more.
+        t.set_window_focused(true);
+        let frame = t.frame(id);
+        t.invalidate(frame);
+        t.paint(&mut scene, &mut text);
+        let epoch = t.get_mut_quiet::<TreeView>(id).unwrap().blink_epoch;
+        assert!(epoch > away, "the blink restarted");
+        assert!(epoch.elapsed() < theme::motion::CARET_BLINK, "on phase");
     }
 
     /// Rows' tints are resolved colours: a theme switch asks for them
