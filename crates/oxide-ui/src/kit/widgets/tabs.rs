@@ -2298,15 +2298,20 @@ mod tests {
         let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1);
         tree.mouse_moved((r.x + 10.0, r.y + r.h / 2.0));
         let x2 = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
-        // Started by the first frame, part way a moment later (D-441).
+        // Started by the first frame, not jumped (D-441): on its way from
+        // closed to open. Read from the animation, not a moment's width:
+        // a slow, coverage-instrumented CI runner's frames are further
+        // apart than the whole reveal.
         paint(&mut tree);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        paint(&mut tree);
-        let mid = w(&mut tree, 1);
-        assert!(
-            mid > natural(&mut tree, 1) && mid < natural(&mut tree, 1) + room,
-            "{mid}"
-        );
+        {
+            let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+            assert!(
+                matches!(b.reveal_anim[1], Some((from, to, _)) if from == 0.0 && to == 1.0),
+                "{:?}",
+                b.reveal_anim[1]
+            );
+            assert!(b.reveal[1] < 1.0, "{}", b.reveal[1]);
+        }
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(10));
             paint(&mut tree);
