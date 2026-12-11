@@ -100,7 +100,7 @@ The latest reply has **Copy**, **Quote Reply** and **Fork**. Right-click any mes
 
 Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
 
-You can also click a link in a message or a plan. A web address opens in your browser, including one the agent writes out without making it a link. A link to a file opens it in an editor, at the line the link names (`src/main.rs:12`, `src/main.rs#L12`), and a link to a folder shows the folder in your file manager.
+You can also click a link in a message or a plan. A web address opens in your browser. An address the agent writes out in its text without making it a link works too, if it starts with `http://` or `https://`; addresses in code don't. A link to a file opens it in an editor, at the line the link names (`src/main.rs:12`, `src/main.rs#L12`), and a link to a folder shows the folder in your file manager.
 
 ## Adding files and selections to the chat
 

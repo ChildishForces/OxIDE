@@ -665,8 +665,66 @@ impl Reader<'_> {
     }
 
     /// The text read so far as a block (images before it first).
+    /// Web addresses written out in the prose read so far made links
+    /// (GitHub's autolinks, D-1161): over the whole paragraph or cell, as
+    /// the parser splits text at entities (`&amp;`); never in code or in a
+    /// link already.
+    fn autolink(&mut self) {
+        let taken = |r: &Range<usize>, at: usize| r.start <= at && at < r.end;
+        let mut found = Vec::new();
+        for r in bare_urls(&self.text) {
+            let busy = |at: usize| {
+                self.links.iter().any(|(l, _)| taken(l, at))
+                    || self
+                        .spans
+                        .iter()
+                        .any(|(sp, st)| st.family.is_some() && taken(sp, at))
+            };
+            if busy(r.start) {
+                continue;
+            }
+            // Up to code or a link that follows without a space.
+            let end = (r.start..r.end).find(|&at| busy(at)).unwrap_or(r.end);
+            let end = r.start + url_len(&self.text[r.start..end]);
+            if end > r.start {
+                found.push(r.start..end);
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let mut spans = Vec::with_capacity(self.spans.len() + 2 * found.len());
+        for (sp, st) in std::mem::take(&mut self.spans) {
+            let mut at = sp.start;
+            for u in found
+                .iter()
+                .filter(|u| u.start < sp.end && sp.start < u.end)
+            {
+                let (a, b) = (u.start.max(at), u.end.min(sp.end));
+                if at < a {
+                    spans.push((at..a, st));
+                }
+                let mut linked = st;
+                linked.color = LINK.get();
+                linked.underline = true;
+                spans.push((a..b, linked));
+                at = b;
+            }
+            if at < sp.end {
+                spans.push((at..sp.end, st));
+            }
+        }
+        self.spans = spans;
+        for u in found {
+            let url = self.text[u.clone()].to_string();
+            self.links.push((u, url));
+        }
+        self.links.sort_by_key(|(r, _)| r.start);
+    }
+
     fn flush(&mut self) {
         self.flush_images();
+        self.autolink();
         let indent = self.indent();
         let t = self.text.trim_end().to_string();
         // A list item's bullet comes off its text (it's drawn apart).
@@ -717,28 +775,7 @@ impl Reader<'_> {
             self.flush_images();
         }
         let is_code = is_code || self.mono > 0;
-        // A web address written out in prose is a link (GitHub's
-        // autolinks, D-1161).
-        if !is_code && self.urls.is_empty() {
-            let mut at = 0;
-            for r in bare_urls(t) {
-                self.push_run(&t[at..r.start], false, None);
-                self.push_run(&t[r.clone()], false, Some(t[r.clone()].to_string()));
-                at = r.end;
-            }
-            self.push_run(&t[at..], false, None);
-        } else {
-            let url = self.urls.last().cloned();
-            self.push_run(t, is_code, url);
-        }
-    }
-
-    /// A run of prose or code at the current style, a link to `url` if
-    /// it's one.
-    fn push_run(&mut self, t: &str, is_code: bool, url: Option<String>) {
-        if t.is_empty() {
-            return;
-        }
+        let url = self.urls.last().cloned();
         let link = url.is_some();
         let start = self.text.len();
         self.text.push_str(t);
@@ -823,6 +860,7 @@ impl Reader<'_> {
                 for img in std::mem::take(&mut self.pending) {
                     self.push_text(&img.alt, false);
                 }
+                self.autolink();
                 if let Some((_, _, row, _)) = self.table.as_mut() {
                     let t = self.text.trim_end().to_string();
                     let len = t.len();
@@ -1539,27 +1577,37 @@ fn bare_urls(text: &str) -> Vec<Range<usize>> {
             from = i + 4;
             continue;
         };
-        let mut end = i + rest
+        let end = i + rest
             .find(|c: char| c.is_whitespace() || c == '<')
             .unwrap_or(rest.len());
-        loop {
-            let url = &text[i..end];
-            let Some(last) = url.chars().next_back() else {
-                break;
-            };
-            let unbalanced = last == ')' && url.matches(')').count() > url.matches('(').count();
-            if unbalanced || "?!.,:;*_~'\"".contains(last) {
-                end -= last.len_utf8();
-            } else {
-                break;
-            }
-        }
+        let end = i + url_len(&text[i..end]);
         if end > i + scheme {
             out.push(i..end);
         }
         from = end.max(i + scheme);
     }
     out
+}
+
+/// How much of `url` is the address: less trailing punctuation, and a
+/// `)` that closes no `(` in it (GitHub's rule). Linear: the brackets are
+/// counted once, then as each is cut.
+fn url_len(url: &str) -> usize {
+    let (open, mut close) = url.bytes().fold((0usize, 0usize), |(o, c), b| match b {
+        b'(' => (o + 1, c),
+        b')' => (o, c + 1),
+        _ => (o, c),
+    });
+    let mut end = url.len();
+    while let Some(last) = url[..end].chars().next_back() {
+        if last == ')' && close > open {
+            close -= 1;
+        } else if !"?!.,:;*_~'\"".contains(last) {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    end
 }
 
 /// A place in the text (D-359): a laid block, its code line (0 for
@@ -4704,12 +4752,22 @@ mod tests {
         );
         assert_eq!(found("https://c.io/q?a=1!"), ["https://c.io/q?a=1"]);
         assert!(found("xhttp://no.io https:// http").is_empty());
+        // Trimming is linear: 64,000 closers at once.
+        let many = format!("https://a.io/{}", ")".repeat(64_000));
+        let t = std::time::Instant::now();
+        assert_eq!(found(&many), ["https://a.io/"]);
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
         let links = |md: &str| -> Vec<String> {
             DocPopup::new(md, None)
                 .blocks
                 .iter()
                 .flat_map(|b| match b {
                     Block::Text { links, .. } => links.iter().map(|(_, u)| u.clone()).collect(),
+                    Block::Table { rows, .. } => rows
+                        .iter()
+                        .flatten()
+                        .flat_map(|c| c.links.iter().map(|(_, u)| u.clone()))
+                        .collect(),
                     _ => Vec::new(),
                 })
                 .collect()
@@ -4718,6 +4776,16 @@ mod tests {
             links("Opened https://github.com/o/r/pull/3."),
             ["https://github.com/o/r/pull/3"]
         );
+        // The parser splits text at an entity: the address is one link.
+        assert_eq!(
+            links("See https://a.io/?a=1&amp;b=2 now"),
+            ["https://a.io/?a=1&b=2"]
+        );
+        assert_eq!(
+            links("| x |\n|---|\n| https://a.io/t |"),
+            ["https://a.io/t"]
+        );
+        assert_eq!(links("**https://a.io/b** then `code`"), ["https://a.io/b"]);
         assert!(links("Run `curl https://x.io`.\n\n```\nhttps://y.io\n```").is_empty());
         assert_eq!(
             links("[https://a.io](https://a.io/real) and <https://b.io>"),

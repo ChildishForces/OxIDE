@@ -348,6 +348,24 @@ fn open_media(path: &Path) -> Option<Effect> {
     (!oxide_ui::open_file(path)).then(|| Effect::Notice(format!("Can't open {}", path.display())))
 }
 
+/// `path` with its `.` and `..` worked out, without asking the disk.
+fn normalized(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A link clicked in a message (D-1161): a web page goes to the browser; a
 /// file (`file://`, absolute, or relative to the session's folder `root`)
 /// opens in an editor, at the line its link names (`#L12`, `#L12-L20`,
@@ -407,7 +425,9 @@ fn open_link(url: &str, root: &Path) -> Option<Effect> {
             at = Some((l, c));
         }
     }
-    let file = resolve(&file);
+    // `..` worked out, so a link out of the project is seen to be (and
+    // opens read-only, as any file outside it does).
+    let file = normalized(&resolve(&file));
     if !file.exists() {
         return Some(Effect::Notice(format!("Can't find {}", file.display())));
     }
@@ -1279,6 +1299,10 @@ struct SubagentTab {
     seen: u64,
     running: bool,
     title: String,
+    /// Where its session works (its worktree, or its project): what its
+    /// links' paths are relative to, kept should its session's tab close
+    /// (D-1161).
+    cwd: PathBuf,
 }
 
 /// A row of Agent Sessions' tree, by node.
@@ -3520,9 +3544,11 @@ impl Agents {
                 icon,
             }];
         }
-        let Some(c) = self.chats.iter().find(|c| c.container == chat) else {
+        let Some(i) = self.chats.iter().position(|c| c.container == chat) else {
             return Vec::new();
         };
+        let cwd = self.cwd_of(i);
+        let c = &self.chats[i];
         let mut log = Log::default();
         let Some((kind, asked, running)) = c.log.subagent_log(launch, &mut log) else {
             return Vec::new();
@@ -3545,6 +3571,7 @@ impl Agents {
             seen,
             running,
             title: title.clone(),
+            cwd,
         });
         vec![Effect::ShowTab {
             container,
@@ -3584,10 +3611,7 @@ impl Agents {
                         steps: vec![step],
                     }),
                     ChatClick::ReviewFiles(files) => out.push(Effect::ReviewAll(files)),
-                    ChatClick::OpenLink(url) => {
-                        let root = chat.and_then(|c| c.home.as_deref()).unwrap_or(&self.root);
-                        out.extend(open_link(&url, root));
-                    }
+                    ChatClick::OpenLink(url) => out.extend(open_link(&url, &t.cwd)),
                     ChatClick::Message(i, MessageAct::Copy) => {
                         if let Some(Entry::User { text, .. } | Entry::Agent { text }) =
                             t.log.entries.get(i)
@@ -4771,10 +4795,9 @@ impl Agents {
                 // Saved where the agent can read it, then attached as any
                 // file (D-285).
                 ChatClick::OpenMedia(path) => out.extend(open_media(&path)),
-                ChatClick::OpenLink(url) => {
-                    let root = self.chats[i].home.as_deref().unwrap_or(&self.root);
-                    out.extend(open_link(&url, root));
-                }
+                // Relative to where the session works: its worktree's
+                // files, not the checkout's.
+                ChatClick::OpenLink(url) => out.extend(open_link(&url, &self.cwd_of(i))),
                 ChatClick::PasteImage(png) => match save_pasted_image(&png) {
                     Ok(path) => self.attach(i, Attachment::File(path)),
                     Err(e) => out.push(Effect::Notice(format!("Can't attach the image: {e}"))),
@@ -10732,6 +10755,12 @@ done"#,
             Some((main.clone(), Some((1, 0))))
         );
         assert_eq!(at("my%20file.md"), Some((root.join("my file.md"), None)));
+        assert_eq!(at("src/main.rs#L4C7"), Some((main.clone(), Some((3, 6)))));
+        // `..` worked out: the path is the file's, not one through `src`.
+        assert_eq!(
+            at("src/../src/main.rs:2"),
+            Some((main.clone(), Some((1, 0))))
+        );
         assert!(open_link("#usage", &root).is_none());
         assert!(matches!(
             open_link("src/gone.rs:3", &root),
