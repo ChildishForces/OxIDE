@@ -1457,6 +1457,11 @@ pub(super) struct Log {
     /// another clears its selection, so the log shows one, the one ⌘C
     /// copies.
     selected_doc: Option<WidgetId>,
+    /// The entry each entry's widgets show, by the widget built for it
+    /// (its fold's key: `step:3`, `sub:<launch>:2`, `report:<launch>`):
+    /// a rebuilt row's views pair with the same entry's, not another's
+    /// with the same text.
+    origins: RefCell<std::collections::HashMap<WidgetId, String>>,
 }
 
 /// A subagent as Agent Sessions lists it: under its session, or under
@@ -2080,7 +2085,13 @@ impl Log {
                     // Only the same row (its key) rebuilt: another one
                     // in its place may show the same text.
                     if old.key == spec_key {
-                        carry_selection(tree, old.widget, w, &mut self.selected_doc);
+                        carry_selection(
+                            tree,
+                            old.widget,
+                            w,
+                            &self.origins.borrow(),
+                            &mut self.selected_doc,
+                        );
                     }
                     tree.remove(old.widget);
                 }
@@ -2096,6 +2107,7 @@ impl Log {
                 tree.remove(old.widget);
             }
             self.shown = next;
+            self.origins.borrow_mut().retain(|w, _| tree.contains(*w));
             tree.set_needs_layout();
         }
         self.one_selection(tree, doc);
@@ -2249,6 +2261,20 @@ impl Log {
     }
 
     fn build_entry(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        i: usize,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        let w = self.entry_widgets(tree, parent, i, clicks, busy, root);
+        self.origins.borrow_mut().insert(w, format!("step:{i}"));
+        w
+    }
+
+    fn entry_widgets(
         &self,
         tree: &mut WidgetTree,
         parent: WidgetId,
@@ -2499,6 +2525,9 @@ impl Log {
                 if let Some(r) = self.reports.get(&call.id) {
                     let column = tree.add_child(body, Panel::new(column_style(4.0)));
                     tree.add_child(column, DocPopup::embedded(r, None));
+                    self.origins
+                        .borrow_mut()
+                        .insert(column, format!("report:{}", call.id));
                 } else if !self.background.contains_key(&call.id) {
                     tool_body(tree, body, call, clicks);
                 }
@@ -2525,7 +2554,7 @@ impl Log {
         let c = clicks.clone();
         let kk = key.clone();
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(kk.clone()));
-        match e {
+        let w = match e {
             Entry::Agent { text } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
                 tree.add_child(column, DocPopup::embedded(text, None));
@@ -2538,7 +2567,9 @@ impl Log {
                 self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
             }
             _ => tree.add_child(parent, Panel::new(column_style(0.0))),
-        }
+        };
+        self.origins.borrow_mut().insert(w, key);
+        w
     }
 
     /// What a row's widgets depend on besides its entries: the work of
@@ -2736,13 +2767,16 @@ pub(super) fn docs_in(tree: &mut WidgetTree, row: WidgetId, out: &mut Vec<Widget
 }
 
 /// A row rebuilt (a reply no longer the latest loses its actions; a turn
-/// ends): each of its Markdown views showing the same text as before
-/// keeps what was selected in it, and focus if it had it, so ⌘C still
-/// copies it.
+/// ends; a step in it opens): each of its Markdown views keeps what was
+/// selected in it, and focus if it had it, so ⌘C still copies it. Views
+/// pair by the entry they show (`origins`) and their place among its
+/// views, then only if they show the same text: a step opened before
+/// another with the same output doesn't take its selection.
 fn carry_selection(
     tree: &mut WidgetTree,
     old: WidgetId,
     new: WidgetId,
+    origins: &std::collections::HashMap<WidgetId, String>,
     selected_doc: &mut Option<WidgetId>,
 ) {
     let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -2751,8 +2785,12 @@ fn carry_selection(
         return;
     }
     docs_in(tree, new, &mut after);
+    let after = identities(tree, &after, origins);
     let focused = tree.focused();
-    for (b, a) in before.into_iter().zip(after) {
+    for (id, b) in identities(tree, &before, origins) {
+        let Some(&(_, a)) = after.iter().find(|(i, _)| *i == id) else {
+            continue;
+        };
         let Some(from) = tree.get_mut_quiet::<DocPopup>(b) else {
             continue;
         };
@@ -2773,6 +2811,34 @@ fn carry_selection(
             tree.set_focus_in_place(Some(a));
         }
     }
+}
+
+/// Each view in `docs` (a row's, in order) by what it shows: the entry
+/// it's part of (its nearest tagged ancestor in `origins`, none for a
+/// row's own) and its place among that entry's views.
+fn identities(
+    tree: &WidgetTree,
+    docs: &[WidgetId],
+    origins: &std::collections::HashMap<WidgetId, String>,
+) -> Vec<((Option<String>, usize), WidgetId)> {
+    let mut seen: std::collections::HashMap<Option<String>, usize> = Default::default();
+    docs.iter()
+        .map(|&d| {
+            let mut w = Some(d);
+            let origin = loop {
+                match w {
+                    None => break None,
+                    Some(x) => match origins.get(&x) {
+                        Some(o) => break Some(o.clone()),
+                        None => w = tree.parent(x),
+                    },
+                }
+            };
+            let n = seen.entry(origin.clone()).or_default();
+            *n += 1;
+            ((origin, *n - 1), d)
+        })
+        .collect()
 }
 
 /// The first Markdown view in a row (a reply's, inside its menu holder
@@ -3683,6 +3749,74 @@ pub(super) mod tests {
             1,
             "{labels:?}"
         );
+    }
+
+    /// A step opened in a run, before another with the same output that
+    /// you'd selected in: the selection stays with the step it was in.
+    #[test]
+    fn a_selection_stays_with_its_step_when_another_opens() {
+        let out = |id: &str| {
+            let Entry::Tool { mut call, at, done } = tool("read", "completed") else {
+                unreachable!()
+            };
+            call.id = id.into();
+            call.output = Some("same output".into());
+            Entry::Tool { call, at, done }
+        };
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        tree.set_root(doc);
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let mut log = Log::for_agent("Stand-in");
+        log.push(user());
+        log.push(out("a"));
+        log.push(out("b"));
+        log.push(agent("done"));
+        let run = log
+            .specs(true, Path::new("/p"))
+            .into_iter()
+            .find_map(|s| match s.row {
+                Row::Run(a, _) => Some(a),
+                _ => None,
+            })
+            .expect("a run");
+        log.open.insert(format!("run:{run}"));
+        log.open.insert(format!("step:{}", run + 1));
+        log.dirty = true;
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree, log: &mut Log| {
+            // Working: the turn's steps stay in sight, not folded.
+            log.sync(tree, doc, &clicks, true, Path::new("/p"));
+            tree.layout((900.0, 800.0), 2.0, &mut text);
+        };
+        frame(&mut tree, &mut log);
+        let outputs = |tree: &mut WidgetTree| {
+            let mut all = Vec::new();
+            docs_in(tree, doc, &mut all);
+            all.retain(|&d| {
+                tree.get_mut_quiet::<DocPopup>(d)
+                    .is_some_and(|p| p.plain_text().contains("same output"))
+            });
+            all
+        };
+        let [second] = outputs(&mut tree)[..] else {
+            panic!("the second step's output")
+        };
+        tree.set_focus(Some(second));
+        tree.perform_action(&oxide_ui::kit::actions::SELECT_ALL);
+        let selection = tree.get_mut_quiet::<DocPopup>(second).unwrap().selection();
+        assert!(selection.is_some());
+        // The first step opens: the run is rebuilt, two outputs alike.
+        log.open.insert(format!("step:{run}"));
+        log.dirty = true;
+        frame(&mut tree, &mut log);
+        let [first, second] = outputs(&mut tree)[..] else {
+            panic!("both steps' outputs")
+        };
+        let sel = |tree: &mut WidgetTree, d| tree.get_mut_quiet::<DocPopup>(d).unwrap().selection();
+        assert_eq!(sel(&mut tree, first), None, "not the first step's");
+        assert_eq!(sel(&mut tree, second), selection, "the second's kept");
+        assert_eq!(tree.focused(), Some(second));
     }
 
     pub(in crate::agents) fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
