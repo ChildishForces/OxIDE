@@ -21064,10 +21064,23 @@ impl Workbench {
         }
     }
 
-    /// Where the caret is now (for Back).
+    /// Where the caret is now (for Back). A file shown in a viewer (an
+    /// image, a font, an archive, bytes; D-532) is a place too, at its
+    /// start, as IntelliJ's history keeps them; other tabs (an agent's
+    /// chat) aren't.
     fn here(&self, tree: &mut WidgetTree) -> Option<navigation::Place> {
         let d = self.editors.active()?;
-        navigation::Place::of(tree, d.editor, &d.path)
+        if let Some(p) = navigation::Place::of(tree, d.editor, &d.path) {
+            return Some(p);
+        }
+        // As `open` picks a viewer.
+        (viewers::kind_by_name(&d.path).is_some() || viewers::is_binary(&d.path)).then(|| {
+            navigation::Place {
+                path: d.path.clone(),
+                line: 0,
+                column: 0,
+            }
+        })
     }
 
     /// Where you edit, for Last Edit Location (D-585): the active editor's
@@ -39325,6 +39338,28 @@ pub(crate) mod tests {
     /// [`bench`] for other modules' tests.
     pub(crate) fn bench_for_tests() -> (WidgetTree, Workbench, PathBuf) {
         bench()
+    }
+
+    /// Back and Forward return to a file shown in a viewer, as to one in
+    /// an editor.
+    #[test]
+    fn back_and_forward_return_to_a_viewer() {
+        let (mut tree, mut wb, dir) = bench();
+        let bytes = dir.join("data.bin");
+        std::fs::write(&bytes, [0u8, 1, 2, 0, 255, 0]).unwrap();
+        wb.open_and_focus(&mut tree, &bytes, None);
+        assert!(
+            tree.get_mut_quiet::<EditorView>(wb.editors.active().unwrap().editor)
+                .is_none(),
+            "a viewer"
+        );
+        wb.jump(&mut tree, &dir.join("a.txt"), Some((0, 0)));
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        perform(&mut wb, &mut tree, &actions::NAVIGATE_BACK);
+        assert_eq!(wb.editors.active().unwrap().path, bytes, "back to it");
+        perform(&mut wb, &mut tree, &actions::NAVIGATE_FORWARD);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn bench() -> (WidgetTree, Workbench, PathBuf) {
