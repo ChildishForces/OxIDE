@@ -102,6 +102,8 @@ To copy part of a message, select it: drag across the text, double-click a word 
 
 Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
 
+You can also click a link in a message or a plan. A web address opens in your browser. An address the agent writes out in its text without making it a link works too, if it starts with `http://` or `https://`; addresses in code don't. A link to a file opens it in an editor, at the line the link names (`src/main.rs:12`, `src/main.rs#L12`), and a link to a folder shows the folder in your file manager.
+
 ## Adding files and selections to the chat
 
 - **From the editor:** select some code, right-click and choose **Add to Agent Chat** ({{action:agents.addToChat}}). It attaches the selection, or the whole file if nothing is selected, to the last chat you used, starting a session if none is open.

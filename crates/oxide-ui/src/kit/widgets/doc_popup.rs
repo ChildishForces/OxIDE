@@ -665,8 +665,81 @@ impl Reader<'_> {
     }
 
     /// The text read so far as a block (images before it first).
+    /// Web addresses written out in the prose read so far made links
+    /// (GitHub's autolinks, D-1161): over the whole paragraph or cell, as
+    /// the parser splits text at entities (`&amp;`); never in code or in a
+    /// link already.
+    fn autolink(&mut self) {
+        // Where addresses can't be: links and code, merged and in order.
+        let mut kept: Vec<Range<usize>> = self
+            .links
+            .iter()
+            .map(|(r, _)| r.clone())
+            .chain(
+                self.spans
+                    .iter()
+                    .filter(|(_, st)| st.family.is_some())
+                    .map(|(r, _)| r.clone()),
+            )
+            .filter(|r| !r.is_empty())
+            .collect();
+        kept.sort_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(kept.len());
+        for r in kept {
+            match merged.last_mut() {
+                Some(m) if r.start <= m.end => m.end = m.end.max(r.end),
+                _ => merged.push(r),
+            }
+        }
+        // The prose between them, each stretch scanned on its own: an
+        // address ends where code or a link follows without a space, and
+        // the next one may come straight after.
+        let mut found = Vec::new();
+        let mut from = 0;
+        for m in merged.iter().chain([&(self.text.len()..self.text.len())]) {
+            if from < m.start {
+                found.extend(bare_urls(&self.text, from..m.start));
+            }
+            from = from.max(m.end);
+        }
+        if found.is_empty() {
+            return;
+        }
+        let mut spans = Vec::with_capacity(self.spans.len() + 2 * found.len());
+        // Spans come in order (as the text was read): each address is
+        // visited by the spans it crosses.
+        let mut j = 0;
+        for (sp, st) in std::mem::take(&mut self.spans) {
+            let mut at = sp.start;
+            while found.get(j).is_some_and(|u| u.end <= sp.start) {
+                j += 1;
+            }
+            for u in found[j..].iter().take_while(|u| u.start < sp.end) {
+                let (a, b) = (u.start.max(at), u.end.min(sp.end));
+                if at < a {
+                    spans.push((at..a, st));
+                }
+                let mut linked = st;
+                linked.color = LINK.get();
+                linked.underline = true;
+                spans.push((a..b, linked));
+                at = b;
+            }
+            if at < sp.end {
+                spans.push((at..sp.end, st));
+            }
+        }
+        self.spans = spans;
+        for u in found {
+            let url = self.text[u.clone()].to_string();
+            self.links.push((u, url));
+        }
+        self.links.sort_by_key(|(r, _)| r.start);
+    }
+
     fn flush(&mut self) {
         self.flush_images();
+        self.autolink();
         let indent = self.indent();
         let t = self.text.trim_end().to_string();
         // A list item's bullet comes off its text (it's drawn apart).
@@ -716,8 +789,9 @@ impl Reader<'_> {
             }
             self.flush_images();
         }
-        let link = !self.urls.is_empty();
         let is_code = is_code || self.mono > 0;
+        let url = self.urls.last().cloned();
+        let link = url.is_some();
         let start = self.text.len();
         self.text.push_str(t);
         let style = SpanStyle {
@@ -736,8 +810,8 @@ impl Reader<'_> {
             strikethrough: self.strike > 0,
             family: is_code.then_some(theme::MONO_FONT),
         };
-        if let Some(url) = self.urls.last() {
-            self.links.push((start..self.text.len(), url.clone()));
+        if let Some(url) = url {
+            self.links.push((start..self.text.len(), url));
         }
         self.spans.push((start..self.text.len(), style));
     }
@@ -801,6 +875,7 @@ impl Reader<'_> {
                 for img in std::mem::take(&mut self.pending) {
                     self.push_text(&img.alt, false);
                 }
+                self.autolink();
                 if let Some((_, _, row, _)) = self.table.as_mut() {
                     let t = self.text.trim_end().to_string();
                     let len = t.len();
@@ -1434,6 +1509,9 @@ enum Laid {
         rows: Rc<Vec<f32>>,
         head: usize,
         cells: Rc<Vec<(f32, f32, ShapedLine)>>,
+        /// Index into `blocks`: its cells, row by row, are `cells`' (for
+        /// their links).
+        block: usize,
     },
     // Lines are shared with what's prepared (D-286): a width that reuses
     // a wrap copies nothing.
@@ -1495,6 +1573,65 @@ enum Laid {
 /// An identifier in the popup: which laid block, which code line (for
 /// code blocks), and its bytes in that text.
 type WordAt = (usize, Option<usize>, Range<usize>);
+
+/// The web addresses (`http://`, `https://`) written out in `text`, as
+/// GitHub's autolinks find them (D-1161): from the scheme to the next space
+/// or `<`, less trailing punctuation and a `)` that closes no `(` in it.
+///
+/// Only within `within` of `text`: each address ends by its end at the
+/// latest (where code or a link begins), and whether one starts a word is
+/// judged by the text before it, outside `within` too.
+fn bare_urls(text: &str, within: Range<usize>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = within.start;
+    let text = &text[..within.end];
+    while let Some(i) = text[from..].find("http").map(|i| from + i) {
+        let rest = &text[i..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|s| rest.starts_with(s))
+            .map(str::len);
+        // Inside a word (`xhttp://`) isn't one.
+        let starts_word = text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let (Some(scheme), true) = (scheme, starts_word) else {
+            from = i + 4;
+            continue;
+        };
+        let end = i + rest
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap_or(rest.len());
+        let end = i + url_len(&text[i..end]);
+        if end > i + scheme {
+            out.push(i..end);
+        }
+        from = end.max(i + scheme);
+    }
+    out
+}
+
+/// How much of `url` is the address: less trailing punctuation, and a
+/// `)` that closes no `(` in it (GitHub's rule). Linear: the brackets are
+/// counted once, then as each is cut.
+fn url_len(url: &str) -> usize {
+    let (open, mut close) = url.bytes().fold((0usize, 0usize), |(o, c), b| match b {
+        b'(' => (o + 1, c),
+        b')' => (o, c + 1),
+        _ => (o, c),
+    });
+    let mut end = url.len();
+    while let Some(last) = url[..end].chars().next_back() {
+        if last == ')' && close > open {
+            close -= 1;
+        } else if !"?!.,:;*_~'\"".contains(last) {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    end
+}
 
 /// Text selected in a [`DocPopup`] (its anchor and head), to carry over
 /// to another made from the same Markdown ([`DocPopup::set_selection`]):
@@ -1788,6 +1925,8 @@ pub struct DocPopup {
     /// Where the mouse last was (window px): sideways scrolling goes to
     /// the code block under it.
     mouse: (f32, f32),
+    /// The mouse is over a link that opens (the pointing hand shows).
+    over_link: bool,
     laid: Vec<Laid>,
     laid_scale: f32,
     /// Each block shaped once at `prepared_scale` (D-268): prose to wrap
@@ -1965,6 +2104,7 @@ impl DocPopup {
             on_word: None,
             cmd_word: None,
             mouse: (0.0, 0.0),
+            over_link: false,
             laid: Vec::new(),
             laid_scale: 0.0,
             prepared: Vec::new(),
@@ -2700,6 +2840,7 @@ impl DocPopup {
                         rows: laid.1,
                         head: *head,
                         cells: laid.2,
+                        block: i,
                     });
                     y += th;
                 }
@@ -2765,6 +2906,30 @@ impl DocPopup {
                     .find(|(r, _)| inside(Rect::new(ox + r.x, oy + r.y, r.w, r.h), pos))
             {
                 return items[*k].link.as_deref();
+            }
+        }
+        // A table's cell (a link written in it, or a bare address).
+        for l in &self.laid {
+            let Laid::Table {
+                y, cells, block, ..
+            } = l
+            else {
+                continue;
+            };
+            let Some(Block::Table { rows, .. }) = self.blocks.get(*block) else {
+                continue;
+            };
+            for (cell, (x, cy, line)) in rows.iter().flatten().zip(cells.iter()) {
+                let (top, left) = (oy + y + cy, ox + x);
+                if !inside(Rect::new(left, top, line.width / s, line.height / s), pos) {
+                    continue;
+                }
+                let at = line.byte_at((pos.0 - left) * s, (pos.1 - top) * s);
+                return cell
+                    .links
+                    .iter()
+                    .find(|(r, _)| r.contains(&at))
+                    .map(|(_, u)| u.as_str());
             }
         }
         for l in &self.laid {
@@ -3787,6 +3952,7 @@ impl Widget for DocPopup {
                     rows,
                     head,
                     cells,
+                    ..
                 } => {
                     let (tx, ty) = (ox, oy + y);
                     let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
@@ -3994,6 +4160,18 @@ impl Widget for DocPopup {
                     }
                     self.hover_bar = bar;
                 }
+                // A link that opens shows the pointing hand.
+                let over_link = self.on_link.is_some() && self.link_at(*pos).is_some();
+                if over_link != self.over_link {
+                    self.over_link = over_link;
+                    if let Some(w) = cx.window() {
+                        w.set_cursor(if over_link {
+                            winit::window::CursorIcon::Pointer
+                        } else {
+                            winit::window::CursorIcon::Default
+                        });
+                    }
+                }
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -4008,6 +4186,11 @@ impl Widget for DocPopup {
                 true
             }
             Event::MouseExited => {
+                if std::mem::take(&mut self.over_link)
+                    && let Some(w) = cx.window()
+                {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
                 if let Some(old) = self.cmd_word.take() {
                     cx.set_needs_display_in(self.word_row(&old));
                 }
@@ -4610,6 +4793,53 @@ mod tests {
         );
     }
 
+    /// A link in a table's cell opens as one in prose does: a bare
+    /// address and a written link both, and the cells' plain text isn't.
+    #[test]
+    fn links_in_table_cells_are_clicked() {
+        use std::cell::RefCell;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let clicked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c = clicked.clone();
+        let id = show(
+            &mut tree,
+            "| Name | Where |\n|---|---|\n| plain words | https://a.io/t |\n| more words | [docs](https://b.io/d) |",
+            None,
+            Some(Rc::new(move |u: &str| c.borrow_mut().push(u.to_string()))),
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(id);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let mut found: Vec<(String, (f32, f32))> = Vec::new();
+        for yy in 0..(f.h as i32) {
+            for xx in 0..(f.w as i32) {
+                let pos = (f.x + xx as f32, f.y + yy as f32);
+                if let Some(u) = p.link_at(pos)
+                    && !found.iter().any(|(v, _)| v == u)
+                {
+                    found.push((u.to_string(), pos));
+                }
+            }
+        }
+        let targets: Vec<&str> = found.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(targets, ["https://a.io/t", "https://b.io/d"]);
+        for (_, pos) in &found {
+            tree.mouse_down(*pos, winit::event::MouseButton::Left, 1);
+            tree.mouse_up(*pos, winit::event::MouseButton::Left);
+        }
+        assert_eq!(
+            clicked.borrow().as_slice(),
+            ["https://a.io/t", "https://b.io/d"]
+        );
+    }
+
     /// Its text can be selected and copied (D-359): a drag across prose
     /// into code, a double-click's word; a code block's copy button.
     #[test]
@@ -4663,6 +4893,88 @@ mod tests {
         let r = p.copy_rect(1).unwrap();
         assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
         let _ = r;
+    }
+
+    /// Web addresses written out in prose are links (D-1161); in code,
+    /// or a link's own text, they aren't made again.
+    #[test]
+    fn bare_web_addresses_are_links() {
+        let found = |t: &str| -> Vec<String> {
+            bare_urls(t, 0..t.len())
+                .into_iter()
+                .map(|r| t[r].to_string())
+                .collect()
+        };
+        assert_eq!(
+            found("See https://a.io/x, and (http://b.io/wiki/F_(x)). Done."),
+            ["https://a.io/x", "http://b.io/wiki/F_(x)"]
+        );
+        assert_eq!(found("https://c.io/q?a=1!"), ["https://c.io/q?a=1"]);
+        assert!(found("xhttp://no.io https:// http").is_empty());
+        // Trimming is linear: 64,000 closers at once.
+        let many = format!("https://a.io/{}", ")".repeat(64_000));
+        let t = std::time::Instant::now();
+        assert_eq!(found(&many), ["https://a.io/"]);
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+        let links = |md: &str| -> Vec<String> {
+            DocPopup::new(md, None)
+                .blocks
+                .iter()
+                .flat_map(|b| match b {
+                    Block::Text { links, .. } => links.iter().map(|(_, u)| u.clone()).collect(),
+                    Block::Table { rows, .. } => rows
+                        .iter()
+                        .flatten()
+                        .flat_map(|c| c.links.iter().map(|(_, u)| u.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            links("Opened https://github.com/o/r/pull/3."),
+            ["https://github.com/o/r/pull/3"]
+        );
+        // The parser splits text at an entity: the address is one link.
+        assert_eq!(
+            links("See https://a.io/?a=1&amp;b=2 now"),
+            ["https://a.io/?a=1&b=2"]
+        );
+        assert_eq!(
+            links("| x |\n|---|\n| https://a.io/t |"),
+            ["https://a.io/t"]
+        );
+        assert_eq!(links("**https://a.io/b** then `code`"), ["https://a.io/b"]);
+        assert!(links("Run `curl https://x.io`.\n\n```\nhttps://y.io\n```").is_empty());
+        assert_eq!(
+            links("[https://a.io](https://a.io/real) and <https://b.io>"),
+            ["https://a.io/real", "https://b.io"]
+        );
+        // An address cut short by code, and another straight after it.
+        assert_eq!(
+            links("https://a.io/`code`(https://b.io/)"),
+            ["https://a.io/", "https://b.io/"]
+        );
+        // The text around keeps its place: the link is the address.
+        let p = DocPopup::new("Go to https://a.io now", None);
+        let Block::Text { text, links, .. } = &p.blocks[0] else {
+            panic!("text")
+        };
+        assert_eq!(text, "Go to https://a.io now");
+        assert_eq!(&text[links[0].0.clone()], "https://a.io");
+        // Linear in a paragraph too: 10,000 addresses between code spans
+        // (each address checked against every span took 1.7 s here).
+        let para: String = (0..10_000)
+            .map(|n| format!("https://x.io/{n} `c{n}` "))
+            .collect();
+        let t = std::time::Instant::now();
+        let p = DocPopup::new(&para, None);
+        let elapsed = t.elapsed();
+        let Block::Text { links, .. } = &p.blocks[0] else {
+            panic!("text")
+        };
+        assert_eq!(links.len(), 10_000);
+        assert!(elapsed.as_millis() < 500, "{elapsed:?}");
     }
 
     /// A selection carried to another view of the same Markdown (a chat's
