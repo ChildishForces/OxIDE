@@ -2281,6 +2281,26 @@ impl DocPopup {
         had || next.is_some()
     }
 
+    /// Its long code blocks unfolded, by block (D-362): for a view of the
+    /// same Markdown to show them so too.
+    pub fn unfolded(&self) -> &std::collections::HashSet<usize> {
+        &self.unfolded
+    }
+
+    /// Unfolds these long code blocks (taken from a view of the same
+    /// Markdown) and folds the rest; whether that changed anything (it
+    /// wants laying out again, which this asks for: reach it through
+    /// `get_mut`, or lay the tree out).
+    pub fn set_unfolded(&mut self, blocks: std::collections::HashSet<usize>) -> bool {
+        if self.unfolded == blocks {
+            return false;
+        }
+        self.unfolded = blocks;
+        self.laid.clear();
+        self.sizes.clear();
+        true
+    }
+
     /// The text, without markup (tests, accessibility).
     pub fn plain_text(&self) -> String {
         let mut out = Vec::new();

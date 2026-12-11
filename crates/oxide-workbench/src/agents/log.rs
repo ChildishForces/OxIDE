@@ -2768,7 +2768,8 @@ pub(super) fn docs_in(tree: &mut WidgetTree, row: WidgetId, out: &mut Vec<Widget
 
 /// A row rebuilt (a reply no longer the latest loses its actions; a turn
 /// ends; a step in it opens): each of its Markdown views keeps what was
-/// selected in it, and focus if it had it, so ⌘C still copies it. Views
+/// selected in it, and focus if it had it, so ⌘C still copies it, and
+/// which of its long code blocks were unfolded. Views
 /// pair by the entry they show (`origins`) and their place among its
 /// views, then only if they show the same text: a step opened before
 /// another with the same output doesn't take its selection.
@@ -2794,13 +2795,20 @@ fn carry_selection(
         let Some(from) = tree.get_mut_quiet::<DocPopup>(b) else {
             continue;
         };
-        let (markdown, selection) = (from.markdown().to_string(), from.selection());
+        let (markdown, selection, unfolded) = (
+            from.markdown().to_string(),
+            from.selection(),
+            from.unfolded().clone(),
+        );
         let Some(to) = tree.get_mut_quiet::<DocPopup>(a) else {
             continue;
         };
         if to.markdown() != markdown {
             continue;
         }
+        // Long code you'd unfolded stays so (a selection in it in sight);
+        // the log is laid out again after a rebuild.
+        to.set_unfolded(unfolded);
         to.set_selection(selection);
         if *selected_doc == Some(b) {
             *selected_doc = Some(a);
@@ -3817,6 +3825,58 @@ pub(super) mod tests {
         assert_eq!(sel(&mut tree, first), None, "not the first step's");
         assert_eq!(sel(&mut tree, second), selection, "the second's kept");
         assert_eq!(tree.focused(), Some(second));
+    }
+
+    /// A reply rebuilt (you send again) keeps the long code you'd
+    /// unfolded unfolded, so a selection in it stays in sight.
+    #[test]
+    fn unfolded_code_stays_unfolded_when_its_reply_is_rebuilt() {
+        let code: Vec<String> = (0..30).map(|n| format!("let x{n} = {n};")).collect();
+        let reply = format!("Here:\n\n```\n{}\n```", code.join("\n"));
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        tree.set_root(doc);
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let mut log = Log::for_agent("Stand-in");
+        log.push(user());
+        log.push(agent(&reply));
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree, log: &mut Log| {
+            log.sync(tree, doc, &clicks, false, Path::new("/p"));
+            tree.layout((900.0, 800.0), 2.0, &mut text);
+        };
+        frame(&mut tree, &mut log);
+        let the_reply = |tree: &mut WidgetTree| {
+            let mut all = Vec::new();
+            docs_in(tree, doc, &mut all);
+            all.into_iter()
+                .find(|&d| {
+                    tree.get_mut_quiet::<DocPopup>(d)
+                        .is_some_and(|p| p.markdown().starts_with("Here"))
+                })
+                .expect("the reply")
+        };
+        let before = the_reply(&mut tree);
+        let p = tree.get_mut::<DocPopup>(before).unwrap();
+        assert!(p.unfolded().is_empty(), "folded at first");
+        assert!(p.set_unfolded([1].into()));
+        frame(&mut tree, &mut log);
+        tree.set_focus(Some(before));
+        tree.perform_action(&oxide_ui::kit::actions::SELECT_ALL);
+        let selection = tree.get_mut_quiet::<DocPopup>(before).unwrap().selection();
+        // You send again: the reply isn't the latest, its row is rebuilt.
+        log.push(Entry::User {
+            text: "more".into(),
+            at: 2_000,
+            done: None,
+            resumed: false,
+        });
+        frame(&mut tree, &mut log);
+        let after = the_reply(&mut tree);
+        assert_ne!(after, before, "rebuilt");
+        let p = tree.get_mut_quiet::<DocPopup>(after).unwrap();
+        assert_eq!(p.unfolded(), &[1].into(), "still unfolded");
+        assert_eq!(p.selection(), selection);
     }
 
     pub(in crate::agents) fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
