@@ -473,6 +473,11 @@ impl TabBar {
     /// them, still. New tabs (or a bar not drawn yet) start where they
     /// should be.
     fn step_reveal(&mut self) -> (bool, bool) {
+        self.step_reveal_at(std::time::Instant::now())
+    }
+
+    /// `step_reveal` as of `now` (a test can ask for a moment part way).
+    fn step_reveal_at(&mut self, now: std::time::Instant) -> (bool, bool) {
         let n = self.tabs.len();
         if self.reveal.len() != n {
             self.reveal = (0..n).map(|i| self.reveal_target(i)).collect();
@@ -481,7 +486,6 @@ impl TabBar {
             return (true, false);
         }
         self.reveal_anim.resize(n, None);
-        let now = std::time::Instant::now();
         let d = crate::theme::motion::duration(crate::theme::motion::TAB_REVEAL).as_secs_f32();
         let (mut changed, mut moving) = (false, false);
         // A new target anywhere (D-442): every tab still on its way
@@ -2298,19 +2302,21 @@ mod tests {
         let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1);
         tree.mouse_moved((r.x + 10.0, r.y + r.h / 2.0));
         let x2 = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
-        // Started by the first frame, not jumped (D-441): on its way from
-        // closed to open. Read from the animation, not a moment's width:
-        // a slow, coverage-instrumented CI runner's frames are further
-        // apart than the whole reveal.
+        // Started by the first frame, and part way halfway through its
+        // time (D-441), not jumped open. Asked of the animation at that
+        // moment rather than timed with frames: a slow, coverage-
+        // instrumented CI runner's frames are further apart than the
+        // whole reveal.
         paint(&mut tree);
         {
             let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
-            assert!(
-                matches!(b.reveal_anim[1], Some((from, to, _)) if from == 0.0 && to == 1.0),
-                "{:?}",
-                b.reveal_anim[1]
-            );
-            assert!(b.reveal[1] < 1.0, "{}", b.reveal[1]);
+            let Some((from, to, at)) = b.reveal_anim[1] else {
+                panic!("not started: {}", b.reveal[1])
+            };
+            assert_eq!((from, to), (0.0, 1.0));
+            let half = crate::theme::motion::duration(crate::theme::motion::TAB_REVEAL) / 2;
+            b.step_reveal_at(at + half);
+            assert!(b.reveal[1] > 0.0 && b.reveal[1] < 1.0, "{}", b.reveal[1]);
         }
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(10));
