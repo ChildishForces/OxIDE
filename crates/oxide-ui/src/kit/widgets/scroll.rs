@@ -951,4 +951,20 @@ mod tests {
         assert!(f.y >= 0.0 && f.y + f.h <= 300.0, "revealed: {f:?}");
         assert!(tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1 > 0.0);
     }
+
+    /// Focus handed over in place (D-1160) leaves the view where it is.
+    #[test]
+    fn focus_set_in_place_scrolls_nothing() {
+        let (mut tree, scroll, _, field) = fixture();
+        tree.set_focus_in_place(Some(field));
+        assert_eq!(tree.focused(), Some(field));
+        assert_eq!(
+            tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1,
+            0.0
+        );
+        // And focus set as usual reveals again.
+        tree.set_focus(None);
+        tree.set_focus(Some(field));
+        assert!(tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1 > 0.0);
+    }
 }

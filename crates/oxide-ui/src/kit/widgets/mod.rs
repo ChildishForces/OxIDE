@@ -50,8 +50,8 @@ pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::{Dialog, DialogContent};
 pub use disclosure::{DISCLOSURE_ROW, Disclosure};
 pub use doc_popup::{
-    CodeStyler, DiagramRenderer, DocImage, DocLook, DocPopup, DocRow, DocRowKind, ImageLoader,
-    ImagesArrived, render_rows,
+    CodeStyler, DiagramRenderer, DocImage, DocLook, DocPopup, DocRow, DocRowKind, DocSelection,
+    ImageLoader, ImagesArrived, render_rows,
 };
 pub use expansion::{Expansion, ExpansionView};
 pub use fade::Fade;
