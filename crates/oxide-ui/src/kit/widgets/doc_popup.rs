@@ -2996,6 +2996,11 @@ impl DocPopup {
     /// by a newline.
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selected()?;
+        // Not laid out yet (its text just set, or a selection carried
+        // over): nothing to copy, rather than an empty string.
+        if b.laid >= self.laid.len() {
+            return None;
+        }
         let mut out = String::new();
         for i in a.laid..=b.laid {
             // Not laid out yet (its text just set, or a selection carried
@@ -4038,7 +4043,10 @@ impl Widget for DocPopup {
 
     fn validate(&self, action: &Action) -> bool {
         (*action == actions::CANCEL && !self.embedded)
-            || (*action == actions::COPY && self.selected().is_some())
+            || (*action == actions::COPY
+                && self
+                    .selected()
+                    .is_some_and(|(_, b)| b.laid < self.laid.len()))
             || *action == actions::SELECT_ALL
     }
 
@@ -4660,7 +4668,8 @@ mod tests {
         let mut fresh = DocPopup::embedded(md, None);
         assert!(fresh.set_selection(sel));
         assert!(!fresh.set_selection(sel), "no change");
-        assert_eq!(fresh.selected_text().as_deref(), Some(""), "not laid out");
+        assert_eq!(fresh.selected_text(), None, "not laid out");
+        assert!(!fresh.validate(&actions::COPY), "nothing to copy yet");
         let (mut tree, id) = lay(fresh);
         let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
         assert_eq!(p.selected_text(), all);

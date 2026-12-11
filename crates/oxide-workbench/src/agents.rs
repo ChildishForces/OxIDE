@@ -10701,6 +10701,11 @@ done"#,
             resumed: false,
         });
         agents.chats[0].turn = Some(7);
+        // Copy before the rebuilt row is laid out leaves the clipboard be.
+        agents.sync_chat(&mut tree, 0);
+        oxide_ui::clipboard::set("kept");
+        tree.perform_action(&actions::COPY);
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("kept"));
         frame(&mut tree, &mut agents);
         agents.chats[0].log.stream(true, "Streaming…");
         frame(&mut tree, &mut agents);

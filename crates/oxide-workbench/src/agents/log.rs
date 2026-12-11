@@ -2061,6 +2061,7 @@ impl Log {
                     });
                     continue;
                 }
+                let spec_key = spec.key.clone();
                 let mut w = self.build(tree, doc, &spec.row, clicks, busy, root);
                 // A row new at the end fades in as it rises into place
                 // (OpenIDEA's `entryIn`, D-266); one rebuilt in place
@@ -2076,7 +2077,11 @@ impl Log {
                 if let Some(old) = self.shown.get(pos) {
                     tree.detach(w);
                     tree.insert_at(doc, pos, w);
-                    carry_selection(tree, old.widget, w, &mut self.selected_doc);
+                    // Only the same row (its key) rebuilt: another one
+                    // in its place may show the same text.
+                    if old.key == spec_key {
+                        carry_selection(tree, old.widget, w, &mut self.selected_doc);
+                    }
                     tree.remove(old.widget);
                 }
                 next.push(Shown {
@@ -2762,8 +2767,10 @@ fn carry_selection(
         if *selected_doc == Some(b) {
             *selected_doc = Some(a);
         }
+        // Not scrolled to: it isn't laid out yet, and stands where the
+        // old one was.
         if focused == Some(b) {
-            tree.set_focus(Some(a));
+            tree.set_focus_in_place(Some(a));
         }
     }
 }

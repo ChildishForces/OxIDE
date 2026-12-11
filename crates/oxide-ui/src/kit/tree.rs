@@ -121,6 +121,9 @@ pub struct WidgetTree {
     pub(crate) focus: Option<WidgetId>,
     /// Focus change requested during dispatch, applied afterwards.
     pub(crate) pending_focus: Option<Option<WidgetId>>,
+    /// A focus change scrolls the newly focused widget into view (off
+    /// during [`set_focus_in_place`](Self::set_focus_in_place)).
+    reveal_focus: bool,
     hover: Option<WidgetId>,
     /// Widget receiving drags until the button is released.
     capture: Option<WidgetId>,
@@ -297,6 +300,7 @@ impl WidgetTree {
             modifiers: ModifiersState::empty(),
             focus: None,
             pending_focus: None,
+            reveal_focus: true,
             hover: None,
             capture: None,
             last_press: None,
@@ -2798,6 +2802,15 @@ impl WidgetTree {
         self.apply_focus();
     }
 
+    /// [`set_focus`](Self::set_focus) without scrolling to the widget:
+    /// for focus handed to a widget that stands in for the focused one
+    /// (a chat row rebuilt, D-1160), which may not be laid out yet.
+    pub fn set_focus_in_place(&mut self, id: Option<WidgetId>) {
+        self.reveal_focus = false;
+        self.set_focus(id);
+        self.reveal_focus = true;
+    }
+
     /// Apply a focus change requested during dispatch.
     pub(crate) fn apply_focus(&mut self) {
         // Overlays closed during dispatch (Escape, accept) go away now,
@@ -2835,7 +2848,9 @@ impl WidgetTree {
         self.focus = new;
         if let Some(new) = new {
             self.send(new, &Event::FocusGained);
-            self.reveal(new);
+            if self.reveal_focus {
+                self.reveal(new);
+            }
         }
         self.a11y_dirty = true;
     }
