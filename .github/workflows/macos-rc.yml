@@ -11,7 +11,10 @@
 # workspace's version for the build, as a release's tag is (D-1115), and not
 # committed back. The DMG is kept as the run's artifact; nothing is published.
 #
-# Repository secrets it needs (Settings > Secrets and variables > Actions),
+# Its job runs in the `release` environment, as macos-dmg.yml's does (D-1158):
+# each run waits for a maintainer's approval.
+#
+# Secrets it needs (Settings > Environments > release > Environment secrets),
 # the same as macos-dmg.yml's, without the notary key:
 #   MACOS_CERTIFICATE_P12       the "Developer ID Application" certificate with
 #                               its private key, exported from Keychain Access
@@ -38,6 +41,8 @@ jobs:
   rc:
     # Apple Silicon, with Xcode 26 (actool compiles the Icon Composer icon).
     runs-on: macos-26
+    # Waits for a maintainer's approval; holds the signing secrets (D-1158).
+    environment: release
     timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always

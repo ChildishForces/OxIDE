@@ -11,7 +11,12 @@
 # also runs by hand from the Actions tab, for a DMG without a release. Every run keeps the DMG as the run's
 # artifact.
 #
-# Repository secrets it needs (Settings > Secrets and variables > Actions):
+# Its job runs in the `release` environment (D-1158): each run waits for a
+# maintainer's approval (Actions ▸ the run ▸ Review deployments), and only
+# `main` and `v*` tags may use it. The signing secrets are that environment's
+# (Settings > Environments > release), so no other workflow can read them.
+#
+# Secrets it needs (Settings > Environments > release > Environment secrets):
 #   MACOS_CERTIFICATE_P12       the "Developer ID Application" certificate with
 #                               its private key, exported from Keychain Access
 #                               as .p12, base64: `base64 -i cert.p12 | pbcopy`
@@ -23,6 +28,15 @@
 #   NOTARY_KEY_ID               that key's ID (the XXXX in AuthKey_XXXX.p8)
 #   NOTARY_ISSUER_ID            the Issuer ID shown above the Team Keys (none
 #                               for an Individual key: leave it empty)
+#   RELEASE_APP_KEY             the private key (.pem) of the release GitHub
+#                               App: installed on this repository only, with
+#                               Contents read and write, and on `main`'s
+#                               ruleset's bypass list. The version commit
+#                               (D-1131) is made as its bot with a token
+#                               minted from it just before the commit. Only a
+#                               release's run needs it.
+# and a variable (the same page, Environment variables):
+#   RELEASE_APP_CLIENT_ID       that app's Client ID (on the app's page)
 name: macOS DMG
 
 on:
@@ -41,13 +55,19 @@ jobs:
   dmg:
     # Apple Silicon, with Xcode 26 (actool compiles the Icon Composer icon).
     runs-on: macos-26
+    # Waits for a maintainer's approval; holds the signing secrets (D-1158).
+    environment: release
     timeout-minutes: 150
     env:
       CARGO_TERM_COLOR: always
       KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
       OXIDE_NOTARY_KEYCHAIN: ${{ github.workspace }}/../oxide-signing.keychain-db
     steps:
+      # No credentials kept: the repository is public, and the version commit
+      # pushes with the release app's token instead (D-1158).
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Check the secrets
         env:
@@ -191,12 +211,37 @@ jobs:
       # made from (D-1131), once the DMG is built and attached: Cargo.toml and
       # Cargo.lock stay in step with what's released. "[skip ci]" in the
       # message, so the commit starts no workflow.
+      # A token of the release GitHub App, minted here rather than at the
+      # start: it lasts an hour, and the build takes about that long. The app
+      # is on `main`'s ruleset's bypass list, so its push needs no pull
+      # request (D-1158).
+      - name: Mint the release app's token
+        id: app
+        if: github.event_name == 'release'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+
       - name: Commit the version
         if: github.event_name == 'release'
         env:
           BRANCH: ${{ github.event.release.target_commitish }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: cargo xtask commit-version "$VERSION" --branch "$BRANCH"
+          TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # As the app's bot (its noreply address needs the bot's user ID).
+          bot="$SLUG[bot]"
+          id=$(gh api "/users/$bot" --jq .id)
+          export GIT_AUTHOR_NAME="$bot" GIT_COMMITTER_NAME="$bot"
+          export GIT_AUTHOR_EMAIL="$id+$bot@users.noreply.github.com" GIT_COMMITTER_EMAIL="$id+$bot@users.noreply.github.com"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          trap 'git config --local --unset-all http.https://github.com/.extraheader || true' EXIT
+          cargo xtask commit-version "$VERSION" --branch "$BRANCH"
 
       - name: Remove the keychain
         if: always()
