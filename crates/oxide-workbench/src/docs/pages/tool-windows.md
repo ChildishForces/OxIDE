@@ -171,7 +171,7 @@ In tool windows with tabs in the header (Run, Terminal, Build and Find), drag a 
 
 Trees such as the Project view, Structure and the Find window work the same way everywhere:
 
-- Type to search the tree (speed search); the Up and Down arrows jump between matches.
+- Type to search the tree (speed search); the Up and Down arrows jump between matches. In the Project view, the search also finds files and folders inside closed folders, and opens the folders above the match it selects (not excluded folders that haven't been opened yet).
 - Use the arrows to move, Right and Left to open and close a folder or group, and Enter to open the selected item.
 - {{action:tree.expandAll}} and {{action:tree.collapseAll}} open and close everything.
 - In the Project and Find windows, hovering over a row too long for the window shows it in full.

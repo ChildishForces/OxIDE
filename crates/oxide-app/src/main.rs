@@ -310,6 +310,8 @@ fn project_tool_window(
             view.set_scan_rules(rules);
             let files = tree.add(
                 view.expanding()
+                    // Typing finds files in closed folders too (D-1166).
+                    .search_collapsed()
                     .icons(move |name, is_dir| {
                         // A file type's files by their type (D-396).
                         (!is_dir).then(|| language::icon_for_name(&icons.borrow().icons, name))
