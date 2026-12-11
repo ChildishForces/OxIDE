@@ -670,21 +670,40 @@ impl Reader<'_> {
     /// the parser splits text at entities (`&amp;`); never in code or in a
     /// link already.
     fn autolink(&mut self) {
-        let taken = |r: &Range<usize>, at: usize| r.start <= at && at < r.end;
-        let mut found = Vec::new();
-        for r in bare_urls(&self.text) {
-            let busy = |at: usize| {
-                self.links.iter().any(|(l, _)| taken(l, at))
-                    || self
-                        .spans
-                        .iter()
-                        .any(|(sp, st)| st.family.is_some() && taken(sp, at))
-            };
-            if busy(r.start) {
-                continue;
+        // Where addresses can't be: links and code, merged and in order.
+        let mut kept: Vec<Range<usize>> = self
+            .links
+            .iter()
+            .map(|(r, _)| r.clone())
+            .chain(
+                self.spans
+                    .iter()
+                    .filter(|(_, st)| st.family.is_some())
+                    .map(|(r, _)| r.clone()),
+            )
+            .filter(|r| !r.is_empty())
+            .collect();
+        kept.sort_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(kept.len());
+        for r in kept {
+            match merged.last_mut() {
+                Some(m) if r.start <= m.end => m.end = m.end.max(r.end),
+                _ => merged.push(r),
             }
-            // Up to code or a link that follows without a space.
-            let end = (r.start..r.end).find(|&at| busy(at)).unwrap_or(r.end);
+        }
+        // One sweep: the addresses come in order too.
+        let mut found = Vec::new();
+        let mut k = 0;
+        for r in bare_urls(&self.text) {
+            while merged.get(k).is_some_and(|m| m.end <= r.start) {
+                k += 1;
+            }
+            let end = match merged.get(k) {
+                Some(m) if m.start <= r.start => continue,
+                // Up to code or a link that follows without a space.
+                Some(m) => m.start.min(r.end),
+                None => r.end,
+            };
             let end = r.start + url_len(&self.text[r.start..end]);
             if end > r.start {
                 found.push(r.start..end);
@@ -694,12 +713,15 @@ impl Reader<'_> {
             return;
         }
         let mut spans = Vec::with_capacity(self.spans.len() + 2 * found.len());
+        // Spans come in order (as the text was read): each address is
+        // visited by the spans it crosses.
+        let mut j = 0;
         for (sp, st) in std::mem::take(&mut self.spans) {
             let mut at = sp.start;
-            for u in found
-                .iter()
-                .filter(|u| u.start < sp.end && sp.start < u.end)
-            {
+            while found.get(j).is_some_and(|u| u.end <= sp.start) {
+                j += 1;
+            }
+            for u in found[j..].iter().take_while(|u| u.start < sp.end) {
                 let (a, b) = (u.start.max(at), u.end.min(sp.end));
                 if at < a {
                     spans.push((at..a, st));
@@ -1494,6 +1516,9 @@ enum Laid {
         rows: Rc<Vec<f32>>,
         head: usize,
         cells: Rc<Vec<(f32, f32, ShapedLine)>>,
+        /// Index into `blocks`: its cells, row by row, are `cells`' (for
+        /// their links).
+        block: usize,
     },
     // Lines are shared with what's prepared (D-286): a width that reuses
     // a wrap copies nothing.
@@ -2767,6 +2792,7 @@ impl DocPopup {
                         rows: laid.1,
                         head: *head,
                         cells: laid.2,
+                        block: i,
                     });
                     y += th;
                 }
@@ -2832,6 +2858,30 @@ impl DocPopup {
                     .find(|(r, _)| inside(Rect::new(ox + r.x, oy + r.y, r.w, r.h), pos))
             {
                 return items[*k].link.as_deref();
+            }
+        }
+        // A table's cell (a link written in it, or a bare address).
+        for l in &self.laid {
+            let Laid::Table {
+                y, cells, block, ..
+            } = l
+            else {
+                continue;
+            };
+            let Some(Block::Table { rows, .. }) = self.blocks.get(*block) else {
+                continue;
+            };
+            for (cell, (x, cy, line)) in rows.iter().flatten().zip(cells.iter()) {
+                let (top, left) = (oy + y + cy, ox + x);
+                if !inside(Rect::new(left, top, line.width / s, line.height / s), pos) {
+                    continue;
+                }
+                let at = line.byte_at((pos.0 - left) * s, (pos.1 - top) * s);
+                return cell
+                    .links
+                    .iter()
+                    .find(|(r, _)| r.contains(&at))
+                    .map(|(_, u)| u.as_str());
             }
         }
         for l in &self.laid {
@@ -3847,6 +3897,7 @@ impl Widget for DocPopup {
                     rows,
                     head,
                     cells,
+                    ..
                 } => {
                     let (tx, ty) = (ox, oy + y);
                     let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
@@ -4684,6 +4735,53 @@ mod tests {
         );
     }
 
+    /// A link in a table's cell opens as one in prose does: a bare
+    /// address and a written link both, and the cells' plain text isn't.
+    #[test]
+    fn links_in_table_cells_are_clicked() {
+        use std::cell::RefCell;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let clicked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c = clicked.clone();
+        let id = show(
+            &mut tree,
+            "| Name | Where |\n|---|---|\n| plain words | https://a.io/t |\n| more words | [docs](https://b.io/d) |",
+            None,
+            Some(Rc::new(move |u: &str| c.borrow_mut().push(u.to_string()))),
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(id);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let mut found: Vec<(String, (f32, f32))> = Vec::new();
+        for yy in 0..(f.h as i32) {
+            for xx in 0..(f.w as i32) {
+                let pos = (f.x + xx as f32, f.y + yy as f32);
+                if let Some(u) = p.link_at(pos)
+                    && !found.iter().any(|(v, _)| v == u)
+                {
+                    found.push((u.to_string(), pos));
+                }
+            }
+        }
+        let targets: Vec<&str> = found.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(targets, ["https://a.io/t", "https://b.io/d"]);
+        for (_, pos) in &found {
+            tree.mouse_down(*pos, winit::event::MouseButton::Left, 1);
+            tree.mouse_up(*pos, winit::event::MouseButton::Left);
+        }
+        assert_eq!(
+            clicked.borrow().as_slice(),
+            ["https://a.io/t", "https://b.io/d"]
+        );
+    }
+
     /// Its text can be selected and copied (D-359): a drag across prose
     /// into code, a double-click's word; a code block's copy button.
     #[test]
@@ -4798,6 +4896,19 @@ mod tests {
         };
         assert_eq!(text, "Go to https://a.io now");
         assert_eq!(&text[links[0].0.clone()], "https://a.io");
+        // Linear in a paragraph too: 10,000 addresses between code spans
+        // (each address checked against every span took 1.7 s here).
+        let para: String = (0..10_000)
+            .map(|n| format!("https://x.io/{n} `c{n}` "))
+            .collect();
+        let t = std::time::Instant::now();
+        let p = DocPopup::new(&para, None);
+        let elapsed = t.elapsed();
+        let Block::Text { links, .. } = &p.blocks[0] else {
+            panic!("text")
+        };
+        assert_eq!(links.len(), 10_000);
+        assert!(elapsed.as_millis() < 500, "{elapsed:?}");
     }
 
     #[test]

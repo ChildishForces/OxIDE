@@ -348,7 +348,10 @@ fn open_media(path: &Path) -> Option<Effect> {
     (!oxide_ui::open_file(path)).then(|| Effect::Notice(format!("Can't open {}", path.display())))
 }
 
-/// `path` with its `.` and `..` worked out, without asking the disk.
+/// `path` with its `.` and `..` worked out as the filesystem does: `..`
+/// after a symbolic link goes up from where the link points (`link/..`
+/// is the target's folder, not the link's). The disk is asked only at a
+/// `..`, so a path without one is as it was written.
 fn normalized(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -356,6 +359,11 @@ fn normalized(path: &Path) -> PathBuf {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
+                if out.is_symlink()
+                    && let Ok(target) = out.canonicalize()
+                {
+                    out = target;
+                }
                 if !out.pop() {
                     out.push(c);
                 }
@@ -10761,6 +10769,19 @@ done"#,
             at("src/../src/main.rs:2"),
             Some((main.clone(), Some((1, 0))))
         );
+        // `..` after a symbolic link goes up from where it points.
+        #[cfg(unix)]
+        {
+            let other = root.join("other");
+            std::fs::create_dir_all(other.join("child")).unwrap();
+            std::fs::write(other.join("target.txt"), "t").unwrap();
+            std::os::unix::fs::symlink(other.join("child"), root.join("link")).unwrap();
+            let (p, _) = at("link/../target.txt").unwrap();
+            assert_eq!(
+                p.canonicalize().unwrap(),
+                other.join("target.txt").canonicalize().unwrap()
+            );
+        }
         assert!(open_link("#usage", &root).is_none());
         assert!(matches!(
             open_link("src/gone.rs:3", &root),

@@ -39319,7 +39319,10 @@ pub(crate) mod tests {
             .get_mut_quiet::<EditorView>(d.editor)
             .map(|e| e.buffer.char_to_line_col(e.buffer.selections()[0].head).0);
         assert_eq!(line, Some(2));
+        // Back returns to the file you were in.
         assert!(wb.nav.can_go_back());
+        perform(&mut wb, &mut tree, &actions::NAVIGATE_BACK);
+        assert_eq!(wb.editors.active().map(|d| d.path.clone()), Some(a.clone()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
