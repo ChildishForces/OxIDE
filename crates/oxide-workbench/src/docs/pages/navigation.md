@@ -130,7 +130,7 @@ In the debugger's Variables tree, {{keys:debug.setValue}} sets a value instead (
 | {{action:ide.back}} | Returns to where you were before the last jump |
 | {{action:ide.forward}} | Goes forward again after going back |
 
-Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result, a bookmark, a line from Go to Line. OxIDE keeps up to 100 places. Making a new jump after going back clears the Forward history, as in IntelliJ. Both commands are in the **Navigate** menu.
+Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result, a bookmark, a line from Go to Line. A file open in a viewer (an image, a font, an archive, a binary file) is a place too, so Back returns to it. OxIDE keeps up to 100 places. Making a new jump after going back clears the Forward history, as in IntelliJ. Both commands are in the **Navigate** menu.
 
 ### Where you last edited
 

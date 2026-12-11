@@ -14408,6 +14408,11 @@ The maintainer: "I think it might be time to merge phase-4 into main. First plea
 - **Checked:** `cargo check -p oxide-ui --target x86_64-pc-windows-msvc`; macOS's and Linux's paths are unchanged. **Not checked:** a run on Windows (none here), so opening a page and a file, and the `&` case, are untested there.
 - **Revisit:** when the Windows port is run for real: a URL that `ShellExecuteW` refuses, or a need for the caller's window as the owner of any dialog it shows.
 
+### D-1163 · Back and Forward return to a file shown in a viewer
+- **What (from CodeRabbit's review of #31):** `here()`, where you are for the history, was only ever an editor's caret, so a jump from an image, a font, an archive or a binary file (D-532) recorded nothing, and Back skipped it. IntelliJ's history keeps such files.
+- **Fix:** a tab that isn't an editor is a place when its file is one `open` shows in a viewer (`viewers::kind_by_name` or `is_binary`, as `open` decides), at line 0. Back opens it again through `open_and_focus`, which selects or reopens the viewer. Other tabs that aren't editors (an agent's chat) still record nothing. `is_binary` reads the file's start; `here()` runs on a jump, not each frame (Last Edit Location's tracking calls it only for an editor).
+- **Checked:** `back_and_forward_return_to_a_viewer` (a binary file's viewer, a jump to a text file, Back to the viewer, Forward again); it fails without the change. **Not checked:** an image's zoom and scroll, which aren't kept, as a viewer has no caret to restore.
+- **Revisit:** if a viewer's zoom or scroll should come back with it.
 
 ### D-1164 · CI saves its build caches from `main` only, so pull requests stop starting cold
 - **Measured (PR Checks' "Tests and coverage" job, 2026-12-11):** almost all of the job is compiling. Run 48786720083 (#33) found no cache: 936 crates compiled instrumented in 60m44s, the tests then ran in about 2 minutes. Run 48763964378 (#30, a later push) restored one: only the 77 workspace crates compiled, in 25m44s, and the tests took about 3 minutes. Clippy (check only) takes 3 minutes.
