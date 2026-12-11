@@ -2242,7 +2242,7 @@ impl Log {
             }
             Entry::Agent { text, .. } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
-                tree.add_child(column, DocPopup::embedded(text, None));
+                tree.add_child(column, linked(text, clicks));
                 let footer = self.footer(i);
                 // The latest answer keeps its actions in sight (OpenIDEA's
                 // final reply); any message has them on right-click.
@@ -2286,7 +2286,7 @@ impl Log {
                 with_menu(tree, column, clicks, i)
             }
             Entry::Thought { text, at, done } => {
-                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy, clicks)
             }
             Entry::Tool { call, at, done } => {
                 self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
@@ -2465,7 +2465,7 @@ impl Log {
             if !running {
                 if let Some(r) = self.reports.get(&call.id) {
                     let column = tree.add_child(body, Panel::new(column_style(4.0)));
-                    tree.add_child(column, DocPopup::embedded(r, None));
+                    tree.add_child(column, linked(r, clicks));
                 } else if !self.background.contains_key(&call.id) {
                     tool_body(tree, body, call, clicks);
                 }
@@ -2495,11 +2495,11 @@ impl Log {
         match e {
             Entry::Agent { text } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
-                tree.add_child(column, DocPopup::embedded(text, None));
+                tree.add_child(column, linked(text, clicks));
                 column
             }
             Entry::Thought { text, at, done } => {
-                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy, clicks)
             }
             Entry::Tool { call, at, done } => {
                 self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
@@ -2692,6 +2692,13 @@ impl Widget for ThoughtTail {
     oxide_ui::impl_as_any!();
 }
 
+/// A message's Markdown, shown in place; its links open (D-1161).
+fn linked(markdown: &str, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> DocPopup {
+    let c = clicks.clone();
+    DocPopup::embedded(markdown, None)
+        .on_link(move |url| c.borrow_mut().push(ChatClick::OpenLink(url.to_string())))
+}
+
 /// The first Markdown view in a row (a reply's, inside its menu holder
 /// and its fade).
 fn first_doc(tree: &mut WidgetTree, row: WidgetId) -> Option<WidgetId> {
@@ -2730,6 +2737,7 @@ fn thought_row(
     open: bool,
     toggle: impl FnMut() + 'static,
     busy: bool,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) -> WidgetId {
     let live = done.is_none() && busy;
     let first = text
@@ -2749,10 +2757,7 @@ fn thought_row(
     );
     if open {
         let body = ruled_body(tree, column);
-        tree.add_child(
-            body,
-            DocPopup::embedded(&format!("*{}*", text.trim()), None),
-        );
+        tree.add_child(body, linked(&format!("*{}*", text.trim()), clicks));
     } else if live {
         // Streaming: its last lines, fading upwards.
         let body = ruled_body(tree, column);
@@ -2834,7 +2839,7 @@ fn summary_card(
             },
         ),
     );
-    tree.add_child(card, DocPopup::embedded(text, None));
+    tree.add_child(card, linked(text, clicks));
     card
 }
 
@@ -3105,7 +3110,7 @@ fn user_bubble(
         });
     }
     if !text.is_empty() {
-        tree.add_child(bubble, DocPopup::embedded(&text, None).fit());
+        tree.add_child(bubble, linked(&text, clicks).fit());
     }
     column
 }
@@ -3131,7 +3136,7 @@ fn tool_body(
             format!("$ {command}\n{out}")
         };
         if !text.trim().is_empty() {
-            tree.add_child(body, DocPopup::embedded(&output_markdown(&text), None));
+            tree.add_child(body, linked(&output_markdown(&text), clicks));
         }
     }
     for content in &call.content {
@@ -3166,7 +3171,7 @@ fn tool_body(
                 );
             }
             ToolContent::Text(t) if !t.trim().is_empty() => {
-                tree.add_child(body, DocPopup::embedded(&output_markdown(t), None));
+                tree.add_child(body, linked(&output_markdown(t), clicks));
             }
             _ => {}
         }

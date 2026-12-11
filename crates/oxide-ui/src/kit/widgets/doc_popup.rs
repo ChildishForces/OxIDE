@@ -716,8 +716,30 @@ impl Reader<'_> {
             }
             self.flush_images();
         }
-        let link = !self.urls.is_empty();
         let is_code = is_code || self.mono > 0;
+        // A web address written out in prose is a link (GitHub's
+        // autolinks, D-1161).
+        if !is_code && self.urls.is_empty() {
+            let mut at = 0;
+            for r in bare_urls(t) {
+                self.push_run(&t[at..r.start], false, None);
+                self.push_run(&t[r.clone()], false, Some(t[r.clone()].to_string()));
+                at = r.end;
+            }
+            self.push_run(&t[at..], false, None);
+        } else {
+            let url = self.urls.last().cloned();
+            self.push_run(t, is_code, url);
+        }
+    }
+
+    /// A run of prose or code at the current style, a link to `url` if
+    /// it's one.
+    fn push_run(&mut self, t: &str, is_code: bool, url: Option<String>) {
+        if t.is_empty() {
+            return;
+        }
+        let link = url.is_some();
         let start = self.text.len();
         self.text.push_str(t);
         let style = SpanStyle {
@@ -736,8 +758,8 @@ impl Reader<'_> {
             strikethrough: self.strike > 0,
             family: is_code.then_some(theme::MONO_FONT),
         };
-        if let Some(url) = self.urls.last() {
-            self.links.push((start..self.text.len(), url.clone()));
+        if let Some(url) = url {
+            self.links.push((start..self.text.len(), url));
         }
         self.spans.push((start..self.text.len(), style));
     }
@@ -1496,6 +1518,50 @@ enum Laid {
 /// code blocks), and its bytes in that text.
 type WordAt = (usize, Option<usize>, Range<usize>);
 
+/// The web addresses (`http://`, `https://`) written out in `text`, as
+/// GitHub's autolinks find them (D-1161): from the scheme to the next space
+/// or `<`, less trailing punctuation and a `)` that closes no `(` in it.
+fn bare_urls(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("http").map(|i| from + i) {
+        let rest = &text[i..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|s| rest.starts_with(s))
+            .map(str::len);
+        // Inside a word (`xhttp://`) isn't one.
+        let starts_word = text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let (Some(scheme), true) = (scheme, starts_word) else {
+            from = i + 4;
+            continue;
+        };
+        let mut end = i + rest
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap_or(rest.len());
+        loop {
+            let url = &text[i..end];
+            let Some(last) = url.chars().next_back() else {
+                break;
+            };
+            let unbalanced = last == ')' && url.matches(')').count() > url.matches('(').count();
+            if unbalanced || "?!.,:;*_~'\"".contains(last) {
+                end -= last.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end > i + scheme {
+            out.push(i..end);
+        }
+        from = end.max(i + scheme);
+    }
+    out
+}
+
 /// A place in the text (D-359): a laid block, its code line (0 for
 /// prose), a byte in that text. Ordered as the text reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1782,6 +1848,8 @@ pub struct DocPopup {
     /// Where the mouse last was (window px): sideways scrolling goes to
     /// the code block under it.
     mouse: (f32, f32),
+    /// The mouse is over a link that opens (the pointing hand shows).
+    over_link: bool,
     laid: Vec<Laid>,
     laid_scale: f32,
     /// Each block shaped once at `prepared_scale` (D-268): prose to wrap
@@ -1959,6 +2027,7 @@ impl DocPopup {
             on_word: None,
             cmd_word: None,
             mouse: (0.0, 0.0),
+            over_link: false,
             laid: Vec::new(),
             laid_scale: 0.0,
             prepared: Vec::new(),
@@ -3937,6 +4006,18 @@ impl Widget for DocPopup {
                     }
                     self.hover_bar = bar;
                 }
+                // A link that opens shows the pointing hand.
+                let over_link = self.on_link.is_some() && self.link_at(*pos).is_some();
+                if over_link != self.over_link {
+                    self.over_link = over_link;
+                    if let Some(w) = cx.window() {
+                        w.set_cursor(if over_link {
+                            winit::window::CursorIcon::Pointer
+                        } else {
+                            winit::window::CursorIcon::Default
+                        });
+                    }
+                }
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -3951,6 +4032,11 @@ impl Widget for DocPopup {
                 true
             }
             Event::MouseExited => {
+                if std::mem::take(&mut self.over_link)
+                    && let Some(w) = cx.window()
+                {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
                 if let Some(old) = self.cmd_word.take() {
                     cx.set_needs_display_in(self.word_row(&old));
                 }
@@ -4603,6 +4689,47 @@ mod tests {
         let r = p.copy_rect(1).unwrap();
         assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
         let _ = r;
+    }
+
+    /// Web addresses written out in prose are links (D-1161); in code,
+    /// or a link's own text, they aren't made again.
+    #[test]
+    fn bare_web_addresses_are_links() {
+        let found = |t: &str| -> Vec<String> {
+            bare_urls(t).into_iter().map(|r| t[r].to_string()).collect()
+        };
+        assert_eq!(
+            found("See https://a.io/x, and (http://b.io/wiki/F_(x)). Done."),
+            ["https://a.io/x", "http://b.io/wiki/F_(x)"]
+        );
+        assert_eq!(found("https://c.io/q?a=1!"), ["https://c.io/q?a=1"]);
+        assert!(found("xhttp://no.io https:// http").is_empty());
+        let links = |md: &str| -> Vec<String> {
+            DocPopup::new(md, None)
+                .blocks
+                .iter()
+                .flat_map(|b| match b {
+                    Block::Text { links, .. } => links.iter().map(|(_, u)| u.clone()).collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            links("Opened https://github.com/o/r/pull/3."),
+            ["https://github.com/o/r/pull/3"]
+        );
+        assert!(links("Run `curl https://x.io`.\n\n```\nhttps://y.io\n```").is_empty());
+        assert_eq!(
+            links("[https://a.io](https://a.io/real) and <https://b.io>"),
+            ["https://a.io/real", "https://b.io"]
+        );
+        // The text around keeps its place: the link is the address.
+        let p = DocPopup::new("Go to https://a.io now", None);
+        let Block::Text { text, links, .. } = &p.blocks[0] else {
+            panic!("text")
+        };
+        assert_eq!(text, "Go to https://a.io now");
+        assert_eq!(&text[links[0].0.clone()], "https://a.io");
     }
 
     #[test]

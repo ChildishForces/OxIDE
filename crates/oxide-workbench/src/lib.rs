@@ -18710,6 +18710,13 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {}: {e}", path.display()));
                 }
             }
+            // A link in an agent's message (D-1161).
+            agents::Effect::OpenAt(path, at) => self.jump(tree, path, *at),
+            agents::Effect::OpenUrl(url) => {
+                if !oxide_ui::open_url(url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
+            }
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
             // An agent asks for a sign-in (S21): its ways, and an API key
             // where it takes one.

@@ -348,6 +348,77 @@ fn open_media(path: &Path) -> Option<Effect> {
     (!oxide_ui::open_file(path)).then(|| Effect::Notice(format!("Can't open {}", path.display())))
 }
 
+/// A link clicked in a message (D-1161): a web page goes to the browser; a
+/// file (`file://`, absolute, or relative to the session's folder `root`)
+/// opens in an editor, at the line its link names (`#L12`, `#L12-L20`,
+/// `:12` or `:12:5`). A link to a heading on the page (`#…`) does nothing;
+/// one to a file that isn't there says so.
+fn open_link(url: &str, root: &Path) -> Option<Effect> {
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('#') {
+        return None;
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(Effect::OpenUrl(url.to_string()));
+    }
+    let raw = url.strip_prefix("file://").unwrap_or(url);
+    // Another scheme (`mailto:`, `vscode://`), not a path with a line
+    // (`main.rs:12`) or a Windows drive (`C:\`): nothing OxIDE opens.
+    let scheme = raw.split_once(':').filter(|(s, rest)| {
+        s.len() > 1
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-".contains(c))
+            && !rest.starts_with(|c: char| c.is_ascii_digit())
+    });
+    if scheme.is_some() {
+        return Some(Effect::Notice(format!("Can't open {url}")));
+    }
+    let (path, frag) = raw.split_once('#').unwrap_or((raw, ""));
+    let path = media::percent_decode(path);
+    // `#L12`, `#L12-L20`, `#L12C5`: GitHub's and editors' line anchors.
+    let mut at = frag.strip_prefix('L').and_then(|l| {
+        let l = l.split('-').next()?;
+        let (line, col) = l.split_once('C').unwrap_or((l, "1"));
+        Some((line.parse::<u32>().ok()?, col.parse::<u32>().unwrap_or(1)))
+    });
+    // `path:12` or `path:12:5`, if the whole isn't a file's name.
+    let mut file = PathBuf::from(&path);
+    let resolve = |p: &Path| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    if !resolve(&file).exists() {
+        let mut parts = path.rsplitn(3, ':').collect::<Vec<_>>();
+        parts.reverse();
+        let nums = |s: &str| s.parse::<u32>().ok();
+        let split = match parts.as_slice() {
+            [p, l, c] if nums(l).is_some() && nums(c).is_some() => {
+                Some((p.to_string(), nums(l).unwrap(), nums(c).unwrap()))
+            }
+            [p, l] if nums(l).is_some() => Some((p.to_string(), nums(l).unwrap(), 1)),
+            [p, q, l] if nums(l).is_some() => Some((format!("{p}:{q}"), nums(l).unwrap(), 1)),
+            _ => None,
+        };
+        if let Some((p, l, c)) = split {
+            file = PathBuf::from(p);
+            at = Some((l, c));
+        }
+    }
+    let file = resolve(&file);
+    if !file.exists() {
+        return Some(Effect::Notice(format!("Can't find {}", file.display())));
+    }
+    if file.is_dir() {
+        return (!oxide_ui::reveal_in_file_manager(&file))
+            .then(|| Effect::Notice(format!("Can't open {}", file.display())));
+    }
+    let at = at.map(|(l, c)| (l.saturating_sub(1), c.saturating_sub(1)));
+    Some(Effect::OpenAt(file, at))
+}
+
 /// Searches `PATH`, then Homebrew's and nvm's folders (the newest Node
 /// first) for `name`: an app opened from the Finder lacks the shell's
 /// `PATH` (D-260).
@@ -813,6 +884,11 @@ pub enum Effect {
     OpenProjectSession { root: PathBuf, id: String },
     /// A file opened in an editor (a closed session's file).
     OpenFile(PathBuf),
+    /// A file linked in a message, opened in an editor at its line and
+    /// column (0-based), if the link names one (D-1161).
+    OpenAt(PathBuf, Option<(u32, u32)>),
+    /// A web page linked in a message, opened in the browser (D-1161).
+    OpenUrl(String),
     /// A commit message an agent wrote (D-1077): into the Commit window,
     /// with `files` ticked (all, if none).
     CommitMessage {
@@ -959,6 +1035,8 @@ enum ChatClick {
     Accept,
     /// A picture or a video in a message clicked: opened (D-1137).
     OpenMedia(PathBuf),
+    /// A link in a message clicked (D-1161): a web page, or a file.
+    OpenLink(String),
 }
 
 impl Chat {
@@ -3506,6 +3584,10 @@ impl Agents {
                         steps: vec![step],
                     }),
                     ChatClick::ReviewFiles(files) => out.push(Effect::ReviewAll(files)),
+                    ChatClick::OpenLink(url) => {
+                        let root = chat.and_then(|c| c.home.as_deref()).unwrap_or(&self.root);
+                        out.extend(open_link(&url, root));
+                    }
                     ChatClick::Message(i, MessageAct::Copy) => {
                         if let Some(Entry::User { text, .. } | Entry::Agent { text }) =
                             t.log.entries.get(i)
@@ -3625,7 +3707,12 @@ impl Agents {
             && c.card.is_none()
             && let Some(ask) = c.plans.first()
         {
-            let card = plan::PlanCard::build(tree, c.question_slot, ask);
+            let clicks = c.clicks.clone();
+            let card = plan::PlanCard::build(tree, c.question_slot, ask, move |url| {
+                clicks
+                    .borrow_mut()
+                    .push(ChatClick::OpenLink(url.to_string()))
+            });
             let typing = tree
                 .get_mut_quiet::<EditorView>(c.composer)
                 .is_some_and(|e| e.buffer.len_chars() > 0);
@@ -4684,6 +4771,10 @@ impl Agents {
                 // Saved where the agent can read it, then attached as any
                 // file (D-285).
                 ChatClick::OpenMedia(path) => out.extend(open_media(&path)),
+                ChatClick::OpenLink(url) => {
+                    let root = self.chats[i].home.as_deref().unwrap_or(&self.root);
+                    out.extend(open_link(&url, root));
+                }
                 ChatClick::PasteImage(png) => match save_pasted_image(&png) {
                     Ok(path) => self.attach(i, Attachment::File(path)),
                     Err(e) => out.push(Effect::Notice(format!("Can't attach the image: {e}"))),
@@ -10612,6 +10703,116 @@ done"#,
         let (l, lmax) = med(&mut lay);
         let (p, pmax) = med(&mut paint);
         println!("layout median {l:.2} ms (max {lmax:.2}), paint median {p:.2} ms (max {pmax:.2})");
+    }
+
+    /// Links in messages (D-1161): web pages to the browser; files, at the
+    /// line their link names, in an editor; other links do nothing, or
+    /// say they can't.
+    #[test]
+    fn links_in_messages_open_pages_and_files() {
+        let root = std::env::temp_dir().join(format!("oxide-links-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("my file.md"), "x").unwrap();
+        let main = root.join("src/main.rs");
+        let at = |url: &str| match open_link(url, &root) {
+            Some(Effect::OpenAt(p, at)) => Some((p, at)),
+            other => panic!("{url}: {other:?}"),
+        };
+        assert!(matches!(
+            open_link("https://docs.rs/x", &root),
+            Some(Effect::OpenUrl(u)) if u == "https://docs.rs/x"
+        ));
+        assert_eq!(at("src/main.rs"), Some((main.clone(), None)));
+        assert_eq!(at("src/main.rs:12"), Some((main.clone(), Some((11, 0)))));
+        assert_eq!(at("src/main.rs:12:5"), Some((main.clone(), Some((11, 4)))));
+        assert_eq!(at("src/main.rs#L3-L9"), Some((main.clone(), Some((2, 0)))));
+        assert_eq!(
+            at(&format!("file://{}#L2", main.display())),
+            Some((main.clone(), Some((1, 0))))
+        );
+        assert_eq!(at("my%20file.md"), Some((root.join("my file.md"), None)));
+        assert!(open_link("#usage", &root).is_none());
+        assert!(matches!(
+            open_link("src/gone.rs:3", &root),
+            Some(Effect::Notice(_))
+        ));
+        assert!(matches!(
+            open_link("mailto:a@b.c", &root),
+            Some(Effect::Notice(_))
+        ));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A click on a link in a reply opens it; the pointing hand isn't
+    /// testable headless, the click is.
+    #[test]
+    fn a_link_clicked_in_a_reply_opens() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let c = &mut agents.chats[0];
+        c.log.push(Entry::User {
+            text: "Where?".into(),
+            at: 1,
+            done: Some(2),
+            resumed: false,
+        });
+        c.log.stream(true, "https://example.com/page");
+        let container = agents.chats[0].container;
+        tree.set_root(container);
+        agents.sync_chat(&mut tree, 0);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((900.0, 800.0), 2.0, &mut text);
+        tree.paint(&mut oxide_render::Scene::new(2.0), &mut text);
+        fn docs_in(tree: &mut WidgetTree, id: WidgetId, out: &mut Vec<WidgetId>) {
+            if tree.get_mut_quiet::<DocPopup>(id).is_some() {
+                out.push(id);
+            }
+            for c in tree.children(id).to_vec() {
+                docs_in(tree, c, out);
+            }
+        }
+        let mut docs = Vec::new();
+        docs_in(&mut tree, container, &mut docs);
+        let reply = *docs
+            .iter()
+            .find(|&&d| {
+                tree.get_mut_quiet::<DocPopup>(d)
+                    .is_some_and(|p| p.plain_text().starts_with("https"))
+            })
+            .expect("the reply");
+        let f = tree.frame(reply);
+        let pos = (f.x + 10.0, f.y + f.h / 2.0);
+        assert!(
+            tree.get_mut_quiet::<DocPopup>(reply)
+                .unwrap()
+                .link_at(pos)
+                .is_some()
+        );
+        tree.mouse_down(pos, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(pos, winit::event::MouseButton::Left);
+        let out = agents.poll(&mut tree, None);
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::OpenUrl(u) if u == "https://example.com/page")),
+            "{out:?}"
+        );
     }
 
     /// Resizing a chat as a live drag does (1 px steps, where the log
