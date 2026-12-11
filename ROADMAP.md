@@ -1,6 +1,6 @@
 # Roadmap
 
-What's still to come for OxIDE. Finished work isn't kept here: each item is removed in the commit that finishes it, and how it was done is in [`docs/decisions.md`](docs/decisions.md) and the git history. This file replaces `PLAN.md` (the original plan, whose proposal is now built), `GAPS.md` (the 2026-11-29 review against RustRover's help) and the finished work plans in `docs/` (D-1100). Git keeps all of them.
+What's still to come for OxIDE. Finished work isn't kept here: each item is removed in the commit that finishes it, and how it was done is in [`docs/decisions/`](docs/decisions/README.md), [`docs/contributing/`](docs/contributing/README.md) and the git history. This file replaces `PLAN.md` (the original plan, whose proposal is now built), `GAPS.md` (the 2026-11-29 review against RustRover's help) and the finished work plans in `docs/` (D-1100). Git keeps all of them.
 
 ## Direction
 

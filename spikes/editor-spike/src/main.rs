@@ -1,5 +1,5 @@
 //! Phase 0 editor demo: type in a real editor while a salsa analysis runs
-//! on background threads and squiggles update live (decisions.md D-033's
+//! on background threads and squiggles update live (D-033's
 //! three tiers: UI thread → analysis thread → worker pool).
 //!
 //! ```text
