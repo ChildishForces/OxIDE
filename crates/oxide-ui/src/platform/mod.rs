@@ -117,13 +117,37 @@ pub fn open_file(path: &std::path::Path) -> bool {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .spawn();
+    return shell_open(path.as_os_str());
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(not(target_os = "windows"))]
     r.is_ok()
+}
+
+/// Windows: `target` (a web page, a file) opened as Explorer would open it,
+/// through `ShellExecuteW` (D-1162). Never through `cmd /C start`, which
+/// reads `&`, `|` and `^` in a URL or a file's name as commands of its own.
+#[cfg(target_os = "windows")]
+fn shell_open(target: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open".as_ref()), wide(target));
+    // SAFETY: both strings are NUL-terminated UTF-16 that outlive the
+    // call; the other pointers may be null.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Success is a value over 32 (the call's old HINSTANCE convention).
+    r as isize > 32
 }
 
 /// Open a web page in the user's browser. Only `http`/`https` (links in
@@ -146,11 +170,10 @@ pub fn open_url(url: &str) -> bool {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    return shell_open(url.as_ref());
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(not(target_os = "windows"))]
     r.is_ok()
 }
 
