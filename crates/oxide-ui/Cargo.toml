@@ -22,6 +22,11 @@ taffy.workspace = true
 # Markdown for documentation popups (D-085). Pure Rust, MIT.
 pulldown-cmark = { version = "0.13", default-features = false }
 
+# Opening web pages and files without a shell (D-1162); the version the
+# workspace's other Windows crates already use.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 # Native menu bar (D-057). Linux (GTK/KDE) comes with the Linux port.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda.workspace = true
