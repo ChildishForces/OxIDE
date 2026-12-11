@@ -10614,6 +10614,107 @@ done"#,
         println!("layout median {l:.2} ms (max {lmax:.2}), paint median {p:.2} ms (max {pmax:.2})");
     }
 
+    /// Text selected in a reply: one selection in the log at a time, and
+    /// it stays (with focus, so ⌘C copies it) while the agent works on and
+    /// the reply's row is rebuilt without its actions.
+    #[test]
+    fn a_selection_in_a_reply_is_the_only_one_and_lasts() {
+        use oxide_ui::kit::actions;
+        use winit::event::MouseButton::Left;
+        oxide_ui::clipboard::stand_in_for_tests();
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        for k in 0..2 {
+            let c = &mut agents.chats[0];
+            c.log.push(Entry::User {
+                text: format!("Question {k}"),
+                at: 1,
+                done: Some(2),
+                resumed: false,
+            });
+            c.log.stream(true, &format!("Answer number {k} is here."));
+        }
+        let container = agents.chats[0].container;
+        tree.set_root(container);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        let mut frame = |tree: &mut WidgetTree, agents: &mut Agents| {
+            agents.sync_chat(tree, 0);
+            tree.layout((900.0, 800.0), 2.0, &mut text);
+            tree.paint(&mut scene, &mut text);
+        };
+        frame(&mut tree, &mut agents);
+        let replies = |tree: &mut WidgetTree| -> Vec<WidgetId> {
+            let mut all = Vec::new();
+            log::docs_in(tree, container, &mut all);
+            all.into_iter()
+                .filter(|&d| {
+                    tree.get_mut_quiet::<DocPopup>(d)
+                        .is_some_and(|p| p.markdown().starts_with("Answer"))
+                })
+                .collect()
+        };
+        let selected = |tree: &mut WidgetTree, d: WidgetId| {
+            tree.get_mut_quiet::<DocPopup>(d)
+                .and_then(|p| p.selected_text())
+        };
+        let drag = |tree: &mut WidgetTree, d: WidgetId| {
+            let f = tree.frame(d);
+            tree.mouse_down((f.x + 1.0, f.y + 6.0), Left, 1);
+            tree.mouse_moved((f.x + 60.0, f.y + 6.0));
+            tree.mouse_up((f.x + 60.0, f.y + 6.0), Left);
+        };
+        let [first, last] = replies(&mut tree)[..] else {
+            panic!("two replies")
+        };
+        drag(&mut tree, first);
+        frame(&mut tree, &mut agents);
+        assert!(selected(&mut tree, first).is_some());
+        // Selecting in the other clears the first.
+        drag(&mut tree, last);
+        frame(&mut tree, &mut agents);
+        assert_eq!(selected(&mut tree, first), None, "one selection");
+        let words = selected(&mut tree, last).expect("selected");
+        assert!(words.starts_with("Answer"), "{words}");
+        // You send again: the reply is no longer the latest, its row is
+        // rebuilt; the selection and focus go with it.
+        agents.chats[0].log.push(Entry::User {
+            text: "More".into(),
+            at: 3,
+            done: None,
+            resumed: false,
+        });
+        agents.chats[0].turn = Some(7);
+        frame(&mut tree, &mut agents);
+        agents.chats[0].log.stream(true, "Streaming…");
+        frame(&mut tree, &mut agents);
+        let rebuilt = replies(&mut tree)[1];
+        assert_ne!(rebuilt, last, "rebuilt");
+        assert_eq!(tree.focused(), Some(rebuilt));
+        assert_eq!(
+            selected(&mut tree, rebuilt).as_deref(),
+            Some(words.as_str())
+        );
+        assert!(tree.perform_action(&actions::COPY).is_some());
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some(words.as_str()));
+    }
+
     /// Resizing a chat as a live drag does (1 px steps, where the log
     /// re-wraps) with replies the size of a real agent's: headings,
     /// paragraphs, lists, code and a table, 40 turns.

@@ -1453,6 +1453,10 @@ pub(super) struct Log {
     /// changed since the last reply's text (D-1091).
     message: Option<String>,
     new_message: bool,
+    /// The message last focused (clicked, selected in): selecting in
+    /// another clears its selection, so the log shows one, the one ⌘C
+    /// copies.
+    selected_doc: Option<WidgetId>,
 }
 
 /// A subagent as Agent Sessions lists it: under its session, or under
@@ -2067,10 +2071,12 @@ impl Log {
                     tree.insert_at(fade, 0, w);
                     w = fade;
                 }
-                // Built at the end: into place, the old row out.
+                // Built at the end: into place, the old row out, what you'd
+                // selected in it (and its focus) kept.
                 if let Some(old) = self.shown.get(pos) {
                     tree.detach(w);
                     tree.insert_at(doc, pos, w);
+                    carry_selection(tree, old.widget, w, &mut self.selected_doc);
                     tree.remove(old.widget);
                 }
                 next.push(Shown {
@@ -2087,6 +2093,7 @@ impl Log {
             self.shown = next;
             tree.set_needs_layout();
         }
+        self.one_selection(tree, doc);
         // The working line, last while the turn runs.
         let label = working_label(&self.entries);
         match (&self.working, busy) {
@@ -2111,6 +2118,27 @@ impl Log {
             let w = tree.add_child(doc, WorkingLine::new(label, since));
             self.working = Some((w, label));
             tree.set_needs_layout();
+        }
+    }
+
+    /// One selection in the log, as in a page: a message focused (clicked
+    /// or selected in) clears the selection of the one before.
+    fn one_selection(&mut self, tree: &mut WidgetTree, doc: WidgetId) {
+        let Some(f) = tree.focused() else {
+            return;
+        };
+        if Some(f) == self.selected_doc
+            || tree.get_mut_quiet::<DocPopup>(f).is_none()
+            || !std::iter::successors(Some(f), |&w| tree.parent(w)).any(|w| w == doc)
+        {
+            return;
+        }
+        if let Some(old) = self.selected_doc.replace(f)
+            && let Some(d) = tree.get_mut_quiet::<DocPopup>(old)
+            && d.set_selection(None)
+        {
+            let r = tree.frame(old);
+            tree.invalidate(r);
         }
     }
 
@@ -2690,6 +2718,54 @@ impl Widget for ThoughtTail {
     }
 
     oxide_ui::impl_as_any!();
+}
+
+/// The Markdown views in a row, in order.
+pub(super) fn docs_in(tree: &mut WidgetTree, row: WidgetId, out: &mut Vec<WidgetId>) {
+    if tree.get_mut_quiet::<DocPopup>(row).is_some() {
+        out.push(row);
+    }
+    for c in tree.children(row).to_vec() {
+        docs_in(tree, c, out);
+    }
+}
+
+/// A row rebuilt (a reply no longer the latest loses its actions; a turn
+/// ends): each of its Markdown views showing the same text as before
+/// keeps what was selected in it, and focus if it had it, so ⌘C still
+/// copies it.
+fn carry_selection(
+    tree: &mut WidgetTree,
+    old: WidgetId,
+    new: WidgetId,
+    selected_doc: &mut Option<WidgetId>,
+) {
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    docs_in(tree, old, &mut before);
+    if before.is_empty() {
+        return;
+    }
+    docs_in(tree, new, &mut after);
+    let focused = tree.focused();
+    for (b, a) in before.into_iter().zip(after) {
+        let Some(from) = tree.get_mut_quiet::<DocPopup>(b) else {
+            continue;
+        };
+        let (markdown, selection) = (from.markdown().to_string(), from.selection());
+        let Some(to) = tree.get_mut_quiet::<DocPopup>(a) else {
+            continue;
+        };
+        if to.markdown() != markdown {
+            continue;
+        }
+        to.set_selection(selection);
+        if *selected_doc == Some(b) {
+            *selected_doc = Some(a);
+        }
+        if focused == Some(b) {
+            tree.set_focus(Some(a));
+        }
+    }
 }
 
 /// The first Markdown view in a row (a reply's, inside its menu holder

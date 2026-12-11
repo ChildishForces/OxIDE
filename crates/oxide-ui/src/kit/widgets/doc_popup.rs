@@ -1496,6 +1496,12 @@ enum Laid {
 /// code blocks), and its bytes in that text.
 type WordAt = (usize, Option<usize>, Range<usize>);
 
+/// Text selected in a [`DocPopup`] (its anchor and head), to carry over
+/// to another made from the same Markdown ([`DocPopup::set_selection`]):
+/// a chat's row rebuilt keeps what you'd selected in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocSelection(Spot, Spot);
+
 /// A place in the text (D-359): a laid block, its code line (0 for
 /// prose), a byte in that text. Ordered as the text reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2251,6 +2257,30 @@ impl DocPopup {
         p
     }
 
+    /// The Markdown it shows.
+    pub fn markdown(&self) -> &str {
+        self.source.as_ref().map_or("", |(m, _)| m.as_str())
+    }
+
+    /// Its text selected, if any is.
+    pub fn selection(&self) -> Option<DocSelection> {
+        self.selected().map(|(a, b)| DocSelection(a, b))
+    }
+
+    /// Selects as `selection` says (one taken from a view of the same
+    /// Markdown), or nothing; whether that changed what's selected (it
+    /// wants drawing again).
+    pub fn set_selection(&mut self, selection: Option<DocSelection>) -> bool {
+        let next = selection.map(|DocSelection(a, b)| (a, b));
+        if self.selected() == next {
+            return false;
+        }
+        let had = self.selected().is_some();
+        self.selection = next;
+        self.selecting = false;
+        had || next.is_some()
+    }
+
     /// The text, without markup (tests, accessibility).
     pub fn plain_text(&self) -> String {
         let mut out = Vec::new();
@@ -2968,9 +2998,11 @@ impl DocPopup {
         let (a, b) = self.selected()?;
         let mut out = String::new();
         for i in a.laid..=b.laid {
-            let lines = match &self.laid[i] {
-                Laid::Text { .. } => 1,
-                Laid::Code { lines, .. } => lines.len(),
+            // Not laid out yet (its text just set, or a selection carried
+            // over): nothing to read there.
+            let lines = match self.laid.get(i) {
+                Some(Laid::Text { .. }) => 1,
+                Some(Laid::Code { lines, .. }) => lines.len(),
                 _ => continue,
             };
             if !out.is_empty() {
@@ -4603,6 +4635,37 @@ mod tests {
         let r = p.copy_rect(1).unwrap();
         assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
         let _ = r;
+    }
+
+    /// A selection carried to another view of the same Markdown (a chat's
+    /// row rebuilt): nothing to read before it's laid out, the same text
+    /// after.
+    #[test]
+    fn a_selection_carries_to_a_view_of_the_same_text() {
+        let md = "Hello world.\n\n```\nlet a = 1;\n```";
+        let lay = |p: DocPopup| {
+            let mut tree = WidgetTree::new();
+            let id = tree.add(p);
+            tree.set_root(id);
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((400.0, 300.0), 2.0, &mut text);
+            (tree, id)
+        };
+        let (mut tree, id) = lay(DocPopup::embedded(md, None));
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        p.select_all();
+        let sel = p.selection();
+        let all = p.selected_text();
+        assert!(sel.is_some());
+        let mut fresh = DocPopup::embedded(md, None);
+        assert!(fresh.set_selection(sel));
+        assert!(!fresh.set_selection(sel), "no change");
+        assert_eq!(fresh.selected_text().as_deref(), Some(""), "not laid out");
+        let (mut tree, id) = lay(fresh);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        assert_eq!(p.selected_text(), all);
+        assert!(p.set_selection(None));
+        assert_eq!(p.selected_text(), None);
     }
 
     #[test]
