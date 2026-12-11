@@ -16,7 +16,7 @@ What the decisions add up to, the rules and designs that hold today, is in the c
 ## Changing a decision
 
 - **Superseding is a new decision,** never a rewrite of the old one. The new file lists the old id in `supersedes`, and the old file's `status` becomes `superseded by D-…`: the only edit an accepted decision ever gets.
-- **Superseding an old `D-NNN`** (from the log, which has no file to update): list it in the new file's `supersedes`, and in the guide that cites it, state the new rule citing the new id and move the old number to the guide's **Superseded and historical decisions** with a line saying what replaced it. Don't drop the old number from the guide: citations in the code still look for it there.
+- **Superseding an old `D-NNN`** (from the log, which has no file to update): list it in the new file's `supersedes`, and in the guide that cites it, state the new rule citing the new id. If the whole old decision is replaced, move its number to the guide's **Superseded and historical decisions** with a line saying what replaced it; if only part is, keep its citation beside the rules that still hold and add a line there saying which part was replaced and by what. Never drop an old number from the guides: citations in the code still look for it there.
 - **Keep the guides current:** a decision that adds or changes a rule also updates its guide in [`../contributing/`](../contributing/README.md) in the same pull request, citing the new id.
 
 ## The old log
