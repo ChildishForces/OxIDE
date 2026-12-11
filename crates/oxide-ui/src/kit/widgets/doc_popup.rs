@@ -1496,6 +1496,12 @@ enum Laid {
 /// code blocks), and its bytes in that text.
 type WordAt = (usize, Option<usize>, Range<usize>);
 
+/// Text selected in a [`DocPopup`] (its anchor and head), to carry over
+/// to another made from the same Markdown ([`DocPopup::set_selection`]):
+/// a chat's row rebuilt keeps what you'd selected in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocSelection(Spot, Spot);
+
 /// A place in the text (D-359): a laid block, its code line (0 for
 /// prose), a byte in that text. Ordered as the text reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2251,6 +2257,50 @@ impl DocPopup {
         p
     }
 
+    /// The Markdown it shows.
+    pub fn markdown(&self) -> &str {
+        self.source.as_ref().map_or("", |(m, _)| m.as_str())
+    }
+
+    /// Its text selected, if any is.
+    pub fn selection(&self) -> Option<DocSelection> {
+        self.selected().map(|(a, b)| DocSelection(a, b))
+    }
+
+    /// Selects as `selection` says (one taken from a view of the same
+    /// Markdown), or nothing; whether that changed what's selected (it
+    /// wants drawing again).
+    pub fn set_selection(&mut self, selection: Option<DocSelection>) -> bool {
+        let next = selection.map(|DocSelection(a, b)| (a, b));
+        if self.selected() == next {
+            return false;
+        }
+        let had = self.selected().is_some();
+        self.selection = next;
+        self.selecting = false;
+        had || next.is_some()
+    }
+
+    /// Its long code blocks unfolded, by block (D-362): for a view of the
+    /// same Markdown to show them so too.
+    pub fn unfolded(&self) -> &std::collections::HashSet<usize> {
+        &self.unfolded
+    }
+
+    /// Unfolds these long code blocks (taken from a view of the same
+    /// Markdown) and folds the rest; whether that changed anything (it
+    /// wants laying out again, which this asks for: reach it through
+    /// `get_mut`, or lay the tree out).
+    pub fn set_unfolded(&mut self, blocks: std::collections::HashSet<usize>) -> bool {
+        if self.unfolded == blocks {
+            return false;
+        }
+        self.unfolded = blocks;
+        self.laid.clear();
+        self.sizes.clear();
+        true
+    }
+
     /// The text, without markup (tests, accessibility).
     pub fn plain_text(&self) -> String {
         let mut out = Vec::new();
@@ -2966,11 +3016,18 @@ impl DocPopup {
     /// by a newline.
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selected()?;
+        // Not laid out yet (its text just set, or a selection carried
+        // over): nothing to copy, rather than an empty string.
+        if b.laid >= self.laid.len() {
+            return None;
+        }
         let mut out = String::new();
         for i in a.laid..=b.laid {
-            let lines = match &self.laid[i] {
-                Laid::Text { .. } => 1,
-                Laid::Code { lines, .. } => lines.len(),
+            // Not laid out yet (its text just set, or a selection carried
+            // over): nothing to read there.
+            let lines = match self.laid.get(i) {
+                Some(Laid::Text { .. }) => 1,
+                Some(Laid::Code { lines, .. }) => lines.len(),
                 _ => continue,
             };
             if !out.is_empty() {
@@ -4006,7 +4063,10 @@ impl Widget for DocPopup {
 
     fn validate(&self, action: &Action) -> bool {
         (*action == actions::CANCEL && !self.embedded)
-            || (*action == actions::COPY && self.selected().is_some())
+            || (*action == actions::COPY
+                && self
+                    .selected()
+                    .is_some_and(|(_, b)| b.laid < self.laid.len()))
             || *action == actions::SELECT_ALL
     }
 
@@ -4603,6 +4663,38 @@ mod tests {
         let r = p.copy_rect(1).unwrap();
         assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
         let _ = r;
+    }
+
+    /// A selection carried to another view of the same Markdown (a chat's
+    /// row rebuilt): nothing to read before it's laid out, the same text
+    /// after.
+    #[test]
+    fn a_selection_carries_to_a_view_of_the_same_text() {
+        let md = "Hello world.\n\n```\nlet a = 1;\n```";
+        let lay = |p: DocPopup| {
+            let mut tree = WidgetTree::new();
+            let id = tree.add(p);
+            tree.set_root(id);
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((400.0, 300.0), 2.0, &mut text);
+            (tree, id)
+        };
+        let (mut tree, id) = lay(DocPopup::embedded(md, None));
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        p.select_all();
+        let sel = p.selection();
+        let all = p.selected_text();
+        assert!(sel.is_some());
+        let mut fresh = DocPopup::embedded(md, None);
+        assert!(fresh.set_selection(sel));
+        assert!(!fresh.set_selection(sel), "no change");
+        assert_eq!(fresh.selected_text(), None, "not laid out");
+        assert!(!fresh.validate(&actions::COPY), "nothing to copy yet");
+        let (mut tree, id) = lay(fresh);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        assert_eq!(p.selected_text(), all);
+        assert!(p.set_selection(None));
+        assert_eq!(p.selected_text(), None);
     }
 
     #[test]

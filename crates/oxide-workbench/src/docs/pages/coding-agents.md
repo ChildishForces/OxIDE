@@ -98,6 +98,8 @@ An agent can also start a turn on its own, without a message from you: when some
 
 The latest reply has **Copy**, **Quote Reply** and **Fork**. Right-click any message for **Copy** and, for your own, **Edit** and **Run Again**, or for the agent's, **Quote Reply**; **Fork Session** opens a new tab with a copy of the conversation so far. While you're scrolled up, **Jump to Latest** takes you back to the end.
 
+To copy part of a message, select it: drag across the text, double-click a word or triple-click a paragraph, or press {{keys:selectAll}} to select the whole message, then press {{keys:copy}}. The chat holds one selection at a time, so selecting in another message clears the last one. Your selection stays while the agent keeps working.
+
 Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
 
 ## Adding files and selections to the chat
