@@ -18710,6 +18710,24 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {}: {e}", path.display()));
                 }
             }
+            // A link in an agent's message (D-1161).
+            // Opened first, so a file that can't be read says why and
+            // leaves Back and Forward as they were.
+            agents::Effect::OpenAt(path, at) => {
+                let here = self.here(tree);
+                match self.open(tree, path) {
+                    Ok(_) => {
+                        self.nav.leaving(here);
+                        self.open_and_focus(tree, path, *at);
+                    }
+                    Err(e) => self.notice = Some(format!("Can't open {}: {e}", path.display())),
+                }
+            }
+            agents::Effect::OpenUrl(url) => {
+                if !oxide_ui::open_url(url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
+            }
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
             // An agent asks for a sign-in (S21): its ways, and an API key
             // where it takes one.
@@ -39271,6 +39289,56 @@ pub(crate) mod tests {
         dir
     }
 
+    /// A file linked in an agent's message (D-1161): opened at its line,
+    /// a place to go back to; one that can't be read says why in the
+    /// status bar and leaves the history as it was.
+    #[test]
+    fn a_linked_file_opens_at_its_line_or_says_why_not() {
+        let dir = std::env::temp_dir().join(format!("oxide-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, locked) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("locked.txt"));
+        std::fs::write(&a, "alpha\n").unwrap();
+        std::fs::write(&b, "one\ntwo\nthree\n").unwrap();
+        std::fs::write(&locked, "x").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.open_and_focus(&mut tree, &a, None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads it anyway: nothing to check then.
+            if std::fs::read(&locked).is_err() {
+                wb.agent_effect(&mut tree, agents::Effect::OpenAt(locked.clone(), None));
+                assert!(
+                    wb.notice
+                        .as_deref()
+                        .is_some_and(|n| n.starts_with("Can't open"))
+                );
+                assert!(!wb.nav.can_go_back(), "history as it was");
+                assert_eq!(wb.editors.active().map(|d| d.path.clone()), Some(a.clone()));
+            }
+        }
+        wb.agent_effect(&mut tree, agents::Effect::OpenAt(b.clone(), Some((2, 0))));
+        let d = wb.editors.active().unwrap();
+        assert_eq!(d.path, b);
+        let line = tree
+            .get_mut_quiet::<EditorView>(d.editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.selections()[0].head).0);
+        assert_eq!(line, Some(2));
+        // Back returns to the file you were in.
+        assert!(wb.nav.can_go_back());
+        perform(&mut wb, &mut tree, &actions::NAVIGATE_BACK);
+        assert_eq!(wb.editors.active().map(|d| d.path.clone()), Some(a.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn tool(id: &str, anchor: Anchor, open: bool) -> ToolWindow {
         ToolWindow {
             controls: crate::Controls::default(),
@@ -44050,8 +44118,11 @@ but your token has only been granted the: ['repo'] scopes."
         let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
         assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
         d.press_for_tests(0);
-        pump(&mut wb, &mut tree, &|_| status() == "M a.txt");
-        assert!(oxide_git::shelf::list(&store).is_empty());
+        // Both: the job applies the patch, then deletes the shelf, and a
+        // slow runner may look in between.
+        pump(&mut wb, &mut tree, &|_| {
+            status() == "M a.txt" && oxide_git::shelf::list(&store).is_empty()
+        });
         assert!(wb.stash_dialog.is_none());
         // Shelved again, then deleted (asked).
         perform(&mut wb, &mut tree, &GIT_SHELVE);

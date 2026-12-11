@@ -112,6 +112,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] LCD subpixel antialiasing and text weight matched to each platform on Windows and Linux (D-016, D-069), with their ports.
 - [ ] Packaging for Windows (an installer) and Linux (AppImage or Flatpak), beside macOS's signed DMG (D-375). Each ships `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`, as the Mac's app does (D-1102), and fills in muda's About metadata (license and credits) for its About dialog.
 - [ ] Continuous integration that runs the checks and holds the performance budgets on reference projects (startup, keystroke latency, indexing), with a corpus of real projects for regression tests.
+- [ ] PR Checks' tests compile in under 26 minutes with a cache (D-1164): measure on CI no debug info and `opt-level = 0` for the workspace's crates in the test profile, and leaving the spikes (4 tests, `ra_ap_*`'s dependencies) out of the coverage run; then whether `oxide-workbench` (268k lines, compiled twice and waited on by everything) should be split.
 - [ ] Energy measured with `powermetrics` (needs sudo), then the full back-buffer copy removed (D-047).
 - [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs a person at the keyboard). The accessibility tree as macOS exposes it already checks out (D-915, D-916).
 

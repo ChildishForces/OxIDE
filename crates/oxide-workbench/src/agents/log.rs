@@ -1453,6 +1453,15 @@ pub(super) struct Log {
     /// changed since the last reply's text (D-1091).
     message: Option<String>,
     new_message: bool,
+    /// The message last focused (clicked, selected in): selecting in
+    /// another clears its selection, so the log shows one, the one ⌘C
+    /// copies.
+    selected_doc: Option<WidgetId>,
+    /// The entry each entry's widgets show, by the widget built for it
+    /// (its fold's key: `step:3`, `sub:<launch>:2`, `report:<launch>`):
+    /// a rebuilt row's views pair with the same entry's, not another's
+    /// with the same text.
+    origins: RefCell<std::collections::HashMap<WidgetId, String>>,
 }
 
 /// A subagent as Agent Sessions lists it: under its session, or under
@@ -2057,6 +2066,7 @@ impl Log {
                     });
                     continue;
                 }
+                let spec_key = spec.key.clone();
                 let mut w = self.build(tree, doc, &spec.row, clicks, busy, root);
                 // A row new at the end fades in as it rises into place
                 // (OpenIDEA's `entryIn`, D-266); one rebuilt in place
@@ -2067,10 +2077,22 @@ impl Log {
                     tree.insert_at(fade, 0, w);
                     w = fade;
                 }
-                // Built at the end: into place, the old row out.
+                // Built at the end: into place, the old row out, what you'd
+                // selected in it (and its focus) kept.
                 if let Some(old) = self.shown.get(pos) {
                     tree.detach(w);
                     tree.insert_at(doc, pos, w);
+                    // Only the same row (its key) rebuilt: another one
+                    // in its place may show the same text.
+                    if old.key == spec_key {
+                        carry_selection(
+                            tree,
+                            old.widget,
+                            w,
+                            &self.origins.borrow(),
+                            &mut self.selected_doc,
+                        );
+                    }
                     tree.remove(old.widget);
                 }
                 next.push(Shown {
@@ -2085,8 +2107,10 @@ impl Log {
                 tree.remove(old.widget);
             }
             self.shown = next;
+            self.origins.borrow_mut().retain(|w, _| tree.contains(*w));
             tree.set_needs_layout();
         }
+        self.one_selection(tree, doc);
         // The working line, last while the turn runs.
         let label = working_label(&self.entries);
         match (&self.working, busy) {
@@ -2111,6 +2135,27 @@ impl Log {
             let w = tree.add_child(doc, WorkingLine::new(label, since));
             self.working = Some((w, label));
             tree.set_needs_layout();
+        }
+    }
+
+    /// One selection in the log, as in a page: a message focused (clicked
+    /// or selected in) clears the selection of the one before.
+    fn one_selection(&mut self, tree: &mut WidgetTree, doc: WidgetId) {
+        let Some(f) = tree.focused() else {
+            return;
+        };
+        if Some(f) == self.selected_doc
+            || tree.get_mut_quiet::<DocPopup>(f).is_none()
+            || !std::iter::successors(Some(f), |&w| tree.parent(w)).any(|w| w == doc)
+        {
+            return;
+        }
+        if let Some(old) = self.selected_doc.replace(f)
+            && let Some(d) = tree.get_mut_quiet::<DocPopup>(old)
+            && d.set_selection(None)
+        {
+            let r = tree.frame(old);
+            tree.invalidate(r);
         }
     }
 
@@ -2224,6 +2269,20 @@ impl Log {
         busy: bool,
         root: &Path,
     ) -> WidgetId {
+        let w = self.entry_widgets(tree, parent, i, clicks, busy, root);
+        self.origins.borrow_mut().insert(w, format!("step:{i}"));
+        w
+    }
+
+    fn entry_widgets(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        i: usize,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
         let key = format!("step:{i}");
         let open = self.open.contains(&key);
         let c = clicks.clone();
@@ -2242,7 +2301,7 @@ impl Log {
             }
             Entry::Agent { text, .. } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
-                tree.add_child(column, DocPopup::embedded(text, None));
+                tree.add_child(column, linked(text, clicks));
                 let footer = self.footer(i);
                 // The latest answer keeps its actions in sight (OpenIDEA's
                 // final reply); any message has them on right-click.
@@ -2286,7 +2345,7 @@ impl Log {
                 with_menu(tree, column, clicks, i)
             }
             Entry::Thought { text, at, done } => {
-                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy, clicks)
             }
             Entry::Tool { call, at, done } => {
                 self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
@@ -2465,7 +2524,10 @@ impl Log {
             if !running {
                 if let Some(r) = self.reports.get(&call.id) {
                     let column = tree.add_child(body, Panel::new(column_style(4.0)));
-                    tree.add_child(column, DocPopup::embedded(r, None));
+                    tree.add_child(column, linked(r, clicks));
+                    self.origins
+                        .borrow_mut()
+                        .insert(column, format!("report:{}", call.id));
                 } else if !self.background.contains_key(&call.id) {
                     tool_body(tree, body, call, clicks);
                 }
@@ -2492,20 +2554,22 @@ impl Log {
         let c = clicks.clone();
         let kk = key.clone();
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(kk.clone()));
-        match e {
+        let w = match e {
             Entry::Agent { text } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
-                tree.add_child(column, DocPopup::embedded(text, None));
+                tree.add_child(column, linked(text, clicks));
                 column
             }
             Entry::Thought { text, at, done } => {
-                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy, clicks)
             }
             Entry::Tool { call, at, done } => {
                 self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
             }
             _ => tree.add_child(parent, Panel::new(column_style(0.0))),
-        }
+        };
+        self.origins.borrow_mut().insert(w, key);
+        w
     }
 
     /// What a row's widgets depend on besides its entries: the work of
@@ -2692,6 +2756,106 @@ impl Widget for ThoughtTail {
     oxide_ui::impl_as_any!();
 }
 
+/// A message's Markdown, shown in place; its links open (D-1161).
+fn linked(markdown: &str, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> DocPopup {
+    let c = clicks.clone();
+    DocPopup::embedded(markdown, None)
+        .on_link(move |url| c.borrow_mut().push(ChatClick::OpenLink(url.to_string())))
+}
+
+/// The Markdown views in a row, in order.
+pub(super) fn docs_in(tree: &mut WidgetTree, row: WidgetId, out: &mut Vec<WidgetId>) {
+    if tree.get_mut_quiet::<DocPopup>(row).is_some() {
+        out.push(row);
+    }
+    for c in tree.children(row).to_vec() {
+        docs_in(tree, c, out);
+    }
+}
+
+/// A row rebuilt (a reply no longer the latest loses its actions; a turn
+/// ends; a step in it opens): each of its Markdown views keeps what was
+/// selected in it, and focus if it had it, so ⌘C still copies it, and
+/// which of its long code blocks were unfolded. Views
+/// pair by the entry they show (`origins`) and their place among its
+/// views, then only if they show the same text: a step opened before
+/// another with the same output doesn't take its selection.
+fn carry_selection(
+    tree: &mut WidgetTree,
+    old: WidgetId,
+    new: WidgetId,
+    origins: &std::collections::HashMap<WidgetId, String>,
+    selected_doc: &mut Option<WidgetId>,
+) {
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    docs_in(tree, old, &mut before);
+    if before.is_empty() {
+        return;
+    }
+    docs_in(tree, new, &mut after);
+    let after = identities(tree, &after, origins);
+    let focused = tree.focused();
+    for (id, b) in identities(tree, &before, origins) {
+        let Some(&(_, a)) = after.iter().find(|(i, _)| *i == id) else {
+            continue;
+        };
+        let Some(from) = tree.get_mut_quiet::<DocPopup>(b) else {
+            continue;
+        };
+        let (markdown, selection, unfolded) = (
+            from.markdown().to_string(),
+            from.selection(),
+            from.unfolded().clone(),
+        );
+        let Some(to) = tree.get_mut_quiet::<DocPopup>(a) else {
+            continue;
+        };
+        if to.markdown() != markdown {
+            continue;
+        }
+        // Long code you'd unfolded stays so (a selection in it in sight);
+        // the log is laid out again after a rebuild.
+        to.set_unfolded(unfolded);
+        to.set_selection(selection);
+        if *selected_doc == Some(b) {
+            *selected_doc = Some(a);
+        }
+        // Not scrolled to: it isn't laid out yet, and stands where the
+        // old one was.
+        if focused == Some(b) {
+            tree.set_focus_in_place(Some(a));
+        }
+    }
+}
+
+/// Each view in `docs` (a row's, in order) by what it shows: the entry
+/// it's part of (its nearest tagged ancestor in `origins`, none for a
+/// row's own) and its place among that entry's views.
+fn identities(
+    tree: &WidgetTree,
+    docs: &[WidgetId],
+    origins: &std::collections::HashMap<WidgetId, String>,
+) -> Vec<((Option<String>, usize), WidgetId)> {
+    let mut seen: std::collections::HashMap<Option<String>, usize> = Default::default();
+    docs.iter()
+        .map(|&d| {
+            let mut w = Some(d);
+            let origin = loop {
+                match w {
+                    None => break None,
+                    Some(x) => match origins.get(&x) {
+                        Some(o) => break Some(o.clone()),
+                        None => w = tree.parent(x),
+                    },
+                }
+            };
+            let n = seen.entry(origin.clone()).or_default();
+            *n += 1;
+            ((origin, *n - 1), d)
+        })
+        .collect()
+}
+
 /// The first Markdown view in a row (a reply's, inside its menu holder
 /// and its fade).
 fn first_doc(tree: &mut WidgetTree, row: WidgetId) -> Option<WidgetId> {
@@ -2730,6 +2894,7 @@ fn thought_row(
     open: bool,
     toggle: impl FnMut() + 'static,
     busy: bool,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) -> WidgetId {
     let live = done.is_none() && busy;
     let first = text
@@ -2749,10 +2914,7 @@ fn thought_row(
     );
     if open {
         let body = ruled_body(tree, column);
-        tree.add_child(
-            body,
-            DocPopup::embedded(&format!("*{}*", text.trim()), None),
-        );
+        tree.add_child(body, linked(&format!("*{}*", text.trim()), clicks));
     } else if live {
         // Streaming: its last lines, fading upwards.
         let body = ruled_body(tree, column);
@@ -2834,7 +2996,7 @@ fn summary_card(
             },
         ),
     );
-    tree.add_child(card, DocPopup::embedded(text, None));
+    tree.add_child(card, linked(text, clicks));
     card
 }
 
@@ -3105,7 +3267,7 @@ fn user_bubble(
         });
     }
     if !text.is_empty() {
-        tree.add_child(bubble, DocPopup::embedded(&text, None).fit());
+        tree.add_child(bubble, linked(&text, clicks).fit());
     }
     column
 }
@@ -3131,7 +3293,7 @@ fn tool_body(
             format!("$ {command}\n{out}")
         };
         if !text.trim().is_empty() {
-            tree.add_child(body, DocPopup::embedded(&output_markdown(&text), None));
+            tree.add_child(body, linked(&output_markdown(&text), clicks));
         }
     }
     for content in &call.content {
@@ -3166,7 +3328,7 @@ fn tool_body(
                 );
             }
             ToolContent::Text(t) if !t.trim().is_empty() => {
-                tree.add_child(body, DocPopup::embedded(&output_markdown(t), None));
+                tree.add_child(body, linked(&output_markdown(t), clicks));
             }
             _ => {}
         }
@@ -3600,6 +3762,126 @@ pub(super) mod tests {
             1,
             "{labels:?}"
         );
+    }
+
+    /// A step opened in a run, before another with the same output that
+    /// you'd selected in: the selection stays with the step it was in.
+    #[test]
+    fn a_selection_stays_with_its_step_when_another_opens() {
+        let out = |id: &str| {
+            let Entry::Tool { mut call, at, done } = tool("read", "completed") else {
+                unreachable!()
+            };
+            call.id = id.into();
+            call.output = Some("same output".into());
+            Entry::Tool { call, at, done }
+        };
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        tree.set_root(doc);
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let mut log = Log::for_agent("Stand-in");
+        log.push(user());
+        log.push(out("a"));
+        log.push(out("b"));
+        log.push(agent("done"));
+        let run = log
+            .specs(true, Path::new("/p"))
+            .into_iter()
+            .find_map(|s| match s.row {
+                Row::Run(a, _) => Some(a),
+                _ => None,
+            })
+            .expect("a run");
+        log.open.insert(format!("run:{run}"));
+        log.open.insert(format!("step:{}", run + 1));
+        log.dirty = true;
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree, log: &mut Log| {
+            // Working: the turn's steps stay in sight, not folded.
+            log.sync(tree, doc, &clicks, true, Path::new("/p"));
+            tree.layout((900.0, 800.0), 2.0, &mut text);
+        };
+        frame(&mut tree, &mut log);
+        let outputs = |tree: &mut WidgetTree| {
+            let mut all = Vec::new();
+            docs_in(tree, doc, &mut all);
+            all.retain(|&d| {
+                tree.get_mut_quiet::<DocPopup>(d)
+                    .is_some_and(|p| p.plain_text().contains("same output"))
+            });
+            all
+        };
+        let [second] = outputs(&mut tree)[..] else {
+            panic!("the second step's output")
+        };
+        tree.set_focus(Some(second));
+        tree.perform_action(&oxide_ui::kit::actions::SELECT_ALL);
+        let selection = tree.get_mut_quiet::<DocPopup>(second).unwrap().selection();
+        assert!(selection.is_some());
+        // The first step opens: the run is rebuilt, two outputs alike.
+        log.open.insert(format!("step:{run}"));
+        log.dirty = true;
+        frame(&mut tree, &mut log);
+        let [first, second] = outputs(&mut tree)[..] else {
+            panic!("both steps' outputs")
+        };
+        let sel = |tree: &mut WidgetTree, d| tree.get_mut_quiet::<DocPopup>(d).unwrap().selection();
+        assert_eq!(sel(&mut tree, first), None, "not the first step's");
+        assert_eq!(sel(&mut tree, second), selection, "the second's kept");
+        assert_eq!(tree.focused(), Some(second));
+    }
+
+    /// A reply rebuilt (you send again) keeps the long code you'd
+    /// unfolded unfolded, so a selection in it stays in sight.
+    #[test]
+    fn unfolded_code_stays_unfolded_when_its_reply_is_rebuilt() {
+        let code: Vec<String> = (0..30).map(|n| format!("let x{n} = {n};")).collect();
+        let reply = format!("Here:\n\n```\n{}\n```", code.join("\n"));
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        tree.set_root(doc);
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let mut log = Log::for_agent("Stand-in");
+        log.push(user());
+        log.push(agent(&reply));
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree, log: &mut Log| {
+            log.sync(tree, doc, &clicks, false, Path::new("/p"));
+            tree.layout((900.0, 800.0), 2.0, &mut text);
+        };
+        frame(&mut tree, &mut log);
+        let the_reply = |tree: &mut WidgetTree| {
+            let mut all = Vec::new();
+            docs_in(tree, doc, &mut all);
+            all.into_iter()
+                .find(|&d| {
+                    tree.get_mut_quiet::<DocPopup>(d)
+                        .is_some_and(|p| p.markdown().starts_with("Here"))
+                })
+                .expect("the reply")
+        };
+        let before = the_reply(&mut tree);
+        let p = tree.get_mut::<DocPopup>(before).unwrap();
+        assert!(p.unfolded().is_empty(), "folded at first");
+        assert!(p.set_unfolded([1].into()));
+        frame(&mut tree, &mut log);
+        tree.set_focus(Some(before));
+        tree.perform_action(&oxide_ui::kit::actions::SELECT_ALL);
+        let selection = tree.get_mut_quiet::<DocPopup>(before).unwrap().selection();
+        // You send again: the reply isn't the latest, its row is rebuilt.
+        log.push(Entry::User {
+            text: "more".into(),
+            at: 2_000,
+            done: None,
+            resumed: false,
+        });
+        frame(&mut tree, &mut log);
+        let after = the_reply(&mut tree);
+        assert_ne!(after, before, "rebuilt");
+        let p = tree.get_mut_quiet::<DocPopup>(after).unwrap();
+        assert_eq!(p.unfolded(), &[1].into(), "still unfolded");
+        assert_eq!(p.selection(), selection);
     }
 
     pub(in crate::agents) fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {

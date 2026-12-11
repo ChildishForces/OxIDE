@@ -219,7 +219,14 @@ fn row(gap: f32) -> Style {
 }
 
 impl PlanCard {
-    pub(super) fn build(tree: &mut WidgetTree, parent: WidgetId, ask: &PlanAsk) -> Self {
+    /// The card for `ask` in `parent`; links in the plan go to `on_link`
+    /// (D-1161).
+    pub(super) fn build(
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        ask: &PlanAsk,
+        on_link: impl Fn(&str) + 'static,
+    ) -> Self {
         let state: Rc<RefCell<State>> = Rc::default();
         let feedback: Rc<RefCell<String>> = Rc::default();
         let reject = ask
@@ -280,7 +287,12 @@ impl PlanCard {
                 ..Default::default()
             }),
         );
-        tree.add_child(doc, DocPopup::embedded(&ask.plan, None).document());
+        tree.add_child(
+            doc,
+            DocPopup::embedded(&ask.plan, None)
+                .document()
+                .on_link(on_link),
+        );
         // What should change (opened by Request changes).
         let changes_row = tree.add_child(
             frame,
@@ -511,7 +523,7 @@ mod tests {
                 opt("reject", "No, keep planning", "reject_once"),
             ],
         };
-        let mut card = PlanCard::build(&mut tree, root, &ask);
+        let mut card = PlanCard::build(&mut tree, root, &ask, |_| {});
         assert_eq!(card.sync(&mut tree), None);
         assert!(tree.is_hidden(card.changes_row));
         // The preferred (auto) is the default button, last.
