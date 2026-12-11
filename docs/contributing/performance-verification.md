@@ -72,7 +72,7 @@ This guide covers how OxIDE's work is measured and checked: the performance budg
   - headless runs perform actions directly, so they can't catch gaps between a keystroke and its action (an unnamed F7 was one); key paths still need live checks with real keys (D-100);
   - send phased gestures, wheel notches or pinches; press and drag reliably on some widgets; hold a modifier (⌘-click); type in steps finer than a whole string (wrap-while-typing can't be driven) (D-344, D-540, D-542, D-555, D-640, D-641, D-651);
   - open the gutter ▶'s Run menu by click, choose rows in submenus, or open a context menu's submenu; in some dialogs a second scripted click is lost (D-382, D-385, D-393, D-944, D-947);
-  - draw the Settings window, the preview pane's pop-ups or native layers; send clicks into the Settings window or input into the Documentation window; reach the chat's tree with `scroll:` steps; switch themes (D-381, D-385, D-468, D-469, D-475, D-902, D-1043, D-1045);
+  - draw the preview pane's pop-ups or native layers; send input into the Documentation window; reach the chat's tree with `scroll:` steps; switch themes (D-381, D-385, D-468, D-469, D-475, D-1043, D-1045). The Settings window is drawn and takes typed text (the `settings` and `settings-search` screenshots, D-782, D-1045), but a click reaches it only when aimed in the main window's coordinates (Settings sits at 210, 90 in a 1400×900 window) and within the wait (D-822), and clicks on some of its controls still miss (D-902, D-1143);
   - show an animation's frames rather than where it ends (frames about 40 ms apart at best, so a 150 ms fade can't be caught reliably); test animations directly (D-429, D-435, D-555).
 
 ## Tests

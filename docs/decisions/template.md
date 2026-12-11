@@ -18,11 +18,14 @@ file. How it all works: docs/decisions/README.md.
   question), `contributor` when you chose a sensible default while working.
 - status: `accepted`. When a later decision replaces this one, that one lists
   this id in its `supersedes`, and this line becomes `superseded by D-…`
-  (the only edit an accepted decision ever gets).
+  (the only edit an accepted decision ever gets). An old D-NNN from the log
+  has no file: list it in `supersedes` and update its guide instead.
 - area: the guide in docs/contributing/ it belongs to: process,
   licensing-dependencies, build-release, rendering, ui-framework,
-  input-and-platform, editor, workbench, analysis-language-servers, languages,
-  vcs, run-debug-test, agents-ai, plugins, performance-verification.
+  input-and-platform, editor, workbench, core-language-servers, languages (or
+  languages-<name> where a language has its own guide), vcs, run-debug-test,
+  agents-ai, plugins, performance-verification: the guide's file name
+  without `.md`.
 - supersedes / related: decision ids (`D-…`, old `D-NNN` too) and ADRs
   (`ADR 0021`).
 
