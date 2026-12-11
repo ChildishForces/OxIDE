@@ -44015,8 +44015,11 @@ but your token has only been granted the: ['repo'] scopes."
         let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
         assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
         d.press_for_tests(0);
-        pump(&mut wb, &mut tree, &|_| status() == "M a.txt");
-        assert!(oxide_git::shelf::list(&store).is_empty());
+        // Both: the job applies the patch, then deletes the shelf, and a
+        // slow runner may look in between.
+        pump(&mut wb, &mut tree, &|_| {
+            status() == "M a.txt" && oxide_git::shelf::list(&store).is_empty()
+        });
         assert!(wb.stash_dialog.is_none());
         // Shelved again, then deleted (asked).
         perform(&mut wb, &mut tree, &GIT_SHELVE);
