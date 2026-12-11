@@ -33,6 +33,10 @@ cargo test --workspace
 
 If you touched drawing, damage or layout, also run the pixel-exact and layout checks under "Developing OxIDE" in the README. CI runs the tests and measures coverage on every pull request.
 
+## Reviews
+
+Every pull request gets an automatic review from [CodeRabbit](https://coderabbit.ai), an AI reviewer, which checks it against `CLAUDE.md` (its settings are in [`.coderabbit.yaml`](.coderabbit.yaml)). Treat its comments as suggestions: fix what's right, and reply to say why when it isn't. You can talk to it in a comment (`@coderabbitai …`). It never approves: a maintainer reviews and merges every pull request.
+
 ## Licensing of contributions
 
 OxIDE is licensed under the [Apache License 2.0](LICENSE). Unless you say otherwise, anything you submit for inclusion is licensed under it too (the license's section 5); there's no separate agreement to sign. You keep the copyright in your contributions.
