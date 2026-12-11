@@ -1,0 +1,82 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit's AI review of pull requests (D-1159), free for open-source
+# repositories. It takes the project's rules from CLAUDE.md and AGENTS.md (its
+# default guideline files), so this file only says how it reviews and what it
+# skips. It comments; it never approves, and merging still needs a maintainer
+# and the required checks (Main Protection ruleset).
+language: en-US
+tone_instructions: >-
+  Be direct and specific, in American English. When a finding rests on a rule
+  in CLAUDE.md or a D-NNN decision in docs/decisions.md, name it. No praise and
+  no restating what the code plainly does.
+
+reviews:
+  profile: chill
+  # Pull request bodies are written to a template and become release notes:
+  # the summary goes in CodeRabbit's walkthrough comment, not the body.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  # One maintainer reviews everything for now.
+  suggested_reviewers: false
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: true
+    drafts: false
+  pre_merge_checks:
+    # pr-title.yml already checks Conventional Commit titles (D-1153).
+    title:
+      mode: "off"
+  path_filters:
+    # Generated tree-sitter parsers and the headers vendored with them (D-400).
+    - "!**/grammar/**/parser.c"
+    - "!**/grammar/**/tree_sitter/**"
+    # Built artifacts kept in the repository, checked by their SOURCES.sha256.
+    - "!**/dist/**"
+    - "!**/*.wasm"
+    - "!**/*.jar"
+    # Data bundled from other projects.
+    - "!crates/oxide-workbench/src/spell/*.dic"
+    - "!crates/oxide-workbench/src/spell/*.aff"
+    - "!crates/oxide-lang-json/schemastore/catalog.json"
+    # Binary fixtures, fonts, images and video.
+    - "!fixtures/viewers/**"
+    - "!**/*.{png,jpg,jpeg,gif,webp,mp4,mov,ttf,ttc,otf,icns,bin}"
+    - "!packaging/macos/OxideLogo.icon/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "docs/decisions.md"
+      instructions: >-
+        The decision log is append-only: a pull request adds the next D-NNN
+        entries at the end (what, why, when to revisit; "(maintainer)" when a
+        maintainer decided). Flag edits to earlier entries other than
+        renumbering this pull request's own; superseding a decision is a new
+        entry that says so.
+    - path: ".github/workflows/**"
+      instructions: >-
+        The repository is public. Flag pull_request_target or workflow_run
+        jobs that check out or run a pull request's code, secrets used outside
+        the `release` environment (D-1158), write permissions a job doesn't
+        need, and new third-party actions. CI and release logic belongs in
+        xtask (Rust), not in a workflow's shell (D-1130).
+    - path: "{crates/oxide-workbench/src/docs/pages/**,crates/*/docs/**}"
+      instructions: >-
+        User documentation: American English (D-938); keys written as
+        {{action:id}} or {{keys:id}}, never typed out; links as doc:id#section.
+        The platform's pages (crates/oxide-workbench/src/docs/pages) name no
+        language or tool. A change users can see should come with retaken
+        screenshots (D-1045).
+    - path: "crates/{oxide-ui,oxide-workbench,oxide-editor,oxide-render}/src/**/*.rs"
+      instructions: >-
+        UI code: colors from theme tokens (never Color::hex literals), motion
+        from theme::motion tokens, the smallest damage (set_needs_display_in
+        over set_needs_display), no polling or request_redraw to wait, nothing
+        in will_draw that asks the system anything or grows with the project.
+        The UI thread never waits on a language server or runs salsa queries.
+
+knowledge_base:
+  learnings:
+    scope: local
