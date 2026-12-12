@@ -18,7 +18,8 @@ The project's working rules are in [`CLAUDE.md`](CLAUDE.md). The name is for cod
 
 - **One pull request per piece of work** (a feature, a fix, a small change), on a branch from the latest `main`. Release notes are made from pull requests, so a PR that bundles unrelated work hides it. A separate fix found along the way gets its own branch.
 - **The title reads as a release note:** `type(scope): what a user gets`, as the [pull request template](.github/pull_request_template.md) shows. The template's sections ask what a reviewer will: what and why, how, what you checked and what you couldn't.
-- **Log decisions.** Each non-trivial decision is the next `D-NNN` entry in [`docs/decisions.md`](docs/decisions.md): what, why, and when to revisit. Big, hard-to-reverse choices (product direction, licensing, platforms, anything user-visible) start as an ADR in [`docs/adr/`](docs/adr/) with options and a recommendation, and the maintainers decide.
+- **Read the guide for your area** in [`docs/contributing/`](docs/contributing/README.md): the rules and designs that hold today, with why.
+- **Log decisions.** Each non-trivial decision is a file of its own in [`docs/decisions/`](docs/decisions/README.md), `D-<unix epoch>.md` from [the template](docs/decisions/template.md): what, why, and when to revisit. Big, hard-to-reverse choices (product direction, licensing, platforms, anything user-visible) start as an ADR in [`docs/adr/`](docs/adr/) with options and a recommendation, and the maintainers decide.
 - **Finish what you start.** A feature is done when it works as its reference (RustRover, IntelliJ) does, not when the main path works.
 - **Keep the docs current:** the how-it-works docs for what you change, and the user documentation (with retaken screenshots) for what users see.
 - **Language-specific code lives in its language's crate.** Platform crates never name a language or tool (a test enforces it).

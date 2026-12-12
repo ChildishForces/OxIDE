@@ -1,4 +1,4 @@
-// OxIDE plugin API, Phase 0 draft (decisions.md D-043).
+// OxIDE plugin API, Phase 0 draft (D-043).
 //
 // Plugins are WebAssembly components. The host owns all state and calls
 // into plugins with plain data; plugins call back only through `host`.

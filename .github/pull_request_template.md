@@ -16,7 +16,7 @@ Delete any section that doesn't apply, and say why where it isn't obvious.
 
 ## Decisions
 
-<!-- Every non-trivial decision is a D-NNN entry in docs/decisions.md; list them here. Choices that are the maintainers' (product direction, licensing, platforms, anything user-visible) are asked, not taken. -->
+<!-- Every non-trivial decision is a file in docs/decisions/ (D-<unix epoch>.md, from docs/decisions/template.md); list their ids here, and update the guide in docs/contributing/ a decision changes. Choices that are the maintainers' (product direction, licensing, platforms, anything user-visible) are asked, not taken. -->
 
 - D-
 
@@ -41,7 +41,7 @@ Delete any section that doesn't apply, and say why where it isn't obvious.
 
 ## Performance
 
-<!-- Anything on the UI thread, in `will_draw`, per frame, per keystroke or growing with the project: numbers before and after (and in the decision log). Idle stays near 0% CPU. Otherwise "not performance-sensitive". -->
+<!-- Anything on the UI thread, in `will_draw`, per frame, per keystroke or growing with the project: numbers before and after (and in the decision). Idle stays near 0% CPU. Otherwise "not performance-sensitive". -->
 
 ## User-visible changes
 

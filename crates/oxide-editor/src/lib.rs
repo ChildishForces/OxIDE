@@ -5,7 +5,7 @@
 //! tooltip) and handles keyboard/mouse input with JetBrains-style
 //! shortcuts. Analysis results arrive from outside via
 //! [`EditorView::set_diagnostics`]; the view never runs analysis itself
-//! (decisions.md D-033).
+//! (D-033).
 //!
 //! Damage is precise (D-049): each event compares what it changed and
 //! invalidates only those rows. Typing repaints the edited line, moving the

@@ -1,6 +1,6 @@
 # render-spike
 
-Phase 0 spike for `oxide-render`. It renders a synthetic 100k-line file in a JetBrains-like shell and measures frame pacing. The findings are in [`docs/decisions.md`](../../docs/decisions.md).
+Phase 0 spike for `oxide-render`. It renders a synthetic 100k-line file in a JetBrains-like shell and measures frame pacing. The findings are in [`docs/contributing/performance-verification.md`](../../docs/contributing/performance-verification.md) ("Spike 1 results") and [`docs/contributing/rendering.md`](../../docs/contributing/rendering.md).
 
 ```sh
 cargo run --release -p render-spike                       # interactive

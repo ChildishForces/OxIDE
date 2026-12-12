@@ -12,7 +12,7 @@
 //!   field, selects the next matching row and highlights matches, like
 //!   IntelliJ. Up/Down jump between matches; Esc closes.
 //! - **Accessibility**: rows near the viewport are exposed as `TreeItem`s
-//!   (decisions.md D-024).
+//!   (D-024).
 //! - It's a `kit` widget (ADR 0001) with precise damage: selection repaints
 //!   two rows, scrolling moves pixels (`scroll_rect`), expand/collapse
 //!   repaints from the toggled row down (D-051).
@@ -1066,7 +1066,7 @@ pub struct TreeView {
     /// painting never scans all rows.
     search_matched: bool,
     /// Speed search looks in closed folders too, opening them to show a
-    /// match (IntelliJ's Project view; `search_collapsed`, D-1166).
+    /// match (IntelliJ's Project view; `search_collapsed`, D-1797036983).
     search_collapsed: bool,
     /// The search opened folders to show its match since the last
     /// repaint: the rows below moved, so the whole view repaints.
@@ -1444,7 +1444,7 @@ impl TreeView {
     }
 
     /// Speed search finds rows inside closed folders too, and opens the
-    /// folders above the match it selects (D-1166), as IntelliJ's Project
+    /// folders above the match it selects (D-1797036983), as IntelliJ's Project
     /// view does. Folders not read yet (an excluded one's) aren't searched.
     pub fn search_collapsed(mut self) -> Self {
         self.search_collapsed = true;
@@ -2415,7 +2415,7 @@ impl TreeView {
         })
     }
 
-    /// Every node the search can reach (D-1166), in the order the rows
+    /// Every node the search can reach (D-1797036983), in the order the rows
     /// would show them with every folder open: the root unless hidden,
     /// what's under it, then the mounted folders and what's under them.
     fn search_order(&self) -> Vec<u32> {
@@ -2441,7 +2441,7 @@ impl TreeView {
 
     /// The node of the next match from the selection (in `forward`'s
     /// direction, wrapping): among the rows shown, or among every node
-    /// with `search_collapsed` (D-1166).
+    /// with `search_collapsed` (D-1797036983).
     fn find_match_node(&self, forward: bool, include_from: bool) -> Option<u32> {
         if !self.search_collapsed {
             return self
@@ -2457,7 +2457,7 @@ impl TreeView {
     }
 
     /// Select the search's match `node`, opening the folders above it if
-    /// it's in a closed one (D-1166).
+    /// it's in a closed one (D-1797036983).
     fn select_match(&mut self, node: u32) {
         if let Some(row) = self.rows.iter().position(|&r| r == node) {
             self.select(row);
@@ -2667,7 +2667,7 @@ impl TreeView {
     ) {
         let after = self.state(changed_from);
         if std::mem::take(&mut self.search_opened) {
-            // The search opened folders (D-1166): the rows below moved.
+            // The search opened folders (D-1797036983): the rows below moved.
             cx.set_needs_display();
             return;
         }
@@ -5188,7 +5188,7 @@ mod tests {
         assert_eq!(v.find_match(2, false, false), Some(6)); // backwards wraps to f.rs
     }
 
-    /// Speed search in closed folders (issue #39, D-1166): a tree that
+    /// Speed search in closed folders (issue #39, D-1797036983): a tree that
     /// searches them finds a file whose folder is closed and opens the
     /// folders above it; Up/Down go on through closed folders, in the
     /// order the rows would show; one that doesn't stays with the rows.
@@ -5237,7 +5237,7 @@ mod tests {
     }
 
     /// Down to a match in a closed folder opens it and repaints the
-    /// whole view, as the rows below it moved (D-1166); Down to one
+    /// whole view, as the rows below it moved (D-1797036983); Down to one
     /// already shown repaints only part of it.
     #[test]
     fn search_opening_folders_repaints_everything() {

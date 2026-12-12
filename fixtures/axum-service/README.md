@@ -1,6 +1,6 @@
 # axum-service (fixture)
 
-A small, realistic Axum service (a todo API over an in-memory store: routes, extractors, error type, shared state) used to measure rust-analyzer inside OxIDE on a typical project rather than on OxIDE itself. See `spikes/ra-spike` and decisions.md D-064.
+A small, realistic Axum service (a todo API over an in-memory store: routes, extractors, error type, shared state) used to measure rust-analyzer inside OxIDE on a typical project rather than on OxIDE itself. See `spikes/ra-spike` and D-064 in `docs/contributing/`.
 
 ```sh
 cargo run --release -p ra-spike -- fixtures/axum-service src/routes/todos.rs "state."

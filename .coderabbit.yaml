@@ -8,7 +8,7 @@
 language: en-US
 tone_instructions: >-
   Be direct and specific, in American English. When a finding rests on a rule
-  in CLAUDE.md or a D-NNN decision in docs/decisions.md, name it. No praise and
+  in CLAUDE.md, a guide in docs/contributing/ or a decision (D-…), name it. No praise and
   no restating what the code plainly does.
 
 reviews:
@@ -48,13 +48,14 @@ reviews:
     - "!packaging/macos/OxideLogo.icon/**"
     - "!Cargo.lock"
   path_instructions:
-    - path: "docs/decisions.md"
+    - path: "docs/decisions/**"
       instructions: >-
-        The decision log is append-only: a pull request adds the next D-NNN
-        entries at the end (what, why, when to revisit; "(maintainer)" when a
-        maintainer decided). Flag edits to earlier entries other than
-        renumbering this pull request's own; superseding a decision is a new
-        entry that says so.
+        One decision per file, named D-<unix epoch>.md with a matching `id`,
+        following template.md (what, why, when to revisit; `decided-by:
+        maintainer` when a maintainer decided). Flag edits to decisions already
+        on main other than setting `status: superseded by D-…`; superseding is a
+        new file listing the old id in `supersedes`. A decision that adds or
+        changes a rule should update its guide in docs/contributing/ too.
     - path: ".github/workflows/**"
       instructions: >-
         The repository is public. Flag pull_request_target or workflow_run
