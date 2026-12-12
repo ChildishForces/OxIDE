@@ -20,7 +20,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -108,14 +108,37 @@ impl oxide::plugin::host::Host for State {
     }
 }
 
+/// A component's bytes, or why they couldn't be read: read once, when
+/// its plugin is found, and shared by every window built from that list,
+/// so the code that runs is the code beside the manifest that was read,
+/// even if Install from Disk replaces the folder before Apply Now.
+#[derive(Clone)]
+pub struct ComponentBytes(Arc<Result<Vec<u8>, String>>);
+
+impl ComponentBytes {
+    pub fn read(file: &std::path::Path) -> Self {
+        Self(Arc::new(
+            std::fs::read(file).map_err(|e| format!("{}: {e}", file.display())),
+        ))
+    }
+}
+
+impl std::fmt::Debug for ComponentBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &*self.0 {
+            Ok(b) => write!(f, "ComponentBytes({} bytes)", b.len()),
+            Err(e) => write!(f, "ComponentBytes(Err({e:?}))"),
+        }
+    }
+}
+
 /// A plugin's component, loaded on first use.
 pub struct Code {
     plugin: String,
-    /// The component's bytes, read when the window took its plugins:
-    /// what runs is what was activated, even if Install from Disk has
-    /// replaced the folder since (it applies when the window is built
-    /// again).
-    bytes: Result<Vec<u8>, String>,
+    /// The component's bytes, read with its manifest: what runs is what
+    /// was activated, even if Install from Disk has replaced the folder
+    /// since (it applies after Apply Now).
+    bytes: ComponentBytes,
     cache: Option<PathBuf>,
     /// The component, compiled or loaded once for every world.
     component: Mutex<Option<Result<Component, String>>>,
@@ -142,12 +165,12 @@ impl<P, I> Default for Loaded<P, I> {
 }
 
 impl Code {
-    /// `file` is the plugin's component; `cache` the folder for compiled
-    /// code (none: compile each run).
-    pub fn new(plugin: &str, file: PathBuf, cache: Option<PathBuf>) -> Self {
+    /// `bytes` are the plugin's component; `cache` the folder for
+    /// compiled code (none: compile each run).
+    pub fn new(plugin: &str, bytes: ComponentBytes, cache: Option<PathBuf>) -> Self {
         Self {
             plugin: plugin.to_string(),
-            bytes: std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display())),
+            bytes,
             cache,
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
@@ -162,7 +185,7 @@ impl Code {
     }
 
     fn compile(&self) -> Result<Component, String> {
-        let bytes = self.bytes.as_ref().map_err(Clone::clone)?;
+        let bytes = self.bytes.0.as_ref().as_ref().map_err(Clone::clone)?;
         let engine = engine();
         let cached = self.cache.as_ref().map(|dir| {
             let mut h = std::collections::hash_map::DefaultHasher::new();

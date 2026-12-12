@@ -31,6 +31,9 @@ pub struct Plugin {
     pub dir: PathBuf,
     /// Its manifest, or why it can't be read.
     pub manifest: Result<Manifest, String>,
+    /// Its component's bytes (if its manifest names one), read with the
+    /// manifest: one snapshot of the plugin for every window.
+    pub component: Option<host::ComponentBytes>,
     pub enabled: bool,
 }
 
@@ -90,6 +93,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             let mut p = Plugin {
                 dir: d,
                 manifest,
+                component: None,
                 enabled: true,
             };
             let id = p.id();
@@ -97,6 +101,14 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 continue;
             }
             p.enabled = !state.disabled.contains(&id);
+            // An enabled plugin's code, read now with its manifest (a
+            // disabled one is found again when it's turned on).
+            if p.enabled
+                && let Ok(m) = &p.manifest
+                && let Some(c) = &m.component
+            {
+                p.component = Some(host::ComponentBytes::read(&p.dir.join(c)));
+            }
             found.push(p);
         }
     }
@@ -579,10 +591,10 @@ pub fn extensions_cached_in(
     let mut out = Extensions::default();
     for p in plugins.iter().filter(|p| p.enabled) {
         let Ok(m) = &p.manifest else { continue };
-        let Some(component) = &m.component else {
+        let Some(bytes) = &p.component else {
             continue;
         };
-        let code = Arc::new(host::Code::new(&m.id, p.dir.join(component), cache.clone()));
+        let code = Arc::new(host::Code::new(&m.id, bytes.clone(), cache.clone()));
         for i in &m.inspections {
             let (code, id) = (code.clone(), i.id.clone());
             out.inspections.push(InspectionContribution {

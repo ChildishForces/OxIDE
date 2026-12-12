@@ -318,7 +318,7 @@ fn an_annotator_colors_brackets_by_depth() {
     );
     // A component without the world: an error, not a crash.
     let tt = plugins.iter().find(|p| p.id() == "text-tools").unwrap();
-    let code = host::Code::new("text-tools", tt.dir.join("text_tools.wasm"), None);
+    let code = host::Code::new("text-tools", tt.component.clone().unwrap(), None);
     let ctx = host::AnnotateContext {
         path: String::new(),
         language: String::new(),
@@ -333,20 +333,28 @@ fn an_annotator_colors_brackets_by_depth() {
     );
 }
 
-/// A component runs as it was when its plugin was activated: replacing
-/// the file afterwards (Install from Disk over it) changes nothing until
-/// the window takes its plugins again.
+/// A component runs as it was when its plugin was found: replacing the
+/// folder afterwards (Install from Disk over it) changes nothing for any
+/// window built from that list, until Apply Now finds the plugins again.
 #[test]
 fn code_is_what_was_activated() {
     let dir = std::env::temp_dir().join(format!("oxide-activated-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("plugin.wasm");
-    std::fs::copy(repo_plugins().join("text-tools/text_tools.wasm"), &file).unwrap();
-    let code = host::Code::new("text-tools", file.clone(), None);
-    std::fs::write(&file, b"not a component").unwrap();
-    let found = code
-        .inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
-        .unwrap();
-    assert_eq!(found.len(), 1);
+    let folder = dir.join("text-tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    for f in ["plugin.toml", "text_tools.wasm"] {
+        std::fs::copy(repo_plugins().join("text-tools").join(f), folder.join(f)).unwrap();
+    }
+    let plugins = discover(std::slice::from_ref(&dir), &State::default());
+    std::fs::write(folder.join("text_tools.wasm"), b"not a component").unwrap();
+    // Two windows built after the replacement both run what was found.
+    for _ in 0..2 {
+        let ext = extensions_cached_in(&plugins, None);
+        let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO");
+        assert_eq!(found.unwrap().len(), 1);
+    }
+    // Found again (Apply Now): the new bytes, which don't load.
+    let again = discover(std::slice::from_ref(&dir), &State::default());
+    let ext = extensions_cached_in(&again, None);
+    assert!((ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

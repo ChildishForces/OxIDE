@@ -35290,6 +35290,18 @@ impl Workbench {
             };
             let version = e.buffer.version();
             if !self
+                .extensions
+                .annotators
+                .iter()
+                .any(|a| a.applies_to(path))
+            {
+                // Renamed to a file no annotator takes: its styles go.
+                if self.runner.forget_annotations(*id) {
+                    self.syntax.set_annotations(tree, *id, Vec::new());
+                }
+                continue;
+            }
+            if !self
                 .runner
                 .wants_annotations(&self.extensions, *id, path, version)
             {
@@ -35310,11 +35322,16 @@ impl Workbench {
                 rope: e.buffer.rope().clone(),
                 tree: tree_now,
             };
-            self.runner.annotate(&self.extensions, job, move || {
+            let started = self.runner.annotate(&self.extensions, job, move || {
                 if let Some(w) = &wake {
                     w.wake();
                 }
             });
+            if let Err(Some(when)) = started {
+                // The thread didn't start: a frame then tries again.
+                let r = tree.frame(self.status_left);
+                tree.invalidate_at(r, when);
+            }
             // One run at a time: the rest when it wakes.
             break;
         }

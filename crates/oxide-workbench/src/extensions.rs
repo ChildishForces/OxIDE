@@ -212,7 +212,16 @@ pub struct Runner {
     annotating: Arc<Mutex<bool>>,
     /// Finished annotations.
     pub annotated: Arc<Mutex<Vec<Annotated>>>,
+    /// Runs whose thread couldn't start, in a row, and when to try again.
+    annotate_failures: u32,
+    annotate_retry: Option<Instant>,
 }
+
+/// Tries at starting an annotators' thread for one version before giving
+/// it up (the next edit or theme tries again), each waiting
+/// [`ANNOTATE_RETRY`] times its number longer.
+const ANNOTATE_TRIES: u32 = 3;
+const ANNOTATE_RETRY: Duration = Duration::from_millis(250);
 
 impl Runner {
     /// The active file is at `version`: inspect it if that's new and
@@ -303,19 +312,29 @@ impl Runner {
         self.annotated_for.get(&editor) != Some(&now)
             && ext.annotators.iter().any(|a| a.applies_to(path))
             && !*self.annotating.lock().unwrap_or_else(|e| e.into_inner())
+            && self.annotate_retry.is_none_or(|t| Instant::now() >= t)
     }
 
-    /// Annotate `job` on a worker thread, one run at a time: false if one
-    /// is running or the thread couldn't start ([`Runner::wants_annotations`]
-    /// still says it's wanted, and the next frame or wake tries again).
+    /// `editor`'s file has no annotator now (renamed to one none applies
+    /// to): forget it, and say whether it had been annotated, so its
+    /// styles are cleared once.
+    pub fn forget_annotations(&mut self, editor: oxide_ui::kit::WidgetId) -> bool {
+        self.annotated_for.remove(&editor).is_some()
+    }
+
+    /// Annotate `job` on a worker thread, one run at a time. `Ok` once
+    /// started; `Err(None)` if one is running (its wake starts the next);
+    /// `Err(Some(when))` if the thread couldn't start: try again then (a
+    /// timed redraw, not a poll). After [`ANNOTATE_TRIES`] failures the
+    /// version is given up (`Err(None)`): its next edit tries again.
     pub fn annotate(
         &mut self,
         ext: &Arc<Extensions>,
         job: AnnotateJob,
         wake: impl Fn() + Send + 'static,
-    ) -> bool {
+    ) -> Result<(), Option<Instant>> {
         if *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) {
-            return false;
+            return Err(None);
         }
         *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = true;
         let made_for = AnnotatedFor {
@@ -342,13 +361,24 @@ impl Runner {
         if let Err(e) = spawned {
             eprintln!("annotators: couldn't start a thread: {e}");
             *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            self.annotate_failures += 1;
+            if self.annotate_failures >= ANNOTATE_TRIES {
+                // Given up for this version: it stays marked as done.
+                self.annotate_failures = 0;
+                self.annotate_retry = None;
+                return Err(None);
+            }
             match previous {
                 Some(p) => self.annotated_for.insert(editor, p),
                 None => self.annotated_for.remove(&editor),
             };
-            return false;
+            let when = Instant::now() + ANNOTATE_RETRY * self.annotate_failures;
+            self.annotate_retry = Some(when);
+            return Err(Some(when));
         }
-        true
+        self.annotate_failures = 0;
+        self.annotate_retry = None;
+        Ok(())
     }
 
     /// Editors no longer open: forgotten.
@@ -553,7 +583,7 @@ mod tests {
             rope: oxide_syntax::Rope::from_str("a\nfn é fn\n"),
             tree: None,
         };
-        assert!(r.annotate(&ext, job, || {}));
+        assert!(r.annotate(&ext, job, || {}).is_ok());
         assert!(!r.wants_annotations(&ext, editor, &path, 1));
         let got = wait_for(&r.annotated);
         // Done with that version; a new one wants a run, as does the same
@@ -569,6 +599,10 @@ mod tests {
         let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
         assert!(rows[0].is_empty());
         assert_eq!(rows[1], [(0..2, keyword), (6..8, keyword)]);
+        // Renamed to a file no annotator takes: forgotten once, so its
+        // styles are cleared once.
+        assert!(r.forget_annotations(editor));
+        assert!(!r.forget_annotations(editor));
     }
 
     #[test]
