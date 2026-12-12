@@ -63,12 +63,14 @@ impl Manager {
                     enabled: p.enabled,
                     // Only when its own failure isn't what stops it:
                     // turning those on can't make another OxIDE's load.
-                    requires_off: (p.unavailable.is_none() || p.by_dependency)
-                        .then(|| crate::required_off(&plugins, &p.id()))
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|id| name_of(id))
-                        .collect(),
+                    requires_off: if p.unavailable.is_none() || p.by_dependency {
+                        crate::required_off(&plugins, &p.id())
+                            .iter()
+                            .map(|id| name_of(id))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
                 }
