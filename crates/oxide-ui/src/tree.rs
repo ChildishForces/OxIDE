@@ -1065,6 +1065,12 @@ pub struct TreeView {
     /// Whether the current query matches any row; updated on each edit so
     /// painting never scans all rows.
     search_matched: bool,
+    /// Speed search looks in closed folders too, opening them to show a
+    /// match (IntelliJ's Project view; `search_collapsed`, D-1797036983).
+    search_collapsed: bool,
+    /// The search opened folders to show its match since the last
+    /// repaint: the rows below moved, so the whole view repaints.
+    search_opened: bool,
     /// Bounds of the whole view (logical px), set by draw and events.
     pub bounds: Rect,
     style: TextStyle,
@@ -1314,6 +1320,8 @@ impl TreeView {
             label_scale: 0.0,
             search: None,
             search_matched: true,
+            search_collapsed: false,
+            search_opened: false,
             bounds: Rect::default(),
             style: TextStyle {
                 family: theme::ui_font().into(),
@@ -1432,6 +1440,14 @@ impl TreeView {
     /// then gives the tree with its children (`set_tree`).
     pub fn owner_loads(mut self) -> Self {
         self.owner_loads = true;
+        self
+    }
+
+    /// Speed search finds rows inside closed folders too, and opens the
+    /// folders above the match it selects (D-1797036983), as IntelliJ's Project
+    /// view does. Folders not read yet (an excluded one's) aren't searched.
+    pub fn search_collapsed(mut self) -> Self {
+        self.search_collapsed = true;
         self
     }
 
@@ -2156,7 +2172,7 @@ impl TreeView {
         self.selected = row.min(self.rows.len().saturating_sub(1));
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
         if self.search.is_some() {
-            self.search_matched = self.find_match(self.selected, true, true).is_some();
+            self.search_matched = self.find_match_node(true, true).is_some();
         }
     }
 
@@ -2369,18 +2385,86 @@ impl TreeView {
     /// matches the current search query.
     fn find_match(&self, from: usize, forward: bool, include_from: bool) -> Option<usize> {
         let query = Query::new(&self.search.as_ref()?.text);
-        let n = self.rows.len();
+        self.next_in(&self.rows, &query, from, forward, include_from)
+    }
+
+    /// The index in `order` of the next node (from index `from`, in
+    /// `forward`'s direction, wrapping) whose name matches `query`.
+    fn next_in(
+        &self,
+        order: &[u32],
+        query: &Query,
+        from: usize,
+        forward: bool,
+        include_from: bool,
+    ) -> Option<usize> {
+        let n = order.len();
+        if n == 0 {
+            return None;
+        }
         let start = if include_from { 0 } else { 1 };
         (start..=n).find_map(|i| {
-            let row = if forward {
+            let at = if forward {
                 (from + i) % n
             } else {
                 (from + n - i % n) % n
             };
             query
-                .matches(&self.tree.nodes[self.rows[row] as usize].name)
-                .then_some(row)
+                .matches(&self.tree.nodes[order[at] as usize].name)
+                .then_some(at)
         })
+    }
+
+    /// Every node the search can reach (D-1797036983), in the order the rows
+    /// would show them with every folder open: the root unless hidden,
+    /// what's under it, then the mounted folders and what's under them.
+    fn search_order(&self) -> Vec<u32> {
+        let nodes = &self.tree.nodes;
+        let walk = |top: u32, out: &mut Vec<u32>| {
+            let mut stack: Vec<u32> = nodes[top as usize].children.iter().rev().copied().collect();
+            while let Some(n) = stack.pop() {
+                out.push(n);
+                stack.extend(nodes[n as usize].children.iter().rev());
+            }
+        };
+        let mut out = Vec::with_capacity(nodes.len());
+        if !self.hide_root {
+            out.push(0);
+        }
+        walk(0, &mut out);
+        for m in self.tree.mount_tops() {
+            out.push(m);
+            walk(m, &mut out);
+        }
+        out
+    }
+
+    /// The node of the next match from the selection (in `forward`'s
+    /// direction, wrapping): among the rows shown, or among every node
+    /// with `search_collapsed` (D-1797036983).
+    fn find_match_node(&self, forward: bool, include_from: bool) -> Option<u32> {
+        if !self.search_collapsed {
+            return self
+                .find_match(self.selected, forward, include_from)
+                .map(|row| self.rows[row]);
+        }
+        let query = Query::new(&self.search.as_ref()?.text);
+        let order = self.search_order();
+        let selected = self.selected_node();
+        let from = order.iter().position(|&id| id == selected).unwrap_or(0);
+        self.next_in(&order, &query, from, forward, include_from)
+            .map(|at| order[at])
+    }
+
+    /// Select the search's match `node`, opening the folders above it if
+    /// it's in a closed one (D-1797036983).
+    fn select_match(&mut self, node: u32) {
+        if let Some(row) = self.rows.iter().position(|&r| r == node) {
+            self.select(row);
+        } else {
+            self.select_node(node);
+            self.search_opened = true;
+        }
     }
 
     pub fn search_query(&self) -> Option<&str> {
@@ -2390,17 +2474,17 @@ impl TreeView {
     /// Call after changing the search text: selects the first match at or
     /// after the current selection.
     pub fn search_edited(&mut self) {
-        let found = self.find_match(self.selected, true, true);
+        let found = self.find_match_node(true, true);
         self.search_matched = found.is_some();
-        if let Some(row) = found {
-            self.select(row);
+        if let Some(node) = found {
+            self.select_match(node);
         }
     }
 
     /// Select the next (or previous) row matching the search, wrapping.
     pub fn next_match(&mut self, forward: bool) {
-        if let Some(row) = self.find_match(self.selected, forward, false) {
-            self.select(row);
+        if let Some(node) = self.find_match_node(forward, false) {
+            self.select_match(node);
         }
     }
 
@@ -2576,12 +2660,17 @@ impl TreeView {
 
     /// Invalidate what changed between `before` and now (D-051).
     fn invalidate_changes(
-        &self,
+        &mut self,
         cx: &mut EventCx,
         before: &ViewState,
         changed_from: Option<usize>,
     ) {
         let after = self.state(changed_from);
+        if std::mem::take(&mut self.search_opened) {
+            // The search opened folders (D-1797036983): the rows below moved.
+            cx.set_needs_display();
+            return;
+        }
         if after.query.is_some() != before.query.is_some() {
             // The search field appeared or went: everything shifted.
             cx.set_needs_display();
@@ -5097,6 +5186,102 @@ mod tests {
         assert_eq!(v.find_match(v.selected, true, false), Some(3)); // y.rs
         assert_eq!(v.find_match(6, true, false), Some(2)); // wraps to x.rs
         assert_eq!(v.find_match(2, false, false), Some(6)); // backwards wraps to f.rs
+    }
+
+    /// Speed search in closed folders (issue #39, D-1797036983): a tree that
+    /// searches them finds a file whose folder is closed and opens the
+    /// folders above it; Up/Down go on through closed folders, in the
+    /// order the rows would show; one that doesn't stays with the rows.
+    #[test]
+    fn search_finds_files_in_closed_folders() {
+        let search = |v: &mut TreeView, q: &str| {
+            v.bounds = Rect::new(0.0, 0.0, 200.0, 400.0);
+            v.search = Some(TextInput {
+                text: q.into(),
+                caret: q.len(),
+                ..Default::default()
+            });
+            v.search_edited();
+        };
+        // Rows: root, a, b, f.rs; x.rs, y.rs and z.rs are in closed folders.
+        let mut v = sample();
+        assert_eq!(v.row_count(), 4);
+        search(&mut v, "z.rs");
+        assert!(!v.search_matched, "only the rows shown");
+        assert_eq!(v.row_count(), 4);
+
+        let mut v = sample().search_collapsed();
+        search(&mut v, "z.rs");
+        assert!(v.search_matched);
+        assert_eq!(v.selected_node(), 6);
+        assert!(v.is_expanded(v.rows.iter().position(|&r| r == 2).unwrap()));
+        assert!(v.search_opened, "the whole view repaints");
+        // a stays closed: only z.rs's folders opened.
+        assert_eq!(v.rows, vec![0, 1, 2, 6, 3]);
+
+        // Up/Down: the next match in tree order, opening a on the way.
+        let mut v = sample().search_collapsed();
+        search(&mut v, ".rs");
+        assert_eq!(v.selected_node(), 4, "x.rs, the first in tree order");
+        v.next_match(true);
+        assert_eq!(v.selected_node(), 5); // y.rs
+        v.next_match(true);
+        assert_eq!(v.selected_node(), 6); // z.rs, b opened
+        v.next_match(true);
+        assert_eq!(v.selected_node(), 3); // f.rs
+        v.next_match(true);
+        assert_eq!(v.selected_node(), 4, "wraps");
+        v.next_match(false);
+        assert_eq!(v.selected_node(), 3, "backwards");
+        assert_eq!(v.rows, vec![0, 1, 4, 5, 2, 6, 3]);
+    }
+
+    /// Down to a match in a closed folder opens it and repaints the
+    /// whole view, as the rows below it moved (D-1797036983); Down to one
+    /// already shown repaints only part of it.
+    #[test]
+    fn search_opening_folders_repaints_everything() {
+        use crate::kit::WidgetTree;
+        use oxide_render::{Scene, TextSystem};
+        let mut text = TextSystem::new();
+        let mut scene = Scene::new(1.0);
+        let mut view = sample().search_collapsed();
+        view.search = Some(TextInput {
+            text: "rs".into(),
+            caret: 2,
+            ..Default::default()
+        });
+        view.search_edited();
+        let mut t = WidgetTree::new();
+        let id = t.add(view);
+        t.set_root(id);
+        t.layout((300.0, 300.0), 1.0, &mut text);
+        t.set_focus(Some(id));
+        t.paint(&mut scene, &mut text);
+        // x.rs and y.rs: a is open now, b isn't.
+        t.perform_action(&crate::kit::actions::MOVE_DOWN);
+        assert_eq!(t.get_mut_quiet::<TreeView>(id).unwrap().selected_node(), 5);
+        let part = t.paint(&mut scene, &mut text);
+        let frame = t.frame(id);
+        assert!(
+            part.is_some_and(|rects| rects.iter().all(|r| r.h < frame.h)),
+            "y.rs was shown: its rows repaint, not the view"
+        );
+        // z.rs, in closed b.
+        t.perform_action(&crate::kit::actions::MOVE_DOWN);
+        let v = t.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.selected_node(), 6);
+        assert!(!v.search_opened, "taken when the damage was worked out");
+        let frame = t.frame(id);
+        let whole = t.paint(&mut scene, &mut text).is_none_or(|rects| {
+            rects.iter().any(|r| {
+                r.x <= frame.x
+                    && r.y <= frame.y
+                    && r.x + r.w >= frame.x + frame.w
+                    && r.y + r.h >= frame.y + frame.h
+            })
+        });
+        assert!(whole, "the whole view repaints");
     }
 
     /// Owner-filled nodes (D-596): expanding an unloaded one reports it
