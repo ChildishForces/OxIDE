@@ -57,8 +57,10 @@ impl Link {
         }
     }
 
-    fn ring(b: Rect) -> Rect {
-        Rect::new(b.x - RING, b.y - RING, b.w + 2.0 * RING, b.h + 2.0 * RING)
+    /// Room around the text for the focus ring, inside the bounds
+    /// (D-276): the ring's width and a pixel's gap; none unless focusable.
+    fn pad(&self) -> f32 {
+        if self.focusable { RING + 1.0 } else { 0.0 }
     }
 
     pub fn text(&self) -> &str {
@@ -107,11 +109,6 @@ impl Widget for Link {
         Style::default()
     }
 
-    /// The focus ring, outside the text.
-    fn overdraw(&self) -> f32 {
-        if self.focusable { RING + 1.0 } else { 0.0 }
-    }
-
     fn accepts_focus(&self) -> bool {
         self.focusable
     }
@@ -131,14 +128,22 @@ impl Widget for Link {
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let line = self.shaped(cx.text, cx.scale);
+        let pad = 2.0 * self.pad();
         (
-            self.lead() + line.width / cx.scale,
-            (line.height / cx.scale).max(if self.icon.is_some() { ICON } else { 0.0 }),
+            self.lead() + line.width / cx.scale + pad,
+            (line.height / cx.scale).max(if self.icon.is_some() { ICON } else { 0.0 }) + pad,
         )
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
+        let outer = cx.bounds();
+        let p = self.pad();
+        let b = Rect::new(
+            outer.x + p,
+            outer.y + p,
+            outer.w - 2.0 * p,
+            outer.h - 2.0 * p,
+        );
         let s = cx.scale;
         let line = self.shaped(cx.text, s);
         if let Some(icon) = &self.icon {
@@ -149,7 +154,7 @@ impl Widget for Link {
         cx.text.paint_line(cx.scene, &line, (b.x + self.lead(), y));
         if self.focusable {
             // Nothing at rest: a link has no border.
-            self.focus.draw(cx, Self::ring(b), 3.0, Color::TRANSPARENT);
+            self.focus.draw(cx, outer, 3.0, Color::TRANSPARENT);
         }
     }
 
@@ -180,8 +185,7 @@ impl Widget for Link {
                 true
             }
             Event::FocusGained | Event::FocusLost => {
-                let r = Self::ring(cx.bounds());
-                cx.set_needs_display_in(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0));
+                cx.set_needs_display();
                 true
             }
             _ => false,

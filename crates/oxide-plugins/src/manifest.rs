@@ -396,6 +396,14 @@ impl Manifest {
                 self.id
             ));
         }
+        // Install's own folders' names, which discovery skips.
+        if self.id.starts_with(crate::manage::STAGING) {
+            return Err(format!(
+                "id {:?}: {:?} is kept for installs",
+                self.id,
+                crate::manage::STAGING
+            ));
+        }
         if self.name.trim().is_empty() {
             return Err("name is empty".into());
         }

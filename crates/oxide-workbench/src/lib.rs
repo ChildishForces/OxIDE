@@ -35056,6 +35056,8 @@ impl Workbench {
                 .with_scopes(&self.root_dir, facts),
         );
         self.analysis.reresolve(tree);
+        // An Inspect Code run waiting on its files takes the new settings.
+        self.refresh_run_profile();
         self.local_runner.again();
         self.sync_inspections_file();
     }
@@ -35235,8 +35237,9 @@ impl Workbench {
     /// text rests, and shown when they finish.
     fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
         self.save_spelling_words(tree);
-        // Power Save Mode (S21): none on the fly; Inspect Code's run on.
-        if self.analysis.power_save && self.inspection_docs().is_empty() {
+        // Power Save Mode (S21): none on the fly; Inspect Code's run on,
+        // open files included.
+        if self.analysis.power_save && self.inspect_run.is_none() {
             return;
         }
         let mut docs = self.all_docs();
@@ -35247,13 +35250,13 @@ impl Workbench {
         let run = self
             .inspect_run
             .as_ref()
-            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?)));
+            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?, r.resolver_id)));
         let (done, due) = self.local_runner.step(
             tree,
             &docs,
             &self.root_dir,
             &resolver,
-            run.as_ref().map(|(e, r)| (e.as_slice(), r)),
+            run.as_ref().map(|(e, r, id)| (e.as_slice(), r, *id)),
             self.waker.as_ref(),
         );
         for (editor, sources) in done {

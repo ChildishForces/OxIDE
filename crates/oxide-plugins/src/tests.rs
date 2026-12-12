@@ -493,6 +493,9 @@ fn dependencies_settle_who_loads_and_in_what_order() {
         Some("needs MID, which can't load")
     );
     assert!(off.iter().filter(|p| p.active()).all(|p| p.id() != "mid"));
+    // Stopped only by what it requires: turning that on may help.
+    let by_dep = |ps: &[Plugin], id: &str| ps.iter().find(|p| p.id() == id).unwrap().by_dependency;
+    assert!(by_dep(&off, "mid") && by_dep(&off, "a-top"));
     // Turning "a-top" on turns on what it requires, through the chain.
     assert_eq!(required_off(&off, "a-top"), ["base"]);
     assert!(required_off(&all, "a-top").is_empty());
@@ -512,6 +515,8 @@ fn dependencies_settle_who_loads_and_in_what_order() {
         Some("needs BASE, which can't load")
     );
     assert_eq!(why(&broken, "opt"), None);
+    // Its own failure isn't a dependency's: turning things on won't help.
+    assert!(!by_dep(&broken, "base") && by_dep(&broken, "mid"));
     assert!(broken.iter().all(|p| p.component.is_none()));
     let _ = std::fs::remove_dir_all(&dir);
 }
