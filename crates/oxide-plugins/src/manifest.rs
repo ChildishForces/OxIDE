@@ -297,6 +297,8 @@ pub struct InspectionDef {
     #[serde(default)]
     pub fix_all: Option<bool>,
     /// Code Cleanup applies its problems' first fixes (default false).
+    /// Applying them without a choice is what `fix_all` allows, so this
+    /// needs it on.
     #[serde(default)]
     pub cleanup: Option<bool>,
     /// The files it looks at (all, if empty).
@@ -469,6 +471,12 @@ impl Manifest {
             }
             if self.inspections[..n].iter().any(|j| j.id == i.id) {
                 return Err(format!("inspection id {:?} is given twice", i.id));
+            }
+            if i.cleanup == Some(true) && i.fix_all == Some(false) {
+                return Err(format!(
+                    "inspection {}: cleanup = true applies its fixes without a choice, which fix_all = false says they need",
+                    i.id
+                ));
             }
             if let Some(l) = &i.level
                 && !["error", "warning", "weak_warning", "information"].contains(&l.as_str())
@@ -694,10 +702,19 @@ settings = { enable_snippets = true }
             (m.inspections[0].fix_all, m.inspections[0].cleanup),
             (None, None)
         );
-        let m = Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n")).unwrap();
+        let m = Manifest::parse(&format!("{base}fix_all = false\n")).unwrap();
         assert_eq!(
             (m.inspections[0].fix_all, m.inspections[0].cleanup),
-            (Some(false), Some(true))
+            (Some(false), None)
+        );
+        let m = Manifest::parse(&format!("{base}cleanup = true\n")).unwrap();
+        assert_eq!(m.inspections[0].cleanup, Some(true));
+        // Cleanup applies fixes without a choice, which `fix_all = false`
+        // says they need.
+        assert!(
+            Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n"))
+                .unwrap_err()
+                .contains("cleanup")
         );
         assert!(Manifest::parse(&format!("{base}fix_all = \"no\"\n")).is_err());
     }

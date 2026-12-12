@@ -28,9 +28,16 @@ const MAX_BYTES: usize = 4 << 20;
 const MAX_WORKERS: usize = 4;
 
 /// What a run was for: the text's version, the generation, the file's own
-/// asks, and whether an Inspect Code run's profile was used with the
-/// window's.
-type Key = (u64, u64, u64, bool);
+/// asks, whether an Inspect Code run's profile was used with the window's,
+/// and the file's path (hashed: a rename keeps the editor and version).
+type Key = (u64, u64, u64, bool, u64);
+
+fn path_hash(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    h.finish()
+}
 
 /// An Inspect Code run's editors (each with whether it's the run's own)
 /// and its profile.
@@ -186,7 +193,7 @@ impl LocalRunner {
             .map(|(eds, _)| eds.iter().map(|(e, _)| *e).collect())
             .unwrap_or_default();
         // Finished runs first, so their files can start again.
-        let out = self.take_finished(tree, docs, resolver);
+        let mut out = self.take_finished(tree, docs, resolver);
         if let (Some(w), Ok(mut slot)) = (waker, self.wake.lock())
             && slot.is_none()
         {
@@ -208,6 +215,16 @@ impl LocalRunner {
             let passes = self.passes(path);
             let hint_passes = self.hint_passes(path);
             if passes.is_empty() && hint_passes.is_empty() {
+                // Renamed to a file none inspects: what was found goes.
+                if let Some(before) = self.sources.remove(editor) {
+                    self.fixes.remove(editor);
+                    self.asked.remove(editor);
+                    self.finished.remove(editor);
+                    out.push((
+                        *editor,
+                        before.into_iter().map(|s| (s, Vec::new())).collect(),
+                    ));
+                }
                 continue;
             }
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(*editor) else {
@@ -222,7 +239,13 @@ impl LocalRunner {
             });
             let run_only = in_run.as_ref().is_some_and(|(own, _)| *own);
             let run_resolver = in_run.map(|(_, r)| r);
-            let key = (version, generation, own, run_resolver.is_some());
+            let key = (
+                version,
+                generation,
+                own,
+                run_resolver.is_some(),
+                path_hash(path),
+            );
             if self.asked.get(editor) == Some(&key) {
                 continue;
             }
@@ -236,7 +259,7 @@ impl LocalRunner {
             if self
                 .asked
                 .get(editor)
-                .is_some_and(|a| a.0 == version && a.1 == generation)
+                .is_some_and(|a| (a.0, a.1, a.3, a.4) == (key.0, key.1, key.3, key.4))
                 && now < own_at + REST
             {
                 let at = own_at + REST;
@@ -636,5 +659,61 @@ mod tests {
         let last = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(last, "abcx", "the latest text");
         assert_eq!(shown.last().unwrap(), "abcx");
+    }
+
+    /// A rename keeps the editor and its text's version, but the file is
+    /// another: it's inspected again, and renamed to one no pass takes,
+    /// what was found goes.
+    #[test]
+    fn a_renamed_file_is_inspected_again() {
+        let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let sn = seen.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            sn.lock().unwrap().push(req.path.to_path_buf());
+            vec![Found {
+                range: 0..1,
+                id: "t".into(),
+                message: "m".into(),
+                fixes: Vec::new(),
+            }]
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let a = PathBuf::from("/nowhere/a.txt");
+        let e = tree.add_child(
+            root,
+            oxide_editor::EditorView::new("x", Some(a.clone()), Box::new(|_| Vec::new())),
+        );
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let run = |tree: &mut WidgetTree, runner: &mut LocalRunner, p: &Path| {
+            let docs = vec![(e, p.to_path_buf())];
+            let mut shown = Vec::new();
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let (done, _) =
+                    runner.step(tree, &docs, Path::new("/nowhere"), &resolver, None, None);
+                shown.extend(done);
+                let done = !runner.inspects(p) || runner.current(tree, e);
+                if done && !shown.is_empty() || Instant::now() > until {
+                    return shown;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        run(&mut tree, &mut runner, &a);
+        let b = PathBuf::from("/nowhere/b.txt");
+        run(&mut tree, &mut runner, &b);
+        assert_eq!(*seen.lock().unwrap(), [a, b]);
+        let gone = run(&mut tree, &mut runner, Path::new("/nowhere/c.md"));
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].1.iter().all(|(_, d)| d.is_empty()), "cleared");
     }
 }

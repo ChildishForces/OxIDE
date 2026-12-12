@@ -155,8 +155,9 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 2);
     assert_eq!(&text[found[0].range.clone()], "TODO: tidy up");
     assert_eq!(found[0].id, "plugin.text-tools.todo");
-    // Its quick fixes (the world `inspector`, 1.3): the comment's line
-    // removed whole, a trailing comment cut off its line.
+    // Its quick fixes (the world `inspector`, 1.3): a comment that is
+    // its whole line is removed with it; one after code has no fix (where
+    // it starts can't be told without the language), though it's found.
     let edits = |f: &oxide_workbench::inspections::Found| {
         assert_eq!(f.fixes.len(), 1);
         assert_eq!(f.fixes[0].title, "Remove the comment");
@@ -167,8 +168,19 @@ fn a_component_inspects_and_acts() {
     };
     assert_eq!(edits(&found[0]), [(12..33, String::new())]);
     assert_eq!(&text[12..33], "    // TODO: tidy up\n");
-    let e = edits(&found[1]);
-    assert_eq!(&text[e[0].0.clone()], " # not a comment TODO");
+    assert!(found[1].fixes.is_empty());
+    let tricky = "i--; // TODO later\nlet s = \"http://x\"; // TODO later\nlet x = 1; /* TODO explain */ use_value(x);\n";
+    let found = inspect_with(&ext.inspections[0], tricky);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|f| f.fixes.is_empty()));
+    // A block comment alone on its line, closed there: removed; one that
+    // goes on to the next line: kept.
+    let blocks = "/* TODO a */\n/* TODO b\n */\n<!-- TODO c -->\n";
+    let found = inspect_with(&ext.inspections[0], blocks);
+    assert_eq!(found.len(), 3);
+    assert_eq!(edits(&found[0]), [(0..13, String::new())]);
+    assert!(found[1].fixes.is_empty());
+    assert_eq!(&blocks[edits(&found[2])[0].0.clone()], "<!-- TODO c -->\n");
     // Fix All, not Code Cleanup, unless the manifest says otherwise.
     assert!(def.batch);
     assert!(!def.cleanup);
@@ -518,4 +530,22 @@ fn a_dependency_cycle_keeps_the_order_found() {
     assert_eq!(deps(&[&[1], &[2], &[]]), [2, 1, 0]);
     // Independent ones keep the order found.
     assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
+}
+
+/// A fix's edits apply together only if none overlaps the next and no two
+/// share a start (an insertion before a replacement there).
+#[test]
+fn a_fix_s_edits_are_apart() {
+    let e = |a: usize, b: usize| (a..b, String::from("x"));
+    assert!(edits_apart(&[e(0, 1), e(1, 2)]));
+    assert!(edits_apart(&[e(0, 0), e(1, 1)]));
+    assert!(!edits_apart(&[e(0, 2), e(1, 3)]), "overlap");
+    assert!(
+        !edits_apart(&[e(0, 0), e(0, 1)]),
+        "an insertion at a replacement's start"
+    );
+    assert!(
+        !edits_apart(&[e(3, 3), e(3, 3)]),
+        "two insertions at one place"
+    );
 }

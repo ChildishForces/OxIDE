@@ -946,14 +946,15 @@ fn inspection(
                         .filter_map(|fix| {
                             // A fix with an edit outside the text is dropped
                             // whole, never applied in part.
-                            // So is one whose edits overlap.
+                            // So is one whose edits overlap or share a
+                            // start (`edits_apart`).
                             let mut edits = fix
                                 .edits
                                 .into_iter()
                                 .map(|e| Some((range(e.start, e.end)?, e.text)))
                                 .collect::<Option<Vec<_>>>()?;
                             edits.sort_by_key(|(r, _)| (r.start, r.end));
-                            let apart = edits.windows(2).all(|w| w[0].0.end <= w[1].0.start);
+                            let apart = edits_apart(&edits);
                             (apart && !fix.title.is_empty() && !edits.is_empty()).then(|| Fix {
                                 title: fix.title,
                                 action: FixAction::Edits(edits),
@@ -988,6 +989,16 @@ fn inspection(
 /// An action for a plugin's id.
 fn oxide_ui_action(id: &str) -> oxide_ui::kit::Action {
     oxide_ui::kit::Action(std::borrow::Cow::Owned(id.to_string()))
+}
+
+/// Whether a fix's edits, sorted by start, can be applied together as
+/// the WIT says (each in the original text's coordinates): none overlaps
+/// the next, and no two start at one place, since an insertion there
+/// before a replacement would be applied to the inserted text instead.
+fn edits_apart(edits: &[(std::ops::Range<usize>, String)]) -> bool {
+    edits
+        .windows(2)
+        .all(|w| w[0].0.end <= w[1].0.start && w[0].0.start < w[1].0.start)
 }
 
 /// The plugins' languages as the app's language list takes them.

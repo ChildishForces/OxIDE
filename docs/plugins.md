@@ -179,7 +179,7 @@ description = "TODO and FIXME comments."   # Settings' description pane
 level = "weak_warning"      # error, warning (default), weak_warning or information
 enabled = true              # on to start with (default)
 fix_all = true              # ⌥⏎ offers Fix all (default); false if a fix needs a choice
-cleanup = false             # Code Cleanup applies its fixes (default false)
+cleanup = false             # Code Cleanup applies its fixes too (default false; needs fix_all)
 extensions = []             # the files it looks at; all if empty
 
 [[action]]
@@ -192,7 +192,7 @@ extensions = []             # the files it applies to; all if empty
 
 An inspection is one of OxIDE's own, as `plugin.<id>.<inspection id>` (`plugin.text-tools.todo`): it's listed in **Settings ▸ Editor ▸ Inspections** under **Plugins ▸** your plugin's name, where the user turns it off or changes its severity; ⌥⏎ on a problem offers to suppress it with a `noinspection plugin.text-tools.todo` comment or to disable it; and **Code ▸ Inspect Code…** runs it over the project. Its problems take the inspection's severity, `level` until the user changes it.
 
-A problem can carry quick fixes (code implementing the world `inspector`, 1.3). ⌥⏎ on the problem, or **Show Quick Fixes** in the Problems tool window, lists each by its title with a preview of what it changes, and applies it as one undo step. Under it, **Fix all '…' problems in file** applies each problem's first fix, unless `fix_all = false`; with `cleanup = true`, **Code ▸ Code Cleanup…** applies them too.
+A problem can carry quick fixes (code implementing the world `inspector`, 1.3). ⌥⏎ on the problem, or **Show Quick Fixes** in the Problems tool window, lists each by its title with a preview of what it changes, and applies it as one undo step. Under it, **Fix all '…' problems in file** applies each problem's first fix, unless `fix_all = false` (for fixes that need a choice); with `cleanup = true`, **Code ▸ Code Cleanup…** applies them too, which `fix_all = false` doesn't allow (the manifest says so).
 
 Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`.
 
