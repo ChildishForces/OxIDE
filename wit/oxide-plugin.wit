@@ -1,6 +1,7 @@
 // OxIDE's plugin interface, v1 (ADR 0018, D-380). 1.1 adds the world
 // `annotator` (D-1797046249); 1.2 adds `host.plugin-active`; 1.3 the world
-// `inspector` (inspections with quick fixes). It grows by
+// `inspector` (inspections with quick fixes); 1.4 the world `actions`
+// (actions with an update step, places, carets and edits to several files). It grows by
 // new worlds, interfaces, types and functions only (ADR 0025 B1), so a
 // component made for an earlier 1.x still loads.
 //
@@ -10,7 +11,7 @@
 // a language server) are data in its `plugin.toml`, not code.
 //
 // Positions are UTF-8 byte offsets into the text given.
-package oxide:plugin@1.3.0;
+package oxide:plugin@1.4.0;
 
 interface types {
     enum severity {
@@ -99,6 +100,84 @@ interface types {
         message: string,
         fixes: list<fix>,
     }
+
+    /// Where an action is shown or run from (1.4).
+    enum action-place {
+        /// The main menu, a key, or Find Action.
+        main-menu,
+        /// The editor's context menu.
+        editor-popup,
+        /// The Project view's context menu.
+        project-view-popup,
+        /// Code ▸ Generate… (⌘N).
+        generate,
+        /// The main toolbar.
+        main-toolbar,
+    }
+
+    /// A caret (1.4): where it is and its selection (`start..end`, empty
+    /// without one), bytes.
+    record caret {
+        offset: u32,
+        start: u32,
+        end: u32,
+    }
+
+    /// A file the action was given (1.4): its path, and its text if it's
+    /// a text file (none for a folder, or a file too big or not text).
+    record given-file {
+        path: string,
+        text: option<string>,
+    }
+
+    /// What an action is updated or run for (1.4; IntelliJ's
+    /// `AnActionEvent`).
+    record action-event {
+        place: action-place,
+        /// The project's folder.
+        root: string,
+        /// The editor's file and its text, if there's an editor.
+        file: option<given-file>,
+        /// Its language (the grammar's name; empty without one).
+        language: string,
+        /// Its carets, the primary first.
+        carets: list<caret>,
+        /// The Project view's selected files and folders, in
+        /// `project-view-popup`.
+        selected: list<given-file>,
+    }
+
+    /// What `update-action` decides (1.4; IntelliJ's `Presentation`).
+    record presentation {
+        enabled: bool,
+        /// Hidden in context menus, Generate and the toolbar (disabled in
+        /// the main menu).
+        visible: bool,
+        /// A title for now, in place of the manifest's.
+        title: option<string>,
+    }
+
+    /// Edits to a file the action was given (1.4), in the text given.
+    record file-edit {
+        path: string,
+        edits: list<edit>,
+    }
+
+    /// A new file (1.4), inside the project; never one that exists.
+    record new-file {
+        path: string,
+        text: string,
+    }
+
+    /// What an action did (1.4): edits to the files it was given and new
+    /// files (applied together; one undo step in each file), the carets
+    /// afterwards (in the editor's new text), and a message.
+    record action-outcome {
+        edits: list<file-edit>,
+        created: list<new-file>,
+        carets: option<list<caret>>,
+        message: option<string>,
+    }
 }
 
 interface host {
@@ -134,6 +213,21 @@ world inspector {
     /// Run the inspection `inspection` (an id from `plugin.toml`). Return
     /// nothing for an inspection you don't have.
     export inspect-file: func(inspection: string, context: inspect-context) -> list<finding>;
+}
+
+/// Actions (1.4; IntelliJ's `AnAction`). A component exporting this world
+/// has its actions run through `perform-action`, not `plugin`'s
+/// `run-action`.
+world actions {
+    use types.{action-event, presentation, action-outcome};
+    import host;
+
+    /// Whether `action` is enabled and shown for `event`, for actions
+    /// whose manifest says `update = true`. Called off the UI thread
+    /// whenever what it's for changes; keep it quick.
+    export update-action: func(action: string, event: action-event) -> presentation;
+    /// Run `action`; an error shows to the user.
+    export perform-action: func(action: string, event: action-event) -> result<action-outcome, string>;
 }
 
 /// Annotators (1.1): styles over the grammar's and the language server's

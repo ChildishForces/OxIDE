@@ -20,6 +20,30 @@ fn inspect_with(
     })
 }
 
+/// An action event for an editor on `path` with `text` and one caret
+/// selecting `sel`.
+fn editor_event(
+    path: &str,
+    text: &str,
+    sel: std::ops::Range<usize>,
+) -> oxide_workbench::extensions::ActionEvent {
+    use oxide_workbench::extensions::*;
+    ActionEvent {
+        place: ActionPlace::MainMenu,
+        root: "/p".into(),
+        file: Some(GivenFile {
+            path: path.into(),
+            text: Some(text.into()),
+        }),
+        language: String::new(),
+        carets: vec![Caret {
+            offset: sel.end,
+            selection: sel,
+        }],
+        selected: Vec::new(),
+    }
+}
+
 /// The example plugins in the repository (`plugins/`).
 fn repo_plugins() -> PathBuf {
     // Tests run in the crate's folder.
@@ -133,7 +157,7 @@ fn a_component_inspects_and_acts() {
     use oxide_workbench::extensions::*;
     let ext = text_tools();
     assert_eq!(ext.inspections.len(), 1);
-    assert_eq!(ext.actions.len(), 2);
+    assert_eq!(ext.actions.len(), 4);
     assert_eq!(
         ext.actions[0].action.as_str(),
         "plugin.text-tools.sort-lines"
@@ -177,21 +201,17 @@ fn a_component_inspects_and_acts() {
     eprintln!("a later inspection: {:?}", t.elapsed());
 
     let sort = &ext.actions[0];
-    let out = (sort.run)(ActionContext {
-        path: "/p/list.txt".into(),
-        text: "c\nb\na\nz\n".into(),
-        selection: 0..5,
-    })
-    .unwrap();
-    assert_eq!(out.edits, [(0..6, "a\nb\nc\n".to_string())]);
+    let out = (sort.run)(&editor_event("/p/list.txt", "c\nb\na\nz\n", 0..5)).unwrap();
+    assert_eq!(
+        out.edits,
+        [("/p/list.txt".into(), vec![(0..6, "a\nb\nc\n".to_string())])]
+    );
     let dedupe = &ext.actions[1];
-    let out = (dedupe.run)(ActionContext {
-        path: "/p/list.txt".into(),
-        text: "a\nb\na\n".into(),
-        selection: 0..0,
-    })
-    .unwrap();
-    assert_eq!(out.edits, [(0..6, "a\nb\n".to_string())]);
+    let out = (dedupe.run)(&editor_event("/p/list.txt", "a\nb\na\n", 0..0)).unwrap();
+    assert_eq!(
+        out.edits,
+        [("/p/list.txt".into(), vec![(0..6, "a\nb\n".to_string())])]
+    );
     assert_eq!(out.message.as_deref(), Some("Removed 1 duplicate line"));
 
     // A runaway call: interrupted at its deadline (2 s), then the plugin
@@ -373,6 +393,112 @@ fn an_annotator_colors_brackets_by_depth() {
     );
 }
 
+/// Text Tools' actions through the world `actions` (1.4): places and
+/// icons from the manifest, an update step deciding whether Trim Trailing
+/// Whitespace is enabled and what it's called, edits to several files,
+/// every caret, and the carets afterwards.
+#[test]
+fn actions_update_and_act_on_carets_and_files() {
+    use oxide_workbench::extensions::*;
+    let ext = text_tools();
+    let by = |id: &str| {
+        ext.actions
+            .iter()
+            .find(|a| a.action.as_str() == format!("plugin.text-tools.{id}"))
+            .unwrap()
+    };
+    let (sort, trim, lorem) = (
+        by("sort-lines"),
+        by("trim-trailing-whitespace"),
+        by("lorem-ipsum"),
+    );
+    assert_eq!(sort.places, [ActionPlace::EditorPopup]);
+    assert!(sort.update.is_none());
+    assert_eq!(
+        trim.places,
+        [
+            ActionPlace::EditorPopup,
+            ActionPlace::ProjectViewPopup,
+            ActionPlace::MainToolbar
+        ]
+    );
+    assert!(trim.icon.is_some());
+    assert_eq!(trim.menu, MenuPlace::Tools);
+    assert_eq!(lorem.places, [ActionPlace::Generate]);
+
+    // Update: enabled only with whitespace to trim.
+    let update = trim.update.as_ref().unwrap();
+    let clean = editor_event("/p/a.txt", "a\nb\n", 0..0);
+    assert!(!update(&clean).unwrap().enabled);
+    let dirty = editor_event("/p/a.txt", "a  \nb\t\n", 0..0);
+    assert!(update(&dirty).unwrap().enabled);
+    let out = (trim.run)(&dirty).unwrap();
+    assert_eq!(
+        out.edits,
+        [(
+            "/p/a.txt".into(),
+            vec![(1..3, String::new()), (5..6, String::new())]
+        )]
+    );
+    assert_eq!(out.message.as_deref(), Some("Trimmed 2 lines"));
+
+    // From the Project view: the selected text files, a folder left out,
+    // the title saying how many.
+    let mut project = clean.clone();
+    project.place = ActionPlace::ProjectViewPopup;
+    project.file = None;
+    project.selected = vec![
+        GivenFile {
+            path: "/p/x.txt".into(),
+            text: Some("x \n".into()),
+        },
+        GivenFile {
+            path: "/p/y.txt".into(),
+            text: Some("y\t\n".into()),
+        },
+        GivenFile {
+            path: "/p/dir".into(),
+            text: None,
+        },
+    ];
+    let p = update(&project).unwrap();
+    assert!(p.enabled && p.visible);
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Trim Trailing Whitespace in 2 Files")
+    );
+    let out = (trim.run)(&project).unwrap();
+    assert_eq!(out.edits.len(), 2);
+    assert_eq!(out.message.as_deref(), Some("Trimmed 2 lines in 2 files"));
+    // Nothing to trim it's given: hidden.
+    project.selected.clear();
+    assert!(!update(&project).unwrap().visible);
+
+    // Every caret: two carets in separate blocks, each sorted.
+    let mut two = editor_event("/p/a.txt", "b\na\n\nd\nc\n", 0..3);
+    two.carets.push(Caret {
+        offset: 9,
+        selection: 5..9,
+    });
+    let out = (sort.run)(&two).unwrap();
+    assert_eq!(
+        out.edits[0].1,
+        [(0..4, "a\nb\n".to_string()), (5..9, "c\nd\n".to_string())]
+    );
+
+    // Generate's Lorem Ipsum at both carets, the carets after each.
+    let mut carets = editor_event("/p/a.txt", "x\ny\n", 0..0);
+    carets.carets.push(Caret {
+        offset: 2,
+        selection: 2..2,
+    });
+    let out = (lorem.run)(&carets).unwrap();
+    assert_eq!(out.edits[0].1.len(), 2);
+    let n = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.".len();
+    let after: Vec<usize> = out.carets.unwrap().iter().map(|c| c.offset).collect();
+    assert_eq!(after, [n, 2 + 2 * n]);
+}
+
 /// A component built against 1.0 (Text Tools before it took the world
 /// `inspector`) still links against this host, and its inspections run
 /// through `inspect`: problems without fixes.
@@ -391,6 +517,33 @@ fn a_1_0_component_still_inspects() {
     assert!(found[0].fixes.is_empty());
     // And again, the world's absence remembered.
     assert_eq!(code.inspect_file("todo", &context).unwrap().len(), 1);
+    // Its actions run through `run-action` on the editor's file and first
+    // caret, enabled wherever they apply.
+    assert!(!code.has_actions());
+    let event = host::ActionEvent {
+        place: host::ActionPlace::MainMenu,
+        root: "/p".into(),
+        file: Some(host::GivenFile {
+            path: "/p/l.txt".into(),
+            text: Some("b\na\n".into()),
+        }),
+        language: String::new(),
+        carets: vec![host::Caret {
+            offset: 0,
+            start: 0,
+            end: 0,
+        }],
+        selected: Vec::new(),
+    };
+    assert!(code.update_action("sort-lines", &event).unwrap().enabled);
+    let out = code.perform_action("sort-lines", &event).unwrap();
+    assert_eq!(out.edits[0].path, "/p/l.txt");
+    assert_eq!(out.edits[0].edits[0].text, "a\nb\n");
+    let none = host::ActionEvent {
+        file: None,
+        ..event
+    };
+    assert!(code.perform_action("sort-lines", &none).is_err());
 }
 
 /// A component runs as it was when its plugin was found: replacing the

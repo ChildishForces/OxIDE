@@ -735,42 +735,7 @@ pub fn extensions_cached_in(
             out.inspections.push(inspection(m, i, code.clone()));
         }
         for a in &m.actions {
-            let (code, id) = (code.clone(), a.id.clone());
-            out.actions.push(ActionContribution {
-                action: oxide_ui_action(&format!("plugin.{}.{}", m.id, a.id)),
-                title: a.title.clone(),
-                keys: a.keys.clone(),
-                menu: match a.menu.as_deref() {
-                    Some("edit") => MenuPlace::Edit,
-                    Some("none") => MenuPlace::None,
-                    _ => MenuPlace::Code,
-                },
-                extensions: a.extensions.clone(),
-                run: Arc::new(move |c: ActionContext| {
-                    let len = c.text.len();
-                    let r = code.run_action(
-                        &id,
-                        &host::ActionContext {
-                            path: c.path.to_string_lossy().into_owned(),
-                            text: c.text,
-                            selection_start: c.selection.start as u32,
-                            selection_end: c.selection.end as u32,
-                        },
-                    )?;
-                    let mut edits = Vec::new();
-                    for e in r.edits {
-                        let (a, b) = (e.start as usize, e.end as usize);
-                        if a > b || b > len {
-                            return Err(format!("an edit outside the text ({a}..{b})"));
-                        }
-                        edits.push((a..b, e.text));
-                    }
-                    Ok(ActionOutcome {
-                        edits,
-                        message: r.message,
-                    })
-                }),
-            });
+            out.actions.push(action(p, m, a, code.clone()));
         }
         for a in &m.annotators {
             let (code, id) = (code.clone(), a.id.clone());
@@ -909,6 +874,119 @@ fn inspection(
         defs: vec![def],
         local: Some((leak(&i.name), pass)),
         ..Default::default()
+    }
+}
+
+/// A plugin's action (D-380; places, update and multi-file outcomes
+/// through the world `actions`, D-1797089937).
+fn action(
+    p: &Plugin,
+    m: &Manifest,
+    a: &manifest::ActionDef,
+    code: Arc<host::Code>,
+) -> oxide_workbench::extensions::ActionContribution {
+    use oxide_workbench::extensions::*;
+    let place = |p: &str| match p {
+        "editor-popup" => Some(ActionPlace::EditorPopup),
+        "project-view-popup" => Some(ActionPlace::ProjectViewPopup),
+        "generate" => Some(ActionPlace::Generate),
+        "main-toolbar" => Some(ActionPlace::MainToolbar),
+        _ => None,
+    };
+    let icon = a.icon.as_ref().and_then(|rel| {
+        let svg = std::fs::read(p.dir.join(rel)).ok()?;
+        oxide_render::Icon::from_svg(&svg)
+    });
+    let update: Option<UpdateFn> = a.update.then(|| {
+        let (code, id) = (code.clone(), a.id.clone());
+        Arc::new(move |e: &ActionEvent| {
+            let p = code.update_action(&id, &wit_event(e))?;
+            Ok(Presentation {
+                enabled: p.enabled,
+                visible: p.visible,
+                title: p.title.filter(|t| !t.trim().is_empty()),
+            })
+        }) as UpdateFn
+    });
+    let id = a.id.clone();
+    ActionContribution {
+        action: oxide_ui_action(&format!("plugin.{}.{}", m.id, a.id)),
+        title: a.title.clone(),
+        keys: a.keys.clone(),
+        menu: match a.menu.as_deref() {
+            Some("edit") => MenuPlace::Edit,
+            Some("tools") => MenuPlace::Tools,
+            Some("none") => MenuPlace::None,
+            _ => MenuPlace::Code,
+        },
+        places: a.places.iter().filter_map(|p| place(p)).collect(),
+        icon,
+        extensions: a.extensions.clone(),
+        update,
+        run: Arc::new(move |e: &ActionEvent| {
+            let r = code.perform_action(&id, &wit_event(e))?;
+            let root = &e.root;
+            let path = |p: &str| {
+                let p = PathBuf::from(p);
+                if p.is_absolute() { p } else { root.join(p) }
+            };
+            let caret = |c: &host::Caret| Caret {
+                offset: c.offset as usize,
+                selection: c.start as usize..c.end as usize,
+            };
+            Ok(ActionOutcome {
+                edits: r
+                    .edits
+                    .into_iter()
+                    .map(|f| {
+                        let edits = f
+                            .edits
+                            .into_iter()
+                            .map(|e| (e.start as usize..e.end as usize, e.text))
+                            .collect();
+                        (path(&f.path), edits)
+                    })
+                    .collect(),
+                created: r
+                    .created
+                    .into_iter()
+                    .map(|f| (PathBuf::from(f.path), f.text))
+                    .collect(),
+                carets: r.carets.map(|v| v.iter().map(caret).collect()),
+                message: r.message,
+            })
+        }),
+    }
+}
+
+/// An action's event as the interface has it.
+fn wit_event(e: &oxide_workbench::extensions::ActionEvent) -> host::ActionEvent {
+    use oxide_workbench::extensions::ActionPlace;
+    let file = |f: &oxide_workbench::extensions::GivenFile| host::GivenFile {
+        path: f.path.to_string_lossy().into_owned(),
+        text: f.text.clone(),
+    };
+    host::ActionEvent {
+        place: match e.place {
+            ActionPlace::MainMenu => host::ActionPlace::MainMenu,
+            ActionPlace::EditorPopup => host::ActionPlace::EditorPopup,
+            ActionPlace::ProjectViewPopup => host::ActionPlace::ProjectViewPopup,
+            ActionPlace::Generate => host::ActionPlace::Generate,
+            ActionPlace::MainToolbar => host::ActionPlace::MainToolbar,
+        },
+        root: e.root.to_string_lossy().into_owned(),
+        file: e.file.as_ref().map(file),
+        language: e.language.clone(),
+        carets: e
+            .carets
+            .iter()
+            .map(|c| host::Caret {
+                offset: c.offset as u32,
+                start: c.selection.start as u32,
+                end: c.selection.end as u32,
+            })
+            .collect(),
+        selected: e.selected.iter().map(file).collect(),
     }
 }
 

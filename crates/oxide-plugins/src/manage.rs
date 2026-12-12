@@ -293,7 +293,7 @@ mod tests {
         let plugins = discover(&[PathBuf::from("../../plugins")], &State::default());
         let by = |id: &str| summary(plugins.iter().find(|p| p.id() == id).unwrap());
         assert_eq!(by("zig"), "Zig language, with zls");
-        assert_eq!(by("text-tools"), "1 inspection · 2 actions");
+        assert_eq!(by("text-tools"), "1 inspection · 4 actions");
         assert_eq!(by("rainbow-brackets"), "1 annotator");
     }
 }

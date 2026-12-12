@@ -1,9 +1,9 @@
-# An example plugin with code (ADR 0018): one inspection and two actions,
-# in a WebAssembly component built from src/ (./build.sh).
+# An example plugin with code (ADR 0018): an inspection with a quick fix
+# and four actions, in a WebAssembly component built from src/ (./build.sh).
 id = "text-tools"
 name = "Text Tools"
 version = "0.1.0"
-description = "TODO and FIXME comments as weak warnings; Sort Lines and Remove Duplicate Lines."
+description = "TODO and FIXME comments as weak warnings; Sort Lines, Remove Duplicate Lines, Trim Trailing Whitespace and Lorem Ipsum."
 authors = ["OxIDE"]
 vendor = "OxIDE"
 homepage = "https://github.com/ChildishForces/OxIDE/tree/main/plugins/text-tools"
@@ -20,8 +20,23 @@ level = "weak_warning"
 id = "sort-lines"
 title = "Sort Lines"
 menu = "edit"
+places = ["editor-popup"]
 
 [[action]]
 id = "remove-duplicate-lines"
 title = "Remove Duplicate Lines"
 menu = "edit"
+
+[[action]]
+id = "trim-trailing-whitespace"
+title = "Trim Trailing Whitespace"
+menu = "tools"
+places = ["editor-popup", "project-view-popup", "main-toolbar"]
+icon = "icons/trim.svg"
+update = true
+
+[[action]]
+id = "lorem-ipsum"
+title = "Lorem Ipsum"
+menu = "none"
+places = ["generate"]

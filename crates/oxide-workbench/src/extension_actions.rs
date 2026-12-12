@@ -1,0 +1,736 @@
+//! Contributed actions in the workbench (D-380, D-1797089937): their
+//! events, their updates and where they show, and what they did applied.
+//!
+//! - **Events** are made on the UI thread from cheap parts (the editor's
+//!   rope, its carets, the Project view's selection) and turned into text
+//!   on a worker ([`extensions::EventSource`]).
+//! - **Updates** (IntelliJ's `AnAction.update`) run off the UI thread on
+//!   one updates' thread. The editor's context is updated whenever it
+//!   changes (its file, text version or carets), for every place the
+//!   editor's actions show in, so the main menu, the toolbar and Generate
+//!   read a recent answer. A context menu waits for its own, up to
+//!   [`MENU_WAIT`], as IntelliJ's menus wait for their background
+//!   updates; then it shows with what came.
+//! - **Running** an action updates it first on the worker and runs it only
+//!   if that leaves it enabled. What it returns is checked (only files it
+//!   was given, unchanged since; ranges in their text; new files inside
+//!   the project that don't exist) and applied as one change per file.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use oxide_editor::EditorView;
+use oxide_ui::kit::{Action, WidgetTree};
+
+use crate::extensions::{
+    self, Acted, ActionContribution, ActionPlace, Caret, EventSource, Presentation,
+};
+use crate::{CtxAct, Workbench};
+
+/// How long a context menu waits for its actions' updates.
+pub(crate) const MENU_WAIT: Duration = Duration::from_millis(150);
+
+/// What the workbench keeps of actions' updates.
+#[derive(Default)]
+pub(crate) struct ActionStates {
+    /// Each (action, place)'s last presentation, and the event key it was
+    /// for.
+    states: HashMap<(Action, ActionPlace), (u64, Presentation)>,
+    /// The editor context last asked about.
+    asked: Option<u64>,
+    /// A context menu waiting for its updates.
+    pub(crate) pending: Option<PendingMenu>,
+    /// The actions of the main toolbar's buttons, in order.
+    pub(crate) toolbar: Vec<Action>,
+}
+
+/// A context menu waiting for its actions' updates.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingMenu {
+    pub(crate) menu: MenuKind,
+    pub(crate) at: (f32, f32),
+    pub(crate) key: u64,
+    pub(crate) place: ActionPlace,
+    pub(crate) deadline: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MenuKind {
+    Editor(PathBuf),
+    Project(PathBuf),
+}
+
+/// A row for a contributed action: its title, icon, whether it's enabled,
+/// and what choosing it does.
+pub(crate) struct ActionRow {
+    pub(crate) title: String,
+    pub(crate) icon: Option<oxide_render::Icon>,
+    pub(crate) enabled: bool,
+    pub(crate) act: CtxAct,
+}
+
+/// A byte offset as a language server's position (line, UTF-16 column).
+fn position(text: &str, byte: usize) -> oxide_lsp::Position {
+    let before = &text[..byte];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    oxide_lsp::Position {
+        line: line as u32,
+        character: before[start..].encode_utf16().count() as u32,
+    }
+}
+
+/// Whether `edits` lie in `text`, on character boundaries, apart.
+fn edits_fit(text: &str, edits: &[(Range<usize>, String)]) -> bool {
+    let mut sorted: Vec<&Range<usize>> = edits.iter().map(|(r, _)| r).collect();
+    sorted.sort_by_key(|r| (r.start, r.end));
+    sorted.iter().all(|r| {
+        r.start <= r.end
+            && r.end <= text.len()
+            && text.is_char_boundary(r.start)
+            && text.is_char_boundary(r.end)
+    }) && sorted.windows(2).all(|w| w[0].end <= w[1].start)
+}
+
+/// An action's outcome as one change across files, checked against what
+/// it was given: the files it edits must be ones it was given text for,
+/// each edit inside that text; new files must be inside `root` (a
+/// relative path is taken from there) and not exist.
+pub(crate) fn outcome_edit(
+    acted: &Acted,
+    outcome: &extensions::ActionOutcome,
+    root: &Path,
+) -> Result<oxide_lsp::WorkspaceEdit, String> {
+    let given = |path: &Path| {
+        acted
+            .event
+            .file
+            .iter()
+            .chain(&acted.event.selected)
+            .find(|f| f.path == path)
+            .and_then(|f| f.text.as_deref())
+    };
+    let name = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+    let mut changes = Vec::new();
+    for (path, edits) in &outcome.edits {
+        if edits.is_empty() {
+            continue;
+        }
+        let Some(text) = given(path) else {
+            return Err(format!(
+                "it tried to change {}, which it wasn't given",
+                name(path)
+            ));
+        };
+        if !edits_fit(text, edits) {
+            return Err(format!(
+                "its edits to {} are outside the text or overlap",
+                name(path)
+            ));
+        }
+        changes.push(oxide_lsp::FileChange::Edit {
+            uri: oxide_lsp::path_to_uri(path),
+            version: None,
+            edits: edits
+                .iter()
+                .map(|(r, t)| {
+                    (
+                        oxide_lsp::Range {
+                            start: position(text, r.start),
+                            end: position(text, r.end),
+                        },
+                        t.clone(),
+                    )
+                })
+                .collect(),
+        });
+    }
+    for (path, text) in &outcome.created {
+        let path = root.join(path);
+        // No `..` out of the project.
+        if !path.starts_with(root)
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!(
+                "it tried to create {}, outside the project",
+                path.display()
+            ));
+        }
+        if path.exists() {
+            return Err(format!("{} already exists", name(&path)));
+        }
+        let uri = oxide_lsp::path_to_uri(&path);
+        changes.push(oxide_lsp::FileChange::Create {
+            uri: uri.clone(),
+            overwrite: false,
+            ignore_if_exists: false,
+        });
+        if !text.is_empty() {
+            let start = oxide_lsp::Position {
+                line: 0,
+                character: 0,
+            };
+            changes.push(oxide_lsp::FileChange::Edit {
+                uri,
+                version: None,
+                edits: vec![(oxide_lsp::Range { start, end: start }, text.clone())],
+            });
+        }
+    }
+    Ok(oxide_lsp::WorkspaceEdit {
+        changes,
+        ..Default::default()
+    })
+}
+
+impl Workbench {
+    /// The editor's context as an action event's source: the active
+    /// editor's file, text, language and carets (none without an editor),
+    /// with its text version.
+    pub(crate) fn editor_event(
+        &self,
+        tree: &mut WidgetTree,
+        place: ActionPlace,
+    ) -> (EventSource, Vec<(PathBuf, u64)>) {
+        let mut source = EventSource {
+            place,
+            root: self.root_dir.clone(),
+            file: None,
+            language: String::new(),
+            carets: Vec::new(),
+            selected: Vec::new(),
+        };
+        let mut versions = Vec::new();
+        if let Some(d) = self.editors.active()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
+        {
+            let rope = e.buffer.rope().clone();
+            source.carets = e
+                .buffer
+                .selections()
+                .iter()
+                .map(|s| {
+                    let (a, b) = (s.anchor.min(s.head), s.anchor.max(s.head));
+                    Caret {
+                        offset: rope.char_to_byte(s.head),
+                        selection: rope.char_to_byte(a)..rope.char_to_byte(b),
+                    }
+                })
+                .collect();
+            versions.push((d.path.clone(), e.buffer.version()));
+            source.language = self
+                .syntax
+                .grammar_name(d.editor)
+                .unwrap_or_default()
+                .to_string();
+            source.file = Some((d.path.clone(), rope));
+        }
+        (source, versions)
+    }
+
+    /// The Project view's selection as an action event's source, with
+    /// the text of those open in an editor and their versions.
+    pub(crate) fn project_event(
+        &self,
+        tree: &mut WidgetTree,
+        files: &[PathBuf],
+    ) -> (EventSource, Vec<(PathBuf, u64)>) {
+        let docs = self.all_docs();
+        let mut versions = Vec::new();
+        let selected = files
+            .iter()
+            .map(|p| {
+                let rope = docs
+                    .iter()
+                    .find(|(_, q)| q == p)
+                    .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                    .map(|e| {
+                        versions.push((p.clone(), e.buffer.version()));
+                        e.buffer.rope().clone()
+                    });
+                (p.clone(), rope)
+            })
+            .collect();
+        let source = EventSource {
+            place: ActionPlace::ProjectViewPopup,
+            root: self.root_dir.clone(),
+            file: None,
+            language: String::new(),
+            carets: Vec::new(),
+            selected,
+        };
+        (source, versions)
+    }
+
+    /// Whether `a` applies to `source`: its extensions match the editor's
+    /// file or one of the selected files (any, if it names none).
+    fn applies(a: &ActionContribution, source: &EventSource) -> bool {
+        a.extensions.is_empty()
+            || source
+                .file
+                .iter()
+                .map(|(p, _)| p)
+                .chain(source.selected.iter().map(|(p, _)| p))
+                .any(|p| a.applies_to(p))
+    }
+
+    /// `a`'s presentation at `place` for the event keyed `key`: its last
+    /// update's (`fresh` says whether that was for this event), or the
+    /// manifest's for one without an update step.
+    fn presentation(
+        &self,
+        a: &ActionContribution,
+        place: ActionPlace,
+        key: u64,
+    ) -> (Presentation, bool) {
+        if a.update.is_none() {
+            return (Presentation::default(), true);
+        }
+        match self.action_states.states.get(&(a.action.clone(), place)) {
+            Some((k, p)) => (p.clone(), *k == key),
+            None => (Presentation::default(), false),
+        }
+    }
+
+    /// Ask for the updates of the actions at `places` for `source`.
+    fn ask_updates(&mut self, source: EventSource, key: u64, places: &[ActionPlace]) {
+        let actions: Vec<_> = self
+            .extensions
+            .actions
+            .iter()
+            .filter(|a| Self::applies(a, &source))
+            .flat_map(|a| {
+                places
+                    .iter()
+                    .filter(|p| **p == ActionPlace::MainMenu || a.places.contains(p))
+                    .filter_map(|p| Some((a.action.clone(), *p, a.update.clone()?)))
+            })
+            .collect();
+        if actions.is_empty() {
+            return;
+        }
+        let wake = self.waker.clone();
+        self.runner.update(extensions::UpdateJob {
+            key,
+            source,
+            actions,
+            wake: Box::new(move || {
+                if let Some(w) = &wake {
+                    w.wake();
+                }
+            }),
+        });
+    }
+
+    /// Each frame and wake: keep the editor context's updates current,
+    /// take finished ones, and show a context menu whose updates came (or
+    /// whose wait is over).
+    pub(crate) fn run_action_updates(&mut self, tree: &mut WidgetTree) {
+        let updated: Vec<extensions::Updated> = self
+            .runner
+            .updated
+            .lock()
+            .map(|mut v| v.drain(..).collect())
+            .unwrap_or_default();
+        for (action, place, key, p) in updated {
+            self.action_states.states.insert((action, place), (key, p));
+        }
+        let updates = self.extensions.actions.iter().any(|a| a.update.is_some());
+        let toolbar = self
+            .extensions
+            .actions
+            .iter()
+            .any(|a| a.places.contains(&ActionPlace::MainToolbar));
+        if updates || toolbar {
+            let (source, versions) = self.editor_event(tree, ActionPlace::MainMenu);
+            let key = source.key(&versions);
+            if updates && self.action_states.asked != Some(key) {
+                self.action_states.asked = Some(key);
+                self.ask_updates(
+                    source.clone(),
+                    key,
+                    &[
+                        ActionPlace::MainMenu,
+                        ActionPlace::EditorPopup,
+                        ActionPlace::Generate,
+                        ActionPlace::MainToolbar,
+                    ],
+                );
+            }
+            self.sync_toolbar_actions(tree, &source, key);
+        }
+        if let Some(p) = self.action_states.pending.clone() {
+            let ready = self
+                .extensions
+                .actions
+                .iter()
+                .filter(|a| a.update.is_some() && a.places.contains(&p.place))
+                .all(|a| self.presentation(a, p.place, p.key).1);
+            if ready || Instant::now() >= p.deadline {
+                self.action_states.pending = None;
+                match p.menu {
+                    MenuKind::Editor(path) => self.show_editor_menu_now(tree, &path, p.at),
+                    MenuKind::Project(path) => self.show_project_menu_now(tree, &path, p.at),
+                }
+            } else {
+                let r = tree.frame(self.status_left);
+                tree.invalidate_at(r, p.deadline);
+            }
+        }
+    }
+
+    /// The main toolbar's buttons for the editor context keyed `key`, as
+    /// their updates have them; the run widget changed only if they did.
+    fn sync_toolbar_actions(&mut self, tree: &mut WidgetTree, source: &EventSource, key: u64) {
+        let place = ActionPlace::MainToolbar;
+        let mut actions = Vec::new();
+        let buttons: Vec<crate::run_widget::ToolbarAction> = self
+            .extensions
+            .actions
+            .iter()
+            .filter(|a| a.places.contains(&place))
+            .filter_map(|a| {
+                let icon = a.icon.clone()?;
+                let (p, _) = self.presentation(a, place, key);
+                let applies = Self::applies(a, source);
+                (p.visible && applies).then(|| {
+                    actions.push(a.action.clone());
+                    crate::run_widget::ToolbarAction {
+                        icon,
+                        title: p.title.clone().unwrap_or_else(|| a.title.clone()),
+                        enabled: p.enabled,
+                    }
+                })
+            })
+            .collect();
+        let same = tree
+            .get_mut_quiet::<crate::run_widget::RunWidget>(self.run_widget)
+            .is_some_and(|w| w.extras() == buttons.as_slice());
+        if same {
+            return;
+        }
+        self.action_states.toolbar = actions;
+        if let Some(w) = tree.get_mut::<crate::run_widget::RunWidget>(self.run_widget) {
+            w.set_extras(buttons);
+        }
+        let f = tree.frame(self.run_widget);
+        tree.invalidate(f);
+    }
+
+    /// Before a context menu shows: whether it waits for its actions'
+    /// updates (asked now, shown by [`Workbench::run_action_updates`]).
+    pub(crate) fn menu_waits(
+        &mut self,
+        tree: &mut WidgetTree,
+        menu: MenuKind,
+        place: ActionPlace,
+        source: EventSource,
+        versions: &[(PathBuf, u64)],
+        at: (f32, f32),
+    ) -> bool {
+        let key = source.key(versions);
+        let stale = self
+            .extensions
+            .actions
+            .iter()
+            .filter(|a| a.places.contains(&place) && Self::applies(a, &source))
+            .any(|a| !self.presentation(a, place, key).1);
+        if !stale {
+            return false;
+        }
+        self.ask_updates(source, key, &[place]);
+        let deadline = Instant::now() + MENU_WAIT;
+        self.action_states.pending = Some(PendingMenu {
+            menu,
+            at,
+            key,
+            place,
+            deadline,
+        });
+        let r = tree.frame(self.status_left);
+        tree.invalidate_at(r, deadline);
+        true
+    }
+
+    /// The rows of the actions at `place` for `source` (keyed `key`), as
+    /// their updates have them: hidden ones left out.
+    pub(crate) fn action_rows(
+        &self,
+        place: ActionPlace,
+        source: &EventSource,
+        key: u64,
+        files: &[PathBuf],
+    ) -> Vec<ActionRow> {
+        self.extensions
+            .actions
+            .iter()
+            .filter(|a| a.places.contains(&place) && Self::applies(a, source))
+            .filter_map(|a| {
+                let (p, _) = self.presentation(a, place, key);
+                p.visible.then(|| ActionRow {
+                    title: p.title.clone().unwrap_or_else(|| a.title.clone()),
+                    icon: a.icon.clone(),
+                    enabled: p.enabled,
+                    act: CtxAct::ExtensionAction(a.action.clone(), place, files.to_vec()),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a contributed action is enabled from the main menu, a key
+    /// or Find Action: it applies to the active file and its last update
+    /// has it enabled and shown.
+    pub(crate) fn extension_action_enabled(&self, a: &ActionContribution) -> bool {
+        let Some(d) = self.editors.active() else {
+            return a.extensions.is_empty() && a.update.is_some();
+        };
+        if !a.applies_to(&d.path) {
+            return false;
+        }
+        match self
+            .action_states
+            .states
+            .get(&(a.action.clone(), ActionPlace::MainMenu))
+        {
+            Some((_, p)) => p.enabled && p.visible,
+            None => true,
+        }
+    }
+
+    /// Run a contributed action from `place`; `files` are the Project
+    /// view's selection for its menu. Whether `action` is one.
+    pub(crate) fn run_extension_action(
+        &mut self,
+        tree: &mut WidgetTree,
+        action: &Action,
+        place: ActionPlace,
+        files: &[PathBuf],
+    ) -> bool {
+        let extensions = self.extensions.clone();
+        let Some(a) = extensions.actions.iter().find(|a| a.action == *action) else {
+            return false;
+        };
+        let (source, versions) = if place == ActionPlace::ProjectViewPopup {
+            self.project_event(tree, files)
+        } else {
+            self.editor_event(tree, place)
+        };
+        if !Self::applies(a, &source) {
+            return true;
+        }
+        let wake = self.waker.clone();
+        self.runner.run_action(a, source, versions, move || {
+            if let Some(w) = &wake {
+                w.wake();
+            }
+        });
+        true
+    }
+
+    /// What finished actions did, applied: refused whole if it edits a
+    /// file it wasn't given, or one changed since.
+    pub(crate) fn apply_acted(&mut self, tree: &mut WidgetTree) {
+        let acted: Vec<Acted> = self
+            .runner
+            .acted
+            .lock()
+            .map(|mut v| v.drain(..).collect())
+            .unwrap_or_default();
+        for a in acted {
+            let outcome = match &a.outcome {
+                // Its update had it off.
+                None => continue,
+                Some(Err(e)) => {
+                    self.notice = Some(format!("{} failed: {e}", a.title));
+                    continue;
+                }
+                Some(Ok(o)) => o,
+            };
+            if let Err(e) = self.apply_outcome(tree, &a, outcome) {
+                self.notice = Some(format!("{}: {e}; nothing was changed", a.title));
+                continue;
+            }
+            if let Some(m) = &outcome.message {
+                self.notice = Some(m.clone());
+            }
+        }
+    }
+
+    fn apply_outcome(
+        &mut self,
+        tree: &mut WidgetTree,
+        a: &Acted,
+        outcome: &extensions::ActionOutcome,
+    ) -> Result<(), String> {
+        let edit = outcome_edit(a, outcome, &self.root_dir)?;
+        // Changed since it was given: an open file's version, a closed
+        // one's text.
+        let docs = self.all_docs();
+        for (path, edits) in &outcome.edits {
+            if edits.is_empty() {
+                continue;
+            }
+            let open = docs
+                .iter()
+                .find(|(_, p)| p == path)
+                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                .map(|e| e.buffer.version());
+            let was = a.versions.iter().find(|(p, _)| p == path).map(|(_, v)| *v);
+            let same = match (open, was) {
+                (Some(now), Some(then)) => now == then,
+                (Some(_), None) => false,
+                (None, Some(_)) => false,
+                (None, None) => {
+                    let given = a
+                        .event
+                        .selected
+                        .iter()
+                        .find(|f| f.path == *path)
+                        .and_then(|f| f.text.as_deref());
+                    oxide_text::read_text(path)
+                        .ok()
+                        .is_some_and(|(t, _)| Some(t.as_str()) == given)
+                }
+            };
+            if !same {
+                let name = path.strip_prefix(&self.root_dir).unwrap_or(path);
+                return Err(format!("{} changed while it ran", name.display()));
+            }
+        }
+        if !edit.changes.is_empty() {
+            self.apply_edit(tree, &edit);
+        }
+        // The carets afterwards, in the editor's new text.
+        if let Some(carets) = &outcome.carets
+            && let Some(file) = &a.event.file
+            && let Some((editor, _)) = docs.iter().find(|(_, p)| *p == file.path)
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(*editor)
+        {
+            let rope = e.buffer.rope().clone();
+            let text = rope.to_string();
+            let char_at = |b: usize| {
+                (b <= text.len() && text.is_char_boundary(b)).then(|| rope.byte_to_char(b))
+            };
+            let all: Option<Vec<oxide_text::Selection>> = carets
+                .iter()
+                .map(|c| {
+                    let head = char_at(c.offset)?;
+                    let (s, t) = (char_at(c.selection.start)?, char_at(c.selection.end)?);
+                    let anchor = if head == s { t } else { s };
+                    Some(oxide_text::Selection { anchor, head })
+                })
+                .collect();
+            if let Some(all) = all.filter(|v| !v.is_empty()) {
+                for r in e.set_selections(&all) {
+                    tree.invalidate(r);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::{ActionEvent, ActionOutcome, GivenFile};
+
+    fn acted(text: &str) -> Acted {
+        Acted {
+            title: "T".into(),
+            event: ActionEvent {
+                place: ActionPlace::MainMenu,
+                root: "/p".into(),
+                file: Some(GivenFile {
+                    path: "/p/a.txt".into(),
+                    text: Some(text.into()),
+                }),
+                language: String::new(),
+                carets: Vec::new(),
+                selected: vec![GivenFile {
+                    path: "/p/dir".into(),
+                    text: None,
+                }],
+            },
+            versions: vec![("/p/a.txt".into(), 1)],
+            outcome: None,
+        }
+    }
+
+    /// Edits become positions in the text given; files it wasn't given,
+    /// edits outside the text or overlapping, and new files outside the
+    /// project are refused.
+    #[test]
+    fn an_outcome_is_checked_against_what_was_given() {
+        let a = acted("ab\né x\n");
+        let root = Path::new("/p");
+        let o = ActionOutcome {
+            edits: vec![("/p/a.txt".into(), vec![(5..6, "y".into())])],
+            created: vec![("new/b.txt".into(), "hi".into())],
+            ..Default::default()
+        };
+        let e = outcome_edit(&a, &o, root).unwrap();
+        assert_eq!(e.changes.len(), 3);
+        let oxide_lsp::FileChange::Edit { edits, .. } = &e.changes[0] else {
+            panic!()
+        };
+        // Line 1, after "é" (two bytes, one UTF-16 unit).
+        assert_eq!((edits[0].0.start.line, edits[0].0.start.character), (1, 1));
+        assert!(
+            matches!(&e.changes[1], oxide_lsp::FileChange::Create { uri, .. } if uri.ends_with("/p/new/b.txt"))
+        );
+
+        let bad = |o: ActionOutcome| outcome_edit(&a, &o, root).unwrap_err();
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![("/p/other.txt".into(), vec![(0..0, "x".into())])],
+                ..Default::default()
+            })
+            .contains("wasn't given")
+        );
+        // A folder it was given has no text.
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![("/p/dir".into(), vec![(0..0, "x".into())])],
+                ..Default::default()
+            })
+            .contains("wasn't given")
+        );
+        // Splitting "é".
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![("/p/a.txt".into(), vec![(4..4, "x".into())])],
+                ..Default::default()
+            })
+            .contains("outside")
+        );
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![(
+                    "/p/a.txt".into(),
+                    vec![(0..2, "x".into()), (1..3, "y".into())]
+                )],
+                ..Default::default()
+            })
+            .contains("overlap")
+        );
+        assert!(
+            bad(ActionOutcome {
+                created: vec![("../x.txt".into(), String::new())],
+                ..Default::default()
+            })
+            .contains("outside the project")
+        );
+        assert!(
+            bad(ActionOutcome {
+                created: vec![("/etc/x.txt".into(), String::new())],
+                ..Default::default()
+            })
+            .contains("outside the project")
+        );
+    }
+}

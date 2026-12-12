@@ -59,14 +59,28 @@ pub mod world_inspector {
     });
 }
 
+/// The world `actions` (1.4): actions with an update step.
+pub mod world_actions {
+    wasmtime::component::bindgen!({
+        world: "actions",
+        path: "../../wit",
+        with: {
+            "oxide:plugin/types": crate::host::world_plugin::oxide::plugin::types,
+            "oxide:plugin/host": crate::host::world_plugin::oxide::plugin::host,
+        },
+    });
+}
+
+use world_actions::{Actions, ActionsPre};
 use world_annotator::{Annotator, AnnotatorPre};
 use world_inspector::{Inspector, InspectorPre};
 use world_plugin::oxide;
 use world_plugin::{Plugin, PluginPre};
 
 pub use oxide::plugin::types::{
-    ActionContext, ActionResult, AnnotateContext, Annotation, Edit, Finding, Fix, InspectContext,
-    Problem, Severity, Token,
+    ActionContext, ActionEvent, ActionOutcome, ActionPlace, ActionResult, AnnotateContext,
+    Annotation, Caret, Edit, FileEdit, Finding, Fix, GivenFile, InspectContext, NewFile,
+    Presentation, Problem, Severity, Token,
 };
 
 const TICK: Duration = Duration::from_millis(10);
@@ -76,6 +90,9 @@ pub const INSPECT_TICKS: u64 = 200;
 pub const ACTION_TICKS: u64 = 500;
 /// Annotators run after each parse, like inspections.
 pub const ANNOTATE_TICKS: u64 = 200;
+/// An action's update: 0.5 s. It runs whenever its context changes, so
+/// one that's slow is a bug in it.
+pub const UPDATE_TICKS: u64 = 50;
 
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -169,6 +186,9 @@ pub struct Code {
     inspector_world: Mutex<Loaded<InspectorPre<State>, Inspector>>,
     /// Whether the component exports the world `inspector`, found once.
     has_inspector: OnceLock<bool>,
+    actions_world: Mutex<Loaded<ActionsPre<State>, Actions>>,
+    /// Whether it exports the world `actions`, found once.
+    has_actions: OnceLock<bool>,
 }
 
 /// One world's instance of the component.
@@ -203,6 +223,8 @@ impl Code {
             annotator_world: Mutex::new(Loaded::default()),
             inspector_world: Mutex::new(Loaded::default()),
             has_inspector: OnceLock::new(),
+            actions_world: Mutex::new(Loaded::default()),
+            has_actions: OnceLock::new(),
         }
     }
 
@@ -348,6 +370,82 @@ impl Code {
     ) -> Result<ActionResult, String> {
         self.call(ACTION_TICKS, |p, s| p.call_run_action(s, action, context))?
     }
+    /// Whether the component exports the world `actions` (1.4).
+    pub fn has_actions(&self) -> bool {
+        *self.has_actions.get_or_init(|| {
+            self.linked()
+                .and_then(|p| ActionsPre::new(p).map_err(|e| format!("{e:#}")))
+                .is_ok()
+        })
+    }
+
+    /// `action`'s presentation for `event`: through the world `actions`;
+    /// enabled and shown for a component without it.
+    pub fn update_action(&self, action: &str, event: &ActionEvent) -> Result<Presentation, String> {
+        if !self.has_actions() {
+            return Ok(Presentation {
+                enabled: true,
+                visible: true,
+                title: None,
+            });
+        }
+        self.call_in(
+            &self.actions_world,
+            UPDATE_TICKS,
+            |pre| ActionsPre::new(pre).map_err(|e| format!("{e:#}")),
+            |pre, store| pre.instantiate(store),
+            |a, s| a.call_update_action(s, action, event),
+        )
+    }
+
+    /// Run `action` for `event`: through the world `actions`, else
+    /// `plugin`'s `run-action` on the editor's file and primary caret.
+    pub fn perform_action(
+        &self,
+        action: &str,
+        event: &ActionEvent,
+    ) -> Result<ActionOutcome, String> {
+        if self.has_actions() {
+            return self.call_in(
+                &self.actions_world,
+                ACTION_TICKS,
+                |pre| ActionsPre::new(pre).map_err(|e| format!("{e:#}")),
+                |pre, store| pre.instantiate(store),
+                |a, s| a.call_perform_action(s, action, event),
+            )?;
+        }
+        let Some(GivenFile {
+            path,
+            text: Some(text),
+        }) = &event.file
+        else {
+            return Err("it needs a file open in the editor".into());
+        };
+        let caret = event.carets.first().copied().unwrap_or(Caret {
+            offset: 0,
+            start: 0,
+            end: 0,
+        });
+        let r = self.run_action(
+            action,
+            &ActionContext {
+                path: path.clone(),
+                text: text.clone(),
+                selection_start: caret.start,
+                selection_end: caret.end,
+            },
+        )?;
+        Ok(ActionOutcome {
+            edits: vec![FileEdit {
+                path: path.clone(),
+                edits: r.edits,
+            }],
+            created: Vec::new(),
+            carets: None,
+            message: r.message,
+        })
+    }
+
     /// Run the inspection `inspection` on `context`: through the world
     /// `inspector` if the component exports it (findings with fixes),
     /// else `plugin`'s `inspect` (findings without).

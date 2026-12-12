@@ -183,10 +183,13 @@ cleanup = false             # Code Cleanup applies its fixes (default false)
 extensions = []             # the files it looks at; all if empty
 
 [[action]]
-id = "sort-lines"           # passed to your run-action()
+id = "sort-lines"           # passed to your run-action() or perform-action()
 title = "Sort Lines"
 keys = "cmd+alt+s"          # optional; never a plain key
-menu = "edit"               # "code" (default), "edit" or "none"
+menu = "edit"               # "code" (default), "edit", "tools" or "none"
+places = ["editor-popup"]   # also: "project-view-popup", "generate", "main-toolbar" (1.4)
+icon = "icons/sort.svg"     # an SVG in the folder, 16 px; needed on the toolbar
+update = false              # true: your update-action() decides when it's enabled (1.4)
 extensions = []             # the files it applies to; all if empty
 ```
 
@@ -194,7 +197,15 @@ An inspection is one of OxIDE's own, as `plugin.<id>.<inspection id>` (`plugin.t
 
 A problem can carry quick fixes (code implementing the world `inspector`, 1.3). ⌥⏎ on the problem, or **Show Quick Fixes** in the Problems tool window, lists each by its title with a preview of what it changes, and applies it as one undo step. Under it, **Fix all '…' problems in file** applies each problem's first fix, unless `fix_all = false`; with `cleanup = true`, **Code ▸ Code Cleanup…** applies them too.
 
-Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`.
+Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`, and in their `places`:
+
+- `editor-popup`: the end of the editor's context menu;
+- `project-view-popup`: the end of the Project view's context menu, run on the files and folders selected there;
+- `generate`: **Code ▸ Generate…** (⌘N), with the language server's, whether there's a server or not;
+- `main-toolbar`: a button left of the run configurations, with the action's `icon` and its title as the tooltip.
+
+With `update = true` (code implementing the world `actions`, 1.4), OxIDE calls `update-action` to decide whether the action is enabled, shown, and what it's called now, as IntelliJ's `AnAction.update` does. It's called off the UI thread whenever the editor's file, text or carets change, and when a context menu opens (the menu waits for it a moment, 150 ms at most). It's called again just before the action runs, which runs only if it's still enabled. In the main menu an action that isn't shown is disabled instead, and keeps its manifest title.
+
 
 ### Annotators and colors
 
@@ -269,7 +280,7 @@ Each is a catalogue (`language`, `name`, `[messages]` mapping English text to it
 
 ## Code: a WebAssembly component
 
-Code implements one or more of the worlds in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.3.0`). The world `plugin` has inspections and actions:
+Code implements one or more of the worlds in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.4.0`). The world `plugin` has inspections and actions:
 
 ```wit
 export inspect: func(inspection: string, path: string, text: string) -> list<problem>;
@@ -281,6 +292,14 @@ The world `inspector` (1.3) has inspections with quick fixes. When code exports 
 
 ```wit
 export inspect-file: func(inspection: string, context: inspect-context) -> list<finding>;
+import host;
+```
+
+The world `actions` (1.4) has actions with an update step. When code exports it, OxIDE runs actions through it rather than `run-action`:
+
+```wit
+export update-action: func(action: string, event: action-event) -> presentation;
+export perform-action: func(action: string, event: action-event) -> result<action-outcome, string>;
 import host;
 ```
 
@@ -296,7 +315,8 @@ A component made for an earlier 1.x still loads: the interface only grows by new
 - **Positions:** byte offsets (UTF-8) into the text given.
 - **Problems:** a range and a message. They're shown at the inspection's severity (`level` in `plugin.toml`, or the user's choice); the severity a problem carries is ignored. A range outside the text, or one that splits a character, is dropped.
 - **Findings** (`inspector`) are problems with fixes: each fix has a title and edits (ranges in the text given). A fix with no title or no edits, an edit outside the text or splitting a character, or edits that overlap, is dropped whole; the problem stays.
-- **Actions** get the file's path, its text and the selection. They return edits (ranges in that text, applied together as one undo step) and an optional message. An error shows to the user. If the text changed while the action ran, nothing is applied.
+- **Action events** (`actions`) give the place, the project's folder, the editor's file and text (none without an editor), its language (the grammar's name), every caret (where it is and its selection, the primary first), and in `project-view-popup` the selected files and folders, each with its text if it's a text file of 2 MB or less. An outcome's edits apply to files the event gave the text of, as ranges in that text; `created` makes new files inside the project (a relative path is from its folder) that don't exist yet; `carets` puts the editor's carets afterwards, in its new text. All of it is checked first: an edit to a file it wasn't given or one changed since, a range outside the text or overlapping another, or a new file outside the project or already there, and nothing is changed. Otherwise each file changes as one undo step.
+- **Actions** (`plugin`'s `run-action`) get the file's path, its text and the selection. They return edits (ranges in that text, applied together as one undo step) and an optional message. An error shows to the user. If the text changed while the action ran, nothing is applied.
 - **Annotators** get the file's path, its language (the grammar's name), its text and its tokens. They return styled ranges. A range outside the text, or one that splits a character, is dropped. If the text changed while the annotator ran, its result is dropped and it runs again on the new text.
 
 In Rust, with [`wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen):
