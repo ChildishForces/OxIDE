@@ -36,7 +36,7 @@ my-plugin/
 id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
-oxide = ">=0.3"             # the OxIDE versions it works with; default: any
+oxide = ">=0.2"             # the OxIDE versions it works with (a Cargo-style range); default: any
 vendor = "You"              # who publishes it
 homepage = "https://example.com/zig-plugin"  # http(s) only
 license = "MIT OR Apache-2.0"  # an SPDX expression
