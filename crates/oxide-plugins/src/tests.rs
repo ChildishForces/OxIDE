@@ -169,9 +169,9 @@ fn a_component_inspects_and_acts() {
     assert_eq!(edits(&found[0]), [(12..33, String::new())]);
     assert_eq!(&text[12..33], "    // TODO: tidy up\n");
     assert!(found[1].fixes.is_empty());
-    let tricky = "i--; // TODO later\nlet s = \"http://x\"; // TODO later\nlet x = 1; /* TODO explain */ use_value(x);\n";
+    let tricky = "i--; // TODO later\nlet s = \"http://x\"; // TODO later\nlet x = 1; /* TODO explain */ use_value(x);\n#include  // TODO later\n--count; // TODO later\n; x = 1 ; TODO\n";
     let found = inspect_with(&ext.inspections[0], tricky);
-    assert_eq!(found.len(), 3);
+    assert_eq!(found.len(), 6);
     assert!(found.iter().all(|f| f.fixes.is_empty()));
     // A block comment alone on its line, closed there: removed; one that
     // goes on to the next line: kept.
