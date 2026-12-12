@@ -415,7 +415,11 @@ impl Manifest {
             return Err(format!("homepage {h:?}: an http(s) address"));
         }
         if let Some(i) = &self.icon
-            && (i.is_empty() || i.contains("..") || i.starts_with('/') || !i.ends_with(".svg"))
+            && (i.is_empty()
+                || i.contains("..")
+                || i.starts_with('/')
+                || i.contains([':', '\\'])
+                || !i.ends_with(".svg"))
         {
             return Err(format!("icon {i:?}: an SVG file in the plugin's folder"));
         }
@@ -452,9 +456,19 @@ impl Manifest {
         {
             return Err("inspections, actions and annotators need a component".into());
         }
-        for i in &self.inspections {
-            if !ok_id(&i.id) {
-                return Err(format!("inspection id {:?} isn't valid", i.id));
+        // An inspection's and an action's id follow the plugin's as
+        // `plugin.<plugin id>.<id>`; without a dot of their own, that's
+        // one plugin's one id (plugin ids may have dots).
+        let own_id = |s: &str| ok_id(s) && !s.contains('.');
+        for (n, i) in self.inspections.iter().enumerate() {
+            if !own_id(&i.id) {
+                return Err(format!(
+                    "inspection id {:?} isn't valid (lower case, digits, - and _)",
+                    i.id
+                ));
+            }
+            if self.inspections[..n].iter().any(|j| j.id == i.id) {
+                return Err(format!("inspection id {:?} is given twice", i.id));
             }
             if let Some(l) = &i.level
                 && !["error", "warning", "weak_warning", "information"].contains(&l.as_str())
@@ -481,9 +495,15 @@ impl Manifest {
                 return Err(format!("color {k:?}: its name starts with \"{own}\""));
             }
         }
-        for a in &self.actions {
-            if !ok_id(&a.id) {
-                return Err(format!("action id {:?} isn't valid", a.id));
+        for (n, a) in self.actions.iter().enumerate() {
+            if !own_id(&a.id) {
+                return Err(format!(
+                    "action id {:?} isn't valid (lower case, digits, - and _)",
+                    a.id
+                ));
+            }
+            if self.actions[..n].iter().any(|b| b.id == a.id) {
+                return Err(format!("action id {:?} is given twice", a.id));
             }
             if let Some(m) = &a.menu
                 && !["code", "edit", "none"].contains(&m.as_str())
@@ -579,6 +599,24 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
+        // An inspection's or action's id has no dot: plugin "a.b"'s "c"
+        // and plugin "a"'s "b.c" would both be `plugin.a.b.c`.
+        let code = "component = \"c.wasm\"\n";
+        for kind in ["inspection", "action"] {
+            let field = if kind == "action" { "title" } else { "name" };
+            let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{field} = \"N\"\n");
+            let err = |body: String| Manifest::parse(&format!("id = \"a\"\n{base}{code}{body}"));
+            assert!(
+                err(one("b.c")).unwrap_err().contains("isn't valid"),
+                "{kind}"
+            );
+            assert!(
+                err(format!("{}{}", one("c"), one("c")))
+                    .unwrap_err()
+                    .contains("given twice"),
+                "{kind}"
+            );
+        }
     }
 
     #[test]
@@ -612,6 +650,12 @@ settings = { enable_snippets = true }
         let bad = |extra: &str| Manifest::parse(&format!("{base}{extra}\n")).unwrap_err();
         assert!(bad("homepage = \"javascript:alert(1)\"").contains("homepage"));
         assert!(bad("icon = \"../icon.svg\"").contains("icon"));
+        // Windows would read these outside the folder (or over the network).
+        assert!(bad("icon = \"/icon.svg\"").contains("icon"));
+        assert!(bad("icon = '\\\\\\\\host\\\\share\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:\\\\x\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:icon.svg'").contains("icon"));
+        assert!(bad("icon = 'art\\\\icon.svg'").contains("icon"));
         assert!(bad("icon = \"icon.png\"").contains("icon"));
         assert!(bad("license = \" \"").contains("license"));
     }

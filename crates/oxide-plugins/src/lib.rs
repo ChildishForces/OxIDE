@@ -100,6 +100,13 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
+                // Not a hidden folder: an install being unpacked
+                // (`.installing-<pid>`, perhaps left by one cut short)
+                // isn't a plugin until it's moved into place.
+                .filter(|p| {
+                    !p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
                 .filter(|p| p.join("plugin.toml").is_file())
                 .collect();
             v.sort();
@@ -130,15 +137,28 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             found.push(p);
         }
     }
-    let mut found = with_dependencies(found);
-    // An active plugin's code, read now with its manifest (a disabled one
-    // is found again when it's turned on).
+    // The code of each plugin that would load, read now with its manifest
+    // (a disabled one is found again when it's turned on). One that can't
+    // be read, or isn't a component, makes the plugin unavailable before
+    // dependencies are settled, so the plugins that require it can't load
+    // either and `plugin-active` says so.
     for p in &mut found {
         if p.active()
             && let Ok(m) = &p.manifest
             && let Some(c) = &m.component
         {
-            p.component = Some(host::ComponentBytes::read(&p.dir.join(c)));
+            let bytes = host::ComponentBytes::read(&p.dir.join(c));
+            match bytes.error() {
+                Some(e) => p.unavailable = Some(format!("its component can't load: {e}")),
+                None => p.component = Some(bytes),
+            }
+        }
+    }
+    let mut found = with_dependencies(found);
+    // Those that turned out not to load keep no code.
+    for p in &mut found {
+        if !p.active() {
+            p.component = None;
         }
     }
     found
@@ -185,39 +205,88 @@ fn with_dependencies(mut found: Vec<Plugin>) -> Vec<Plugin> {
             break;
         }
     }
-    // Each after what it depends on: a depth-first walk in the order
-    // found, placing a plugin once all it names have been placed.
+    // Each after what it depends on: Tarjan's strongly connected
+    // components, walked depth-first in the order found, come out
+    // dependencies first; a cycle is one component, whose members keep
+    // the order they were found in.
     let ids: Vec<String> = found.iter().map(Plugin::id).collect();
-    let mut placed = vec![false; found.len()];
-    let mut visiting = vec![false; found.len()];
-    let mut order = Vec::with_capacity(found.len());
-    fn visit(
-        i: usize,
-        found: &[Plugin],
-        ids: &[String],
-        placed: &mut [bool],
-        visiting: &mut [bool],
-        order: &mut Vec<usize>,
-    ) {
-        if placed[i] || visiting[i] {
-            return;
-        }
-        visiting[i] = true;
-        let (required, optional) = found[i].depends();
-        for dep in required.iter().chain(optional) {
-            if let Some(j) = ids.iter().position(|id| id == dep) {
-                visit(j, found, ids, placed, visiting, order);
-            }
-        }
-        visiting[i] = false;
-        placed[i] = true;
-        order.push(i);
-    }
-    for i in 0..found.len() {
-        visit(i, &found, &ids, &mut placed, &mut visiting, &mut order);
-    }
+    let edges: Vec<Vec<usize>> = found
+        .iter()
+        .map(|p| {
+            let (required, optional) = p.depends();
+            required
+                .iter()
+                .chain(optional)
+                .filter_map(|dep| ids.iter().position(|id| id == dep))
+                .collect()
+        })
+        .collect();
+    let order = dependency_order(&edges);
     let mut slots: Vec<Option<Plugin>> = found.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// The nodes of the graph `edges` (`i` depends on each of `edges[i]`)
+/// in an order where each comes after what it depends on, starting from
+/// node 0, then 1, …; the members of a cycle stay in index order, after
+/// whatever the cycle depends on.
+fn dependency_order(edges: &[Vec<usize>]) -> Vec<usize> {
+    struct Tarjan<'a> {
+        edges: &'a [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        order: Vec<usize>,
+    }
+    impl Tarjan<'_> {
+        fn visit(&mut self, v: usize) {
+            self.index[v] = Some(self.next);
+            self.low[v] = self.next;
+            self.next += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.edges[v] {
+                match self.index[w] {
+                    None => {
+                        self.visit(w);
+                        self.low[v] = self.low[v].min(self.low[w]);
+                    }
+                    Some(iw) if self.on_stack[w] => self.low[v] = self.low[v].min(iw),
+                    Some(_) => {}
+                }
+            }
+            if Some(self.low[v]) == self.index[v] {
+                let mut component = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                component.sort_unstable();
+                self.order.extend(component);
+            }
+        }
+    }
+    let n = edges.len();
+    let mut t = Tarjan {
+        edges,
+        index: vec![None; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        next: 0,
+        order: Vec::with_capacity(n),
+    };
+    for v in 0..n {
+        if t.index[v].is_none() {
+            t.visit(v);
+        }
+    }
+    t.order
 }
 
 /// The ids of the plugins `id` requires, through chains of them, that
@@ -839,6 +908,7 @@ fn inspection(
 ) -> oxide_workbench::inspections::InspectionContribution {
     use oxide_workbench::inspections::{Fix, FixAction, Found, InspectionDef, Level};
     let full = format!("plugin.{}.{}", m.id, i.id);
+    let source = full.clone();
     let mut def = InspectionDef::new(full.clone(), i.name.clone(), &["Plugins", &m.name]);
     def.description = i.description.clone();
     def.level = match i.level.as_deref() {
@@ -907,7 +977,10 @@ fn inspection(
     oxide_workbench::inspections::InspectionContribution {
         extensions: leak_all(&i.extensions),
         defs: vec![def],
-        local: Some((leak(&i.name), pass)),
+        // Its problems' source is its id, one of its own: a source's
+        // problems are replaced as a whole, so two inspections of one
+        // name mustn't share one.
+        local: Some((leak(&source), pass)),
         ..Default::default()
     }
 }

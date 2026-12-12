@@ -36,13 +36,13 @@ my-plugin/
 id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
-oxide = ">=0.3"             # the OxIDE versions it works with; default: any
+oxide = ">=0.2"             # the OxIDE versions it works with (a Cargo-style range); default: any
 vendor = "You"              # who publishes it
 homepage = "https://example.com/zig-plugin"  # http(s) only
 license = "MIT OR Apache-2.0"  # an SPDX expression
 icon = "icon.svg"           # an SVG in its folder, shown at 32 px
 depends = ["lsp-tools"]     # plugins it needs: it doesn't load without them
-optional_depends = ["zig"]  # plugins it works with if they're there
+optional_depends = ["rainbow-brackets"]  # plugins it works with if they're there
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
@@ -358,7 +358,7 @@ A project can name the plugins it needs in `.oxide/plugins.toml`, committed with
 required = ["zig", "gleam"]
 ```
 
-When it opens, a notification names those that aren't installed or are turned off, with **Turn Them On** (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
+When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
 
 ## Not yet (later versions)
 

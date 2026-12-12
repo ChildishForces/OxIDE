@@ -1168,7 +1168,10 @@ fn project_window(
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));
     // Settings ▸ Plugins (D-381).
-    wb.set_plugin_manager(Box::new(oxide_plugins::manage::Manager::default()));
+    wb.set_plugin_manager(Box::new(oxide_plugins::manage::Manager {
+        no_icons: std::env::args().any(|a| a == "--disable-plugins"),
+        ..Default::default()
+    }));
     wb.set_folder_kinds(folder_kinds);
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
