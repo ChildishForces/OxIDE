@@ -30,9 +30,16 @@ impl Manager {
     /// The plugins' rows, their icons read only if `icons`.
     fn rows(&self, icons: bool) -> Vec<PluginInfo> {
         let installed = self.installed_dir();
-
-        self.plugins()
-            .into_iter()
+        let plugins = self.plugins();
+        let name_of = |id: &str| {
+            plugins
+                .iter()
+                .find(|p| p.id() == id)
+                .and_then(|p| p.manifest.as_ref().ok())
+                .map_or(id.to_string(), |m| m.name.clone())
+        };
+        plugins
+            .iter()
             .map(|p| {
                 let (name, version, description) = match &p.manifest {
                     Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
@@ -51,9 +58,13 @@ impl Manager {
                         .and_then(|m| m.icon.as_ref())
                         .filter(|_| icons)
                         .and_then(|i| read_icon(&p.dir, i)),
-                    contributes: summary(&p),
+                    contributes: summary(p),
                     error: p.manifest.as_ref().err().cloned().or(p.unavailable.clone()),
                     enabled: p.enabled,
+                    requires_off: crate::required_off(&plugins, &p.id())
+                        .iter()
+                        .map(|id| name_of(id))
+                        .collect(),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
                 }

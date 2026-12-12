@@ -122,10 +122,29 @@ impl oxide::plugin::host::Host for State {
 pub struct ComponentBytes(Arc<Result<Vec<u8>, String>>);
 
 impl ComponentBytes {
+    /// The file's bytes, or why they aren't a component: it can't be read,
+    /// or it isn't a WebAssembly component (a core module, or no WASM at
+    /// all). Whether it compiles is found when it's first used.
     pub fn read(file: &std::path::Path) -> Self {
         Self(Arc::new(
-            std::fs::read(file).map_err(|e| format!("{}: {e}", file.display())),
+            std::fs::read(file)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    // `\0asm`, then a component's version and layer (a core
+                    // module's layer is 0).
+                    if b.len() >= 8 && b[..4] == *b"\0asm" && b[6..8] == [1, 0] {
+                        Ok(b)
+                    } else {
+                        Err("not a WebAssembly component".to_string())
+                    }
+                })
+                .map_err(|e| format!("{}: {e}", file.display())),
         ))
+    }
+
+    /// Why it can't run, if it can't.
+    pub fn error(&self) -> Option<&str> {
+        self.0.as_ref().as_ref().err().map(String::as_str)
     }
 }
 
