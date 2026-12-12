@@ -1,5 +1,5 @@
 //! Animation primitives: a retargetable critically damped spring and
-//! exponential momentum. See docs/rendering.md §6.1 and decisions.md D-014.
+//! exponential momentum. See docs/rendering.md §6.1 and D-014.
 
 /// A critically damped spring. Retargeting mid-flight keeps the current
 /// velocity, so interrupted animations never jump.

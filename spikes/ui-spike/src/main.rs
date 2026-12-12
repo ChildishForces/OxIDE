@@ -515,7 +515,7 @@ mod verify {
                 }),
             ),
             // The field's caret and selection repaint it (issue #37,
-            // D-1165): one character each.
+            // D-1797036962): one character each.
             (
                 "speed search caret ←",
                 Box::new(|t: &mut WidgetTree| {

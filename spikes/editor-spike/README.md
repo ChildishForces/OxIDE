@@ -18,4 +18,4 @@ cargo run --release -p editor-spike -- fixtures/axum-service/src/routes/todos.rs
 
 **Demo mode** (no Cargo workspace): the toy salsa analysis flags any `name(...)` call that doesn't resolve to a function defined in the workspace. On real Rust files that means std calls such as `Some(...)` also get flagged.
 
-Decisions: [`docs/decisions.md`](../../docs/decisions.md) D-035 to D-038, D-068.
+Decisions: [`docs/contributing/`](../../docs/contributing/README.md) D-035 to D-038, D-068.

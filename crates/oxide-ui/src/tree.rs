@@ -12,7 +12,7 @@
 //!   field, selects the next matching row and highlights matches, like
 //!   IntelliJ. Up/Down jump between matches; Esc closes.
 //! - **Accessibility**: rows near the viewport are exposed as `TreeItem`s
-//!   (decisions.md D-024).
+//!   (D-024).
 //! - It's a `kit` widget (ADR 0001) with precise damage: selection repaints
 //!   two rows, scrolling moves pixels (`scroll_rect`), expand/collapse
 //!   repaints from the toggled row down (D-051).
@@ -2910,7 +2910,7 @@ impl Widget for TreeView {
                     .shape_line("Search for:", &[], theme::TEXT_MUTED.get(), &self.style, s);
             let ty = fy + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
-            // The caret blinks while the tree has the focus (D-1165).
+            // The caret blinks while the tree has the focus (D-1797036962).
             let mut show_caret = false;
             if focused && !self.search_drawn_focused {
                 // Back from another window or app: the caret shows solid.
@@ -4107,7 +4107,7 @@ mod tests {
     }
 
     /// Moving the speed search's caret, or selecting in it, repaints the
-    /// field: only its text changing used to (issue #37, D-1165).
+    /// field: only its text changing used to (issue #37, D-1797036962).
     #[test]
     fn moving_the_search_caret_repaints_the_field() {
         use crate::kit::{WidgetTree, actions};
@@ -4151,7 +4151,7 @@ mod tests {
     }
 
     /// The window coming back shows the search caret solid: the blink
-    /// restarts though the tree gets no `FocusGained` (D-1165).
+    /// restarts though the tree gets no `FocusGained` (D-1797036962).
     #[test]
     fn the_search_caret_shows_when_the_window_returns() {
         use crate::kit::WidgetTree;

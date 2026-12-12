@@ -2,7 +2,7 @@
 //!
 //! macOS delivers plain typing as `KeyboardInput { text }` and composed text
 //! (CJK input methods, dead keys) as `Ime::Preedit` / `Ime::Commit`, never
-//! both for the same keystroke, so both paths insert. See decisions.md D-023.
+//! both for the same keystroke, so both paths insert. See D-023.
 //!
 //! A selection runs from `anchor` to `caret` (D-194): ⌘A, ⇧ with the caret
 //! moves, and the owner's mouse handling make one; typing, deleting and

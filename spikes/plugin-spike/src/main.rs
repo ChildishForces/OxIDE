@@ -1,5 +1,5 @@
 //! Phase 0 plugin spike: WebAssembly component plugins on wasmtime
-//! (PLAN §2.12, decisions.md D-043).
+//! (PLAN §2.12, D-043).
 //!
 //! Loads the example inspection plugin (`plugins/todo-inspection`, built for
 //! `wasm32-wasip2`) through the WIT interface in `wit/oxide-plugin.wit` and

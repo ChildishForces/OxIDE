@@ -71,7 +71,7 @@ impl Analysis {
     /// rayon's `try_reduce` stops scheduling the remaining items. Letting
     /// the `Cancelled` panic escape instead makes rayon run every remaining
     /// item (each of which then panics too): ~2000 panics, ~12 ms of the
-    /// main thread blocked per edit (decisions.md D-032).
+    /// main thread blocked per edit (D-032).
     fn workspace_diagnostics_par(&self) -> Cancellable<usize> {
         let files = self.db.workspace().files(&self.db).clone();
         // Databases are Send but not Sync: hand each rayon worker its own
