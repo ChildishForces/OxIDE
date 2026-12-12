@@ -10,6 +10,7 @@ This guide covers OxIDE's plugin system: plugins as WebAssembly components on wa
 - **Plugin UI, when it comes, is a declarative widget tree plus surfaces, rendered natively by the host.** Plugins can't hold kit widgets across the WASM boundary, so they describe views over WIT and the host diffs them into widgets, the declarative layer's model (ADR 0003). (D-061, D-565, maintainer)
 - **Not yet in the manifest:** file types, doc pages and live templates (`LanguageContributions::live_templates` is Rust-only for now; templates are already XML, but contexts would need a query or a callback). They go into the manifest when a plugin needs them, by ADR 0018's rule. (D-381, D-396, D-431, D-627)
 - The marketplace is later work (ADR 0018's note), now on `ROADMAP.md`. (D-527)
+- **What's missing next to IntelliJ's extension points is on `ROADMAP.md` ▸ Plugins, in order.** How capabilities beyond the sandbox are granted, how the WIT grows and plugin prompts before the component API are proposed in [ADR 0025](../adr/0025-plugin-api-growth.md), for the maintainers to decide. Plugin inspections don't yet join D-710's catalogue (no Settings entry, severity or suppression). (D-1797045893)
 
 ## Plugins are WASM components
 
