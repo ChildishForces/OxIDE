@@ -7,6 +7,12 @@
 //!   The active file is inspected when it opens and after edits pause.
 //! - An **action** runs on the active file (its text and selection) and
 //!   returns edits, applied as one undo step, and a message.
+//! - An **annotator** looks at a file's text and the leaves of its syntax
+//!   tree it asks for (brackets, say), and returns styled ranges: syntax
+//!   color keys drawn over the grammar's and the server's colors
+//!   (D-1797046249, IntelliJ's `Annotator`). Every open file is
+//!   annotated when it opens, after each parse, and when the theme
+//!   changes.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -77,11 +83,50 @@ pub struct ActionContribution {
     pub run: ActionFn,
 }
 
+/// What an annotator looks at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotateInput {
+    pub path: PathBuf,
+    /// The grammar's name; empty without one.
+    pub language: String,
+    pub text: String,
+    /// The syntax tree's leaves of the kinds it asked for, in order:
+    /// (bytes, kind).
+    pub tokens: Vec<(Range<usize>, String)>,
+}
+
+/// A styled range: `bytes` in the text drawn in `style`, a syntax color
+/// key (`keyword`, or a plugin's own), falling back by prefix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annotation {
+    pub bytes: Range<usize>,
+    pub style: String,
+}
+
+pub type AnnotateFn = Arc<dyn Fn(&AnnotateInput) -> Result<Vec<Annotation>, String> + Send + Sync>;
+
+pub struct AnnotatorContribution {
+    /// Shown in errors.
+    pub name: String,
+    /// The files it looks at (all, if empty).
+    pub extensions: Vec<String>,
+    /// The leaf kinds it's given (`(`, `{`); none: the text alone.
+    pub tokens: Vec<String>,
+    pub annotate: AnnotateFn,
+}
+
+impl AnnotatorContribution {
+    pub fn applies_to(&self, path: &Path) -> bool {
+        applies(&self.extensions, path)
+    }
+}
+
 /// Everything contributed as code.
 #[derive(Default)]
 pub struct Extensions {
     pub inspections: Vec<InspectionContribution>,
     pub actions: Vec<ActionContribution>,
+    pub annotators: Vec<AnnotatorContribution>,
 }
 
 fn applies(extensions: &[String], path: &Path) -> bool {
@@ -108,6 +153,21 @@ pub type Inspected = (u64, Vec<(String, Problem)>);
 /// A finished action: the file, its text version, and what came back.
 pub type Acted = (PathBuf, u64, Result<ActionOutcome, String>);
 
+/// Annotators' styles for a file: the editor, the text version and theme
+/// generation they're for, and the styled rows.
+pub type Annotated = (oxide_ui::kit::WidgetId, u64, u64, crate::semantic::Rows);
+
+/// What an annotation run needs from the UI thread: the editor, its path,
+/// text version and text, and its syntax tree for that version (if it has
+/// a grammar) with the grammar's name.
+pub struct AnnotateJob {
+    pub editor: oxide_ui::kit::WidgetId,
+    pub path: PathBuf,
+    pub version: u64,
+    pub rope: oxide_syntax::Rope,
+    pub tree: Option<(oxide_syntax::tree_sitter::Tree, &'static str)>,
+}
+
 /// A file's inspection state.
 struct File {
     /// The text version last seen, and when it was first seen.
@@ -127,6 +187,11 @@ pub struct Runner {
     pub inspected: Arc<Mutex<Vec<(PathBuf, Inspected)>>>,
     /// A finished action: (path, version, outcome).
     pub acted: Arc<Mutex<Vec<Acted>>>,
+    /// Per editor, the (text version, theme generation) last annotated.
+    annotated_for: std::collections::HashMap<oxide_ui::kit::WidgetId, (u64, u64)>,
+    annotating: Arc<Mutex<bool>>,
+    /// Finished annotations.
+    pub annotated: Arc<Mutex<Vec<Annotated>>>,
 }
 
 impl Runner {
@@ -198,6 +263,62 @@ impl Runner {
         self.files.retain(|p, _| open.contains(&p.as_path()));
     }
 
+    /// Whether `editor` needs annotating at `version` in the current
+    /// theme: annotators apply to its file, it hasn't been done, and no
+    /// run is going (the next starts when that one wakes). Asked before
+    /// [`Runner::annotate`], so a job is only made when needed.
+    pub fn wants_annotations(
+        &self,
+        ext: &Extensions,
+        editor: oxide_ui::kit::WidgetId,
+        path: &Path,
+        version: u64,
+    ) -> bool {
+        self.annotated_for.get(&editor) != Some(&(version, oxide_ui::theme::generation()))
+            && ext.annotators.iter().any(|a| a.applies_to(path))
+            && !*self.annotating.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Annotate `job` on a worker thread, one run at a time: false if one
+    /// is running (ask again when it wakes; [`Runner::wants_annotations`]
+    /// still says so).
+    pub fn annotate(
+        &mut self,
+        ext: &Arc<Extensions>,
+        job: AnnotateJob,
+        wake: impl Fn() + Send + 'static,
+    ) -> bool {
+        if *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) {
+            return false;
+        }
+        *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let generation = oxide_ui::theme::generation();
+        self.annotated_for
+            .insert(job.editor, (job.version, generation));
+        let (ext, busy, out) = (ext.clone(), self.annotating.clone(), self.annotated.clone());
+        let spawned = std::thread::Builder::new()
+            .name("annotators".into())
+            .spawn(move || {
+                let rows = annotate_rows(&ext, &job);
+                // Free before the result shows, so whoever takes it can
+                // start the next run.
+                *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                if let Ok(mut o) = out.lock() {
+                    o.push((job.editor, job.version, generation, rows));
+                }
+                wake();
+            });
+        if spawned.is_err() {
+            *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        }
+        true
+    }
+
+    /// Editors no longer open: forgotten.
+    pub fn keep_annotating(&mut self, open: &[oxide_ui::kit::WidgetId]) {
+        self.annotated_for.retain(|e, _| open.contains(e));
+    }
+
     /// Run `action` on `context` (the file at `version`).
     pub fn run_action(
         &self,
@@ -221,6 +342,45 @@ impl Runner {
     }
 }
 
+/// Run every annotator that applies to `job`'s file (each given the leaf
+/// kinds it asked for), and turn what they return into styled rows, later
+/// annotators' over earlier ones'. Off the UI thread.
+fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
+    let text = job.rope.to_string();
+    let mut styled: Vec<(Range<usize>, crate::syntax_theme::Highlight)> = Vec::new();
+    for a in ext.annotators.iter().filter(|a| a.applies_to(&job.path)) {
+        let kinds: Vec<&str> = a.tokens.iter().map(String::as_str).collect();
+        let tokens = job
+            .tree
+            .as_ref()
+            .map(|(tree, _)| {
+                oxide_syntax::leaves_of(tree, &kinds)
+                    .into_iter()
+                    .map(|(r, k)| (r, k.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let input = AnnotateInput {
+            path: job.path.clone(),
+            language: job.tree.as_ref().map_or("", |(_, l)| l).to_string(),
+            text: text.clone(),
+            tokens,
+        };
+        match (a.annotate)(&input) {
+            Ok(found) => styled.extend(found.into_iter().filter_map(|n| {
+                let ok = n.bytes.start < n.bytes.end
+                    && n.bytes.end <= text.len()
+                    && text.is_char_boundary(n.bytes.start)
+                    && text.is_char_boundary(n.bytes.end);
+                let h = crate::syntax_theme::capture_style(&n.style)?;
+                ok.then_some((n.bytes, h))
+            })),
+            Err(e) => eprintln!("annotator {}: {e}", a.name),
+        }
+    }
+    crate::semantic::byte_rows(&job.rope, styled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +402,7 @@ mod tests {
                 }),
             }],
             actions: Vec::new(),
+            annotators: Vec::new(),
         })
     }
 
@@ -282,6 +443,66 @@ mod tests {
             None
         );
         assert!(r.inspected.lock().unwrap().is_empty());
+    }
+
+    /// Annotators (D-1797046249): run once per text version and theme,
+    /// one run at a time, their ranges styled by key and split into rows;
+    /// a range outside the text or inside a character is dropped.
+    #[test]
+    fn annotators_style_rows_off_the_ui_thread() {
+        let ext = Arc::new(Extensions {
+            annotators: vec![AnnotatorContribution {
+                name: "words".into(),
+                extensions: Vec::new(),
+                tokens: Vec::new(),
+                annotate: Arc::new(|input| {
+                    assert!(input.tokens.is_empty());
+                    let mut out: Vec<Annotation> = input
+                        .text
+                        .match_indices("fn")
+                        .map(|(i, m)| Annotation {
+                            bytes: i..i + m.len(),
+                            style: "keyword".into(),
+                        })
+                        .collect();
+                    out.push(Annotation {
+                        bytes: 0..999,
+                        style: "keyword".into(),
+                    });
+                    out.push(Annotation {
+                        bytes: 6..7, // inside "é"
+                        style: "keyword".into(),
+                    });
+                    Ok(out)
+                }),
+            }],
+            ..Extensions::default()
+        });
+        let mut r = Runner::default();
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let editor = tree.add(oxide_ui::kit::widgets::Panel::new(
+            oxide_ui::kit::taffy::Style::default(),
+        ));
+        let path = PathBuf::from("/p/a.x");
+        assert!(r.wants_annotations(&ext, editor, &path, 1));
+        let job = AnnotateJob {
+            editor,
+            path: path.clone(),
+            version: 1,
+            rope: oxide_syntax::Rope::from_str("a\nfn é fn\n"),
+            tree: None,
+        };
+        assert!(r.annotate(&ext, job, || {}));
+        assert!(!r.wants_annotations(&ext, editor, &path, 1));
+        let got = wait_for(&r.annotated);
+        // Done with that version; a new one wants a run.
+        assert!(!r.wants_annotations(&ext, editor, &path, 1));
+        assert!(r.wants_annotations(&ext, editor, &path, 2));
+        let (_, version, _, rows) = &got[0];
+        assert_eq!(*version, 1);
+        let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
+        assert!(rows[0].is_empty());
+        assert_eq!(rows[1], [(0..2, keyword), (6..8, keyword)]);
     }
 
     #[test]

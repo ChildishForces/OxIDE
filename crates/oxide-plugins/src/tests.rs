@@ -259,3 +259,75 @@ fn a_language_pack_gives_intentions() {
     assert_eq!(i.surround[0].head, "if ($0) {");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The Rainbow Brackets component through the world `annotator` (1.1,
+/// D-1797046249): its manifest reads, its colors are named for it, and
+/// pairs get their depth's key; a 1.0 component (Text Tools) still links.
+#[test]
+fn an_annotator_colors_brackets_by_depth() {
+    use oxide_workbench::extensions::*;
+    let plugins = discover(&[repo_plugins()], &State::default());
+    let p = plugins
+        .iter()
+        .find(|p| p.id() == "rainbow-brackets")
+        .unwrap();
+    assert!(p.manifest.is_ok(), "{:?}", p.manifest);
+    let colors = colors(std::slice::from_ref(p));
+    assert_eq!(colors.len(), 1);
+    assert_eq!(colors[0].0.len(), 6);
+    assert_eq!(colors[0].1.len(), 6);
+    let ext = extensions_cached_in(std::slice::from_ref(p), None);
+    assert_eq!(ext.annotators.len(), 1);
+    let a = &ext.annotators[0];
+    assert!(a.tokens.iter().any(|t| t == "{"));
+    let text = "f(a[b]) { g() }";
+    let tokens = text
+        .char_indices()
+        .filter(|(_, c)| "()[]{}".contains(*c))
+        .map(|(i, c)| (i..i + 1, c.to_string()))
+        .collect();
+    let t = std::time::Instant::now();
+    let found = (a.annotate)(&AnnotateInput {
+        path: "/p/a.rs".into(),
+        language: "rust".into(),
+        text: text.into(),
+        tokens,
+    })
+    .unwrap();
+    eprintln!(
+        "first annotation (compiles the component): {:?}",
+        t.elapsed()
+    );
+    let got: Vec<(&str, &str)> = found
+        .iter()
+        .map(|a| (&text[a.bytes.clone()], a.style.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("(", "rainbow-brackets.1"),
+            ("[", "rainbow-brackets.2"),
+            ("]", "rainbow-brackets.2"),
+            (")", "rainbow-brackets.1"),
+            ("{", "rainbow-brackets.1"),
+            ("(", "rainbow-brackets.2"),
+            (")", "rainbow-brackets.2"),
+            ("}", "rainbow-brackets.1"),
+        ]
+    );
+    // A component without the world: an error, not a crash.
+    let tt = plugins.iter().find(|p| p.id() == "text-tools").unwrap();
+    let code = host::Code::new("text-tools", tt.dir.join("text_tools.wasm"), None);
+    let ctx = host::AnnotateContext {
+        path: String::new(),
+        language: String::new(),
+        text: String::new(),
+        tokens: Vec::new(),
+    };
+    assert!(code.annotate("x", &ctx).is_err());
+    // Its 1.0 world still links against the 1.1 host.
+    assert!(
+        code.inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
+            .is_ok()
+    );
+}

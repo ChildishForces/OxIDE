@@ -56,7 +56,7 @@ fn plugin_pages() -> Vec<DocPage> {
             "Plugins",
             100,
             "Writing a plugin",
-            "What a plugin can add (a language, inspections, actions), its manifest, grammars and queries, its WebAssembly component, and installing it.",
+            "What a plugin can add (a language, inspections, actions, annotators and their colors), its manifest, grammars and queries, its WebAssembly component, and installing it.",
             local_links(body.trim()),
         ),
         DocPage::new(
@@ -64,9 +64,9 @@ fn plugin_pages() -> Vec<DocPage> {
             "Plugins",
             101,
             "The plugin interface (WIT)",
-            "The WIT world a plugin's component implements: the calls OxIDE makes and the types they take.",
+            "The WIT worlds a plugin's component implements: the calls OxIDE makes and the types they take.",
             format!(
-                "A plugin's code is a WebAssembly component that implements this world (`wit/oxide-plugin.wit`). \
+                "A plugin's code is a WebAssembly component that implements one or both of these worlds (`wit/oxide-plugin.wit`). \
                  See [Writing a plugin](doc:plugins) for how to build one.\n\n## oxide-plugin.wit\n\n```wit\n{}\n```\n",
                 wit.trim_end()
             ),

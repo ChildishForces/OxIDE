@@ -102,6 +102,64 @@ pub fn edited(rows: &mut Rows, changes: &[TextChange]) {
     }
 }
 
+/// Styles at byte ranges of `rope`'s text, in the order given (a later one
+/// painted over an earlier one where they overlap), as styled rows: a
+/// range over several lines is split at each, without the line breaks
+/// (annotators', D-1797046249).
+pub fn byte_rows(rope: &Rope, styled: Vec<(Range<usize>, Highlight)>) -> Rows {
+    // Each line's first byte and its text's length (without its break,
+    // `\n` or `\r\n`), worked out once.
+    let mut starts = Vec::with_capacity(rope.len_lines());
+    let mut text_lens = Vec::with_capacity(rope.len_lines());
+    let mut at = 0;
+    for line in rope.lines() {
+        let mut text_len = line.len_bytes();
+        for _ in 0..2 {
+            if text_len > 0 && matches!(line.byte(text_len - 1), b'\n' | b'\r') {
+                text_len -= 1;
+            }
+        }
+        starts.push(at);
+        text_lens.push(text_len);
+        at += line.len_bytes();
+    }
+    let line_of = |byte: usize| starts.partition_point(|&s| s <= byte).saturating_sub(1);
+    // Each row's pieces, in the order given.
+    let mut pieces: Rows = vec![Vec::new(); starts.len()];
+    let len = rope.len_bytes();
+    for (r, h) in styled {
+        let (start, end) = (r.start.min(len), r.end.min(len));
+        if start >= end {
+            continue;
+        }
+        for row in line_of(start)..=line_of(end - 1) {
+            let a = start.max(starts[row]) - starts[row];
+            let z = (end - starts[row]).min(text_lens[row]);
+            if a < z {
+                pieces[row].push((a..z, h));
+            }
+        }
+    }
+    for row in &mut pieces {
+        if row.len() < 2 {
+            continue;
+        }
+        // Usually none overlap (brackets): sorted, they're the row as is.
+        let mut sorted = row.clone();
+        sorted.sort_by_key(|(r, _)| r.start);
+        if sorted.windows(2).all(|w| w[0].0.end <= w[1].0.start) {
+            *row = sorted;
+        } else {
+            let mut out = Vec::new();
+            for p in row.iter() {
+                out = overlay(&out, std::slice::from_ref(p), |below, top| top.over(below));
+            }
+            *row = out;
+        }
+    }
+    pieces
+}
+
 /// `top` painted over `base` (each sorted and non-overlapping): where
 /// both cover a byte, `merge(Some(base), top)`; where only `top` does,
 /// `merge(None, top)`. Equal neighbours are joined.
@@ -272,5 +330,17 @@ mod tests {
             overlay(&[(0..2, A), (2..4, A)], &[(1..3, A)], |_, t| t),
             vec![(0..4, A)]
         );
+    }
+
+    /// Annotators' ranges (D-1797046249): split at lines, line breaks
+    /// left out, later ones over earlier ones.
+    #[test]
+    fn byte_rows_split_and_layer() {
+        let rope = Rope::from_str("ab\r\ncd\nef");
+        let rows = byte_rows(&rope, vec![(1..7, h(A)), (5..6, h(B)), (8..99, h(B))]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], [(1..2, h(A))]);
+        assert_eq!(rows[1], [(0..1, h(A)), (1..2, h(B))]);
+        assert_eq!(rows[2], [(1..2, h(B))]);
     }
 }

@@ -1,0 +1,32 @@
+# An example annotator plugin: brackets colored by how deeply they nest,
+# in a WebAssembly component built from src/ (./build.sh).
+id = "rainbow-brackets"
+name = "Rainbow Brackets"
+version = "0.1.0"
+description = "Colors (), [] and {} by how deeply they nest, so each pair is easy to match."
+authors = ["OxIDE"]
+component = "rainbow_brackets.wasm"
+
+[[annotator]]
+id = "brackets"
+name = "Rainbow brackets"
+# The syntax tree's tokens it's given: brackets in code, not in strings or
+# comments.
+tokens = ["(", ")", "[", "]", "{", "}"]
+
+# Its colors' defaults, editable in Settings ▸ Editor ▸ Color Scheme.
+[colors.dark]
+"rainbow-brackets.1" = "#e6c07b"
+"rainbow-brackets.2" = "#d197d9"
+"rainbow-brackets.3" = "#6cb6ff"
+"rainbow-brackets.4" = "#56d1b5"
+"rainbow-brackets.5" = "#f0907a"
+"rainbow-brackets.6" = "#a8d672"
+
+[colors.light]
+"rainbow-brackets.1" = "#9a6a00"
+"rainbow-brackets.2" = "#9b3fa6"
+"rainbow-brackets.3" = "#1f6fc5"
+"rainbow-brackets.4" = "#0d8a73"
+"rainbow-brackets.5" = "#c2462b"
+"rainbow-brackets.6" = "#4f8a10"

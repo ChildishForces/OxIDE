@@ -159,7 +159,6 @@ Low gaps placed here by S19 (D-918):
 
 ### 3. Language features in code *(ADR 0025, B)*
 
-- [ ] Annotators: styled ranges from code, drawn over the grammar's colors (IntelliJ's `Annotator`).
 - [ ] Completion (`CompletionContributor`), merged with the server's.
 - [ ] Inlay hints, gutter markers and documentation (`InlayHintsProvider`, `LineMarkerProvider`, `DocumentationProvider`).
 - [ ] Go to declaration and references (`GotoDeclarationHandler`, `ReferenceContributor`).

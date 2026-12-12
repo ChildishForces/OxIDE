@@ -635,8 +635,53 @@ pub fn extensions_cached_in(
                 }),
             });
         }
+        for a in &m.annotators {
+            let (code, id) = (code.clone(), a.id.clone());
+            out.annotators.push(AnnotatorContribution {
+                name: format!("{} ({})", a.name, m.name),
+                extensions: a.extensions.clone(),
+                tokens: a.tokens.clone(),
+                annotate: Arc::new(move |input: &AnnotateInput| {
+                    let found = code.annotate(
+                        &id,
+                        &host::AnnotateContext {
+                            path: input.path.to_string_lossy().into_owned(),
+                            language: input.language.clone(),
+                            text: input.text.clone(),
+                            tokens: input
+                                .tokens
+                                .iter()
+                                .map(|(r, kind)| host::Token {
+                                    start: r.start as u32,
+                                    end: r.end as u32,
+                                    kind: kind.clone(),
+                                })
+                                .collect(),
+                        },
+                    )?;
+                    Ok(found
+                        .into_iter()
+                        .map(|a| Annotation {
+                            bytes: a.start as usize..a.end as usize,
+                            style: a.style,
+                        })
+                        .collect())
+                }),
+            });
+        }
     }
     out
+}
+
+/// The enabled plugins' syntax colors (D-1797046249): each one's dark and
+/// light defaults, as `oxide_ui::theme::set_plugin_syntax` takes them.
+pub fn colors(plugins: &[Plugin]) -> Vec<(toml::Table, toml::Table)> {
+    plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .filter_map(|p| p.manifest.as_ref().ok()?.colors.clone())
+        .map(|c| (c.dark, c.light))
+        .collect()
 }
 
 /// A plugin's problem, if its range is inside the text.

@@ -1,6 +1,11 @@
 //! Running a plugin's code (ADR 0018 §5, D-380): its WebAssembly
 //! component on wasmtime, through `wit/oxide-plugin.wit`.
 //!
+//! - A component implements one or more of the interface's worlds:
+//!   `plugin` (inspections and actions) and `annotator` (1.1,
+//!   D-1797046249). Each world it's called through gets an instance of
+//!   its own, made on its first call, so a plugin with both keeps no state
+//!   between them.
 //! - One engine for every plugin, with epoch interruption: a ticker
 //!   thread advances it every 10 ms, and each call gets a deadline, so a
 //!   plugin stuck in a loop is stopped and the IDE carries on.
@@ -22,18 +27,41 @@ use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-wasmtime::component::bindgen!({
-    world: "plugin",
-    path: "../../wit",
-});
+/// The world `plugin`: inspections and actions.
+pub mod world_plugin {
+    wasmtime::component::bindgen!({
+        world: "plugin",
+        path: "../../wit",
+    });
+}
 
-pub use oxide::plugin::types::{Edit, Severity};
+/// The world `annotator` (1.1), sharing `plugin`'s types and host.
+pub mod world_annotator {
+    wasmtime::component::bindgen!({
+        world: "annotator",
+        path: "../../wit",
+        with: {
+            "oxide:plugin/types": crate::host::world_plugin::oxide::plugin::types,
+            "oxide:plugin/host": crate::host::world_plugin::oxide::plugin::host,
+        },
+    });
+}
+
+use world_annotator::{Annotator, AnnotatorPre};
+use world_plugin::oxide;
+use world_plugin::{Plugin, PluginPre};
+
+pub use oxide::plugin::types::{
+    ActionContext, ActionResult, AnnotateContext, Annotation, Edit, Problem, Severity, Token,
+};
 
 const TICK: Duration = Duration::from_millis(10);
 /// Deadlines, in ticks: an inspection runs after every pause in typing,
 /// so it gets less than an action the user asked for.
 pub const INSPECT_TICKS: u64 = 200;
 pub const ACTION_TICKS: u64 = 500;
+/// Annotators run after each parse, like inspections.
+pub const ANNOTATE_TICKS: u64 = 200;
 
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -85,15 +113,28 @@ pub struct Code {
     plugin: String,
     file: PathBuf,
     cache: Option<PathBuf>,
-    loaded: Mutex<Loaded>,
+    /// The component, compiled or loaded once for every world.
+    component: Mutex<Option<Result<Component, String>>>,
+    plugin_world: Mutex<Loaded<PluginPre<State>, Plugin>>,
+    annotator_world: Mutex<Loaded<AnnotatorPre<State>, Annotator>>,
 }
 
-#[derive(Default)]
-struct Loaded {
-    pre: Option<PluginPre<State>>,
-    instance: Option<(Store<State>, Plugin)>,
+/// One world's instance of the component.
+struct Loaded<P, I> {
+    pre: Option<P>,
+    instance: Option<(Store<State>, I)>,
     /// Why it couldn't load (it isn't tried again this run).
     failed: Option<String>,
+}
+
+impl<P, I> Default for Loaded<P, I> {
+    fn default() -> Self {
+        Self {
+            pre: None,
+            instance: None,
+            failed: None,
+        }
+    }
 }
 
 impl Code {
@@ -104,11 +145,19 @@ impl Code {
             plugin: plugin.to_string(),
             file,
             cache,
-            loaded: Mutex::new(Loaded::default()),
+            component: Mutex::new(None),
+            plugin_world: Mutex::new(Loaded::default()),
+            annotator_world: Mutex::new(Loaded::default()),
         }
     }
 
+    /// The component, compiled (or loaded from the cache) on first use.
     fn component(&self) -> Result<Component, String> {
+        let mut c = self.component.lock().unwrap_or_else(|e| e.into_inner());
+        c.get_or_insert_with(|| self.compile()).clone()
+    }
+
+    fn compile(&self) -> Result<Component, String> {
         let bytes =
             std::fs::read(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
         let engine = engine();
@@ -140,30 +189,52 @@ impl Code {
         Ok(component)
     }
 
-    fn pre(&self) -> Result<PluginPre<State>, String> {
+    /// The component linked against the host's imports (WASI and
+    /// `host`), ready to check against a world's exports.
+    fn linked(&self) -> Result<wasmtime::component::InstancePre<State>, String> {
         let component = self.component()?;
         let mut linker = Linker::<State>::new(engine());
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| format!("{e:#}"))?;
         Plugin::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
             .map_err(|e| format!("{e:#}"))?;
-        let pre = linker
+        linker
             .instantiate_pre(&component)
-            .map_err(|e| format!("{e:#}"))?;
-        PluginPre::new(pre).map_err(|e| format!("{e:#}"))
+            .map_err(|e| format!("{e:#}"))
     }
 
-    /// Call into the plugin with a deadline of `ticks`.
+    /// Call into the plugin through the world `plugin`, with a deadline of
+    /// `ticks`.
     fn call<T>(
         &self,
         ticks: u64,
         f: impl FnOnce(&Plugin, &mut Store<State>) -> wasmtime::Result<T>,
     ) -> Result<T, String> {
-        let mut l = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        self.call_in(
+            &self.plugin_world,
+            ticks,
+            |pre| PluginPre::new(pre).map_err(|e| format!("{e:#}")),
+            |pre, store| pre.instantiate(store),
+            f,
+        )
+    }
+
+    /// Call into the plugin through the world a slot is for: its
+    /// instance made on first use (`pre` checks the component exports the
+    /// world), and dropped if the call traps (D-043).
+    fn call_in<P, I, T>(
+        &self,
+        slot: &Mutex<Loaded<P, I>>,
+        ticks: u64,
+        pre: impl FnOnce(wasmtime::component::InstancePre<State>) -> Result<P, String>,
+        instantiate: impl FnOnce(&P, &mut Store<State>) -> wasmtime::Result<I>,
+        f: impl FnOnce(&I, &mut Store<State>) -> wasmtime::Result<T>,
+    ) -> Result<T, String> {
+        let mut l = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = &l.failed {
             return Err(e.clone());
         }
         if l.pre.is_none() {
-            match self.pre() {
+            match self.linked().and_then(pre) {
                 Ok(p) => l.pre = Some(p),
                 Err(e) => {
                     l.failed = Some(e.clone());
@@ -182,7 +253,7 @@ impl Code {
             );
             store.set_epoch_deadline(ticks);
             let pre = l.pre.as_ref().expect("made above");
-            let instance = pre.instantiate(&mut store).map_err(|e| format!("{e:#}"))?;
+            let instance = instantiate(pre, &mut store).map_err(|e| format!("{e:#}"))?;
             l.instance = Some((store, instance));
         }
         let (store, plugin) = l.instance.as_mut().expect("made above");
@@ -214,5 +285,19 @@ impl Code {
         context: &ActionContext,
     ) -> Result<ActionResult, String> {
         self.call(ACTION_TICKS, |p, s| p.call_run_action(s, action, context))?
+    }
+    /// Run the annotator `annotator` through the world `annotator`.
+    pub fn annotate(
+        &self,
+        annotator: &str,
+        context: &AnnotateContext,
+    ) -> Result<Vec<Annotation>, String> {
+        self.call_in(
+            &self.annotator_world,
+            ANNOTATE_TICKS,
+            |pre| AnnotatorPre::new(pre).map_err(|e| format!("{e:#}")),
+            |pre, store| pre.instantiate(store),
+            |a, s| a.call_annotate(s, annotator, context),
+        )
     }
 }

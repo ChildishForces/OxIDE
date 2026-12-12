@@ -34,6 +34,18 @@ pub fn set_plugin_themes(files: Vec<(PathBuf, String)>) {
     *PLUGINS.lock().unwrap_or_else(|e| e.into_inner()) = out;
 }
 
+/// Plugins' syntax colors (D-1797046249): each one's dark and light
+/// defaults, under every theme's own styles. A value that can't be read is
+/// reported and left out. The theme in use is set again, so what's drawn
+/// in it picks them up.
+pub fn set_plugin_colors(sets: Vec<(toml::Table, toml::Table)>) {
+    let refs: Vec<(&toml::Table, &toml::Table)> = sets.iter().map(|(d, l)| (d, l)).collect();
+    for w in theme::set_plugin_syntax(&refs) {
+        eprintln!("plugin colors: {w}");
+    }
+    theme::set_current(theme::current().clone());
+}
+
 /// The theme a fresh install uses (the `appearance.theme` default).
 pub const DEFAULT: &str = "Dark";
 

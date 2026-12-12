@@ -48,6 +48,7 @@ fn reload_plugins() {
             .collect(),
     );
     oxide_workbench::themes::set_plugin_themes(oxide_plugins::themes(&plugins()));
+    oxide_workbench::themes::set_plugin_colors(oxide_plugins::colors(&plugins()));
     oxide_workbench::ui_language::set_plugin_packs(oxide_plugins::translations(&plugins()));
 }
 
@@ -419,6 +420,7 @@ fn main() {
     oxide_workbench::color_scheme::set_icls(&ICLS);
     // Plugins' themes (S21).
     oxide_workbench::themes::set_plugin_themes(oxide_plugins::themes(&plugins()));
+    oxide_workbench::themes::set_plugin_colors(oxide_plugins::colors(&plugins()));
     // The UI's language (S21): plugins' packs, then the one chosen, before
     // any window is built.
     oxide_workbench::ui_language::set_plugin_packs(oxide_plugins::translations(&plugins()));
