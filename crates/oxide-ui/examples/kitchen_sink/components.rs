@@ -117,6 +117,7 @@ pub fn stories() -> Vec<Story> {
             knobs: &[
                 Knob::Text("Text", "Open Settings"),
                 Knob::Toggle("Icon", false),
+                Knob::Toggle("Focusable", true),
             ],
             play: Some(play_link),
             code: code_link,
@@ -124,6 +125,7 @@ pub fn stories() -> Vec<Story> {
             dos: &[
                 "Use a link inside or beside text: \"No run configurations. Add one\".",
                 "Name where it goes or what opens.",
+                "Make a link that stands on its own focusable, so Tab reaches it.",
             ],
             donts: &[
                 "Use a link for the main action of a dialog: use a button.",
@@ -1060,6 +1062,9 @@ fn play_link(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.on("Icon") {
         l = l.icon(icons::locate());
     }
+    if k.on("Focusable") {
+        l = l.focusable();
+    }
     tree.add_child(at, l.on_click(move |_| log(&r, format!("Link: {t}"))));
 }
 
@@ -1067,6 +1072,9 @@ fn code_link(k: &Knobs) -> String {
     let mut s = format!("Link::new({})", lit(k.text("Text")));
     if k.on("Icon") {
         s += "\n    .icon(icons::locate())";
+    }
+    if k.on("Focusable") {
+        s += "\n    .focusable()";
     }
     s + "\n    .on_click(|cx| { /* go there */ })"
 }

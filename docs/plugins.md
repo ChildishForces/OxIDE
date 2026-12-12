@@ -337,7 +337,7 @@ A project can name the plugins it needs in `.oxide/plugins.toml`, committed with
 required = ["zig", "gleam"]
 ```
 
-When it opens, a notification names those that aren't installed or are turned off, with **Turn Them On** (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
+When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
 
 ## Not yet (later versions)
 
