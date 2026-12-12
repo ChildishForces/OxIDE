@@ -35327,10 +35327,16 @@ impl Workbench {
                     w.wake();
                 }
             });
-            if let Err(Some(when)) = started {
-                // The thread didn't start: a frame then tries again.
-                let r = tree.frame(self.status_left);
-                tree.invalidate_at(r, when);
+            match started {
+                // Given up on this one, and no worker will wake: on to
+                // the next editor.
+                extensions::AnnotateStart::GaveUp => continue,
+                extensions::AnnotateStart::RetryAt(when) => {
+                    // The thread didn't start: a frame then tries again.
+                    let r = tree.frame(self.status_left);
+                    tree.invalidate_at(r, when);
+                }
+                extensions::AnnotateStart::Started | extensions::AnnotateStart::Busy => {}
             }
             // One run at a time: the rest when it wakes.
             break;

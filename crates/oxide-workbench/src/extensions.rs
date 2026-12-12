@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use oxide_ui::kit::Action;
 
+use crate::syntax_theme::Highlight;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Error,
@@ -177,6 +179,13 @@ pub struct AnnotatedFor {
 pub const MAX_ANNOTATIONS: usize = 1_000_000;
 pub const MAX_ANNOTATION_PIECES: usize = 2_000_000;
 
+/// A style key longer than this is dropped, and a run looks up at most
+/// this many keys and prefixes (`a.b.c` is up to three; each distinct key
+/// once): an annotator's keys can't make the host hash gigabytes. Real
+/// ones use a handful (Rainbow Brackets six).
+pub const MAX_STYLE_KEY: usize = 128;
+pub const MAX_STYLE_LOOKUPS: usize = 10_000;
+
 /// What an annotation run needs from the UI thread: the editor, its path,
 /// text version and text, and its syntax tree for that version (if it has
 /// a grammar) with the grammar's name.
@@ -212,9 +221,26 @@ pub struct Runner {
     annotating: Arc<Mutex<bool>>,
     /// Finished annotations.
     pub annotated: Arc<Mutex<Vec<Annotated>>>,
-    /// Runs whose thread couldn't start, in a row, and when to try again.
-    annotate_failures: u32,
+    /// The run whose thread couldn't start, how many times, and when to
+    /// try again: each run (editor, name, version, theme) gets its own
+    /// tries.
+    annotate_failed: Option<(AnnotatedFor, u32)>,
     annotate_retry: Option<Instant>,
+}
+
+/// What [`Runner::annotate`] did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnnotateStart {
+    /// A run started; its wake starts the next.
+    Started,
+    /// One is running; its wake starts the next.
+    Busy,
+    /// The thread couldn't start: try again then (a timed redraw).
+    RetryAt(Instant),
+    /// The thread couldn't start for the last time: this run is given up
+    /// (until the next edit or theme) and no worker will wake, so the
+    /// caller goes on to the next editor.
+    GaveUp,
 }
 
 /// Tries at starting an annotators' thread for one version before giving
@@ -322,19 +348,34 @@ impl Runner {
         self.annotated_for.remove(&editor).is_some()
     }
 
-    /// Annotate `job` on a worker thread, one run at a time. `Ok` once
-    /// started; `Err(None)` if one is running (its wake starts the next);
-    /// `Err(Some(when))` if the thread couldn't start: try again then (a
-    /// timed redraw, not a poll). After [`ANNOTATE_TRIES`] failures the
-    /// version is given up (`Err(None)`): its next edit tries again.
+    /// Annotate `job` on a worker thread, one run at a time. If the
+    /// thread can't start, it's tried again later (a timed redraw, not a
+    /// poll), up to [`ANNOTATE_TRIES`] times for that run; then the run is
+    /// given up and its next edit tries again.
     pub fn annotate(
         &mut self,
         ext: &Arc<Extensions>,
         job: AnnotateJob,
         wake: impl Fn() + Send + 'static,
-    ) -> Result<(), Option<Instant>> {
+    ) -> AnnotateStart {
+        self.start_annotating(ext, job, wake, |name, f| {
+            std::thread::Builder::new().name(name.into()).spawn(f)
+        })
+    }
+
+    /// [`Runner::annotate`], starting its thread with `spawn`.
+    fn start_annotating(
+        &mut self,
+        ext: &Arc<Extensions>,
+        job: AnnotateJob,
+        wake: impl Fn() + Send + 'static,
+        spawn: impl FnOnce(
+            &str,
+            Box<dyn FnOnce() + Send>,
+        ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> AnnotateStart {
         if *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) {
-            return Err(None);
+            return AnnotateStart::Busy;
         }
         *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = true;
         let made_for = AnnotatedFor {
@@ -346,9 +387,10 @@ impl Runner {
         let editor = job.editor;
         let previous = self.annotated_for.insert(editor, made_for.clone());
         let (ext, busy, out) = (ext.clone(), self.annotating.clone(), self.annotated.clone());
-        let spawned = std::thread::Builder::new()
-            .name("annotators".into())
-            .spawn(move || {
+        let this_run = made_for.clone();
+        let spawned = spawn(
+            "annotators",
+            Box::new(move || {
                 let rows = annotate_rows(&ext, &job);
                 // Free before the result shows, so whoever takes it can
                 // start the next run.
@@ -357,28 +399,32 @@ impl Runner {
                     o.push((made_for, rows));
                 }
                 wake();
-            });
+            }),
+        );
         if let Err(e) = spawned {
             eprintln!("annotators: couldn't start a thread: {e}");
             *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            self.annotate_failures += 1;
-            if self.annotate_failures >= ANNOTATE_TRIES {
-                // Given up for this version: it stays marked as done.
-                self.annotate_failures = 0;
+            let tries = match self.annotate_failed.take() {
+                Some((run, n)) if run == this_run => n + 1,
+                _ => 1,
+            };
+            if tries >= ANNOTATE_TRIES {
+                // Given up for this run: it stays marked as done.
                 self.annotate_retry = None;
-                return Err(None);
+                return AnnotateStart::GaveUp;
             }
             match previous {
                 Some(p) => self.annotated_for.insert(editor, p),
                 None => self.annotated_for.remove(&editor),
             };
-            let when = Instant::now() + ANNOTATE_RETRY * self.annotate_failures;
+            let when = Instant::now() + ANNOTATE_RETRY * tries;
+            self.annotate_failed = Some((this_run, tries));
             self.annotate_retry = Some(when);
-            return Err(Some(when));
+            return AnnotateStart::RetryAt(when);
         }
-        self.annotate_failures = 0;
+        self.annotate_failed = None;
         self.annotate_retry = None;
-        Ok(())
+        AnnotateStart::Started
     }
 
     /// Editors no longer open: forgotten.
@@ -415,6 +461,7 @@ impl Runner {
 fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
     let text = job.rope.to_string();
     let mut styled: Vec<(Range<usize>, crate::syntax_theme::Highlight)> = Vec::new();
+    let mut lookups = 0;
     for a in ext.annotators.iter().filter(|a| a.applies_to(&job.path)) {
         let kinds: Vec<&str> = a.tokens.iter().map(String::as_str).collect();
         let tokens = job
@@ -444,20 +491,53 @@ fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
                     );
                     found.truncate(room);
                 }
-                styled.extend(found.into_iter().filter_map(|n| {
+                // Each key resolved once (prefix fallback included),
+                // within the run's budget; ranges checked first.
+                let mut styles: std::collections::HashMap<&str, Option<Highlight>> =
+                    std::collections::HashMap::new();
+                let mut over_budget = false;
+                for n in &found {
                     let ok = n.bytes.start < n.bytes.end
                         && n.bytes.end <= text.len()
                         && text.is_char_boundary(n.bytes.start)
                         && text.is_char_boundary(n.bytes.end);
-                    // Colors and styles only: a comment's style protects
-                    // it from the layers above (the server's marks), which
-                    // an annotation in that style mustn't.
-                    let h = crate::syntax_theme::Highlight {
-                        protect: false,
-                        ..crate::syntax_theme::capture_style(&n.style)?
+                    if !ok {
+                        continue;
+                    }
+                    let style = match styles.get(n.style.as_str()) {
+                        Some(h) => *h,
+                        None => {
+                            let cost = n.style.matches('.').count() + 1;
+                            let h = if n.style.len() > MAX_STYLE_KEY {
+                                None
+                            } else if lookups + cost > MAX_STYLE_LOOKUPS {
+                                over_budget = true;
+                                None
+                            } else {
+                                lookups += cost;
+                                // Colors and styles only: a comment's
+                                // style protects it from the layers above
+                                // (the server's marks), which an
+                                // annotation in that style mustn't.
+                                crate::syntax_theme::capture_style(&n.style).map(|h| Highlight {
+                                    protect: false,
+                                    ..h
+                                })
+                            };
+                            styles.insert(&n.style, h);
+                            h
+                        }
                     };
-                    ok.then_some((n.bytes, h))
-                }))
+                    if let Some(h) = style {
+                        styled.push((n.bytes.clone(), h));
+                    }
+                }
+                if over_budget {
+                    eprintln!(
+                        "annotator {}: over {MAX_STYLE_LOOKUPS} style lookups, the rest left plain",
+                        a.name
+                    );
+                }
             }
             Err(e) => eprintln!("annotator {}: {e}", a.name),
         }
@@ -583,7 +663,7 @@ mod tests {
             rope: oxide_syntax::Rope::from_str("a\nfn é fn\n"),
             tree: None,
         };
-        assert!(r.annotate(&ext, job, || {}).is_ok());
+        assert_eq!(r.annotate(&ext, job, || {}), AnnotateStart::Started);
         assert!(!r.wants_annotations(&ext, editor, &path, 1));
         let got = wait_for(&r.annotated);
         // Done with that version; a new one wants a run, as does the same
@@ -603,6 +683,95 @@ mod tests {
         // styles are cleared once.
         assert!(r.forget_annotations(editor));
         assert!(!r.forget_annotations(editor));
+    }
+
+    /// A thread that can't start is tried again, three times for each run
+    /// (a new version gets its own), and then given up, so the caller
+    /// goes on to the next editor.
+    #[test]
+    fn annotation_retries_are_per_run() {
+        let ext = Arc::new(Extensions {
+            annotators: vec![AnnotatorContribution {
+                name: "none".into(),
+                extensions: Vec::new(),
+                tokens: Vec::new(),
+                annotate: Arc::new(|_| Ok(Vec::new())),
+            }],
+            ..Extensions::default()
+        });
+        let mut r = Runner::default();
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let editor = tree.add(oxide_ui::kit::widgets::Panel::new(
+            oxide_ui::kit::taffy::Style::default(),
+        ));
+        let path = PathBuf::from("/p/a.x");
+        let job = |version| AnnotateJob {
+            editor,
+            path: path.clone(),
+            version,
+            rope: oxide_syntax::Rope::from_str("a"),
+            tree: None,
+        };
+        let fail = |_: &str, _: Box<dyn FnOnce() + Send>| Err(std::io::Error::other("no threads"));
+        let retry = |s| matches!(s, AnnotateStart::RetryAt(_));
+        // Version 1 fails once; version 2 still gets three tries.
+        assert!(retry(r.start_annotating(&ext, job(1), || {}, fail)));
+        assert!(retry(r.start_annotating(&ext, job(2), || {}, fail)));
+        assert!(retry(r.start_annotating(&ext, job(2), || {}, fail)));
+        // Waiting for the retry's time: not wanted yet.
+        assert!(!r.wants_annotations(&ext, editor, &path, 2));
+        assert_eq!(
+            r.start_annotating(&ext, job(2), || {}, fail),
+            AnnotateStart::GaveUp
+        );
+        // Given up: done until the next edit, which is wanted at once.
+        assert!(!r.wants_annotations(&ext, editor, &path, 2));
+        assert!(r.wants_annotations(&ext, editor, &path, 3));
+    }
+
+    /// An annotator's style keys can't make the host do unbounded work:
+    /// a key too long is dropped, lookups stop at the run's budget, and
+    /// a normal dotted key still falls back to its prefix.
+    #[test]
+    fn annotation_style_keys_are_bounded() {
+        let ext = Arc::new(Extensions {
+            annotators: vec![AnnotatorContribution {
+                name: "keys".into(),
+                extensions: Vec::new(),
+                tokens: Vec::new(),
+                annotate: Arc::new(|_| {
+                    let at = |i: usize, style: String| Annotation {
+                        bytes: i..i + 1,
+                        style,
+                    };
+                    let mut out = vec![
+                        at(0, "keyword.rainbow".into()),
+                        at(1, format!("{}x", "x.".repeat(100_000))),
+                    ];
+                    // Distinct keys past the budget, then a known one.
+                    out.extend((0..MAX_STYLE_LOOKUPS).map(|i| at(2, format!("k{i}"))));
+                    out.push(at(3, "string".into()));
+                    Ok(out)
+                }),
+            }],
+            ..Extensions::default()
+        });
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let editor = tree.add(oxide_ui::kit::widgets::Panel::new(
+            oxide_ui::kit::taffy::Style::default(),
+        ));
+        let job = AnnotateJob {
+            editor,
+            path: PathBuf::from("/p/a.x"),
+            version: 1,
+            rope: oxide_syntax::Rope::from_str("abcd"),
+            tree: None,
+        };
+        let started = Instant::now();
+        let rows = annotate_rows(&ext, &job);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
+        assert_eq!(rows[0], [(0..1, keyword)]);
     }
 
     #[test]

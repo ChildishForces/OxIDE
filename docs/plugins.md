@@ -203,7 +203,7 @@ A plugin's own colors have a default for dark themes and one for light ones. Eac
 "rainbow-brackets.1" = "#9a6a00"
 ```
 
-Values are written as a theme's `[syntax]` values: a color, or a table with `color`, `bold`, `italic`, `underline` and `strikethrough`. A key belongs to the first plugin that gives it; another plugin's value for it is left out, with a message. A plugin's theme can refer to its colors (`"syntax.rainbow-brackets.1"`) if it extends a built-in theme. The keys show under **Settings ▸ Editor ▸ Color Scheme** with the theme's own, where the user can change them. A theme that sets a key wins, and Restore Defaults goes back to the plugin's. A theme without `extends` keeps its own values, because Restore Defaults has nothing to return it to.
+Values are written as a theme's `[syntax]` values: a color, or a table with `color`, `bold`, `italic`, `underline` and `strikethrough`. A key belongs to the first plugin that gives it; another plugin's value for it is left out, with a message. A plugin's theme can refer to its colors (`"syntax.rainbow-brackets.1"`) if it extends a built-in theme. The keys show under **Settings ▸ Editor ▸ Color Scheme** with the theme's own, where the user can change them. A theme that sets a key wins. Restore Defaults returns a theme to the one it extends: to that theme's value for a key if it sets one, and to the plugin's only if it doesn't. A theme without `extends` keeps its own values, because Restore Defaults has nothing to return it to. Style keys are at most 128 bytes; a longer one is left plain.
 
 ### Keymaps
 
