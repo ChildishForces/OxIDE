@@ -36,7 +36,7 @@ my-plugin/
 id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
-oxide = ">=0.3"             # the OxIDE versions it works with; default: any
+oxide = ">=0.2"             # the OxIDE versions it works with (a Cargo-style range); default: any
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
