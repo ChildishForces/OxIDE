@@ -67,6 +67,9 @@ pub fn summary(p: &Plugin) -> String {
     if !m.annotators.is_empty() {
         parts.push(n(m.annotators.len(), "annotator", "annotators"));
     }
+    if !m.depends.is_empty() {
+        parts.push(format!("requires {}", m.depends.join(", ")));
+    }
     parts.join(" · ")
 }
 
@@ -93,12 +96,7 @@ impl PluginManager for Manager {
                         .and_then(|m| m.icon.as_ref())
                         .and_then(|i| std::fs::read(p.dir.join(i)).ok()),
                     contributes: summary(&p),
-                    error: p
-                        .manifest
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .or(p.incompatible.clone()),
+                    error: p.manifest.as_ref().err().cloned().or(p.unavailable.clone()),
                     enabled: p.enabled,
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
@@ -111,6 +109,10 @@ impl PluginManager for Manager {
         let mut s = State::load();
         if enabled {
             s.disabled.remove(id);
+            // What it requires, turned on with it.
+            for dep in crate::required_off(&self.plugins(), id) {
+                s.disabled.remove(&dep);
+            }
         } else {
             s.disabled.insert(id.to_string());
         }

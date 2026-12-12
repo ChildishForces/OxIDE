@@ -89,6 +89,8 @@ struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     plugin: String,
+    /// The plugins loaded with it (`host.plugin-active`).
+    active: Arc<std::collections::HashSet<String>>,
 }
 
 impl WasiView for State {
@@ -105,6 +107,10 @@ impl oxide::plugin::types::Host for State {}
 impl oxide::plugin::host::Host for State {
     fn log(&mut self, message: String) {
         eprintln!("plugin {}: {message}", self.plugin);
+    }
+
+    fn plugin_active(&mut self, id: String) -> bool {
+        self.active.contains(&id)
     }
 }
 
@@ -140,6 +146,8 @@ pub struct Code {
     /// since (it applies after Apply Now).
     bytes: ComponentBytes,
     cache: Option<PathBuf>,
+    /// The plugins loaded with it, for `host.plugin-active`.
+    active: Arc<std::collections::HashSet<String>>,
     /// The component, compiled or loaded once for every world.
     component: Mutex<Option<Result<Component, String>>>,
     plugin_world: Mutex<Loaded<PluginPre<State>, Plugin>>,
@@ -172,10 +180,18 @@ impl Code {
             plugin: plugin.to_string(),
             bytes,
             cache,
+            active: Arc::default(),
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
             annotator_world: Mutex::new(Loaded::default()),
         }
+    }
+
+    /// The plugins loaded with it, which `host.plugin-active` answers
+    /// about.
+    pub fn with_active(mut self, active: Arc<std::collections::HashSet<String>>) -> Self {
+        self.active = active;
+        self
     }
 
     /// The component, compiled (or loaded from the cache) on first use.
@@ -275,6 +291,7 @@ impl Code {
                     wasi: WasiCtx::builder().build(),
                     table: ResourceTable::new(),
                     plugin: self.plugin.clone(),
+                    active: self.active.clone(),
                 },
             );
             store.set_epoch_deadline(ticks);
@@ -325,5 +342,24 @@ impl Code {
             |pre, store| pre.instantiate(store),
             |a, s| a.call_annotate(s, annotator, context),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `host.plugin-active` answers from the plugins loaded with it.
+    #[test]
+    fn plugin_active_answers_from_the_loaded_plugins() {
+        use oxide::plugin::host::Host;
+        let mut state = State {
+            wasi: WasiCtx::builder().build(),
+            table: ResourceTable::new(),
+            plugin: "me".into(),
+            active: Arc::new(["zig".to_string()].into()),
+        };
+        assert!(state.plugin_active("zig".into()));
+        assert!(!state.plugin_active("gone".into()));
     }
 }
