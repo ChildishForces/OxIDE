@@ -155,6 +155,10 @@ pub struct EventSource {
     /// The Project view's selection, with the text of those open in an
     /// editor (the others are read from the disk).
     pub selected: Vec<(PathBuf, Option<oxide_syntax::Rope>)>,
+    /// The selected files not open: each one's modification time and
+    /// length when the source was made (a popup opening), so a file
+    /// changed on disk since asks its updates again.
+    pub stamps: Vec<(u64, u64)>,
 }
 
 impl EventSource {
@@ -202,6 +206,7 @@ impl EventSource {
         for (p, _) in &self.selected {
             p.hash(&mut h);
         }
+        self.stamps.hash(&mut h);
         versions.hash(&mut h);
         h.finish()
     }
@@ -287,6 +292,17 @@ pub struct UpdateJob {
     pub source: EventSource,
     pub actions: Vec<(Action, ActionPlace, UpdateFn)>,
     pub wake: Box<dyn Fn() + Send>,
+}
+
+impl UpdateJob {
+    /// Whether it updates every (action, place) `other` does, so running
+    /// it makes `other` needless.
+    fn covers(&self, other: &UpdateJob) -> bool {
+        other
+            .actions
+            .iter()
+            .all(|(a, p, _)| self.actions.iter().any(|(b, q, _)| a == b && p == q))
+    }
 }
 
 /// A finished update: (action, place, key, presentation).
@@ -531,8 +547,9 @@ impl Runner {
             .ok();
     }
 
-    /// Run `job`'s updates on the updates' thread; a job it hasn't
-    /// started yet is dropped for this one.
+    /// Run `job`'s updates on the updates' thread. A job not started yet
+    /// is dropped for a newer one that covers all of its (action, place)
+    /// pairs; one for other places (a popup's, the editor's) still runs.
     pub fn update(&mut self, job: UpdateJob) {
         let job = match &self.updater {
             Some(tx) => match tx.send(job) {
@@ -546,10 +563,19 @@ impl Runner {
         let started = std::thread::Builder::new()
             .name("plugin action updates".into())
             .spawn(move || {
-                while let Ok(mut job) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        job = newer;
+                let mut queue: Vec<UpdateJob> = Vec::new();
+                loop {
+                    if queue.is_empty() {
+                        match rx.recv() {
+                            Ok(job) => queue.push(job),
+                            Err(_) => break,
+                        }
                     }
+                    while let Ok(newer) = rx.try_recv() {
+                        queue.retain(|old| !newer.covers(old));
+                        queue.push(newer);
+                    }
+                    let job = queue.remove(0);
                     let mut event = job.source.event();
                     let done: Vec<Updated> = job
                         .actions
@@ -950,6 +976,7 @@ mod tests {
                 selection: sel,
             }],
             selected: Vec::new(),
+            stamps: Vec::new(),
         };
         let r = Runner::default();
         r.run_action(&a, source(0..2), vec![("/p/a.txt".into(), 7)], || {});
@@ -986,6 +1013,7 @@ mod tests {
             language: String::new(),
             carets: Vec::new(),
             selected: Vec::new(),
+            stamps: Vec::new(),
         };
         let a = Action::new("plugin.test.a");
         r.update(UpdateJob {
@@ -1009,5 +1037,36 @@ mod tests {
         assert_eq!(got[1].1, ActionPlace::MainToolbar);
         assert_eq!(got[1].2, 42);
         assert_eq!(got[1].3.title.as_deref(), Some("MainToolbar"));
+    }
+
+    /// A queued update is dropped only for a newer one doing all its work:
+    /// the editor's isn't for a popup's.
+    #[test]
+    fn a_newer_update_replaces_only_what_it_covers() {
+        let update: UpdateFn = Arc::new(|_: &ActionEvent| Ok(Presentation::default()));
+        let a = Action::new("plugin.test.a");
+        let job = |places: &[ActionPlace]| UpdateJob {
+            key: 1,
+            source: EventSource {
+                place: ActionPlace::MainMenu,
+                root: "/p".into(),
+                file: None,
+                language: String::new(),
+                carets: Vec::new(),
+                selected: Vec::new(),
+                stamps: Vec::new(),
+            },
+            actions: places
+                .iter()
+                .map(|p| (a.clone(), *p, update.clone()))
+                .collect(),
+            wake: Box::new(|| {}),
+        };
+        let editor = job(&[ActionPlace::MainMenu, ActionPlace::EditorPopup]);
+        let popup = job(&[ActionPlace::ProjectViewPopup]);
+        assert!(!popup.covers(&editor));
+        assert!(!editor.covers(&popup));
+        assert!(editor.covers(&job(&[ActionPlace::EditorPopup])));
+        assert!(editor.covers(&job(&[ActionPlace::MainMenu, ActionPlace::EditorPopup])));
     }
 }

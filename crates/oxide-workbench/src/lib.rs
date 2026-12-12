@@ -6965,10 +6965,12 @@ impl Workbench {
             self.ask_intentions(tree, editor, Ask::Context { asked });
         }
         if let Some((editor, r)) = self.pending_refactor.take() {
-            // Without a server, OxIDE's own rows still come (a language's
-            // refactorings, contributed Generate actions; D-1797089937).
-            let asked = self.analysis.code_actions(tree, editor);
-            self.ask_intentions(tree, editor, Ask::Refactor(r, asked));
+            // Generate waits a moment for its contributed actions' updates
+            // for the caret as it is now, as a context menu does
+            // (D-1797089937); then it's asked as below.
+            if r != intentions::Refactoring::Generate || !self.generate_waits(tree, editor) {
+                self.ask_refactor_now(tree, editor, r);
+            }
         }
         if let Some(editor) = self.pending_rename.take()
             && !self.analysis.prepare_rename(tree, editor)
@@ -13737,6 +13739,18 @@ impl Workbench {
 
     /// Apply a language server's edit across files (D-095).
     fn apply_edit(&mut self, tree: &mut WidgetTree, edit: &oxide_lsp::WorkspaceEdit) {
+        if let Err(msg) = self.try_apply_edit(tree, edit) {
+            self.notice = Some(msg);
+        }
+    }
+
+    /// [`Workbench::apply_edit`], saying why nothing was changed if it
+    /// wasn't.
+    fn try_apply_edit(
+        &mut self,
+        tree: &mut WidgetTree,
+        edit: &oxide_lsp::WorkspaceEdit,
+    ) -> Result<(), String> {
         // All in one other file: open it, change it there, show the change.
         let active = self.editors.active().map(|d| d.path.clone());
         let go_to = workspace_edit::elsewhere(edit, active.as_deref())
@@ -13778,8 +13792,9 @@ impl Workbench {
                     tree.invalidate(f);
                 }
             }
-            Err(msg) => self.notice = Some(msg),
+            Err(msg) => return Err(msg),
         }
+        Ok(())
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -14039,6 +14054,19 @@ impl Workbench {
             .and_then(|page| page.rsplit('/').next())
             .unwrap_or("")
             .to_string()
+    }
+
+    /// Refactor This, Generate and the like, asked of the server and of
+    /// OxIDE's own: without a server, OxIDE's rows still come (a
+    /// language's refactorings, contributed Generate actions).
+    pub(crate) fn ask_refactor_now(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        r: intentions::Refactoring,
+    ) {
+        let asked = self.analysis.code_actions(tree, editor);
+        self.ask_intentions(tree, editor, Ask::Refactor(r, asked));
     }
 
     /// Languages' abbreviations (S23: Emmet).

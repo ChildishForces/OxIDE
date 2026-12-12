@@ -60,6 +60,8 @@ pub(crate) struct PendingMenu {
 pub(crate) enum MenuKind {
     Editor(PathBuf),
     Project(PathBuf),
+    /// Generate, in this editor.
+    Generate(oxide_ui::kit::WidgetId),
 }
 
 /// A row for a contributed action: its title, icon, whether it's enabled,
@@ -71,15 +73,34 @@ pub(crate) struct ActionRow {
     pub(crate) act: CtxAct,
 }
 
-/// A byte offset as a language server's position (line, UTF-16 column).
-fn position(text: &str, byte: usize) -> oxide_lsp::Position {
-    let before = &text[..byte];
-    let line = before.matches('\n').count();
-    let start = before.rfind('\n').map_or(0, |i| i + 1);
-    oxide_lsp::Position {
-        line: line as u32,
-        character: before[start..].encode_utf16().count() as u32,
+/// Byte offsets in `text` as language servers' positions (line, UTF-16
+/// column), in one pass over the text however many there are (an action
+/// may return an edit for every line).
+fn positions(text: &str, bytes: &[usize]) -> HashMap<usize, oxide_lsp::Position> {
+    let mut wanted: Vec<usize> = bytes.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut out = HashMap::with_capacity(wanted.len());
+    let (mut line, mut character, mut at) = (0u32, 0u32, 0usize);
+    let mut chars = text.char_indices().peekable();
+    for b in wanted {
+        while let Some(&(i, c)) = chars.peek() {
+            if i >= b {
+                break;
+            }
+            if c == '\n' {
+                line += 1;
+                character = 0;
+            } else {
+                character += c.len_utf16() as u32;
+            }
+            at = i + c.len_utf8();
+            chars.next();
+        }
+        debug_assert!(at <= b);
+        out.insert(b, oxide_lsp::Position { line, character });
     }
+    out
 }
 
 /// Whether `edits` lie in `text`, on character boundaries, apart.
@@ -114,7 +135,18 @@ pub(crate) fn outcome_edit(
     };
     let name = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let mut changes = Vec::new();
+    // Each file's edits together, however many entries name it: checked
+    // as one set and applied as one change.
+    type Edits = Vec<(Range<usize>, String)>;
+    let mut by_file: Vec<(&PathBuf, Edits)> = Vec::new();
     for (path, edits) in &outcome.edits {
+        match by_file.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, all)) => all.extend(edits.iter().cloned()),
+            None => by_file.push((path, edits.clone())),
+        }
+    }
+    for (path, edits) in &by_file {
+        let edits = edits.as_slice();
         if edits.is_empty() {
             continue;
         }
@@ -130,6 +162,13 @@ pub(crate) fn outcome_edit(
                 name(path)
             ));
         }
+        let at = positions(
+            text,
+            &edits
+                .iter()
+                .flat_map(|(r, _)| [r.start, r.end])
+                .collect::<Vec<_>>(),
+        );
         changes.push(oxide_lsp::FileChange::Edit {
             uri: oxide_lsp::path_to_uri(path),
             version: None,
@@ -138,8 +177,8 @@ pub(crate) fn outcome_edit(
                 .map(|(r, t)| {
                     (
                         oxide_lsp::Range {
-                            start: position(text, r.start),
-                            end: position(text, r.end),
+                            start: at[&r.start],
+                            end: at[&r.end],
                         },
                         t.clone(),
                     )
@@ -147,22 +186,29 @@ pub(crate) fn outcome_edit(
                 .collect(),
         });
     }
+    let mut creating: Vec<PathBuf> = Vec::new();
     for (path, text) in &outcome.created {
         let path = root.join(path);
-        // No `..` out of the project.
+        // No `..` out of the project, and no link out of it either: the
+        // folder it goes in, as far as it exists, must be the project's.
         if !path.starts_with(root)
             || path
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
+            || !crate::workspace_edit::lands_inside(&path, root)
         {
             return Err(format!(
                 "it tried to create {}, outside the project",
                 path.display()
             ));
         }
-        if path.exists() {
+        if path.symlink_metadata().is_ok() {
             return Err(format!("{} already exists", name(&path)));
         }
+        if creating.contains(&path) {
+            return Err(format!("it tried to create {} twice", name(&path)));
+        }
+        creating.push(path.clone());
         let uri = oxide_lsp::path_to_uri(&path);
         changes.push(oxide_lsp::FileChange::Create {
             uri: uri.clone(),
@@ -203,6 +249,7 @@ impl Workbench {
             language: String::new(),
             carets: Vec::new(),
             selected: Vec::new(),
+            stamps: Vec::new(),
         };
         let mut versions = Vec::new();
         if let Some(d) = self.editors.active()
@@ -241,7 +288,7 @@ impl Workbench {
     ) -> (EventSource, Vec<(PathBuf, u64)>) {
         let docs = self.all_docs();
         let mut versions = Vec::new();
-        let selected = files
+        let selected: Vec<(PathBuf, Option<oxide_syntax::Rope>)> = files
             .iter()
             .map(|p| {
                 let rope = docs
@@ -255,6 +302,22 @@ impl Workbench {
                 (p.clone(), rope)
             })
             .collect();
+        // Asked once, as the popup opens or the action runs (never each
+        // frame).
+        let stamps = selected
+            .iter()
+            .filter(|(_, rope)| rope.is_none())
+            .map(|(p, _)| {
+                std::fs::metadata(p).map_or((0, 0), |m| {
+                    let modified = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos() as u64);
+                    (modified, m.len())
+                })
+            })
+            .collect();
         let source = EventSource {
             place: ActionPlace::ProjectViewPopup,
             root: self.root_dir.clone(),
@@ -262,6 +325,7 @@ impl Workbench {
             language: String::new(),
             carets: Vec::new(),
             selected,
+            stamps,
         };
         (source, versions)
     }
@@ -375,6 +439,11 @@ impl Workbench {
                 match p.menu {
                     MenuKind::Editor(path) => self.show_editor_menu_now(tree, &path, p.at),
                     MenuKind::Project(path) => self.show_project_menu_now(tree, &path, p.at),
+                    MenuKind::Generate(editor) => self.ask_refactor_now(
+                        tree,
+                        editor,
+                        crate::intentions::Refactoring::Generate,
+                    ),
                 }
             } else {
                 let r = tree.frame(self.status_left);
@@ -407,13 +476,15 @@ impl Workbench {
                 })
             })
             .collect();
+        // Which action each button runs, whether or not they look the
+        // same as before (two actions may look alike).
+        self.action_states.toolbar = actions;
         let same = tree
             .get_mut_quiet::<crate::run_widget::RunWidget>(self.run_widget)
             .is_some_and(|w| w.extras() == buttons.as_slice());
         if same {
             return;
         }
-        self.action_states.toolbar = actions;
         if let Some(w) = tree.get_mut::<crate::run_widget::RunWidget>(self.run_widget) {
             w.set_extras(buttons);
         }
@@ -454,6 +525,26 @@ impl Workbench {
         let r = tree.frame(self.status_left);
         tree.invalidate_at(r, deadline);
         true
+    }
+
+    /// Before Generate shows: whether it waits for its actions' updates
+    /// for the caret as it is now (asked by the editor's context each
+    /// frame), shown by [`Workbench::run_action_updates`].
+    pub(crate) fn generate_waits(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: oxide_ui::kit::WidgetId,
+    ) -> bool {
+        let place = ActionPlace::Generate;
+        let (source, versions) = self.editor_event(tree, place);
+        self.menu_waits(
+            tree,
+            MenuKind::Generate(editor),
+            place,
+            source,
+            &versions,
+            (0.0, 0.0),
+        )
     }
 
     /// The rows of the actions at `place` for `source` (keyed `key`), as
@@ -570,10 +661,21 @@ impl Workbench {
         // Changed since it was given: an open file's version, a closed
         // one's text.
         let docs = self.all_docs();
-        for (path, edits) in &outcome.edits {
-            if edits.is_empty() {
-                continue;
-            }
+        // The files it changes, and the editor's file when it moves the
+        // carets there: a caret's offset is in the text it was given.
+        let caret_file = outcome
+            .carets
+            .as_ref()
+            .and(a.event.file.as_ref())
+            .map(|f| f.path.clone());
+        let touched: Vec<&PathBuf> = outcome
+            .edits
+            .iter()
+            .filter(|(_, e)| !e.is_empty())
+            .map(|(p, _)| p)
+            .chain(caret_file.as_ref())
+            .collect();
+        for path in touched {
             let open = docs
                 .iter()
                 .find(|(_, p)| p == path)
@@ -601,8 +703,10 @@ impl Workbench {
                 return Err(format!("{} changed while it ran", name.display()));
             }
         }
+        // All or nothing: a file that can't be made or written undoes the
+        // rest, and then no carets move and no message says it worked.
         if !edit.changes.is_empty() {
-            self.apply_edit(tree, &edit);
+            self.try_apply_edit(tree, &edit)?;
         }
         // The carets afterwards, in the editor's new text.
         if let Some(carets) = &outcome.carets
@@ -639,24 +743,24 @@ mod tests {
     use super::*;
     use crate::extensions::{ActionEvent, ActionOutcome, GivenFile};
 
-    fn acted(text: &str) -> Acted {
+    fn acted(root: &Path, text: &str) -> Acted {
         Acted {
             title: "T".into(),
             event: ActionEvent {
                 place: ActionPlace::MainMenu,
-                root: "/p".into(),
+                root: root.to_path_buf(),
                 file: Some(GivenFile {
-                    path: "/p/a.txt".into(),
+                    path: root.join("a.txt"),
                     text: Some(text.into()),
                 }),
                 language: String::new(),
                 carets: Vec::new(),
                 selected: vec![GivenFile {
-                    path: "/p/dir".into(),
+                    path: root.join("dir"),
                     text: None,
                 }],
             },
-            versions: vec![("/p/a.txt".into(), 1)],
+            versions: vec![(root.join("a.txt"), 1)],
             outcome: None,
         }
     }
@@ -666,10 +770,13 @@ mod tests {
     /// project are refused.
     #[test]
     fn an_outcome_is_checked_against_what_was_given() {
-        let a = acted("ab\né x\n");
-        let root = Path::new("/p");
+        let dir = std::env::temp_dir().join(format!("oxide-outcome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = &dir.canonicalize().unwrap();
+        let a = acted(root, "ab\né x\n");
         let o = ActionOutcome {
-            edits: vec![("/p/a.txt".into(), vec![(5..6, "y".into())])],
+            edits: vec![(root.join("a.txt"), vec![(5..6, "y".into())])],
             created: vec![("new/b.txt".into(), "hi".into())],
             ..Default::default()
         };
@@ -681,13 +788,13 @@ mod tests {
         // Line 1, after "é" (two bytes, one UTF-16 unit).
         assert_eq!((edits[0].0.start.line, edits[0].0.start.character), (1, 1));
         assert!(
-            matches!(&e.changes[1], oxide_lsp::FileChange::Create { uri, .. } if uri.ends_with("/p/new/b.txt"))
+            matches!(&e.changes[1], oxide_lsp::FileChange::Create { uri, .. } if uri.ends_with("/new/b.txt"))
         );
 
         let bad = |o: ActionOutcome| outcome_edit(&a, &o, root).unwrap_err();
         assert!(
             bad(ActionOutcome {
-                edits: vec![("/p/other.txt".into(), vec![(0..0, "x".into())])],
+                edits: vec![(root.join("other.txt"), vec![(0..0, "x".into())])],
                 ..Default::default()
             })
             .contains("wasn't given")
@@ -695,7 +802,7 @@ mod tests {
         // A folder it was given has no text.
         assert!(
             bad(ActionOutcome {
-                edits: vec![("/p/dir".into(), vec![(0..0, "x".into())])],
+                edits: vec![(root.join("dir"), vec![(0..0, "x".into())])],
                 ..Default::default()
             })
             .contains("wasn't given")
@@ -703,7 +810,7 @@ mod tests {
         // Splitting "é".
         assert!(
             bad(ActionOutcome {
-                edits: vec![("/p/a.txt".into(), vec![(4..4, "x".into())])],
+                edits: vec![(root.join("a.txt"), vec![(4..4, "x".into())])],
                 ..Default::default()
             })
             .contains("outside")
@@ -711,7 +818,7 @@ mod tests {
         assert!(
             bad(ActionOutcome {
                 edits: vec![(
-                    "/p/a.txt".into(),
+                    root.join("a.txt"),
                     vec![(0..2, "x".into()), (1..3, "y".into())]
                 )],
                 ..Default::default()
@@ -732,5 +839,79 @@ mod tests {
             })
             .contains("outside the project")
         );
+        // Two entries for one file are one set of edits: checked together
+        // (these two overlap) and made one change.
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![
+                    (root.join("a.txt"), vec![(0..2, "x".into())]),
+                    (root.join("a.txt"), vec![(1..3, "y".into())]),
+                ],
+                ..Default::default()
+            })
+            .contains("overlap")
+        );
+        let two = outcome_edit(
+            &a,
+            &ActionOutcome {
+                edits: vec![
+                    (root.join("a.txt"), vec![(0..1, "XX".into())]),
+                    (root.join("a.txt"), vec![(2..3, "Y".into())]),
+                ],
+                ..Default::default()
+            },
+            root,
+        )
+        .unwrap();
+        assert_eq!(two.changes.len(), 1);
+        // One new file twice; one where a file is in the way; one through
+        // a link out of the project.
+        assert!(
+            bad(ActionOutcome {
+                created: vec![("c.txt".into(), "1".into()), ("c.txt".into(), "2".into())],
+                ..Default::default()
+            })
+            .contains("twice")
+        );
+        std::fs::write(root.join("blocker"), "").unwrap();
+        assert!(
+            bad(ActionOutcome {
+                created: vec![("blocker/new.txt".into(), String::new())],
+                ..Default::default()
+            })
+            .contains("outside the project")
+        );
+        #[cfg(unix)]
+        {
+            let outside =
+                std::env::temp_dir().join(format!("oxide-outside-{}", std::process::id()));
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            assert!(
+                bad(ActionOutcome {
+                    created: vec![("link/new.txt".into(), String::new())],
+                    ..Default::default()
+                })
+                .contains("outside the project")
+            );
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Positions found in one pass match counting from the start, UTF-16
+    /// columns included.
+    #[test]
+    fn positions_are_lines_and_utf16_columns() {
+        let text = "ab\né😀x\n\nz";
+        let at = positions(text, &[0, 3, 5, 9, 10, 12, 13, 3]);
+        let p = |b: usize| (at[&b].line, at[&b].character);
+        assert_eq!(p(0), (0, 0));
+        assert_eq!(p(3), (1, 0));
+        assert_eq!(p(5), (1, 1));
+        assert_eq!(p(9), (1, 3));
+        assert_eq!(p(10), (1, 4));
+        assert_eq!(p(12), (3, 0));
+        assert_eq!(p(13), (3, 1));
     }
 }

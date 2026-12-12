@@ -226,24 +226,26 @@ impl Guest for TextTools {
             "lorem-ipsum" => {
                 let file = event.file.as_ref().ok_or("no file is open")?;
                 // Each caret's selection replaced, the caret after it; the
-                // carets afterwards are in the new text.
-                let mut carets: Vec<Caret> = event.carets.clone();
-                carets.sort_by_key(|c| c.start);
+                // carets afterwards are in the new text, in the order given
+                // (the first is the primary one).
+                let mut order: Vec<usize> = (0..event.carets.len()).collect();
+                order.sort_by_key(|&i| event.carets[i].start);
                 let mut edits = Vec::new();
-                let mut after = Vec::new();
+                let mut after = event.carets.clone();
                 let mut shift: i64 = 0;
-                for c in &carets {
+                for i in order {
+                    let c = &event.carets[i];
                     edits.push(Edit {
                         start: c.start,
                         end: c.end,
                         text: LOREM.to_string(),
                     });
                     let at = (c.start as i64 + shift) as u32 + LOREM.len() as u32;
-                    after.push(Caret {
+                    after[i] = Caret {
                         offset: at,
                         start: at,
                         end: at,
-                    });
+                    };
                     shift += LOREM.len() as i64 - (c.end - c.start) as i64;
                 }
                 Ok(ActionOutcome {

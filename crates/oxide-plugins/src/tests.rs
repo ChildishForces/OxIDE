@@ -509,6 +509,20 @@ fn actions_update_and_act_on_carets_and_files() {
     let n = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.".len();
     let after: Vec<usize> = out.carets.unwrap().iter().map(|c| c.offset).collect();
     assert_eq!(after, [n, 2 + 2 * n]);
+    // The primary caret after a secondary one stays first.
+    let mut later = editor_event("/p/a.txt", "x\ny\n", 2..2);
+    later.carets.push(Caret {
+        offset: 0,
+        selection: 0..0,
+    });
+    let after: Vec<usize> = (lorem.run)(&later)
+        .unwrap()
+        .carets
+        .unwrap()
+        .iter()
+        .map(|c| c.offset)
+        .collect();
+    assert_eq!(after, [2 + 2 * n, n]);
 }
 
 /// A component built against 1.0 (Text Tools before it took the world
