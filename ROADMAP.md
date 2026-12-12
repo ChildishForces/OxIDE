@@ -136,7 +136,56 @@ Low gaps placed here by S19 (D-918):
 
 ## Plugins
 
+**Goal:** a plugin API that covers what IntelliJ's extension points do for a language, an inspection or a tool, inside D-043's sandbox (D-1797045893).
+
+**Notes:** **ADR 0025 (proposed) waits on the maintainers:** how capabilities are granted (A), how the WIT grows (B) and plugin prompts before the component API (C). Items marked *(ADR 0025)* wait on it; the rest follow ADR 0018's rule (a contribution goes into `LanguageContributions` first, then the manifest or WIT). Each item is its own PR, documented in `docs/plugins.md`, with an example in `plugins/` where it's code.
+
 - [ ] A design system and a public component API for plugins' UI, starting with an ADR (maintainer, D-061).
+
+### 1. v1's code made first-class, and data mirrored
+
+- [ ] Quick fixes on a plugin's problems: titled edits, offered by ⌥Enter and the Problems view (IntelliJ's `LocalQuickFix`).
+- [ ] Plugin inspections in D-710's catalogue: listed in Settings ▸ Editor ▸ Inspections with a default severity, turned off or re-ranked there, suppressed with `noinspection`, and run by Inspect Code. Weak warnings drawn as weak warnings.
+- [ ] Actions as IntelliJ's `AnAction`: an `update` step deciding whether they're enabled, the editor's and Project view's context menus, Generate and toolbars as places, every caret, the language and project root in the context, and edits to several files at once.
+- [ ] Plugin settings: `[[setting]]` in the manifest as `SettingDef`s, shown under Settings ▸ Plugins ▸ the plugin and passed to its calls; a small key-value store per plugin for state.
+- [ ] Data contributions mirrored in the manifest: file types by name and `#!` (`file_types`), New ▸ file kinds and project templates, live templates and postfix templates, typed pairs, dictionary words, documentation pages, a debug adapter (consented like a server), server requests and Optimize Imports' action, Terminal commands.
+- [ ] Coding agents from a plugin: an ACP agent's command line as `[[agent]]`, consented like a server (ADR 0014's agents as data).
+
+### 2. Reading the project *(ADR 0025)*
+
+- [ ] Documents and syntax trees as WIT resources, not copied text: tree-sitter queries run by the host (D-043's rule).
+- [ ] The project's files read only: list, read, and search through the trigram index.
+- [ ] Events: a file opened, changed or saved; the project opened; a commit about to be made (`commit_checks`, IntelliJ's `CheckinHandler`).
+
+### 3. Language features in code *(ADR 0025, B)*
+
+- [ ] Annotators: styled ranges from code, drawn over the grammar's colors (IntelliJ's `Annotator`).
+- [ ] Completion (`CompletionContributor`), merged with the server's.
+- [ ] Inlay hints, gutter markers and documentation (`InlayHintsProvider`, `LineMarkerProvider`, `DocumentationProvider`).
+- [ ] Go to declaration and references (`GotoDeclarationHandler`, `ReferenceContributor`).
+- [ ] Typing handlers (Enter, typed characters; `keys`), paste and drop handlers.
+- [ ] Formatting: an external formatter's command as data, then a formatter in code.
+
+### 4. Run, debug and test *(ADR 0025, A)*
+
+- [ ] Run configuration templates and runnables (`config_types`, `runnables`; IntelliJ's `ConfigurationType`, `RunConfigurationProducer`).
+- [ ] Test output readers for the test tree (IntelliJ's SM test runner's converters).
+
+### 5. Profiles *(ADR 0025, A)*
+
+- [ ] Detecting a project by its marker files as data, with excluded folders, nested files, folder kinds and project-file icons.
+- [ ] Profiles in code: project sync, Run Anything, a REPL, Build, libraries, background tasks.
+
+### 6. Prompts *(ADR 0025, C)*
+
+- [ ] Notifications with actions, a text prompt, a choose-from-list popup and progress, drawn by the host.
+
+### 7. Lifecycle
+
+- [ ] The OxIDE versions a plugin works with (`oxide = ">=…"`, IntelliJ's `since-build`), refused with the reason in Settings ▸ Plugins.
+- [ ] Dependencies on other plugins, required and optional.
+- [ ] Installing, removing and switching plugins without rebuilding the window: the language API's leaked `&'static str`s go first (D-378).
+- [ ] Metadata for the marketplace and notices: icon, vendor, homepage, license.
 - [ ] **On hold:** OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567). The native interface (C ABI or Rust ABI) is undecided; a Rust-dylib spike comes first.
 
 ## Small follow-ups
