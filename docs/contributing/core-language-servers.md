@@ -76,7 +76,7 @@ The workbench's `Analysis` runs one server per (server, workspace root), started
 
 - **Diagnostics apply to the document version on screen, completion to the same caret and version, formatting to the version asked, semantic tokens only to the version last sent with no unsent edits.** Cancel superseded requests (D-068, D-076, D-078, D-124).
 - **Requests made by actions** (navigation, Parameter Info, references) are queued and sent right after the frame's `didChange`, never from the key handler or `wake`, so the server never sees a position in text it doesn't have yet (D-082, D-090).
-- **Plugin inspections' problems** go through `Analysis::set_inspected`, shown with a server's diagnostics or alone, and apply only to the text version they were computed for (D-380).
+- **Plugin inspections' problems** go through the local runner like OxIDE's own (`Analysis::set_local`, one source per inspection, its id), shown with a server's diagnostics or alone, and apply only to the text version and profile generation they were computed for (D-380, D-1797086985).
 - **Theme switches:** `Analysis::theme_changed` drops semantic styles and asks servers for tokens again (D-339).
 
 ## Diagnostics

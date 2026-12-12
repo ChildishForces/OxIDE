@@ -35243,9 +35243,19 @@ impl Workbench {
         // Inspect Code's hidden editors (D-712).
         docs.extend(self.inspection_docs());
         let resolver = self.analysis.resolver.clone();
-        let (done, due) =
-            self.local_runner
-                .step(tree, &docs, &self.root_dir, &resolver, self.waker.as_ref());
+        // An Inspect Code run's files are inspected with its profile too.
+        let run = self
+            .inspect_run
+            .as_ref()
+            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?)));
+        let (done, due) = self.local_runner.step(
+            tree,
+            &docs,
+            &self.root_dir,
+            &resolver,
+            run.as_ref().map(|(e, r)| (e.as_slice(), r)),
+            self.waker.as_ref(),
+        );
         for (editor, sources) in done {
             for (source, diags) in sources {
                 self.analysis.set_local(tree, editor, source, diags);

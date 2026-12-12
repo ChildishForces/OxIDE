@@ -908,6 +908,7 @@ fn inspection(
 ) -> oxide_workbench::inspections::InspectionContribution {
     use oxide_workbench::inspections::{Found, InspectionDef, Level};
     let full = format!("plugin.{}.{}", m.id, i.id);
+    let source = full.clone();
     let mut def = InspectionDef::new(full.clone(), i.name.clone(), &["Plugins", &m.name]);
     def.description = i.description.clone();
     def.level = match i.level.as_deref() {
@@ -950,7 +951,10 @@ fn inspection(
     oxide_workbench::inspections::InspectionContribution {
         extensions: leak_all(&i.extensions),
         defs: vec![def],
-        local: Some((leak(&i.name), pass)),
+        // Its problems' source is its id, one of its own: a source's
+        // problems are replaced as a whole, so two inspections of one
+        // name mustn't share one.
+        local: Some((leak(&source), pass)),
         ..Default::default()
     }
 }
