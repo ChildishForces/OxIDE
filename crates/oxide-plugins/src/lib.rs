@@ -40,6 +40,10 @@ pub struct Plugin {
     /// missing, off or can't load itself. Listed with the reason, never
     /// loaded.
     pub unavailable: Option<String>,
+    /// Whether `unavailable` is only for a plugin it requires: turning
+    /// those on may help, unlike its own failure (another OxIDE's, its
+    /// component).
+    pub by_dependency: bool,
 }
 
 impl Plugin {
@@ -100,12 +104,11 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                // Not a hidden folder: an install being unpacked
-                // (`.installing-<pid>`, perhaps left by one cut short)
-                // isn't a plugin until it's moved into place.
+                // Not an install being unpacked (perhaps left by one cut
+                // short): it isn't a plugin until it's moved into place.
                 .filter(|p| {
                     !p.file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                        .is_some_and(|n| n.to_string_lossy().starts_with(manage::STAGING))
                 })
                 .filter(|p| p.join("plugin.toml").is_file())
                 .collect();
@@ -123,6 +126,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 component: None,
                 enabled: true,
                 unavailable: None,
+                by_dependency: false,
             };
             let id = p.id();
             if found.iter().any(|f| f.id() == id) {
@@ -198,6 +202,7 @@ fn with_dependencies(mut found: Vec<Plugin>) -> Vec<Plugin> {
             });
             if why.is_some() {
                 found[i].unavailable = why;
+                found[i].by_dependency = true;
                 changed = true;
             }
         }

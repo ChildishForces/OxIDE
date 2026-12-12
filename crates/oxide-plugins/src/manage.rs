@@ -61,7 +61,11 @@ impl Manager {
                     contributes: summary(p),
                     error: p.manifest.as_ref().err().cloned().or(p.unavailable.clone()),
                     enabled: p.enabled,
-                    requires_off: crate::required_off(&plugins, &p.id())
+                    // Only when its own failure isn't what stops it:
+                    // turning those on can't make another OxIDE's load.
+                    requires_off: (p.unavailable.is_none() || p.by_dependency)
+                        .then(|| crate::required_off(&plugins, &p.id()))
+                        .unwrap_or_default()
                         .iter()
                         .map(|id| name_of(id))
                         .collect(),
@@ -166,7 +170,7 @@ impl PluginManager for Manager {
 /// Unpack `file` into `dir`/<its id>; returns its name.
 pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let staging = dir.join(format!(".installing-{}", std::process::id()));
+    let staging = dir.join(format!("{STAGING}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     let r = unpack(file, &staging).and_then(|root| {
         let text = std::fs::read_to_string(root.join("plugin.toml"))
@@ -225,6 +229,11 @@ fn unpack(file: &Path, into: &Path) -> Result<PathBuf, String> {
         _ => Err("no plugin.toml in it".into()),
     }
 }
+
+/// Where an install is unpacked, in the plugins folder, before it's
+/// moved into place: `.installing-<pid>`. No plugin id starts so (an id
+/// may start with a dot, but not with this), and discovery skips it.
+pub(crate) const STAGING: &str = ".installing-";
 
 /// The most an icon may be: far more than any toolbar-sized SVG needs.
 const ICON_LIMIT: u64 = 256 * 1024;
@@ -336,10 +345,20 @@ mod tests {
         // An install cut short, unpacked but not moved into place: not
         // discovered, so it can't claim an id.
         std::fs::create_dir_all(dir.join(".installing-1")).unwrap();
+        std::fs::create_dir_all(dir.join(".dotted")).unwrap();
+        std::fs::write(
+            dir.join(".dotted/plugin.toml"),
+            "id = \".dotted\"\nname = \"D\"\nversion = \"1\"\n",
+        )
+        .unwrap();
         std::fs::write(dir.join(".installing-1/plugin.toml"), MANIFEST).unwrap();
         let found = discover(std::slice::from_ref(&dir), &State::default());
         let old = found.iter().find(|p| p.id() == "old").unwrap();
         assert!(!found.iter().any(|p| p.dir.ends_with(".installing-1")));
+        // Another folder starting with a dot is a plugin like any (an id
+        // may start with one).
+        assert!(found.iter().any(|p| p.id() == ".dotted"), "{found:?}");
+        std::fs::remove_dir_all(dir.join(".dotted")).unwrap();
         assert!(old.enabled && !old.active());
         let m = Manager {
             dir: Some(dir.clone()),
