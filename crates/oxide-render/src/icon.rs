@@ -78,10 +78,23 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
+/// How an icon's SVG is parsed: an `<image>` may embed its picture as a
+/// `data:` URL, but never names a file. Icons come from plugins too, and a
+/// path such as `/dev/zero` would be read without end.
+fn options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
+}
+
 impl Icon {
     /// Parse SVG source. `None` if it isn't valid SVG.
     pub fn from_svg(svg: &[u8]) -> Option<Self> {
-        let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
+        let tree = resvg::usvg::Tree::from_data(svg, &options()).ok()?;
         Some(Self {
             id: fnv(svg),
             tree: Arc::new(tree),
@@ -100,13 +113,7 @@ impl Icon {
         let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
         let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).clone();
         let recolored = (!palette.is_empty())
-            .then(|| {
-                resvg::usvg::Tree::from_data(
-                    &recolor(&self.svg, &palette),
-                    &resvg::usvg::Options::default(),
-                )
-                .ok()
-            })
+            .then(|| resvg::usvg::Tree::from_data(&recolor(&self.svg, &palette), &options()).ok())
             .flatten();
         let tree = recolored.as_ref().unwrap_or(&self.tree);
         let s = tree.size();
@@ -195,6 +202,14 @@ impl TextSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_never_reads_a_file_it_names() {
+        // `/dev/zero` never ends: reading it would hang the parse.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16"><image href="/dev/zero" width="16" height="16"/><image xlink:href="file:///dev/zero" width="16" height="16"/><rect width="4" height="4" fill="white"/></svg>"#;
+        let icon = Icon::from_svg(svg).expect("still an icon");
+        assert!(icon.rasterize(16).is_some());
+    }
 
     #[test]
     fn recolors_whole_hex_colours_in_any_case() {

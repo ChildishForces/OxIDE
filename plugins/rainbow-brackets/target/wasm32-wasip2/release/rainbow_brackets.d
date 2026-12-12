@@ -1,1 +1,0 @@
-/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/wasm32-wasip2/release/rainbow_brackets.wasm: /Users/chris/Development/OxIDE/plugins/rainbow-brackets/src/lib.rs /Users/chris/Development/OxIDE/wit/oxide-plugin.wit

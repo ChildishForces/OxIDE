@@ -100,6 +100,13 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
+                // Not a hidden folder: an install being unpacked
+                // (`.installing-<pid>`, perhaps left by one cut short)
+                // isn't a plugin until it's moved into place.
+                .filter(|p| {
+                    !p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
                 .filter(|p| p.join("plugin.toml").is_file())
                 .collect();
             v.sort();

@@ -44,6 +44,11 @@ pub struct PluginInfo {
 /// Lists, switches, removes and installs plugins.
 pub trait PluginManager {
     fn list(&self) -> Vec<PluginInfo>;
+    /// The same rows without their icons: for asking what's installed and
+    /// whether it loads, which shouldn't read any plugin's artwork.
+    fn status(&self) -> Vec<PluginInfo> {
+        self.list()
+    }
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String>;
     /// Delete an installed plugin (and forget the answers about running its
     /// programs).
@@ -351,6 +356,7 @@ impl PluginsPage {
                     tree.add_child(
                         line,
                         Link::new("Homepage")
+                            .focusable()
                             .on_click(move |_| r.borrow_mut().push(Req::Open(url.clone()))),
                     );
                 }

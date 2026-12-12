@@ -396,7 +396,11 @@ impl Manifest {
             return Err(format!("homepage {h:?}: an http(s) address"));
         }
         if let Some(i) = &self.icon
-            && (i.is_empty() || i.contains("..") || i.starts_with('/') || !i.ends_with(".svg"))
+            && (i.is_empty()
+                || i.contains("..")
+                || i.starts_with('/')
+                || i.contains([':', '\\'])
+                || !i.ends_with(".svg"))
         {
             return Err(format!("icon {i:?}: an SVG file in the plugin's folder"));
         }
@@ -580,6 +584,12 @@ settings = { enable_snippets = true }
         let bad = |extra: &str| Manifest::parse(&format!("{base}{extra}\n")).unwrap_err();
         assert!(bad("homepage = \"javascript:alert(1)\"").contains("homepage"));
         assert!(bad("icon = \"../icon.svg\"").contains("icon"));
+        // Windows would read these outside the folder (or over the network).
+        assert!(bad("icon = \"/icon.svg\"").contains("icon"));
+        assert!(bad("icon = '\\\\\\\\host\\\\share\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:\\\\x\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:icon.svg'").contains("icon"));
+        assert!(bad("icon = 'art\\\\icon.svg'").contains("icon"));
         assert!(bad("icon = \"icon.png\"").contains("icon"));
         assert!(bad("license = \" \"").contains("license"));
     }
