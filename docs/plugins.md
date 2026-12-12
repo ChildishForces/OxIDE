@@ -36,13 +36,13 @@ my-plugin/
 id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
-oxide = ">=0.3"             # the OxIDE versions it works with; default: any
+oxide = ">=0.2"             # the OxIDE versions it works with (a Cargo-style range); default: any
 vendor = "You"              # who publishes it
 homepage = "https://example.com/zig-plugin"  # http(s) only
 license = "MIT OR Apache-2.0"  # an SPDX expression
 icon = "icon.svg"           # an SVG in its folder, shown at 32 px
 depends = ["lsp-tools"]     # plugins it needs: it doesn't load without them
-optional_depends = ["zig"]  # plugins it works with if they're there
+optional_depends = ["rainbow-brackets"]  # plugins it works with if they're there
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
@@ -179,7 +179,7 @@ description = "TODO and FIXME comments."   # Settings' description pane
 level = "weak_warning"      # error, warning (default), weak_warning or information
 enabled = true              # on to start with (default)
 fix_all = true              # ⌥⏎ offers Fix all (default); false if a fix needs a choice
-cleanup = false             # Code Cleanup applies its fixes (default false)
+cleanup = false             # Code Cleanup applies its fixes too (default false; needs fix_all)
 extensions = []             # the files it looks at; all if empty
 
 [[action]]
@@ -195,7 +195,7 @@ extensions = []             # the files it applies to; all if empty
 
 An inspection is one of OxIDE's own, as `plugin.<id>.<inspection id>` (`plugin.text-tools.todo`): it's listed in **Settings ▸ Editor ▸ Inspections** under **Plugins ▸** your plugin's name, where the user turns it off or changes its severity; ⌥⏎ on a problem offers to suppress it with a `noinspection plugin.text-tools.todo` comment or to disable it; and **Code ▸ Inspect Code…** runs it over the project. Its problems take the inspection's severity, `level` until the user changes it.
 
-A problem can carry quick fixes (code implementing the world `inspector`, 1.3). ⌥⏎ on the problem, or **Show Quick Fixes** in the Problems tool window, lists each by its title with a preview of what it changes, and applies it as one undo step. Under it, **Fix all '…' problems in file** applies each problem's first fix, unless `fix_all = false`; with `cleanup = true`, **Code ▸ Code Cleanup…** applies them too.
+A problem can carry quick fixes (code implementing the world `inspector`, 1.3). ⌥⏎ on the problem, or **Show Quick Fixes** in the Problems tool window, lists each by its title with a preview of what it changes, and applies it as one undo step. Under it, **Fix all '…' problems in file** applies each problem's first fix, unless `fix_all = false` (for fixes that need a choice); with `cleanup = true`, **Code ▸ Code Cleanup…** applies them too, which `fix_all = false` doesn't allow (the manifest says so).
 
 Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`, and in their `places`:
 
@@ -378,7 +378,7 @@ A project can name the plugins it needs in `.oxide/plugins.toml`, committed with
 required = ["zig", "gleam"]
 ```
 
-When it opens, a notification names those that aren't installed or are turned off, with **Turn Them On** (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
+When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
 
 ## Not yet (later versions)
 

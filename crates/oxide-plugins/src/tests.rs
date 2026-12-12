@@ -179,8 +179,9 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 2);
     assert_eq!(&text[found[0].range.clone()], "TODO: tidy up");
     assert_eq!(found[0].id, "plugin.text-tools.todo");
-    // Its quick fixes (the world `inspector`, 1.3): the comment's line
-    // removed whole, a trailing comment cut off its line.
+    // Its quick fixes (the world `inspector`, 1.3): a comment that is
+    // its whole line is removed with it; one after code has no fix (where
+    // it starts can't be told without the language), though it's found.
     let edits = |f: &oxide_workbench::inspections::Found| {
         assert_eq!(f.fixes.len(), 1);
         assert_eq!(f.fixes[0].title, "Remove the comment");
@@ -191,8 +192,19 @@ fn a_component_inspects_and_acts() {
     };
     assert_eq!(edits(&found[0]), [(12..33, String::new())]);
     assert_eq!(&text[12..33], "    // TODO: tidy up\n");
-    let e = edits(&found[1]);
-    assert_eq!(&text[e[0].0.clone()], " # not a comment TODO");
+    assert!(found[1].fixes.is_empty());
+    let tricky = "i--; // TODO later\nlet s = \"http://x\"; // TODO later\nlet x = 1; /* TODO explain */ use_value(x);\n";
+    let found = inspect_with(&ext.inspections[0], tricky);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|f| f.fixes.is_empty()));
+    // A block comment alone on its line, closed there: removed; one that
+    // goes on to the next line: kept.
+    let blocks = "/* TODO a */\n/* TODO b\n */\n<!-- TODO c -->\n";
+    let found = inspect_with(&ext.inspections[0], blocks);
+    assert_eq!(found.len(), 3);
+    assert_eq!(edits(&found[0]), [(0..13, String::new())]);
+    assert!(found[1].fixes.is_empty());
+    assert_eq!(&blocks[edits(&found[2])[0].0.clone()], "<!-- TODO c -->\n");
     // Fix All, not Code Cleanup, unless the manifest says otherwise.
     assert!(def.batch);
     assert!(!def.cleanup);
@@ -564,11 +576,16 @@ fn code_is_what_was_activated() {
         let ext = extensions_cached_in(&plugins, None);
         assert_eq!(inspect_with(&ext.inspections[0], "// TODO").len(), 1);
     }
-    // Found again (Apply Now): the new bytes, which don't load, so it
-    // finds nothing.
+    // Found again (Apply Now): the new bytes aren't a component, so the
+    // plugin can't load, says why, and contributes nothing.
     let again = discover(std::slice::from_ref(&dir), &State::default());
-    let ext = extensions_cached_in(&again, None);
-    assert!(inspect_with(&ext.inspections[0], "// TODO").is_empty());
+    assert!(
+        again[0]
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("not a WebAssembly component"))
+    );
+    assert!(extensions_cached_in(&again, None).inspections.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -632,5 +649,56 @@ fn dependencies_settle_who_loads_and_in_what_order() {
     // Turning "a-top" on turns on what it requires, through the chain.
     assert_eq!(required_off(&off, "a-top"), ["base"]);
     assert!(required_off(&all, "a-top").is_empty());
+
+    // "base"'s component isn't one: it can't load, so neither can what
+    // requires it, and those optionally after it still do.
+    plugin("base", "component = \"base.wasm\"\n");
+    std::fs::write(dir.join("base/base.wasm"), b"not wasm").unwrap();
+    let broken = discover(std::slice::from_ref(&dir), &State::default());
+    assert!(
+        why(&broken, "base")
+            .unwrap()
+            .starts_with("its component can't load: ")
+    );
+    assert_eq!(
+        why(&broken, "mid").as_deref(),
+        Some("needs BASE, which can't load")
+    );
+    assert_eq!(why(&broken, "opt"), None);
+    assert!(broken.iter().all(|p| p.component.is_none()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plugins that name each other (a cycle) keep the order they were found
+/// in, after what the cycle depends on, so the first found still owns a
+/// key both give.
+#[test]
+fn a_dependency_cycle_keeps_the_order_found() {
+    let deps = |e: &[&[usize]]| dependency_order(&e.iter().map(|d| d.to_vec()).collect::<Vec<_>>());
+    // 0 ⇄ 1: found order.
+    assert_eq!(deps(&[&[1], &[0]]), [0, 1]);
+    // 0 → 1 → 2 → 1, and 1 → 3: 3 first, the cycle {1, 2} in order, then 0.
+    assert_eq!(deps(&[&[1], &[2, 3], &[1], &[]]), [3, 1, 2, 0]);
+    // A chain: dependencies first.
+    assert_eq!(deps(&[&[1], &[2], &[]]), [2, 1, 0]);
+    // Independent ones keep the order found.
+    assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
+}
+
+/// A fix's edits apply together only if none overlaps the next and no two
+/// share a start (an insertion before a replacement there).
+#[test]
+fn a_fix_s_edits_are_apart() {
+    let e = |a: usize, b: usize| (a..b, String::from("x"));
+    assert!(edits_apart(&[e(0, 1), e(1, 2)]));
+    assert!(edits_apart(&[e(0, 0), e(1, 1)]));
+    assert!(!edits_apart(&[e(0, 2), e(1, 3)]), "overlap");
+    assert!(
+        !edits_apart(&[e(0, 0), e(0, 1)]),
+        "an insertion at a replacement's start"
+    );
+    assert!(
+        !edits_apart(&[e(3, 3), e(3, 3)]),
+        "two insertions at one place"
+    );
 }

@@ -11357,7 +11357,7 @@ impl Workbench {
     }
 
     /// The project's required plugins (S21), checked once: a notification
-    /// for those not installed or turned off.
+    /// for those not installed, turned off or unable to load.
     fn check_required_plugins(&mut self) {
         if self.required_checked || !self.persist {
             return;
@@ -11370,12 +11370,12 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let (absent, off) = required_plugins::missing(&req, &m.list());
-        let Some(text) = required_plugins::notice(&absent, &off) else {
+        let missing = required_plugins::missing(&req, &m.status());
+        let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
-        self.required_off = off.iter().map(|(id, _)| id.clone()).collect();
-        let actions = if off.is_empty() {
+        self.required_off = missing.off.iter().map(|(id, _)| id.clone()).collect();
+        let actions = if missing.off.is_empty() {
             vec!["Open Plugins".to_string()]
         } else {
             vec!["Turn Them On".to_string(), "Open Plugins".to_string()]
@@ -35341,9 +35341,19 @@ impl Workbench {
         // Inspect Code's hidden editors (D-712).
         docs.extend(self.inspection_docs());
         let resolver = self.analysis.resolver.clone();
-        let (done, due) =
-            self.local_runner
-                .step(tree, &docs, &self.root_dir, &resolver, self.waker.as_ref());
+        // An Inspect Code run's files are inspected with its profile too.
+        let run = self
+            .inspect_run
+            .as_ref()
+            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?)));
+        let (done, due) = self.local_runner.step(
+            tree,
+            &docs,
+            &self.root_dir,
+            &resolver,
+            run.as_ref().map(|(e, r)| (e.as_slice(), r)),
+            self.waker.as_ref(),
+        );
         for (editor, sources) in done {
             for (source, diags) in sources {
                 self.analysis.set_local(tree, editor, source, diags);

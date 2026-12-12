@@ -37,12 +37,14 @@ use oxide::plugin::types::{ActionPlace, Caret, Edit, FileEdit, Fix, GivenFile, S
 struct TextTools;
 
 /// A TODO or FIXME comment: the problem's range, its message, and the
-/// comment's range with the line's own (to remove it).
+/// line to remove when the comment is all of it (else no fix: where a
+/// comment starts mid-line can't be told without the language, as in
+/// `i--; // TODO` or `"http://x"`).
 struct Todo {
     start: usize,
     end: usize,
     message: String,
-    remove: (usize, usize),
+    remove: Option<(usize, usize)>,
 }
 
 fn todos(text: &str) -> Vec<Todo> {
@@ -67,13 +69,24 @@ fn todos(text: &str) -> Vec<Todo> {
                 if let Some(i) = line[c..].find(word) {
                     let start = at + c + i;
                     let end = at + line.trim_end().len();
-                    // The whole line if the comment is all of it, else the
-                    // comment and the spaces before it.
-                    let remove = if line[..c].trim().is_empty() {
-                        (at, at + line.len())
-                    } else {
-                        (at + line[..c].trim_end().len(), end)
+                    // The whole line, if the comment is all of it: it starts
+                    // the line, and a block comment ends on it with nothing
+                    // after.
+                    let rest = &line[c..];
+                    let closes = |open: &str, close: &str| {
+                        rest[open.len()..]
+                            .find(close)
+                            .is_some_and(|e| rest[open.len() + e + close.len()..].trim().is_empty())
                     };
+                    let whole = line[..c].trim().is_empty()
+                        && if rest.starts_with("/*") {
+                            closes("/*", "*/")
+                        } else if rest.starts_with("<!--") {
+                            closes("<!--", "-->")
+                        } else {
+                            true
+                        };
+                    let remove = whole.then_some((at, at + line.len()));
                     out.push(Todo {
                         start,
                         end: end.max(start + word.len()),
@@ -115,14 +128,18 @@ impl Guest for TextTools {
                 start: t.start as u32,
                 end: t.end as u32,
                 message: t.message,
-                fixes: vec![Fix {
-                    title: "Remove the comment".to_string(),
-                    edits: vec![Edit {
-                        start: t.remove.0 as u32,
-                        end: t.remove.1 as u32,
-                        text: String::new(),
-                    }],
-                }],
+                fixes: t
+                    .remove
+                    .map(|(start, end)| Fix {
+                        title: "Remove the comment".to_string(),
+                        edits: vec![Edit {
+                            start: start as u32,
+                            end: end as u32,
+                            text: String::new(),
+                        }],
+                    })
+                    .into_iter()
+                    .collect(),
             })
             .collect()
     }

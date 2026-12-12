@@ -297,6 +297,8 @@ pub struct InspectionDef {
     #[serde(default)]
     pub fix_all: Option<bool>,
     /// Code Cleanup applies its problems' first fixes (default false).
+    /// Applying them without a choice is what `fix_all` allows, so this
+    /// needs it on.
     #[serde(default)]
     pub cleanup: Option<bool>,
     /// The files it looks at (all, if empty).
@@ -343,7 +345,13 @@ pub const ACTION_PLACES: [&str; 4] = [
 
 /// Whether `path` names an SVG file inside the plugin's folder.
 fn svg_inside(path: &str) -> bool {
-    !(path.is_empty() || path.contains("..") || path.starts_with('/') || !path.ends_with(".svg"))
+    // Checked as text, the same on every platform: no `\\` or `:`, which
+    // Windows would read as a root, a drive or a network share.
+    !(path.is_empty()
+        || path.contains("..")
+        || path.starts_with('/')
+        || path.contains([':', '\\'])
+        || !path.ends_with(".svg"))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -476,9 +484,25 @@ impl Manifest {
         {
             return Err("inspections, actions and annotators need a component".into());
         }
-        for i in &self.inspections {
-            if !ok_id(&i.id) {
-                return Err(format!("inspection id {:?} isn't valid", i.id));
+        // An inspection's and an action's id follow the plugin's as
+        // `plugin.<plugin id>.<id>`; without a dot of their own, that's
+        // one plugin's one id (plugin ids may have dots).
+        let own_id = |s: &str| ok_id(s) && !s.contains('.');
+        for (n, i) in self.inspections.iter().enumerate() {
+            if !own_id(&i.id) {
+                return Err(format!(
+                    "inspection id {:?} isn't valid (lower case, digits, - and _)",
+                    i.id
+                ));
+            }
+            if self.inspections[..n].iter().any(|j| j.id == i.id) {
+                return Err(format!("inspection id {:?} is given twice", i.id));
+            }
+            if i.cleanup == Some(true) && i.fix_all == Some(false) {
+                return Err(format!(
+                    "inspection {}: cleanup = true applies its fixes without a choice, which fix_all = false says they need",
+                    i.id
+                ));
             }
             if let Some(l) = &i.level
                 && !["error", "warning", "weak_warning", "information"].contains(&l.as_str())
@@ -505,9 +529,15 @@ impl Manifest {
                 return Err(format!("color {k:?}: its name starts with \"{own}\""));
             }
         }
-        for a in &self.actions {
-            if !ok_id(&a.id) {
-                return Err(format!("action id {:?} isn't valid", a.id));
+        for (n, a) in self.actions.iter().enumerate() {
+            if !own_id(&a.id) {
+                return Err(format!(
+                    "action id {:?} isn't valid (lower case, digits, - and _)",
+                    a.id
+                ));
+            }
+            if self.actions[..n].iter().any(|b| b.id == a.id) {
+                return Err(format!("action id {:?} is given twice", a.id));
             }
             if let Some(m) = &a.menu
                 && !["code", "edit", "tools", "none"].contains(&m.as_str())
@@ -625,6 +655,24 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
+        // An inspection's or action's id has no dot: plugin "a.b"'s "c"
+        // and plugin "a"'s "b.c" would both be `plugin.a.b.c`.
+        let code = "component = \"c.wasm\"\n";
+        for kind in ["inspection", "action"] {
+            let field = if kind == "action" { "title" } else { "name" };
+            let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{field} = \"N\"\n");
+            let err = |body: String| Manifest::parse(&format!("id = \"a\"\n{base}{code}{body}"));
+            assert!(
+                err(one("b.c")).unwrap_err().contains("isn't valid"),
+                "{kind}"
+            );
+            assert!(
+                err(format!("{}{}", one("c"), one("c")))
+                    .unwrap_err()
+                    .contains("given twice"),
+                "{kind}"
+            );
+        }
     }
 
     #[test]
@@ -658,6 +706,12 @@ settings = { enable_snippets = true }
         let bad = |extra: &str| Manifest::parse(&format!("{base}{extra}\n")).unwrap_err();
         assert!(bad("homepage = \"javascript:alert(1)\"").contains("homepage"));
         assert!(bad("icon = \"../icon.svg\"").contains("icon"));
+        // Windows would read these outside the folder (or over the network).
+        assert!(bad("icon = \"/icon.svg\"").contains("icon"));
+        assert!(bad("icon = '\\\\\\\\host\\\\share\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:\\\\x\\\\icon.svg'").contains("icon"));
+        assert!(bad("icon = 'C:icon.svg'").contains("icon"));
+        assert!(bad("icon = 'art\\\\icon.svg'").contains("icon"));
         assert!(bad("icon = \"icon.png\"").contains("icon"));
         assert!(bad("license = \" \"").contains("license"));
     }
@@ -713,10 +767,19 @@ settings = { enable_snippets = true }
             (m.inspections[0].fix_all, m.inspections[0].cleanup),
             (None, None)
         );
-        let m = Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n")).unwrap();
+        let m = Manifest::parse(&format!("{base}fix_all = false\n")).unwrap();
         assert_eq!(
             (m.inspections[0].fix_all, m.inspections[0].cleanup),
-            (Some(false), Some(true))
+            (Some(false), None)
+        );
+        let m = Manifest::parse(&format!("{base}cleanup = true\n")).unwrap();
+        assert_eq!(m.inspections[0].cleanup, Some(true));
+        // Cleanup applies fixes without a choice, which `fix_all = false`
+        // says they need.
+        assert!(
+            Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n"))
+                .unwrap_err()
+                .contains("cleanup")
         );
         assert!(Manifest::parse(&format!("{base}fix_all = \"no\"\n")).is_err());
     }

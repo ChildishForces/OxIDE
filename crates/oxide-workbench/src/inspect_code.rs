@@ -134,6 +134,9 @@ pub(crate) struct InspectRun {
     /// The editors of the files opened (theirs or hidden).
     editors: Vec<(WidgetId, PathBuf)>,
     hidden: Vec<WidgetId>,
+    /// Its profile, when it isn't the window's: OxIDE's own passes run
+    /// with it too in the run's files, so what it turns on is found.
+    pub resolver: Option<std::rc::Rc<Resolver>>,
     host: Option<WidgetId>,
     since: Instant,
     saved_at: Option<Instant>,
@@ -149,6 +152,17 @@ pub(crate) struct InspectRun {
     /// rounds each editor has had (at most [`MAX_ROUNDS`]).
     stale: Option<(WidgetId, Instant)>,
     rounds: std::collections::HashMap<WidgetId, usize>,
+}
+
+impl InspectRun {
+    /// The editors of its files, each with whether it's the run's own
+    /// (hidden, opened for it).
+    pub(crate) fn editor_ids(&self) -> Vec<(WidgetId, bool)> {
+        self.editors
+            .iter()
+            .map(|(e, _)| (*e, self.hidden.contains(e)))
+            .collect()
+    }
 }
 
 /// Whether a path is a test's (Inspect Code's "Include test sources" off
@@ -624,6 +638,8 @@ impl Workbench {
             "Inspecting code"
         };
         self.inspect_status = Some(format!("{what}: finding files…"));
+        let resolver = (Store::from_settings(&self.settings).current != req.profile)
+            .then(|| std::rc::Rc::new(self.run_resolver(&req)));
         self.inspect_run = Some(InspectRun {
             req,
             stage: Stage::Collecting,
@@ -632,6 +648,7 @@ impl Workbench {
             files: Vec::new(),
             editors: Vec::new(),
             hidden: Vec::new(),
+            resolver,
             host: None,
             since: Instant::now(),
             saved_at: None,
