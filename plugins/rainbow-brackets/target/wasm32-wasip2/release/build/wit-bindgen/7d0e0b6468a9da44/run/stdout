@@ -1,2 +1,0 @@
-cargo:rustc-link-lib=static=wit_bindgen_cabi_wasip3_0_63_0
-cargo:rustc-link-search=native=/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/wasm32-wasip2/release/build/wit-bindgen/7d0e0b6468a9da44/out
