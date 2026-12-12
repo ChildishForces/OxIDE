@@ -36,12 +36,15 @@ my-plugin/
 id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
+oxide = ">=0.3"             # the OxIDE versions it works with; default: any
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
 ```
 
 Unknown keys are errors, so a misspelling is reported in Settings ▸ Plugins rather than ignored.
+
+`oxide` is a version requirement, as Cargo writes them: `">=0.3"`, or `">=0.3, <0.5"` for a range. A release candidate counts as its release (`0.3.0-rc.1` meets `>=0.3`). A plugin made for another OxIDE isn't loaded: Settings ▸ Plugins lists it with the reason ("needs OxIDE >=0.3; this is 0.2.5"), and Install from Disk refuses it, keeping the version already installed.
 
 ### A language
 
@@ -316,7 +319,7 @@ Any language that builds WebAssembly components (C, Go, JavaScript, Python throu
 
 The page lists every plugin found, with:
 - its version, description and what it adds;
-- any error in its manifest;
+- any error in its manifest, or the OxIDE versions it needs if this isn't one of them;
 - a switch to turn it on or off;
 - Show in Finder;
 - Remove, for installed plugins: it deletes the folder and forgets what the user allowed it to run.

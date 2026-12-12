@@ -181,7 +181,6 @@ Low gaps placed here by S19 (D-918):
 
 ### 7. Lifecycle
 
-- [ ] The OxIDE versions a plugin works with (`oxide = ">=…"`, IntelliJ's `since-build`), refused with the reason in Settings ▸ Plugins.
 - [ ] Dependencies on other plugins, required and optional.
 - [ ] Installing, removing and switching plugins without rebuilding the window: the language API's leaked `&'static str`s go first (D-378).
 - [ ] Metadata for the marketplace and notices: icon, vendor, homepage, license.

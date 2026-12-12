@@ -86,7 +86,12 @@ impl PluginManager for Manager {
                     version,
                     description,
                     contributes: summary(&p),
-                    error: p.manifest.as_ref().err().cloned(),
+                    error: p
+                        .manifest
+                        .as_ref()
+                        .err()
+                        .cloned()
+                        .or(p.incompatible.clone()),
                     enabled: p.enabled,
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
@@ -132,6 +137,11 @@ pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
         let text = std::fs::read_to_string(root.join("plugin.toml"))
             .map_err(|_| "no plugin.toml in it".to_string())?;
         let m = crate::Manifest::parse(&text).map_err(|e| format!("plugin.toml: {e}"))?;
+        // Made for another OxIDE: refused before it replaces one that
+        // works.
+        if let Some(why) = m.incompatible_with(crate::manifest::oxide_version()) {
+            return Err(format!("{}: {why}", m.name));
+        }
         let target = dir.join(&m.id);
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
@@ -230,6 +240,33 @@ mod tests {
                 .unwrap_err()
                 .contains("plugin.toml")
         );
+        // Made for another OxIDE: refused, and the one installed stays.
+        crate::manifest::set_oxide_version("0.2.5");
+        let future = format!("{MANIFEST}oxide = \">=999\"\n");
+        zip_of(&file, &[("plugin.toml", &future), ("future.txt", "x")]);
+        assert!(
+            install_into(&dir, &file)
+                .unwrap_err()
+                .contains("needs OxIDE >=999")
+        );
+        assert!(dir.join("demo/new.txt").is_file());
+        // One already there for another OxIDE (copied in): listed with
+        // the reason, and not loaded.
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        std::fs::write(
+            dir.join("old/plugin.toml"),
+            "id = \"old\"\nname = \"Old\"\nversion = \"1\"\noxide = \"<0.1\"\n",
+        )
+        .unwrap();
+        let found = discover(std::slice::from_ref(&dir), &State::default());
+        let old = found.iter().find(|p| p.id() == "old").unwrap();
+        assert!(old.enabled && !old.active());
+        let m = Manager {
+            dir: Some(dir.clone()),
+        };
+        let row = m.list().into_iter().find(|p| p.id == "old").unwrap();
+        assert!(row.error.unwrap().contains("needs OxIDE <0.1"));
+        m.remove("old").unwrap();
         // Listed, removable, and removed.
         let m = Manager {
             dir: Some(dir.clone()),
