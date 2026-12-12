@@ -461,6 +461,13 @@ impl Runner {
 fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
     let text = job.rope.to_string();
     let mut styled: Vec<(Range<usize>, crate::syntax_theme::Highlight)> = Vec::new();
+    // Each style key resolved once a run, for every annotator (prefix
+    // fallback included), within the run's lookup budget. A key too long
+    // is dropped before it's hashed, scanned or kept; a key past the
+    // budget isn't kept either, so the cache holds at most
+    // MAX_STYLE_LOOKUPS keys of at most MAX_STYLE_KEY bytes.
+    let mut styles: std::collections::HashMap<String, Option<Highlight>> =
+        std::collections::HashMap::new();
     let mut lookups = 0;
     for a in ext.annotators.iter().filter(|a| a.applies_to(&job.path)) {
         let kinds: Vec<&str> = a.tokens.iter().map(String::as_str).collect();
@@ -491,29 +498,26 @@ fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
                     );
                     found.truncate(room);
                 }
-                // Each key resolved once (prefix fallback included),
-                // within the run's budget; ranges checked first.
-                let mut styles: std::collections::HashMap<&str, Option<Highlight>> =
-                    std::collections::HashMap::new();
+                // Ranges checked first, then the key's length, before
+                // any lookup.
                 let mut over_budget = false;
                 for n in &found {
                     let ok = n.bytes.start < n.bytes.end
                         && n.bytes.end <= text.len()
                         && text.is_char_boundary(n.bytes.start)
                         && text.is_char_boundary(n.bytes.end);
-                    if !ok {
+                    if !ok || n.style.len() > MAX_STYLE_KEY {
                         continue;
                     }
                     let style = match styles.get(n.style.as_str()) {
                         Some(h) => *h,
                         None => {
                             let cost = n.style.matches('.').count() + 1;
-                            let h = if n.style.len() > MAX_STYLE_KEY {
-                                None
-                            } else if lookups + cost > MAX_STYLE_LOOKUPS {
+                            if lookups + cost > MAX_STYLE_LOOKUPS {
                                 over_budget = true;
-                                None
-                            } else {
+                                continue;
+                            }
+                            let h = {
                                 lookups += cost;
                                 // Colors and styles only: a comment's
                                 // style protects it from the layers above
@@ -524,7 +528,7 @@ fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
                                     ..h
                                 })
                             };
-                            styles.insert(&n.style, h);
+                            styles.insert(n.style.clone(), h);
                             h
                         }
                     };
@@ -772,6 +776,64 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
         assert_eq!(rows[0], [(0..1, keyword)]);
+    }
+
+    /// A key one annotator resolved costs nothing for the next: the
+    /// cache is the run's, not each annotator's.
+    #[test]
+    fn annotation_style_cache_is_the_runs() {
+        let annotator = |name: &str, f: AnnotateFn| AnnotatorContribution {
+            name: name.into(),
+            extensions: Vec::new(),
+            tokens: Vec::new(),
+            annotate: f,
+        };
+        let ext = Arc::new(Extensions {
+            annotators: vec![
+                annotator(
+                    "first",
+                    Arc::new(|_| {
+                        let mut out: Vec<Annotation> = (0..MAX_STYLE_LOOKUPS - 1)
+                            .map(|i| Annotation {
+                                bytes: 0..1,
+                                style: format!("k{i}"),
+                            })
+                            .collect();
+                        out.push(Annotation {
+                            bytes: 0..1,
+                            style: "keyword".into(),
+                        });
+                        Ok(out)
+                    }),
+                ),
+                annotator(
+                    "second",
+                    Arc::new(|_| {
+                        Ok(vec![Annotation {
+                            bytes: 1..2,
+                            style: "keyword".into(),
+                        }])
+                    }),
+                ),
+            ],
+            ..Extensions::default()
+        });
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let editor = tree.add(oxide_ui::kit::widgets::Panel::new(
+            oxide_ui::kit::taffy::Style::default(),
+        ));
+        let job = AnnotateJob {
+            editor,
+            path: PathBuf::from("/p/a.x"),
+            version: 1,
+            rope: oxide_syntax::Rope::from_str("ab"),
+            tree: None,
+        };
+        let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
+        assert_eq!(
+            annotate_rows(&ext, &job)[0],
+            [(0..1, keyword), (1..2, keyword)]
+        );
     }
 
     #[test]
