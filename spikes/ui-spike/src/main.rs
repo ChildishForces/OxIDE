@@ -514,6 +514,20 @@ mod verify {
                     t.key_event(&Event::Ime(Ime::Commit("go".into())));
                 }),
             ),
+            // The field's caret and selection repaint it (issue #37,
+            // D-1797036962): one character each.
+            (
+                "speed search caret ←",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LEFT);
+                }),
+            ),
+            (
+                "speed search ⇧← selects",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LEFT_SEL);
+                }),
+            ),
         ];
 
         let mut ok = true;

@@ -691,6 +691,23 @@ impl TextInput {
         style: &TextStyle,
         color: Color,
     ) -> ShapedLine {
+        self.paint_with_caret(scene, text, scale, origin, style, color, true)
+    }
+
+    /// [`paint`](Self::paint), drawing the caret only when `show_caret`
+    /// (a blink's off phase, or the field unfocused). `caret_rect` is
+    /// kept either way, for IME.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_with_caret(
+        &mut self,
+        scene: &mut Scene,
+        text: &mut TextSystem,
+        scale: f32,
+        origin: (f32, f32),
+        style: &TextStyle,
+        color: Color,
+        show_caret: bool,
+    ) -> ShapedLine {
         let (display, preedit, caret) = self.display();
         let line = shape(text, &display, style, color, scale);
         let s = scale;
@@ -714,7 +731,9 @@ impl TextInput {
         }
         let cx_ = origin.0 + line.x_for_byte(caret) / s;
         self.caret_rect = Rect::new(cx_, origin.1 + 2.0, 1.5, h - 4.0);
-        scene.quad(Quad::fill(self.caret_rect, theme::CARET.get()));
+        if show_caret {
+            scene.quad(Quad::fill(self.caret_rect, theme::CARET.get()));
+        }
         line
     }
 }

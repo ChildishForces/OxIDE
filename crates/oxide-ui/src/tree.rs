@@ -1065,6 +1065,12 @@ pub struct TreeView {
     /// Whether the current query matches any row; updated on each edit so
     /// painting never scans all rows.
     search_matched: bool,
+    /// When the search field's caret blink last restarted.
+    blink_epoch: std::time::Instant,
+    /// Whether the search field was last drawn focused (the tree and its
+    /// window): the blink restarts when it becomes so, the window's
+    /// return included, which sends the tree no `FocusGained`.
+    search_drawn_focused: bool,
     /// Speed search looks in closed folders too, opening them to show a
     /// match (IntelliJ's Project view; `search_collapsed`, D-1797036983).
     search_collapsed: bool,
@@ -1297,6 +1303,9 @@ struct ViewState {
     rows: usize,
     query: Option<String>,
     preedit: bool,
+    /// The search field's caret and selection anchor: moving either
+    /// repaints the field (D-067).
+    search_caret: Option<(usize, Option<usize>)>,
     /// First row whose contents changed (expand/collapse), if any.
     changed_from: Option<usize>,
 }
@@ -1320,6 +1329,8 @@ impl TreeView {
             label_scale: 0.0,
             search: None,
             search_matched: true,
+            blink_epoch: std::time::Instant::now(),
+            search_drawn_focused: false,
             search_collapsed: false,
             search_opened: false,
             bounds: Rect::default(),
@@ -2288,6 +2299,12 @@ impl TreeView {
         self.scroll < self.max_scroll() - 0.5
     }
 
+    /// The search field (under the inset), whether or not it shows.
+    fn search_field_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y + self.inset_top, b.w, SEARCH_HEIGHT)
+    }
+
     /// Above the rows: the search field (under the inset) while it shows.
     fn search_height(&self) -> f32 {
         if self.search.is_some() {
@@ -2654,6 +2671,7 @@ impl TreeView {
             rows: self.rows.len(),
             query: self.search.as_ref().map(|s| s.text.clone()),
             preedit: self.search.as_ref().is_some_and(|s| s.preedit.is_some()),
+            search_caret: self.search.as_ref().map(|s| (s.caret, s.anchor)),
             changed_from,
         }
     }
@@ -2666,6 +2684,13 @@ impl TreeView {
         changed_from: Option<usize>,
     ) {
         let after = self.state(changed_from);
+        if after.query != before.query
+            || after.preedit != before.preedit
+            || after.search_caret != before.search_caret
+        {
+            // Typing or moving the caret shows it solid again.
+            self.blink_epoch = std::time::Instant::now();
+        }
         if std::mem::take(&mut self.search_opened) {
             // The search opened folders (D-1797036983): the rows below moved.
             cx.set_needs_display();
@@ -2680,6 +2705,10 @@ impl TreeView {
             // The field and every visible row's highlights.
             cx.set_needs_display();
             return;
+        }
+        if after.search_caret != before.search_caret {
+            // The caret moved or the selection changed: just the field.
+            cx.set_needs_display_in(self.search_field_rect());
         }
         if let Some(row) = changed_from {
             self.damage(cx, self.rows_from(row));
@@ -2948,11 +2977,11 @@ impl Widget for TreeView {
         }
         let details_left = self.details_left(bounds);
 
+        let field = self.search_field_rect();
         if let Some(search) = &mut self.search {
             // "Search for: <query>", red-tinted when nothing matches.
             let matched = search.text.is_empty() || self.search_matched;
-            let fy = bounds.y + self.inset_top;
-            let field = Rect::new(bounds.x, fy, bounds.w, SEARCH_HEIGHT);
+            let fy = field.y;
             cx.scene.quad(Quad::fill(
                 field,
                 if matched {
@@ -2970,13 +2999,27 @@ impl Widget for TreeView {
                     .shape_line("Search for:", &[], theme::TEXT_MUTED.get(), &self.style, s);
             let ty = fy + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
-            search.paint(
+            // The caret blinks while the tree has the focus (D-1797036962).
+            let mut show_caret = false;
+            if focused && !self.search_drawn_focused {
+                // Back from another window or app: the caret shows solid.
+                self.blink_epoch = std::time::Instant::now();
+            }
+            self.search_drawn_focused = focused;
+            if focused {
+                let blink = theme::motion::CARET_BLINK;
+                let phase = self.blink_epoch.elapsed().as_millis() / blink.as_millis();
+                show_caret = phase.is_multiple_of(2);
+                cx.set_needs_display_in_at(field, self.blink_epoch + blink * (phase as u32 + 1));
+            }
+            search.paint_with_caret(
                 cx.scene,
                 cx.text,
                 s,
                 (bounds.x + 16.0 + label.width / s, ty),
                 &self.style,
                 theme::TEXT.get(),
+                show_caret,
             );
         }
 
@@ -3615,6 +3658,11 @@ impl Widget for TreeView {
             Event::Ime(ime) => self.search_input(&WindowEvent::Ime(ime.clone())),
             Event::FocusGained | Event::FocusLost => {
                 cx.set_needs_display_in(self.row_rect(self.selected));
+                if self.search.is_some() {
+                    // The caret shows (solid at first) or goes.
+                    self.blink_epoch = std::time::Instant::now();
+                    cx.set_needs_display_in(self.search_field_rect());
+                }
                 true
             }
             _ => false,
@@ -4145,6 +4193,89 @@ mod tests {
         t.perform_action(&actions::MOVE_UP);
         t.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(*opened.borrow(), [1]);
+    }
+
+    /// Moving the speed search's caret, or selecting in it, repaints the
+    /// field: only its text changing used to (issue #37, D-1797036962).
+    #[test]
+    fn moving_the_search_caret_repaints_the_field() {
+        use crate::kit::{WidgetTree, actions};
+        use oxide_render::{Scene, TextSystem};
+        let mut text = TextSystem::new();
+        let mut scene = Scene::new(1.0);
+        let mut view = sample();
+        view.expand_all();
+        view.search = Some(TextInput {
+            text: ".rs".into(),
+            caret: 3,
+            ..Default::default()
+        });
+        view.search_edited();
+        let mut t = WidgetTree::new();
+        let id = t.add(view);
+        t.set_root(id);
+        t.layout((300.0, 300.0), 1.0, &mut text);
+        t.set_focus(Some(id));
+        t.paint(&mut scene, &mut text);
+        assert_eq!(
+            t.paint(&mut scene, &mut text),
+            Some(vec![]),
+            "nothing dirty"
+        );
+        let field = t.get_mut_quiet::<TreeView>(id).unwrap().search_field_rect();
+        for (action, caret, anchor) in [
+            (actions::MOVE_LEFT, 2, None),
+            (actions::MOVE_LEFT_SEL, 1, Some(2)),
+        ] {
+            assert_eq!(t.perform_action(&action), Some(id));
+            let v = t.get_mut_quiet::<TreeView>(id).unwrap();
+            let s = v.search.as_ref().unwrap();
+            assert_eq!((s.caret, s.anchor), (caret, anchor));
+            let damage = t.paint(&mut scene, &mut text).expect("a partial paint");
+            assert!(
+                damage.iter().any(|r| r.intersect(&field) == field),
+                "{action:?} repaints the field: {damage:?}"
+            );
+        }
+    }
+
+    /// The window coming back shows the search caret solid: the blink
+    /// restarts though the tree gets no `FocusGained` (D-1797036962).
+    #[test]
+    fn the_search_caret_shows_when_the_window_returns() {
+        use crate::kit::WidgetTree;
+        use oxide_render::{Scene, TextSystem};
+        use std::time::{Duration, Instant};
+        let mut text = TextSystem::new();
+        let mut scene = Scene::new(1.0);
+        let mut view = sample();
+        view.search = Some(TextInput {
+            text: "x".into(),
+            caret: 1,
+            ..Default::default()
+        });
+        view.search_edited();
+        let mut t = WidgetTree::new();
+        let id = t.add(view);
+        t.set_root(id);
+        t.layout((300.0, 300.0), 1.0, &mut text);
+        t.set_focus(Some(id));
+        t.set_window_focused(true);
+        t.paint(&mut scene, &mut text);
+        // Away mid-blink, in an off phase.
+        t.set_window_focused(false);
+        t.invalidate_all();
+        t.paint(&mut scene, &mut text);
+        let away = Instant::now() - Duration::from_millis(600);
+        t.get_mut_quiet::<TreeView>(id).unwrap().blink_epoch = away;
+        // Back: the host repaints the focused widget, nothing more.
+        t.set_window_focused(true);
+        let frame = t.frame(id);
+        t.invalidate(frame);
+        t.paint(&mut scene, &mut text);
+        let epoch = t.get_mut_quiet::<TreeView>(id).unwrap().blink_epoch;
+        assert!(epoch > away, "the blink restarted");
+        assert!(epoch.elapsed() < theme::motion::CARET_BLINK, "on phase");
     }
 
     /// Rows' tints are resolved colours: a theme switch asks for them
