@@ -177,9 +177,13 @@ impl Widget for Link {
                 true
             }
             Event::MouseUp { .. } => true,
-            // Space is unmapped, so it arrives raw.
+            // Space is unmapped, so it arrives raw. A shortcut with Space
+            // that nothing handled (Ctrl+Space with no editor) comes back
+            // raw too, and isn't a press of the link.
             Event::KeyDown(k)
-                if self.focusable && matches!(k.logical_key, Key::Named(NamedKey::Space)) =>
+                if self.focusable
+                    && matches!(k.logical_key, Key::Named(NamedKey::Space))
+                    && cx.modifiers().is_empty() =>
             {
                 self.click(cx);
                 true
