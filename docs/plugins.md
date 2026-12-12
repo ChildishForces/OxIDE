@@ -174,7 +174,10 @@ A plugin's server runs only after the user allows it. The first time a file of t
 ```toml
 [[inspection]]
 id = "todo"                 # passed to your inspect()
-name = "TODO comment"       # shown as the problems' source
+name = "TODO comment"       # shown as the problems' source, and in Settings
+description = "TODO and FIXME comments."   # Settings' description pane
+level = "weak_warning"      # error, warning (default), weak_warning or information
+enabled = true              # on to start with (default)
 extensions = []             # the files it looks at; all if empty
 
 [[action]]
@@ -184,6 +187,8 @@ keys = "cmd+alt+s"          # optional; never a plain key
 menu = "edit"               # "code" (default), "edit" or "none"
 extensions = []             # the files it applies to; all if empty
 ```
+
+An inspection is one of OxIDE's own, as `plugin.<id>.<inspection id>` (`plugin.text-tools.todo`): it's listed in **Settings ▸ Editor ▸ Inspections** under **Plugins ▸** your plugin's name, where the user turns it off or changes its severity; ⌥⏎ on a problem offers to suppress it with a `noinspection plugin.text-tools.todo` comment or to disable it; and **Code ▸ Inspect Code…** runs it over the project. Its problems take the inspection's severity, `level` until the user changes it.
 
 Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`.
 
@@ -278,7 +283,7 @@ import host;
 A component made for an earlier 1.x still loads: the interface only grows by new worlds, types and functions. To implement both worlds, make a world of your own that includes them (`world mine { include plugin; include annotator; }`). OxIDE calls each world through an instance of its own, so the two don't share state.
 
 - **Positions:** byte offsets (UTF-8) into the text given.
-- **Problems:** a range, a severity (`error`, `warning`, `weak-warning`) and a message. Weak warnings show as warnings for now.
+- **Problems:** a range and a message. They're shown at the inspection's severity (`level` in `plugin.toml`, or the user's choice); the severity a problem carries is ignored. A range outside the text, or one that splits a character, is dropped.
 - **Actions** get the file's path, its text and the selection. They return edits (ranges in that text, applied together as one undo step) and an optional message. An error shows to the user. If the text changed while the action ran, nothing is applied.
 - **Annotators** get the file's path, its language (the grammar's name), its text and its tokens. They return styled ranges. A range outside the text, or one that splits a character, is dropped. If the text changed while the annotator ran, its result is dropped and it runs again on the new text.
 
@@ -319,7 +324,7 @@ Any language that builds WebAssembly components (C, Go, JavaScript, Python throu
 ### What code may do
 
 - **No files, network, environment or processes:** what a call needs comes in as arguments.
-- **Where it runs:** on worker threads, one call at a time per plugin. Inspections run when a file opens and after typing pauses for 400 ms. Annotators run when a file opens and after each parse, one file at a time.
+- **Where it runs:** on worker threads, one call at a time per plugin. Inspections run on every open file when it opens and after typing rests for 250 ms, one file at a time, with OxIDE's own; and on every file Inspect Code looks at. Annotators run when a file opens and after each parse, one file at a time.
 - **Time limits:** an inspection or an annotator gets 2 seconds, and an action 5. A call that runs over is stopped, and the next call gets a fresh instance (its state is lost).
 - **First call:** compiles the component, taking tens of ms. The compiled code is cached in the data folder (`plugin-cache/`).
 

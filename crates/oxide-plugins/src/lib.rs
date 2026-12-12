@@ -732,18 +732,7 @@ pub fn extensions_cached_in(
             host::Code::new(&m.id, bytes.clone(), cache.clone()).with_active(active.clone()),
         );
         for i in &m.inspections {
-            let (code, id) = (code.clone(), i.id.clone());
-            out.inspections.push(InspectionContribution {
-                name: i.name.clone(),
-                extensions: i.extensions.clone(),
-                inspect: Arc::new(move |path, text| {
-                    Ok(code
-                        .inspect(&id, path, text)?
-                        .into_iter()
-                        .filter_map(|pr| problem(pr, text.len()))
-                        .collect())
-                }),
-            });
+            out.inspections.push(inspection(m, i, code.clone()));
         }
         for a in &m.actions {
             let (code, id) = (code.clone(), a.id.clone());
@@ -837,18 +826,64 @@ pub fn colors(plugins: &[Plugin]) -> Vec<(String, toml::Table, toml::Table)> {
 }
 
 /// A plugin's problem, if its range is inside the text.
-fn problem(p: host::Problem, len: usize) -> Option<oxide_workbench::extensions::Problem> {
-    use oxide_workbench::extensions::Severity as S;
-    let (a, b) = (p.start as usize, p.end as usize);
-    (a <= b && b <= len).then_some(oxide_workbench::extensions::Problem {
-        bytes: a..b,
-        severity: match p.severity {
-            host::Severity::Error => S::Error,
-            host::Severity::Warning => S::Warning,
-            host::Severity::WeakWarning => S::WeakWarning,
-        },
-        message: p.message,
-    })
+/// A plugin's inspection as the platform's (D-710): listed in Settings ▸
+/// Editor ▸ Inspections under Plugins ▸ its plugin, as
+/// `plugin.<plugin id>.<id>`, and run by the local runner (every open
+/// file, after typing rests; and Inspect Code) through its component.
+/// The profile's severity applies to what it finds, as IntelliJ's
+/// `GENERIC_ERROR_OR_WARNING` does.
+fn inspection(
+    m: &Manifest,
+    i: &manifest::InspectionDef,
+    code: Arc<host::Code>,
+) -> oxide_workbench::inspections::InspectionContribution {
+    use oxide_workbench::inspections::{Found, InspectionDef, Level};
+    let full = format!("plugin.{}.{}", m.id, i.id);
+    let mut def = InspectionDef::new(full.clone(), i.name.clone(), &["Plugins", &m.name]);
+    def.description = i.description.clone();
+    def.level = match i.level.as_deref() {
+        Some("error") => Level::Error,
+        Some("weak_warning") => Level::WeakWarning,
+        Some("information") => Level::Information,
+        _ => Level::Warning,
+    };
+    def.enabled = i.enabled.unwrap_or(true);
+    // No fixes yet: nothing for Fix All.
+    def.batch = false;
+    let id = i.id.clone();
+    let pass: oxide_workbench::inspections::LocalInspect = Arc::new(move |req| {
+        if !(req.enabled)(&full) {
+            return Vec::new();
+        }
+        match code.inspect(&id, req.path, req.text) {
+            Ok(found) => found
+                .into_iter()
+                .filter_map(|p| {
+                    let (a, b) = (p.start as usize, p.end as usize);
+                    (a <= b
+                        && b <= req.text.len()
+                        && req.text.is_char_boundary(a)
+                        && req.text.is_char_boundary(b))
+                    .then(|| Found {
+                        range: a..b,
+                        id: full.clone(),
+                        message: p.message,
+                        fixes: Vec::new(),
+                    })
+                })
+                .collect(),
+            Err(e) => {
+                eprintln!("inspection {full}: {e}");
+                Vec::new()
+            }
+        }
+    });
+    oxide_workbench::inspections::InspectionContribution {
+        extensions: leak_all(&i.extensions),
+        defs: vec![def],
+        local: Some((leak(&i.name), pass)),
+        ..Default::default()
+    }
 }
 
 /// An action for a plugin's id.

@@ -276,10 +276,22 @@ pub struct ServerDef {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct InspectionDef {
-    /// Passed to the component's `inspect`.
+    /// Passed to the component's `inspect`; its id in inspection
+    /// profiles and `noinspection` comments is `plugin.<plugin id>.<id>`.
     pub id: String,
-    /// Shown with its problems.
+    /// Shown with its problems, and in Settings ▸ Editor ▸ Inspections.
     pub name: String,
+    /// What it finds, for Settings' description pane.
+    #[serde(default)]
+    pub description: String,
+    /// Its severity to start with: `error`, `warning` (default),
+    /// `weak_warning` or `information` (no highlighting, fixes only). The
+    /// user's profile changes it, as for any inspection.
+    #[serde(default)]
+    pub level: Option<String>,
+    /// On to start with (default true).
+    #[serde(default)]
+    pub enabled: Option<bool>,
     /// The files it looks at (all, if empty).
     #[serde(default)]
     pub extensions: Vec<String>,
@@ -432,6 +444,19 @@ impl Manifest {
             && self.component.is_none()
         {
             return Err("inspections, actions and annotators need a component".into());
+        }
+        for i in &self.inspections {
+            if !ok_id(&i.id) {
+                return Err(format!("inspection id {:?} isn't valid", i.id));
+            }
+            if let Some(l) = &i.level
+                && !["error", "warning", "weak_warning", "information"].contains(&l.as_str())
+            {
+                return Err(format!(
+                    "inspection {}: level {l:?} isn't error, warning, weak_warning or information",
+                    i.id
+                ));
+            }
         }
         for a in &self.annotators {
             if !ok_id(&a.id) {

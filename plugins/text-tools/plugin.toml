@@ -13,6 +13,8 @@ component = "text_tools.wasm"
 [[inspection]]
 id = "todo"
 name = "TODO comment"
+description = "TODO and FIXME comments, so they're easy to find again."
+level = "weak_warning"
 
 [[action]]
 id = "sort-lines"

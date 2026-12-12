@@ -23,31 +23,6 @@ use oxide_ui::kit::Action;
 
 use crate::syntax_theme::Highlight;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Severity {
-    Error,
-    Warning,
-    WeakWarning,
-}
-
-/// A problem found: `bytes` in the file's text.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Problem {
-    pub bytes: Range<usize>,
-    pub severity: Severity,
-    pub message: String,
-}
-
-pub type InspectFn = Arc<dyn Fn(&Path, &str) -> Result<Vec<Problem>, String> + Send + Sync>;
-
-pub struct InspectionContribution {
-    /// Shown with its problems (their source).
-    pub name: String,
-    /// The files it looks at (all, if empty).
-    pub extensions: Vec<String>,
-    pub inspect: InspectFn,
-}
-
 /// What an action runs on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionContext {
@@ -126,7 +101,10 @@ impl AnnotatorContribution {
 /// Everything contributed as code.
 #[derive(Default)]
 pub struct Extensions {
-    pub inspections: Vec<InspectionContribution>,
+    /// Plugins' inspections, as the platform's (D-710): in Settings ▸
+    /// Editor ▸ Inspections, suppressible, run by the local runner on
+    /// every open file and by Inspect Code.
+    pub inspections: Vec<crate::inspections::InspectionContribution>,
     pub actions: Vec<ActionContribution>,
     pub annotators: Vec<AnnotatorContribution>,
 }
@@ -144,13 +122,6 @@ impl ActionContribution {
         applies(&self.extensions, path)
     }
 }
-
-/// How long typing must pause before the file is inspected again.
-pub const INSPECT_AFTER: Duration = Duration::from_millis(400);
-
-/// Inspections' results for a file: the version of the text they're for,
-/// and (inspection name, problem) pairs.
-pub type Inspected = (u64, Vec<(String, Problem)>);
 
 /// A finished action: the file, its text version, and what came back.
 pub type Acted = (PathBuf, u64, Result<ActionOutcome, String>);
@@ -197,23 +168,10 @@ pub struct AnnotateJob {
     pub tree: Option<(oxide_syntax::tree_sitter::Tree, &'static str)>,
 }
 
-/// A file's inspection state.
-struct File {
-    /// The text version last seen, and when it was first seen.
-    seen: u64,
-    changed: Instant,
-    /// The version last inspected (or found to need none).
-    sent: Option<u64>,
-}
-
-/// Runs inspections and actions off the UI thread; results come back
+/// Runs actions and annotators off the UI thread; results come back
 /// through shared slots and a wake.
 #[derive(Default)]
 pub struct Runner {
-    files: std::collections::HashMap<PathBuf, File>,
-    busy: Arc<Mutex<bool>>,
-    /// Finished inspections: (path, version, problems).
-    pub inspected: Arc<Mutex<Vec<(PathBuf, Inspected)>>>,
     /// A finished action: (path, version, outcome).
     pub acted: Arc<Mutex<Vec<Acted>>>,
     /// Per editor, the (text version, theme generation) last annotated.
@@ -250,74 +208,6 @@ const ANNOTATE_TRIES: u32 = 3;
 const ANNOTATE_RETRY: Duration = Duration::from_millis(250);
 
 impl Runner {
-    /// The active file is at `version`: inspect it if that's new and
-    /// typing has paused (a file just opened goes at once), and no
-    /// inspection is running. Returns when to look again, if waiting.
-    pub fn maybe_inspect(
-        &mut self,
-        ext: &Arc<Extensions>,
-        path: &Path,
-        version: u64,
-        text: impl FnOnce() -> String,
-        wake: impl Fn() + Send + 'static,
-    ) -> Option<Instant> {
-        let now = Instant::now();
-        let f = self.files.entry(path.to_path_buf()).or_insert(File {
-            seen: version,
-            changed: now.checked_sub(INSPECT_AFTER).unwrap_or(now),
-            sent: None,
-        });
-        if f.seen != version {
-            f.seen = version;
-            f.changed = now;
-        }
-        if f.sent == Some(version) {
-            return None;
-        }
-        if !ext.inspections.iter().any(|i| applies(&i.extensions, path)) {
-            f.sent = Some(version);
-            return None;
-        }
-        let due = f.changed + INSPECT_AFTER;
-        if now < due {
-            return Some(due);
-        }
-        if *self.busy.lock().unwrap_or_else(|e| e.into_inner()) {
-            return Some(now + Duration::from_millis(100));
-        }
-        f.sent = Some(version);
-        *self.busy.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        let (ext, path, text) = (ext.clone(), path.to_path_buf(), text());
-        let (busy, out) = (self.busy.clone(), self.inspected.clone());
-        std::thread::Builder::new()
-            .name("inspections".into())
-            .spawn(move || {
-                let mut found = Vec::new();
-                for i in ext
-                    .inspections
-                    .iter()
-                    .filter(|i| applies(&i.extensions, &path))
-                {
-                    match (i.inspect)(&path, &text) {
-                        Ok(ps) => found.extend(ps.into_iter().map(|p| (i.name.clone(), p))),
-                        Err(e) => eprintln!("inspection {}: {e}", i.name),
-                    }
-                }
-                if let Ok(mut o) = out.lock() {
-                    o.push((path, (version, found)));
-                }
-                *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
-                wake();
-            })
-            .ok();
-        None
-    }
-
-    /// Files no longer open: forgotten.
-    pub fn keep_only(&mut self, open: &[&Path]) {
-        self.files.retain(|p, _| open.contains(&p.as_path()));
-    }
-
     /// Whether `editor` needs annotating at `version` in the current
     /// theme: annotators apply to its file, it hasn't been done, and no
     /// run is going (the next starts when that one wakes). Asked before
@@ -560,27 +450,6 @@ fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
 mod tests {
     use super::*;
 
-    fn todo_inspection() -> Arc<Extensions> {
-        Arc::new(Extensions {
-            inspections: vec![InspectionContribution {
-                name: "TODOs".into(),
-                extensions: vec!["txt".into()],
-                inspect: Arc::new(|_, text| {
-                    Ok(text
-                        .match_indices("TODO")
-                        .map(|(i, m)| Problem {
-                            bytes: i..i + m.len(),
-                            severity: Severity::WeakWarning,
-                            message: "A TODO".into(),
-                        })
-                        .collect())
-                }),
-            }],
-            actions: Vec::new(),
-            annotators: Vec::new(),
-        })
-    }
-
     fn wait_for<T>(slot: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
         for _ in 0..200 {
             let got: Vec<T> = slot.lock().unwrap().drain(..).collect();
@@ -592,37 +461,6 @@ mod tests {
         panic!("nothing came back");
     }
 
-    /// A new file is inspected at once; edits wait for a pause; other
-    /// files' extensions are left alone.
-    #[test]
-    fn inspections_run_off_the_ui_thread() {
-        let ext = todo_inspection();
-        let mut r = Runner::default();
-        let p = Path::new("/p/a.txt");
-        assert_eq!(r.maybe_inspect(&ext, p, 1, || "x TODO".into(), || {}), None);
-        let got = wait_for(&r.inspected);
-        assert_eq!(got[0].1.0, 1);
-        assert_eq!(got[0].1.1[0].1.bytes, 2..6);
-        // An edit: not until the pause.
-        assert!(
-            r.maybe_inspect(&ext, p, 2, || "TODO".into(), || {})
-                .is_some()
-        );
-        assert!(
-            r.maybe_inspect(&ext, p, 3, || "TODO".into(), || {})
-                .is_some()
-        );
-        // Another kind of file: nothing.
-        assert_eq!(
-            r.maybe_inspect(&ext, Path::new("/p/a.rs"), 1, || "TODO".into(), || {}),
-            None
-        );
-        assert!(r.inspected.lock().unwrap().is_empty());
-    }
-
-    /// Annotators (D-1797046249): run once per text version and theme,
-    /// one run at a time, their ranges styled by key and split into rows;
-    /// a range outside the text or inside a character is dropped.
     #[test]
     fn annotators_style_rows_off_the_ui_thread() {
         let ext = Arc::new(Extensions {

@@ -5,6 +5,21 @@ use oxide_syntax::{Languages, Rope, SyntaxDoc};
 
 use super::*;
 
+/// Run a plugin inspection's local pass on `text`, every inspection on.
+fn inspect_with(
+    c: &oxide_workbench::inspections::InspectionContribution,
+    text: &str,
+) -> Vec<oxide_workbench::inspections::Found> {
+    let (_, pass) = c.local.as_ref().expect("a local pass");
+    pass(&oxide_workbench::inspections::LocalRequest {
+        path: std::path::Path::new("/p/a.rs"),
+        text,
+        root: std::path::Path::new("/p"),
+        enabled: &|_| true,
+        wake: Arc::new(|| {}),
+    })
+}
+
 /// The example plugins in the repository (`plugins/`).
 fn repo_plugins() -> PathBuf {
     // Tests run in the crate's folder.
@@ -127,16 +142,21 @@ fn a_component_inspects_and_acts() {
 
     let text = "fn main() {\n    // TODO: tidy up\n    let x = 1; # not a comment TODO\n}\n";
     let t = std::time::Instant::now();
-    let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), text).unwrap();
+    // In the catalogue, under Plugins ▸ its plugin, at its level.
+    let def = &ext.inspections[0].defs[0];
+    assert_eq!(def.id, "plugin.text-tools.todo");
+    assert_eq!(def.group, ["Plugins", "Text Tools"]);
+    assert_eq!(def.level, oxide_workbench::inspections::Level::WeakWarning);
+    let found = inspect_with(&ext.inspections[0], text);
     eprintln!(
         "first inspection (compiles or loads the component): {:?}",
         t.elapsed()
     );
     assert_eq!(found.len(), 2);
-    assert_eq!(&text[found[0].bytes.clone()], "TODO: tidy up");
-    assert_eq!(found[0].severity, Severity::WeakWarning);
+    assert_eq!(&text[found[0].range.clone()], "TODO: tidy up");
+    assert_eq!(found[0].id, "plugin.text-tools.todo");
     let t = std::time::Instant::now();
-    (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), text).unwrap();
+    inspect_with(&ext.inspections[0], text);
     eprintln!("a later inspection: {:?}", t.elapsed());
 
     let sort = &ext.actions[0];
@@ -160,18 +180,22 @@ fn a_component_inspects_and_acts() {
     // A runaway call: interrupted at its deadline (2 s), then the plugin
     // works again with a fresh instance.
     let t = std::time::Instant::now();
-    let e = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "__OXIDE_SPIN__");
-    assert!(e.is_err());
+    assert!(inspect_with(&ext.inspections[0], "__OXIDE_SPIN__").is_empty());
     let took = t.elapsed();
     // Interrupted rather than left spinning: generous, for a loaded CI
     // runner (9.3 s on one, instrumented for coverage, its cores shared).
     assert!(took < std::time::Duration::from_secs(30), "{took:?}");
-    assert_eq!(
-        (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO x")
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(inspect_with(&ext.inspections[0], "// TODO x").len(), 1);
+    // Turned off in the profile: not run.
+    let (_, pass) = ext.inspections[0].local.as_ref().unwrap();
+    let off = pass(&oxide_workbench::inspections::LocalRequest {
+        path: std::path::Path::new("/p/a.rs"),
+        text: "// TODO x",
+        root: std::path::Path::new("/p"),
+        enabled: &|id| id != "plugin.text-tools.todo",
+        wake: Arc::new(|| {}),
+    });
+    assert!(off.is_empty());
 }
 
 /// A plugin's `[language.hierarchy]` (D-501): its query on the plugin's
@@ -349,13 +373,13 @@ fn code_is_what_was_activated() {
     // Two windows built after the replacement both run what was found.
     for _ in 0..2 {
         let ext = extensions_cached_in(&plugins, None);
-        let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO");
-        assert_eq!(found.unwrap().len(), 1);
+        assert_eq!(inspect_with(&ext.inspections[0], "// TODO").len(), 1);
     }
-    // Found again (Apply Now): the new bytes, which don't load.
+    // Found again (Apply Now): the new bytes, which don't load, so it
+    // finds nothing.
     let again = discover(std::slice::from_ref(&dir), &State::default());
     let ext = extensions_cached_in(&again, None);
-    assert!((ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO").is_err());
+    assert!(inspect_with(&ext.inspections[0], "// TODO").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
