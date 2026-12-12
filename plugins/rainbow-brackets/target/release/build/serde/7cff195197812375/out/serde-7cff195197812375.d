@@ -1,0 +1,14 @@
+/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/7cff195197812375/out/serde-7cff195197812375.d: /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/fe7ff1b311013ae6/out/private.rs
+
+/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/7cff195197812375/out/libserde-7cff195197812375.rlib: /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/fe7ff1b311013ae6/out/private.rs
+
+/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/7cff195197812375/out/libserde-7cff195197812375.rmeta: /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/fe7ff1b311013ae6/out/private.rs
+
+/Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs:
+/Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs:
+/Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs:
+/Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs:
+/Users/chris/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs:
+/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/fe7ff1b311013ae6/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/chris/Development/OxIDE/plugins/rainbow-brackets/target/release/build/serde/fe7ff1b311013ae6/out
