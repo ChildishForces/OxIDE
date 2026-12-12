@@ -28,9 +28,10 @@ const MAX_BYTES: usize = 4 << 20;
 const MAX_WORKERS: usize = 4;
 
 /// What a run was for: the text's version, the generation, the file's own
-/// asks, whether an Inspect Code run's profile was used with the window's,
-/// and the file's path (hashed: a rename keeps the editor and version).
-type Key = (u64, u64, u64, bool, u64);
+/// asks, the Inspect Code run whose profile was used with the window's
+/// (its id; 0 for none), and the file's path (hashed: a rename keeps the
+/// editor and version).
+type Key = (u64, u64, u64, u64, u64);
 
 fn path_hash(path: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -39,9 +40,10 @@ fn path_hash(path: &Path) -> u64 {
     h.finish()
 }
 
-/// An Inspect Code run's editors (each with whether it's the run's own)
-/// and its profile.
-pub type RunProfile<'a> = (&'a [(WidgetId, bool)], &'a std::rc::Rc<Resolver>);
+/// An Inspect Code run's editors (each with whether it's the run's own),
+/// its profile, and its id (another run, or the profile changed: another
+/// id).
+pub type RunProfile<'a> = (&'a [(WidgetId, bool)], &'a std::rc::Rc<Resolver>, u64);
 
 /// A finished run: the editor, what it was for, and what each source
 /// found.
@@ -75,10 +77,11 @@ pub struct LocalRunner {
     asked: HashMap<WidgetId, Key>,
     /// Per editor: what its last finished run was for.
     finished: HashMap<WidgetId, Key>,
+    /// Per editor: what a run should be for now (it may be waiting for a
+    /// worker, or to rest).
+    wanted: HashMap<WidgetId, Key>,
     /// Editors with a run going.
     busy: std::collections::HashSet<WidgetId>,
-    /// The editors of an Inspect Code run whose profile was given.
-    in_run: std::collections::HashSet<WidgetId>,
     /// Per editor: how many times its passes asked for another look (a
     /// download they waited for came), and when last (D-728).
     again_for: Arc<Mutex<HashMap<WidgetId, (u64, Instant)>>>,
@@ -105,8 +108,8 @@ impl Default for LocalRunner {
             rx,
             asked: HashMap::new(),
             finished: HashMap::new(),
+            wanted: HashMap::new(),
             busy: Default::default(),
-            in_run: Default::default(),
             again_for: Arc::default(),
             resting: HashMap::new(),
             fixes: HashMap::new(),
@@ -189,9 +192,6 @@ impl LocalRunner {
         run: Option<RunProfile<'_>>,
         waker: Option<&oxide_ui::Waker>,
     ) -> (Vec<Shown>, Option<Instant>) {
-        self.in_run = run
-            .map(|(eds, _)| eds.iter().map(|(e, _)| *e).collect())
-            .unwrap_or_default();
         // Finished runs first, so their files can start again.
         let mut out = self.take_finished(tree, docs, resolver);
         if let (Some(w), Ok(mut slot)) = (waker, self.wake.lock())
@@ -220,6 +220,7 @@ impl LocalRunner {
                     self.fixes.remove(editor);
                     self.asked.remove(editor);
                     self.finished.remove(editor);
+                    self.wanted.remove(editor);
                     out.push((
                         *editor,
                         before.into_iter().map(|s| (s, Vec::new())).collect(),
@@ -232,20 +233,22 @@ impl LocalRunner {
             };
             let version = e.buffer.version();
             let (own, own_at) = again_for.get(editor).copied().unwrap_or((0, now));
-            let in_run = run.and_then(|(eds, r)| {
+            // In an Inspect Code run: whether it's the run's own editor,
+            // and the run (its profile cloned only when a run starts).
+            let in_run = run.and_then(|(eds, r, id)| {
                 eds.iter()
                     .find(|(e, _)| e == editor)
-                    .map(|(_, own)| (*own, Resolver::clone(r)))
+                    .map(|(_, own)| (*own, r, id))
             });
-            let run_only = in_run.as_ref().is_some_and(|(own, _)| *own);
-            let run_resolver = in_run.map(|(_, r)| r);
+            let run_only = in_run.is_some_and(|(own, ..)| own);
             let key = (
                 version,
                 generation,
                 own,
-                run_resolver.is_some(),
+                in_run.map_or(0, |(.., id)| id),
                 path_hash(path),
             );
+            self.wanted.insert(*editor, key);
             if self.asked.get(editor) == Some(&key) {
                 continue;
             }
@@ -256,11 +259,9 @@ impl LocalRunner {
             }
             // Asked again by its own passes alone: a moment after the last
             // ask, so answers coming one after another make one run.
-            if self
-                .asked
-                .get(editor)
-                .is_some_and(|a| (a.0, a.1, a.3, a.4) == (key.0, key.1, key.3, key.4))
-                && now < own_at + REST
+            if self.asked.get(editor).is_some_and(|a| {
+                (a.0, a.1, a.3, a.4) == (key.0, key.1, key.3, key.4) && a.2 != key.2
+            }) && now < own_at + REST
             {
                 let at = own_at + REST;
                 due = Some(due.map_or(at, |d| d.min(at)));
@@ -281,9 +282,17 @@ impl LocalRunner {
                 continue;
             }
             if e.buffer.rope().len_bytes() > MAX_BYTES {
-                // Too big: not inspected, which counts as done.
+                // Too big: not inspected, which counts as done, and what
+                // was found in its smaller text goes.
                 self.asked.insert(*editor, key);
                 self.finished.insert(*editor, key);
+                self.fixes.remove(editor);
+                if let Some(before) = self.sources.remove(editor) {
+                    out.push((
+                        *editor,
+                        before.into_iter().map(|s| (s, Vec::new())).collect(),
+                    ));
+                }
                 continue;
             }
             self.asked.insert(*editor, key);
@@ -292,6 +301,7 @@ impl LocalRunner {
             let tx = self.tx.clone();
             let (editor, path, root) = (*editor, path.clone(), root.to_path_buf());
             let resolver = Resolver::clone(resolver);
+            let run_resolver = in_run.map(|(_, r, _)| Resolver::clone(r));
             let again = self.again_handle_for(editor);
             let waker = waker.cloned();
             if std::thread::Builder::new()
@@ -339,6 +349,7 @@ impl LocalRunner {
         self.fixes.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         self.finished
             .retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        self.wanted.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         (out, due)
     }
 
@@ -443,19 +454,20 @@ impl LocalRunner {
             .any(|c| c.local.is_some() && c.applies(path))
     }
 
-    /// Whether `editor`'s last finished run is for its text as it is now,
-    /// with the profiles it's inspected with now (an Inspect Code run's
-    /// too), and nothing newer is going.
+    /// Whether `editor`'s last finished run is the one it wants now: for
+    /// its text as it is, with the profiles it's inspected with now (an
+    /// Inspect Code run's too), and nothing newer going or waiting.
     pub fn current(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
             return true;
         };
-        self.finished.get(&editor).is_some_and(|k| {
-            k.0 == e.buffer.version()
-                && k.3 == self.in_run.contains(&editor)
-                && self.asked.get(&editor) == Some(k)
-                && !self.busy.contains(&editor)
-        })
+        let version = e.buffer.version();
+        match (self.finished.get(&editor), self.wanted.get(&editor)) {
+            (Some(done), Some(wanted)) => {
+                done == wanted && done.0 == version && !self.busy.contains(&editor)
+            }
+            _ => false,
+        }
     }
 
     /// The fixes of the local problems at `byte` in `editor`'s text, if
@@ -587,6 +599,82 @@ mod tests {
         }
         assert_eq!(count("a.txt"), 2, "three answers, one more run");
         assert_eq!(count("b.txt"), 1, "the other file isn't looked at again");
+    }
+
+    /// An Inspect Code run with another profile inspects an open file
+    /// again at once (it isn't held back as its own passes' ask is), and
+    /// the file counts as done only once that run is in; a file waiting
+    /// for a worker isn't done either.
+    #[test]
+    fn a_run_s_profile_inspects_again_and_is_waited_for() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = runs.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |_: &LocalRequest| {
+            r.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            Vec::new()
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let docs: Vec<(WidgetId, PathBuf)> = (0..MAX_WORKERS + 1)
+            .map(|n| {
+                let p = PathBuf::from(format!("/nowhere/{n}.txt"));
+                let e = tree.add_child(
+                    root,
+                    oxide_editor::EditorView::new("x", Some(p.clone()), Box::new(|_| Vec::new())),
+                );
+                (e, p)
+            })
+            .collect();
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let all_current = |runner: &LocalRunner, tree: &mut WidgetTree| {
+            docs.iter().all(|(e, _)| runner.current(tree, *e))
+        };
+        let settle =
+            |runner: &mut LocalRunner, tree: &mut WidgetTree, run: Option<RunProfile<'_>>| {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    runner.step(tree, &docs, Path::new("/nowhere"), &resolver, run, None);
+                    if docs.iter().all(|(e, _)| runner.current(tree, *e)) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                false
+            };
+        assert!(settle(&mut runner, &mut tree, None));
+        let first = runs.load(Ordering::SeqCst);
+        assert_eq!(first, MAX_WORKERS + 1);
+        // A run with its own profile over all of them: more files than
+        // workers, so one waits; none is done until all ran again.
+        let eds: Vec<(WidgetId, bool)> = docs.iter().map(|(e, _)| (*e, false)).collect();
+        let run_resolver = std::rc::Rc::new(Resolver::default());
+        runner.step(
+            &mut tree,
+            &docs,
+            Path::new("/nowhere"),
+            &resolver,
+            Some((&eds, &run_resolver, 7)),
+            None,
+        );
+        assert!(
+            !all_current(&runner, &mut tree),
+            "the waiting one isn't done"
+        );
+        assert!(settle(
+            &mut runner,
+            &mut tree,
+            Some((&eds, &run_resolver, 7))
+        ));
+        assert_eq!(runs.load(Ordering::SeqCst), 2 * first);
     }
 
     /// A file's runs never overlap: texts typed while one runs wait for

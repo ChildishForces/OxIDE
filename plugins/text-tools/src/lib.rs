@@ -78,7 +78,21 @@ fn todos(text: &str) -> Vec<Todo> {
                             .find(close)
                             .is_some_and(|e| rest[open.len() + e + close.len()..].trim().is_empty())
                     };
+                    // Only the marker before the word: `#include // TODO`
+                    // or `--count; // TODO` starts with a marker but isn't
+                    // a comment line.
+                    let marker = ["<!--", "//", "/*", "--", "#", ";"]
+                        .into_iter()
+                        .find(|m| rest.starts_with(m))
+                        .unwrap_or_default();
+                    let lead = rest.get(marker.len()..i).map(|l| {
+                        l.trim_matches(|ch: char| {
+                            ch.is_whitespace() || ch == ':' || ch == '-' || ch == '*'
+                        })
+                    });
                     let whole = line[..c].trim().is_empty()
+                        && !marker.is_empty()
+                        && lead.is_some_and(str::is_empty)
                         && if rest.starts_with("/*") {
                             closes("/*", "*/")
                         } else if rest.starts_with("<!--") {
