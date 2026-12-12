@@ -105,8 +105,13 @@ pub fn edited(rows: &mut Rows, changes: &[TextChange]) {
 /// Styles at byte ranges of `rope`'s text, in the order given (a later one
 /// painted over an earlier one where they overlap), as styled rows: a
 /// range over several lines is split at each, without the line breaks
-/// (annotators', D-1797046249).
-pub fn byte_rows(rope: &Rope, styled: Vec<(Range<usize>, Highlight)>) -> Rows {
+/// (annotators', D-1797046249). At most `max_pieces` row pieces are made;
+/// the flag says the rest were left out.
+pub fn byte_rows(
+    rope: &Rope,
+    styled: Vec<(Range<usize>, Highlight)>,
+    max_pieces: usize,
+) -> (Rows, bool) {
     // Each line's first byte and its text's length (without its break,
     // `\n` or `\r\n`), worked out once.
     let mut starts = Vec::with_capacity(rope.len_lines());
@@ -126,8 +131,8 @@ pub fn byte_rows(rope: &Rope, styled: Vec<(Range<usize>, Highlight)>) -> Rows {
     let line_of = |byte: usize| starts.partition_point(|&s| s <= byte).saturating_sub(1);
     // Each row's pieces, in the order given.
     let mut pieces: Rows = vec![Vec::new(); starts.len()];
-    let len = rope.len_bytes();
-    for (r, h) in styled {
+    let (len, mut made, mut cut) = (rope.len_bytes(), 0, false);
+    'ranges: for (r, h) in styled {
         let (start, end) = (r.start.min(len), r.end.min(len));
         if start >= end {
             continue;
@@ -136,7 +141,12 @@ pub fn byte_rows(rope: &Rope, styled: Vec<(Range<usize>, Highlight)>) -> Rows {
             let a = start.max(starts[row]) - starts[row];
             let z = (end - starts[row]).min(text_lens[row]);
             if a < z {
+                if made == max_pieces {
+                    cut = true;
+                    break 'ranges;
+                }
                 pieces[row].push((a..z, h));
+                made += 1;
             }
         }
     }
@@ -147,17 +157,54 @@ pub fn byte_rows(rope: &Rope, styled: Vec<(Range<usize>, Highlight)>) -> Rows {
         // Usually none overlap (brackets): sorted, they're the row as is.
         let mut sorted = row.clone();
         sorted.sort_by_key(|(r, _)| r.start);
-        if sorted.windows(2).all(|w| w[0].0.end <= w[1].0.start) {
-            *row = sorted;
+        *row = if sorted.windows(2).all(|w| w[0].0.end <= w[1].0.start) {
+            sorted
         } else {
-            let mut out = Vec::new();
-            for p in row.iter() {
-                out = overlay(&out, std::slice::from_ref(p), |below, top| top.over(below));
+            layered(row)
+        };
+    }
+    (pieces, cut)
+}
+
+/// Overlapping pieces of a row, each painted over the ones before it, in
+/// one sweep: at each point where a piece starts or ends, the pieces
+/// covering the stretch up to the next such point are folded in their
+/// order. O(n log n) plus the overlaps, however many pieces there are.
+fn layered(row: &[(Range<usize>, Highlight)]) -> Vec<(Range<usize>, Highlight)> {
+    let mut events: Vec<(usize, bool, usize)> = Vec::with_capacity(row.len() * 2);
+    for (i, (r, _)) in row.iter().enumerate() {
+        events.push((r.start, true, i));
+        events.push((r.end, false, i));
+    }
+    events.sort_unstable_by_key(|e| e.0);
+    let mut active = std::collections::BTreeSet::new();
+    let mut out: Vec<(Range<usize>, Highlight)> = Vec::new();
+    let mut k = 0;
+    while k < events.len() {
+        let at = events[k].0;
+        while k < events.len() && events[k].0 == at {
+            let (_, starts, i) = events[k];
+            if starts {
+                active.insert(i);
+            } else {
+                active.remove(&i);
             }
-            *row = out;
+            k += 1;
+        }
+        let Some(&(next, _, _)) = events.get(k) else {
+            break;
+        };
+        let Some(h) = active.iter().fold(None, |below: Option<Highlight>, &i| {
+            Some(row[i].1.over(below))
+        }) else {
+            continue;
+        };
+        match out.last_mut() {
+            Some((r, last)) if r.end == at && *last == h => r.end = next,
+            _ => out.push((at..next, h)),
         }
     }
-    pieces
+    out
 }
 
 /// `top` painted over `base` (each sorted and non-overlapping): where
@@ -337,10 +384,50 @@ mod tests {
     #[test]
     fn byte_rows_split_and_layer() {
         let rope = Rope::from_str("ab\r\ncd\nef");
-        let rows = byte_rows(&rope, vec![(1..7, h(A)), (5..6, h(B)), (8..99, h(B))]);
+        let (rows, cut) = byte_rows(
+            &rope,
+            vec![(1..7, h(A)), (5..6, h(B)), (8..99, h(B))],
+            usize::MAX,
+        );
+        assert!(!cut);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], [(1..2, h(A))]);
         assert_eq!(rows[1], [(0..1, h(A)), (1..2, h(B))]);
         assert_eq!(rows[2], [(1..2, h(B))]);
+        // The budget: pieces past it are left out, and it says so.
+        let (rows, cut) = byte_rows(&rope, vec![(0..9, h(A)), (8..9, h(B))], 2);
+        assert!(cut);
+        assert_eq!(rows[1], [(0..2, h(A))]);
+        assert!(rows[2].is_empty());
+    }
+
+    /// Overlaps layer in the order given, whichever comes first in the
+    /// row, and the result is what painting each over the last gives.
+    #[test]
+    fn layered_matches_painting_one_by_one() {
+        let bold = Highlight {
+            bold: true,
+            ..Highlight::default()
+        };
+        let row = vec![
+            (0..10, bold),
+            (2..3, h(A)),
+            (5..8, h(B)),
+            (6..7, h(A)),
+            (0..1, h(B)),
+        ];
+        let mut one_by_one = Vec::new();
+        for p in &row {
+            one_by_one = overlay(&one_by_one, std::slice::from_ref(p), |below, top| {
+                top.over(below)
+            });
+        }
+        assert_eq!(layered(&row), one_by_one);
+        // A whole-line style under many small ones.
+        let mut many = vec![(0..40_000, bold)];
+        many.extend((0..10_000).map(|i| (i * 4..i * 4 + 1, h(A))));
+        let out = layered(&many);
+        assert_eq!(out.len(), 20_000);
+        assert_eq!(out[0], (0..1, h(A).over(Some(bold))));
     }
 }

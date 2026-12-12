@@ -25,8 +25,26 @@ const LEVELS: usize = 6;
 
 struct RainbowBrackets;
 
-fn closes(open: &str, close: &str) -> bool {
-    matches!((open, close), ("(", ")") | ("[", "]") | ("{", "}"))
+/// What closes an opening token: its trailing brackets mirrored, so a
+/// grammar's own openers pair as written (`$(` and `(` with `)`, `${`
+/// with `}`, Bash's `$((` and `((` with `))`, `[[` with `]]`). `None` for
+/// a token that doesn't open.
+fn closer(open: &str) -> Option<String> {
+    let tail: String = open
+        .chars()
+        .rev()
+        .take_while(|c| "([{".contains(*c))
+        .map(|c| match c {
+            '(' => ')',
+            '[' => ']',
+            _ => '}',
+        })
+        .collect();
+    (!tail.is_empty()).then_some(tail)
+}
+
+fn is_closer(kind: &str) -> bool {
+    !kind.is_empty() && kind.chars().all(|c| ")]}".contains(c))
 }
 
 fn style(depth: usize) -> String {
@@ -46,21 +64,19 @@ fn annotation(t: &Token, depth: usize) -> Annotation {
 /// open stays uncolored; one that skips over unclosed openings (code being
 /// typed) closes them too.
 pub fn colors(tokens: &[Token]) -> Vec<Annotation> {
-    let mut open: Vec<&str> = Vec::new();
+    // What each open bracket waits for.
+    let mut open: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
-        match t.kind.as_str() {
-            "(" | "[" | "{" => {
-                out.push(annotation(t, open.len()));
-                open.push(t.kind.as_str());
+        let kind = t.kind.as_str();
+        if is_closer(kind) {
+            if let Some(at) = open.iter().rposition(|c| c == kind) {
+                open.truncate(at);
+                out.push(annotation(t, at));
             }
-            close @ (")" | "]" | "}") => {
-                if let Some(at) = open.iter().rposition(|o| closes(o, close)) {
-                    open.truncate(at);
-                    out.push(annotation(t, at));
-                }
-            }
-            _ => {}
+        } else if let Some(close) = closer(kind) {
+            out.push(annotation(t, open.len()));
+            open.push(close);
         }
     }
     out
@@ -80,6 +96,50 @@ export!(RainbowBrackets);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn token(start: usize, kind: &str) -> Token {
+        Token {
+            start: start as u32,
+            end: (start + kind.len()) as u32,
+            kind: kind.into(),
+        }
+    }
+
+    /// Bash's openers (tree-sitter-bash): `$(` closes with `)` as `(` does,
+    /// and `$((` with `))`; each closer goes with its own opener.
+    #[test]
+    fn a_grammars_own_openers_pair() {
+        // (echo $(echo x))
+        let t = [
+            token(0, "("),
+            token(6, "$("),
+            token(14, ")"),
+            token(15, ")"),
+        ];
+        let got: Vec<(u32, String)> = colors(&t).into_iter().map(|a| (a.start, a.style)).collect();
+        assert_eq!(
+            got,
+            [
+                (0, "rainbow-brackets.1".into()),
+                (6, "rainbow-brackets.2".into()),
+                (14, "rainbow-brackets.2".into()),
+                (15, "rainbow-brackets.1".into()),
+            ]
+        );
+        // $(( (1) )) and [[ ]]
+        let t = [
+            token(0, "$(("),
+            token(4, "("),
+            token(6, ")"),
+            token(8, "))"),
+        ];
+        let d: Vec<String> = colors(&t).into_iter().map(|a| a.style).collect();
+        assert_eq!(d[0], d[3]);
+        assert_eq!(d[1], d[2]);
+        assert_ne!(d[0], d[1]);
+        assert_eq!(closer("[["), Some("]]".into()));
+        assert_eq!(closer("ident"), None);
+    }
 
     fn tokens(text: &str) -> Vec<Token> {
         text.char_indices()

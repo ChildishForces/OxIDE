@@ -274,8 +274,9 @@ fn an_annotator_colors_brackets_by_depth() {
     assert!(p.manifest.is_ok(), "{:?}", p.manifest);
     let colors = colors(std::slice::from_ref(p));
     assert_eq!(colors.len(), 1);
-    assert_eq!(colors[0].0.len(), 6);
+    assert_eq!(colors[0].0, "rainbow-brackets");
     assert_eq!(colors[0].1.len(), 6);
+    assert_eq!(colors[0].2.len(), 6);
     let ext = extensions_cached_in(std::slice::from_ref(p), None);
     assert_eq!(ext.annotators.len(), 1);
     let a = &ext.annotators[0];
@@ -330,4 +331,22 @@ fn an_annotator_colors_brackets_by_depth() {
         code.inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
             .is_ok()
     );
+}
+
+/// A component runs as it was when its plugin was activated: replacing
+/// the file afterwards (Install from Disk over it) changes nothing until
+/// the window takes its plugins again.
+#[test]
+fn code_is_what_was_activated() {
+    let dir = std::env::temp_dir().join(format!("oxide-activated-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plugin.wasm");
+    std::fs::copy(repo_plugins().join("text-tools/text_tools.wasm"), &file).unwrap();
+    let code = host::Code::new("text-tools", file.clone(), None);
+    std::fs::write(&file, b"not a component").unwrap();
+    let found = code
+        .inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

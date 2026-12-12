@@ -35324,11 +35324,16 @@ impl Workbench {
             .lock()
             .map(|mut v| v.drain(..).collect())
             .unwrap_or_default();
-        for (id, version, generation, rows) in annotated {
-            let current = tree
-                .get_mut_quiet::<EditorView>(id)
-                .is_some_and(|e| e.buffer.version() == version);
-            if current && generation == oxide_ui::theme::generation() {
+        for (made_for, rows) in annotated {
+            // For the editor's file as it is now: the same name (not one
+            // renamed since), text and theme.
+            let id = made_for.editor;
+            let current = docs.iter().any(|(d, p)| *d == id && *p == made_for.path)
+                && tree
+                    .get_mut_quiet::<EditorView>(id)
+                    .is_some_and(|e| e.buffer.version() == made_for.version)
+                && made_for.generation == oxide_ui::theme::generation();
+            if current {
                 self.syntax.set_annotations(tree, id, rows);
             }
         }

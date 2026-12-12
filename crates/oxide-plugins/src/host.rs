@@ -111,7 +111,11 @@ impl oxide::plugin::host::Host for State {
 /// A plugin's component, loaded on first use.
 pub struct Code {
     plugin: String,
-    file: PathBuf,
+    /// The component's bytes, read when the window took its plugins:
+    /// what runs is what was activated, even if Install from Disk has
+    /// replaced the folder since (it applies when the window is built
+    /// again).
+    bytes: Result<Vec<u8>, String>,
     cache: Option<PathBuf>,
     /// The component, compiled or loaded once for every world.
     component: Mutex<Option<Result<Component, String>>>,
@@ -143,7 +147,7 @@ impl Code {
     pub fn new(plugin: &str, file: PathBuf, cache: Option<PathBuf>) -> Self {
         Self {
             plugin: plugin.to_string(),
-            file,
+            bytes: std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display())),
             cache,
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
@@ -158,8 +162,7 @@ impl Code {
     }
 
     fn compile(&self) -> Result<Component, String> {
-        let bytes =
-            std::fs::read(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        let bytes = self.bytes.as_ref().map_err(Clone::clone)?;
         let engine = engine();
         let cached = self.cache.as_ref().map(|dir| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -177,7 +180,7 @@ impl Code {
                 return Ok(component);
             }
         }
-        let component = Component::new(engine, &bytes).map_err(|e| format!("{e:#}"))?;
+        let component = Component::new(engine, bytes).map_err(|e| format!("{e:#}"))?;
         if let Some(c) = &cached
             && let Ok(serialized) = component.serialize()
         {

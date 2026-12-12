@@ -153,9 +153,29 @@ pub type Inspected = (u64, Vec<(String, Problem)>);
 /// A finished action: the file, its text version, and what came back.
 pub type Acted = (PathBuf, u64, Result<ActionOutcome, String>);
 
-/// Annotators' styles for a file: the editor, the text version and theme
-/// generation they're for, and the styled rows.
-pub type Annotated = (oxide_ui::kit::WidgetId, u64, u64, crate::semantic::Rows);
+/// Annotators' styles for a file: what they were made for, and the styled
+/// rows.
+pub type Annotated = (AnnotatedFor, crate::semantic::Rows);
+
+/// What an annotation run was for: the editor, its file's path (a rename
+/// keeps the editor and the text), its text version and the theme's
+/// generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotatedFor {
+    pub editor: oxide_ui::kit::WidgetId,
+    pub path: PathBuf,
+    pub version: u64,
+    pub generation: u64,
+}
+
+/// At most this many annotations from one run are drawn, and at most this
+/// many row pieces made from them (a range over many lines makes one per
+/// line): an annotator returning more is cut off there, with a message,
+/// so its result can't hold the one annotation run for long or take much
+/// memory. Rainbow Brackets on a 10,000-line file returns about 110,000
+/// (D-1797046249).
+pub const MAX_ANNOTATIONS: usize = 1_000_000;
+pub const MAX_ANNOTATION_PIECES: usize = 2_000_000;
 
 /// What an annotation run needs from the UI thread: the editor, its path,
 /// text version and text, and its syntax tree for that version (if it has
@@ -188,7 +208,7 @@ pub struct Runner {
     /// A finished action: (path, version, outcome).
     pub acted: Arc<Mutex<Vec<Acted>>>,
     /// Per editor, the (text version, theme generation) last annotated.
-    annotated_for: std::collections::HashMap<oxide_ui::kit::WidgetId, (u64, u64)>,
+    annotated_for: std::collections::HashMap<oxide_ui::kit::WidgetId, AnnotatedFor>,
     annotating: Arc<Mutex<bool>>,
     /// Finished annotations.
     pub annotated: Arc<Mutex<Vec<Annotated>>>,
@@ -274,14 +294,20 @@ impl Runner {
         path: &Path,
         version: u64,
     ) -> bool {
-        self.annotated_for.get(&editor) != Some(&(version, oxide_ui::theme::generation()))
+        let now = AnnotatedFor {
+            editor,
+            path: path.to_path_buf(),
+            version,
+            generation: oxide_ui::theme::generation(),
+        };
+        self.annotated_for.get(&editor) != Some(&now)
             && ext.annotators.iter().any(|a| a.applies_to(path))
             && !*self.annotating.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Annotate `job` on a worker thread, one run at a time: false if one
-    /// is running (ask again when it wakes; [`Runner::wants_annotations`]
-    /// still says so).
+    /// is running or the thread couldn't start ([`Runner::wants_annotations`]
+    /// still says it's wanted, and the next frame or wake tries again).
     pub fn annotate(
         &mut self,
         ext: &Arc<Extensions>,
@@ -292,9 +318,14 @@ impl Runner {
             return false;
         }
         *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        let generation = oxide_ui::theme::generation();
-        self.annotated_for
-            .insert(job.editor, (job.version, generation));
+        let made_for = AnnotatedFor {
+            editor: job.editor,
+            path: job.path.clone(),
+            version: job.version,
+            generation: oxide_ui::theme::generation(),
+        };
+        let editor = job.editor;
+        let previous = self.annotated_for.insert(editor, made_for.clone());
         let (ext, busy, out) = (ext.clone(), self.annotating.clone(), self.annotated.clone());
         let spawned = std::thread::Builder::new()
             .name("annotators".into())
@@ -304,12 +335,18 @@ impl Runner {
                 // start the next run.
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
                 if let Ok(mut o) = out.lock() {
-                    o.push((job.editor, job.version, generation, rows));
+                    o.push((made_for, rows));
                 }
                 wake();
             });
-        if spawned.is_err() {
+        if let Err(e) = spawned {
+            eprintln!("annotators: couldn't start a thread: {e}");
             *self.annotating.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            match previous {
+                Some(p) => self.annotated_for.insert(editor, p),
+                None => self.annotated_for.remove(&editor),
+            };
+            return false;
         }
         true
     }
@@ -367,18 +404,42 @@ fn annotate_rows(ext: &Extensions, job: &AnnotateJob) -> crate::semantic::Rows {
             tokens,
         };
         match (a.annotate)(&input) {
-            Ok(found) => styled.extend(found.into_iter().filter_map(|n| {
-                let ok = n.bytes.start < n.bytes.end
-                    && n.bytes.end <= text.len()
-                    && text.is_char_boundary(n.bytes.start)
-                    && text.is_char_boundary(n.bytes.end);
-                let h = crate::syntax_theme::capture_style(&n.style)?;
-                ok.then_some((n.bytes, h))
-            })),
+            Ok(mut found) => {
+                let room = MAX_ANNOTATIONS.saturating_sub(styled.len());
+                if found.len() > room {
+                    eprintln!(
+                        "annotator {}: {} annotations, only {room} drawn",
+                        a.name,
+                        found.len()
+                    );
+                    found.truncate(room);
+                }
+                styled.extend(found.into_iter().filter_map(|n| {
+                    let ok = n.bytes.start < n.bytes.end
+                        && n.bytes.end <= text.len()
+                        && text.is_char_boundary(n.bytes.start)
+                        && text.is_char_boundary(n.bytes.end);
+                    // Colors and styles only: a comment's style protects
+                    // it from the layers above (the server's marks), which
+                    // an annotation in that style mustn't.
+                    let h = crate::syntax_theme::Highlight {
+                        protect: false,
+                        ..crate::syntax_theme::capture_style(&n.style)?
+                    };
+                    ok.then_some((n.bytes, h))
+                }))
+            }
             Err(e) => eprintln!("annotator {}: {e}", a.name),
         }
     }
-    crate::semantic::byte_rows(&job.rope, styled)
+    let (rows, cut) = crate::semantic::byte_rows(&job.rope, styled, MAX_ANNOTATION_PIECES);
+    if cut {
+        eprintln!(
+            "annotators: {}: over {MAX_ANNOTATION_PIECES} styled pieces, the rest left out",
+            job.path.display()
+        );
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -495,11 +556,16 @@ mod tests {
         assert!(r.annotate(&ext, job, || {}));
         assert!(!r.wants_annotations(&ext, editor, &path, 1));
         let got = wait_for(&r.annotated);
-        // Done with that version; a new one wants a run.
+        // Done with that version; a new one wants a run, as does the same
+        // text under another name (a rename).
         assert!(!r.wants_annotations(&ext, editor, &path, 1));
         assert!(r.wants_annotations(&ext, editor, &path, 2));
-        let (_, version, _, rows) = &got[0];
-        assert_eq!(*version, 1);
+        assert!(r.wants_annotations(&ext, editor, Path::new("/p/b.x"), 1));
+        let (made_for, rows) = &got[0];
+        assert_eq!(
+            (made_for.version, made_for.path.as_path()),
+            (1, path.as_path())
+        );
         let keyword = crate::syntax_theme::capture_style("keyword").unwrap();
         assert!(rows[0].is_empty());
         assert_eq!(rows[1], [(0..2, keyword), (6..8, keyword)]);

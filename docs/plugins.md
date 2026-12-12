@@ -188,8 +188,8 @@ extensions = []             # the files it looks at; all if empty
 tokens = ["(", ")", "[", "]", "{", "}"]   # the syntax tree's leaves it's given
 ```
 
-- **Tokens** are the leaves of the file's syntax tree whose kind is in `tokens`, in order, each with its byte range and kind. Kinds are the grammar's names, including anonymous ones such as `(`. Brackets in strings and comments are part of those nodes, not leaves of their own, so they never come as tokens. Injected code (a fenced block in Markdown) isn't included. A file without a grammar gets no tokens, only its text.
-- **What it returns:** ranges of the text, each with a style, which is a syntax color key. A key can be the theme's (`keyword`, `string`) or one of the plugin's own colors. A longer key falls back to its prefix, as captures do. A key with no color in the theme draws nothing.
+- **Tokens** are the leaves of the file's syntax tree whose kind is in `tokens`, in order, each with its byte range and kind. Kinds are the grammar's names, including anonymous ones such as `(`, and differ between grammars: Bash's command substitution opens with `$(` and closes with `)`. Brackets in strings and comments are part of those nodes, not leaves of their own, so they never come as tokens. Injected code (a fenced block in Markdown) isn't included. A file without a grammar gets no tokens, only its text.
+- **What it returns:** ranges of the text, each with a style, which is a syntax color key. A key can be the theme's (`keyword`, `string`) or one of the plugin's own colors. A longer key falls back to its prefix, as captures do. A key with no color in the theme draws nothing. Only the style's color, weight and lines are used: the language server's marks (unused, deprecated) still show over it. At most 1,000,000 ranges from a run are drawn.
 - **Edits:** the rows an edit touches lose the plugin's styles until the file is annotated again, a few milliseconds later.
 
 A plugin's own colors have a default for dark themes and one for light ones. Each key starts with the plugin's id and a dot:
@@ -203,7 +203,7 @@ A plugin's own colors have a default for dark themes and one for light ones. Eac
 "rainbow-brackets.1" = "#9a6a00"
 ```
 
-Values are written as a theme's `[syntax]` values: a color, or a table with `color`, `bold`, `italic`, `underline` and `strikethrough`. The keys show under **Settings ▸ Editor ▸ Color Scheme** with the theme's own, where the user can change them. A theme that sets a key wins, and Restore Defaults goes back to the plugin's.
+Values are written as a theme's `[syntax]` values: a color, or a table with `color`, `bold`, `italic`, `underline` and `strikethrough`. A key belongs to the first plugin that gives it; another plugin's value for it is left out, with a message. A plugin's theme can refer to its colors (`"syntax.rainbow-brackets.1"`) if it extends a built-in theme. The keys show under **Settings ▸ Editor ▸ Color Scheme** with the theme's own, where the user can change them. A theme that sets a key wins, and Restore Defaults goes back to the plugin's.
 
 ### Keymaps
 

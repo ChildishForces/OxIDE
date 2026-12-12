@@ -673,14 +673,18 @@ pub fn extensions_cached_in(
     out
 }
 
-/// The enabled plugins' syntax colors (D-1797046249): each one's dark and
-/// light defaults, as `oxide_ui::theme::set_plugin_syntax` takes them.
-pub fn colors(plugins: &[Plugin]) -> Vec<(toml::Table, toml::Table)> {
+/// The enabled plugins' syntax colors (D-1797046249): each one's id and
+/// its dark and light defaults, as `oxide_ui::theme::set_plugin_syntax`
+/// takes them.
+pub fn colors(plugins: &[Plugin]) -> Vec<(String, toml::Table, toml::Table)> {
     plugins
         .iter()
         .filter(|p| p.enabled)
-        .filter_map(|p| p.manifest.as_ref().ok()?.colors.clone())
-        .map(|c| (c.dark, c.light))
+        .filter_map(|p| {
+            let m = p.manifest.as_ref().ok()?;
+            let c = m.colors.clone()?;
+            Some((m.id.clone(), c.dark, c.light))
+        })
         .collect()
 }
 

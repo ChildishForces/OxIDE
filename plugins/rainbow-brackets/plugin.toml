@@ -11,8 +11,9 @@ component = "rainbow_brackets.wasm"
 id = "brackets"
 name = "Rainbow brackets"
 # The syntax tree's tokens it's given: brackets in code, not in strings or
-# comments.
-tokens = ["(", ")", "[", "]", "{", "}"]
+# comments. Some grammars have openers of their own (Bash's `$(`, `${`,
+# `$((`, `((`, `[[`); each pairs with the closer its brackets mirror.
+tokens = ["(", ")", "[", "]", "{", "}", "$(", "${", "$((", "((", "))", "[[", "]]"]
 
 # Its colors' defaults, editable in Settings ▸ Editor ▸ Color Scheme.
 [colors.dark]

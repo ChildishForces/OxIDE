@@ -280,15 +280,29 @@ fn plugin_syntax_names(dark: bool) -> Vec<String> {
 }
 
 /// Set plugins' syntax colors (D-1797046249), replacing any set before:
-/// for each, its keys' styles for dark themes and for light, written as a
-/// theme's `[syntax]` values (`"#rrggbb"` or a style table). Returns what
-/// couldn't be read, the rest still set. Callers bump the theme's
-/// generation (`set_current`) so caches of drawn styles go.
-pub fn set_plugin_syntax(sets: &[(&toml::Table, &toml::Table)]) -> Vec<String> {
+/// for each plugin (by name, for messages), its keys' styles for dark
+/// themes and for light, written as a theme's `[syntax]` values
+/// (`"#rrggbb"` or a style table). A key belongs to the first plugin that
+/// gives it: another's value for it is left out, so one plugin can't
+/// change another's colors. Returns what couldn't be read or was left
+/// out, the rest still set. Callers bump the theme's generation
+/// (`set_current`) so caches of drawn styles go.
+pub fn set_plugin_syntax(sets: &[(&str, &toml::Table, &toml::Table)]) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut out = PluginSyntax::default();
     let (entries, palette) = (HashMap::new(), HashMap::new());
-    for (dark, light) in sets {
+    let mut owners: HashMap<&str, &str> = HashMap::new();
+    for (plugin, dark, light) in sets {
+        for k in dark.keys().chain(light.keys()) {
+            if let Some(owner) = owners.get(k.as_str())
+                && owner != plugin
+            {
+                warnings.push(format!("{plugin}: `{k}` is {owner}'s, left out"));
+            }
+        }
+        for k in dark.keys().chain(light.keys()) {
+            owners.entry(k.as_str()).or_insert(*plugin);
+        }
         for (table, into) in [(dark, &mut out.dark), (light, &mut out.light)] {
             let mut r = Resolver {
                 entries: &entries,
@@ -299,12 +313,15 @@ pub fn set_plugin_syntax(sets: &[(&toml::Table, &toml::Table)]) -> Vec<String> {
                 stack: Vec::new(),
             };
             for (k, v) in table.iter() {
+                if owners.get(k.as_str()) != Some(plugin) {
+                    continue;
+                }
                 match r.syntax(v) {
                     Ok(Some(s)) => {
                         into.insert(k.clone(), s);
                     }
                     Ok(None) => {}
-                    Err(e) => warnings.push(format!("`{k}`: {e}")),
+                    Err(e) => warnings.push(format!("{plugin}: `{k}`: {e}")),
                 }
             }
         }
@@ -850,8 +867,14 @@ mod tests {
                 .parse()
                 .unwrap();
         let light: toml::Table = "\"test-plugin.a\" = \"#ddeeff\"".parse().unwrap();
-        let w = set_plugin_syntax(&[(&dark, &light)]);
-        assert_eq!(w.len(), 1, "{w:?}");
+        // Another plugin giving one of its keys again: left out.
+        let other: toml::Table = "\"test-plugin.a\" = \"#ffffff\"".parse().unwrap();
+        let w = set_plugin_syntax(&[
+            ("test-plugin", &dark, &light),
+            ("test", &other, &toml::Table::new()),
+        ]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().any(|w| w.contains("test-plugin's")), "{w:?}");
         let d = builtin("Dark").unwrap();
         let l = builtin("Light").unwrap();
         let color = |t: &Theme, k: &str| t.syntax(k).flatten().and_then(|s| s.color);
