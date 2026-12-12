@@ -837,7 +837,7 @@ fn inspection(
     i: &manifest::InspectionDef,
     code: Arc<host::Code>,
 ) -> oxide_workbench::inspections::InspectionContribution {
-    use oxide_workbench::inspections::{Found, InspectionDef, Level};
+    use oxide_workbench::inspections::{Fix, FixAction, Found, InspectionDef, Level};
     let full = format!("plugin.{}.{}", m.id, i.id);
     let mut def = InspectionDef::new(full.clone(), i.name.clone(), &["Plugins", &m.name]);
     def.description = i.description.clone();
@@ -848,27 +848,53 @@ fn inspection(
         _ => Level::Warning,
     };
     def.enabled = i.enabled.unwrap_or(true);
-    // No fixes yet: nothing for Fix All.
-    def.batch = false;
+    def.batch = i.fix_all.unwrap_or(true);
+    def.cleanup = i.cleanup.unwrap_or(false);
     let id = i.id.clone();
     let pass: oxide_workbench::inspections::LocalInspect = Arc::new(move |req| {
         if !(req.enabled)(&full) {
             return Vec::new();
         }
-        match code.inspect(&id, req.path, req.text) {
+        let text = req.text;
+        // A byte range inside the text, on character boundaries.
+        let range = |start: u32, end: u32| {
+            let (a, b) = (start as usize, end as usize);
+            (a <= b && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b))
+                .then_some(a..b)
+        };
+        let context = host::InspectContext {
+            path: req.path.to_string_lossy().into_owned(),
+            text: text.to_string(),
+        };
+        match code.inspect_file(&id, &context) {
             Ok(found) => found
                 .into_iter()
-                .filter_map(|p| {
-                    let (a, b) = (p.start as usize, p.end as usize);
-                    (a <= b
-                        && b <= req.text.len()
-                        && req.text.is_char_boundary(a)
-                        && req.text.is_char_boundary(b))
-                    .then(|| Found {
-                        range: a..b,
+                .filter_map(|f| {
+                    let fixes = f
+                        .fixes
+                        .into_iter()
+                        .filter_map(|fix| {
+                            // A fix with an edit outside the text is dropped
+                            // whole, never applied in part.
+                            // So is one whose edits overlap.
+                            let mut edits = fix
+                                .edits
+                                .into_iter()
+                                .map(|e| Some((range(e.start, e.end)?, e.text)))
+                                .collect::<Option<Vec<_>>>()?;
+                            edits.sort_by_key(|(r, _)| (r.start, r.end));
+                            let apart = edits.windows(2).all(|w| w[0].0.end <= w[1].0.start);
+                            (apart && !fix.title.is_empty() && !edits.is_empty()).then(|| Fix {
+                                title: fix.title,
+                                action: FixAction::Edits(edits),
+                            })
+                        })
+                        .collect();
+                    Some(Found {
+                        range: range(f.start, f.end)?,
                         id: full.clone(),
-                        message: p.message,
-                        fixes: Vec::new(),
+                        message: f.message,
+                        fixes,
                     })
                 })
                 .collect(),

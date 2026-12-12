@@ -1,59 +1,124 @@
 //! Text Tools, an example OxIDE plugin with code (ADR 0018):
 //!
 //! - inspection `todo`: `TODO` and `FIXME` in comments, as weak warnings
-//!   (any file);
+//!   (any file), with a quick fix that removes the comment (the world
+//!   `inspector`, 1.3);
 //! - action `sort-lines`: sort the lines the selection touches (all of
 //!   them with only a caret);
 //! - action `remove-duplicate-lines`: drop repeated lines from the same.
 //!
-//! For the host's tests, a text containing `__OXIDE_SPIN__` makes
-//! `inspect` loop forever: the host must stop it, not hang.
+//! For the host's tests, a text containing `__OXIDE_SPIN__` makes an
+//! inspection loop forever: the host must stop it, not hang.
 
+// Both worlds: `plugin` for the actions (and `inspect`, which a host
+// before 1.3 calls), `inspector` for inspections with fixes.
 wit_bindgen::generate!({
-    world: "plugin",
+    inline: "
+        package local:text-tools;
+        world text-tools {
+            include oxide:plugin/plugin@1.3.0;
+            include oxide:plugin/inspector@1.3.0;
+        }
+    ",
     path: "../../wit",
+    world: "local:text-tools/text-tools",
+    generate_all,
 });
 
 use oxide::plugin::host;
-use oxide::plugin::types::{Edit, Severity};
+use oxide::plugin::types::{Edit, Fix, Severity};
 
 struct TextTools;
+
+/// A TODO or FIXME comment: the problem's range, its message, and the
+/// comment's range with the line's own (to remove it).
+struct Todo {
+    start: usize,
+    end: usize,
+    message: String,
+    remove: (usize, usize),
+}
+
+fn todos(text: &str) -> Vec<Todo> {
+    if text.contains("__OXIDE_SPIN__") {
+        host::log("spinning (a test of the host's deadline)");
+        #[allow(clippy::empty_loop)]
+        loop {}
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        // `;` (Lisp's, INI's) only starting a line: elsewhere it ends a
+        // statement.
+        let semicolon = line.trim_start().starts_with(';');
+        let comment = ["//", "#", "--", "/*", "<!--"]
+            .iter()
+            .filter_map(|m| line.find(m))
+            .chain(semicolon.then(|| line.find(';')).flatten())
+            .min();
+        if let Some(c) = comment {
+            for word in ["TODO", "FIXME"] {
+                if let Some(i) = line[c..].find(word) {
+                    let start = at + c + i;
+                    let end = at + line.trim_end().len();
+                    // The whole line if the comment is all of it, else the
+                    // comment and the spaces before it.
+                    let remove = if line[..c].trim().is_empty() {
+                        (at, at + line.len())
+                    } else {
+                        (at + line[..c].trim_end().len(), end)
+                    };
+                    out.push(Todo {
+                        start,
+                        end: end.max(start + word.len()),
+                        message: line[c + i..].trim().to_string(),
+                        remove,
+                    });
+                    break;
+                }
+            }
+        }
+        at += line.len();
+    }
+    out
+}
 
 impl Guest for TextTools {
     fn inspect(inspection: String, _path: String, text: String) -> Vec<Problem> {
         if inspection != "todo" {
             return Vec::new();
         }
-        if text.contains("__OXIDE_SPIN__") {
-            host::log("spinning (a test of the host's deadline)");
-            #[allow(clippy::empty_loop)]
-            loop {}
+        todos(&text)
+            .into_iter()
+            .map(|t| Problem {
+                start: t.start as u32,
+                end: t.end as u32,
+                severity: Severity::WeakWarning,
+                message: t.message,
+            })
+            .collect()
+    }
+
+    fn inspect_file(inspection: String, context: InspectContext) -> Vec<Finding> {
+        if inspection != "todo" {
+            return Vec::new();
         }
-        let mut out = Vec::new();
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            let comment = ["//", "#", "--", "/*", "<!--", ";"]
-                .iter()
-                .filter_map(|m| line.find(m))
-                .min();
-            if let Some(c) = comment {
-                for word in ["TODO", "FIXME"] {
-                    if let Some(i) = line[c..].find(word) {
-                        let start = at + c + i;
-                        let end = at + line.trim_end().len();
-                        out.push(Problem {
-                            start: start as u32,
-                            end: end.max(start + word.len()) as u32,
-                            severity: Severity::WeakWarning,
-                            message: line[c + i..].trim().to_string(),
-                        });
-                        break;
-                    }
-                }
-            }
-            at += line.len();
-        }
-        out
+        todos(&context.text)
+            .into_iter()
+            .map(|t| Finding {
+                start: t.start as u32,
+                end: t.end as u32,
+                message: t.message,
+                fixes: vec![Fix {
+                    title: "Remove the comment".to_string(),
+                    edits: vec![Edit {
+                        start: t.remove.0 as u32,
+                        end: t.remove.1 as u32,
+                        text: String::new(),
+                    }],
+                }],
+            })
+            .collect()
     }
 
     fn run_action(action: String, context: ActionContext) -> Result<ActionResult, String> {

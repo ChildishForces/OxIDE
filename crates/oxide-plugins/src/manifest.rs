@@ -292,6 +292,13 @@ pub struct InspectionDef {
     /// On to start with (default true).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// ⌥⏎ offers "Fix all '…' problems in file", applying each problem's
+    /// first fix (default true). Turn it off when a fix needs a choice.
+    #[serde(default)]
+    pub fix_all: Option<bool>,
+    /// Code Cleanup applies its problems' first fixes (default false).
+    #[serde(default)]
+    pub cleanup: Option<bool>,
     /// The files it looks at (all, if empty).
     #[serde(default)]
     pub extensions: Vec<String>,
@@ -633,6 +640,22 @@ settings = { enable_snippets = true }
         assert_eq!(any.incompatible_with(Some("9.9.9")), None);
         // OxIDE's version not given (tools, tests): nothing refused.
         assert_eq!(at_least.incompatible_with(None), None);
+    }
+
+    #[test]
+    fn an_inspection_says_how_its_fixes_apply() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\ncomponent = \"x.wasm\"\n[[inspection]]\nid = \"i\"\nname = \"I\"\n";
+        let m = Manifest::parse(base).unwrap();
+        assert_eq!(
+            (m.inspections[0].fix_all, m.inspections[0].cleanup),
+            (None, None)
+        );
+        let m = Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n")).unwrap();
+        assert_eq!(
+            (m.inspections[0].fix_all, m.inspections[0].cleanup),
+            (Some(false), Some(true))
+        );
+        assert!(Manifest::parse(&format!("{base}fix_all = \"no\"\n")).is_err());
     }
 
     #[test]

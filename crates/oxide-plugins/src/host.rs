@@ -47,12 +47,26 @@ pub mod world_annotator {
     });
 }
 
+/// The world `inspector` (1.3): inspections with quick fixes.
+pub mod world_inspector {
+    wasmtime::component::bindgen!({
+        world: "inspector",
+        path: "../../wit",
+        with: {
+            "oxide:plugin/types": crate::host::world_plugin::oxide::plugin::types,
+            "oxide:plugin/host": crate::host::world_plugin::oxide::plugin::host,
+        },
+    });
+}
+
 use world_annotator::{Annotator, AnnotatorPre};
+use world_inspector::{Inspector, InspectorPre};
 use world_plugin::oxide;
 use world_plugin::{Plugin, PluginPre};
 
 pub use oxide::plugin::types::{
-    ActionContext, ActionResult, AnnotateContext, Annotation, Edit, Problem, Severity, Token,
+    ActionContext, ActionResult, AnnotateContext, Annotation, Edit, Finding, Fix, InspectContext,
+    Problem, Severity, Token,
 };
 
 const TICK: Duration = Duration::from_millis(10);
@@ -152,6 +166,9 @@ pub struct Code {
     component: Mutex<Option<Result<Component, String>>>,
     plugin_world: Mutex<Loaded<PluginPre<State>, Plugin>>,
     annotator_world: Mutex<Loaded<AnnotatorPre<State>, Annotator>>,
+    inspector_world: Mutex<Loaded<InspectorPre<State>, Inspector>>,
+    /// Whether the component exports the world `inspector`, found once.
+    has_inspector: OnceLock<bool>,
 }
 
 /// One world's instance of the component.
@@ -184,6 +201,8 @@ impl Code {
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
             annotator_world: Mutex::new(Loaded::default()),
+            inspector_world: Mutex::new(Loaded::default()),
+            has_inspector: OnceLock::new(),
         }
     }
 
@@ -329,6 +348,44 @@ impl Code {
     ) -> Result<ActionResult, String> {
         self.call(ACTION_TICKS, |p, s| p.call_run_action(s, action, context))?
     }
+    /// Run the inspection `inspection` on `context`: through the world
+    /// `inspector` if the component exports it (findings with fixes),
+    /// else `plugin`'s `inspect` (findings without).
+    pub fn inspect_file(
+        &self,
+        inspection: &str,
+        context: &InspectContext,
+    ) -> Result<Vec<Finding>, String> {
+        let has = *self.has_inspector.get_or_init(|| {
+            self.linked()
+                .and_then(|p| InspectorPre::new(p).map_err(|e| format!("{e:#}")))
+                .is_ok()
+        });
+        if !has {
+            let found = self.inspect(
+                inspection,
+                std::path::Path::new(&context.path),
+                &context.text,
+            )?;
+            return Ok(found
+                .into_iter()
+                .map(|p| Finding {
+                    start: p.start,
+                    end: p.end,
+                    message: p.message,
+                    fixes: Vec::new(),
+                })
+                .collect());
+        }
+        self.call_in(
+            &self.inspector_world,
+            INSPECT_TICKS,
+            |pre| InspectorPre::new(pre).map_err(|e| format!("{e:#}")),
+            |pre, store| pre.instantiate(store),
+            |i, s| i.call_inspect_file(s, inspection, context),
+        )
+    }
+
     /// Run the annotator `annotator` through the world `annotator`.
     pub fn annotate(
         &self,

@@ -100,7 +100,7 @@ mod tests {
             .into_iter()
             .map(|s| s.label)
             .collect();
-        assert_eq!(top, ["types", "host", "plugin", "annotator"]);
+        assert_eq!(top, ["types", "host", "plugin", "inspector", "annotator"]);
     }
 
     /// (text, capture) for each span on `row`.

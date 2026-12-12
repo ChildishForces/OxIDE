@@ -144,7 +144,6 @@ Low gaps placed here by S19 (D-918):
 
 ### 1. v1's code made first-class, and data mirrored
 
-- [ ] Quick fixes on a plugin's problems: titled edits, offered by ⌥Enter and the Problems view (IntelliJ's `LocalQuickFix`).
 - [ ] Actions as IntelliJ's `AnAction`: an `update` step deciding whether they're enabled, the editor's and Project view's context menus, Generate and toolbars as places, every caret, the language and project root in the context, and edits to several files at once.
 - [ ] Plugin settings: `[[setting]]` in the manifest as `SettingDef`s, shown under Settings ▸ Plugins ▸ the plugin and passed to its calls; a small key-value store per plugin for state.
 - [ ] Data contributions mirrored in the manifest: file types by name and `#!` (`file_types`), New ▸ file kinds and project templates, live templates and postfix templates, typed pairs, dictionary words, documentation pages, a debug adapter (consented like a server), server requests and Optimize Imports' action, Terminal commands.

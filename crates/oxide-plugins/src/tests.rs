@@ -155,6 +155,23 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 2);
     assert_eq!(&text[found[0].range.clone()], "TODO: tidy up");
     assert_eq!(found[0].id, "plugin.text-tools.todo");
+    // Its quick fixes (the world `inspector`, 1.3): the comment's line
+    // removed whole, a trailing comment cut off its line.
+    let edits = |f: &oxide_workbench::inspections::Found| {
+        assert_eq!(f.fixes.len(), 1);
+        assert_eq!(f.fixes[0].title, "Remove the comment");
+        match &f.fixes[0].action {
+            oxide_workbench::inspections::FixAction::Edits(e) => e.clone(),
+            _ => panic!("edits"),
+        }
+    };
+    assert_eq!(edits(&found[0]), [(12..33, String::new())]);
+    assert_eq!(&text[12..33], "    // TODO: tidy up\n");
+    let e = edits(&found[1]);
+    assert_eq!(&text[e[0].0.clone()], " # not a comment TODO");
+    // Fix All, not Code Cleanup, unless the manifest says otherwise.
+    assert!(def.batch);
+    assert!(!def.cleanup);
     let t = std::time::Instant::now();
     inspect_with(&ext.inspections[0], text);
     eprintln!("a later inspection: {:?}", t.elapsed());
@@ -286,7 +303,7 @@ fn a_language_pack_gives_intentions() {
 
 /// The Rainbow Brackets component through the world `annotator` (1.1,
 /// D-1797046249): its manifest reads, its colors are named for it, and
-/// pairs get their depth's key; a 1.0 component (Text Tools) still links.
+/// pairs get their depth's key; a component without the world is an error.
 #[test]
 fn an_annotator_colors_brackets_by_depth() {
     use oxide_workbench::extensions::*;
@@ -350,11 +367,30 @@ fn an_annotator_colors_brackets_by_depth() {
         tokens: Vec::new(),
     };
     assert!(code.annotate("x", &ctx).is_err());
-    // Its 1.0 world still links against the 1.1 host.
     assert!(
         code.inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
             .is_ok()
     );
+}
+
+/// A component built against 1.0 (Text Tools before it took the world
+/// `inspector`) still links against this host, and its inspections run
+/// through `inspect`: problems without fixes.
+#[test]
+fn a_1_0_component_still_inspects() {
+    let bytes =
+        host::ComponentBytes::read(std::path::Path::new("tests/fixtures/text_tools_1_0.wasm"));
+    let code = host::Code::new("text-tools", bytes, None);
+    let context = host::InspectContext {
+        path: "/p/a.rs".into(),
+        text: "x // TODO later\n".into(),
+    };
+    let found = code.inspect_file("todo", &context).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].start, found[0].end), (5, 15));
+    assert!(found[0].fixes.is_empty());
+    // And again, the world's absence remembered.
+    assert_eq!(code.inspect_file("todo", &context).unwrap().len(), 1);
 }
 
 /// A component runs as it was when its plugin was found: replacing the
