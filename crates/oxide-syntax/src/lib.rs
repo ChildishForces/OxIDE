@@ -987,6 +987,37 @@ pub fn variable_scope_end(grammar: &Grammar, tree: &Tree, name: Range<usize>) ->
     None
 }
 
+/// The tree's leaves whose kind is one of `kinds`, in document order, as
+/// (bytes, kind): an annotator's tokens (D-1797046249). Anonymous leaves
+/// count (`(`, `{`), so brackets come from code, never from inside a
+/// string or a comment (those are leaves of their own kinds).
+pub fn leaves_of<'k>(tree: &Tree, kinds: &[&'k str]) -> Vec<(Range<usize>, &'k str)> {
+    let mut out = Vec::new();
+    if kinds.is_empty() {
+        return out;
+    }
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.child_count() == 0 {
+            let kind = node.kind();
+            if let Some(k) = kinds.iter().find(|k| **k == kind) {
+                out.push((node.byte_range(), *k));
+            }
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
 pub fn selection_ranges(tree: &Tree, range: Range<usize>) -> Vec<Range<usize>> {
     let Some(mut node) = tree
         .root_node()

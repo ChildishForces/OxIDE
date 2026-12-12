@@ -9,7 +9,7 @@ mod file;
 pub mod motion;
 mod tokens;
 
-pub use file::{Theme, ThemeError, adjusted, builtin, builtins, load_dir};
+pub use file::{Theme, ThemeError, adjusted, builtin, builtins, load_dir, set_plugin_syntax};
 pub use tokens::*;
 
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};

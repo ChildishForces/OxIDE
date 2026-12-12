@@ -35272,13 +35272,107 @@ impl Workbench {
         }
     }
 
+    /// Plugins' annotators (D-1797046249): every open file annotated when
+    /// its text has a fresh parse (or, without a grammar, a new version)
+    /// that hasn't been annotated in this theme; what came back applied to
+    /// the text it was made for. Cheap when nothing changed: a version
+    /// and a generation compared per open editor.
+    fn run_annotators(&mut self, tree: &mut WidgetTree) {
+        if self.extensions.annotators.is_empty() {
+            return;
+        }
+        let docs = self.all_docs();
+        let open: Vec<WidgetId> = docs.iter().map(|(id, _)| *id).collect();
+        self.runner.keep_annotating(&open);
+        for (id, path) in &docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*id) else {
+                continue;
+            };
+            let version = e.buffer.version();
+            if !self
+                .extensions
+                .annotators
+                .iter()
+                .any(|a| a.applies_to(path))
+            {
+                // Renamed to a file no annotator takes: its styles go.
+                if self.runner.forget_annotations(*id) {
+                    self.syntax.set_annotations(tree, *id, Vec::new());
+                }
+                continue;
+            }
+            if !self
+                .runner
+                .wants_annotations(&self.extensions, *id, path, version)
+            {
+                continue;
+            }
+            let tree_now = match self.syntax.annotation_tree(*id) {
+                // Waiting for the document to open here, or for a parse.
+                None => continue,
+                Some(Some((t, v, language))) if v == version => Some((t, language)),
+                Some(Some(_)) => continue,
+                Some(None) => None,
+            };
+            let wake = self.waker.clone();
+            let job = extensions::AnnotateJob {
+                editor: *id,
+                path: path.clone(),
+                version,
+                rope: e.buffer.rope().clone(),
+                tree: tree_now,
+            };
+            let started = self.runner.annotate(&self.extensions, job, move || {
+                if let Some(w) = &wake {
+                    w.wake();
+                }
+            });
+            match started {
+                // Given up on this one, and no worker will wake: on to
+                // the next editor.
+                extensions::AnnotateStart::GaveUp => continue,
+                extensions::AnnotateStart::RetryAt(when) => {
+                    // The thread didn't start: a frame then tries again.
+                    let r = tree.frame(self.status_left);
+                    tree.invalidate_at(r, when);
+                }
+                extensions::AnnotateStart::Started | extensions::AnnotateStart::Busy => {}
+            }
+            // One run at a time: the rest when it wakes.
+            break;
+        }
+        let annotated: Vec<_> = self
+            .runner
+            .annotated
+            .lock()
+            .map(|mut v| v.drain(..).collect())
+            .unwrap_or_default();
+        for (made_for, rows) in annotated {
+            // For the editor's file as it is now: the same name (not one
+            // renamed since), text and theme.
+            let id = made_for.editor;
+            let current = docs.iter().any(|(d, p)| *d == id && *p == made_for.path)
+                && tree
+                    .get_mut_quiet::<EditorView>(id)
+                    .is_some_and(|e| e.buffer.version() == made_for.version)
+                && made_for.generation == oxide_ui::theme::generation();
+            if current {
+                self.syntax.set_annotations(tree, id, rows);
+            }
+        }
+    }
+
     /// Plugins' inspections on the active file, and what inspections and
     /// actions sent back (D-380). Each frame and on wakes: cheap when
     /// nothing changed (a version compared).
     fn run_extensions(&mut self, tree: &mut WidgetTree) {
-        if self.extensions.inspections.is_empty() && self.extensions.actions.is_empty() {
+        if self.extensions.inspections.is_empty()
+            && self.extensions.actions.is_empty()
+            && self.extensions.annotators.is_empty()
+        {
             return;
         }
+        self.run_annotators(tree);
         if !self.extensions.inspections.is_empty()
             && let Some(d) = self.editors.active()
             && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)

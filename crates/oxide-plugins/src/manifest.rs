@@ -46,6 +46,15 @@ pub struct Manifest {
     pub inspections: Vec<InspectionDef>,
     #[serde(default, rename = "action")]
     pub actions: Vec<ActionDef>,
+    /// Annotators (D-1797046249): styles over its files' colors, from
+    /// code.
+    #[serde(default, rename = "annotator")]
+    pub annotators: Vec<AnnotatorDef>,
+    /// Its syntax color keys' defaults (D-1797046249), in dark and light
+    /// themes, written as a theme's `[syntax]` values. Each key starts
+    /// with the plugin's id and a dot (`rainbow-brackets.1`).
+    #[serde(default)]
+    pub colors: Option<ColorsDef>,
     /// Keymaps it offers (D-902): files in its folder, each a predefined
     /// keymap's TOML (`id`, `name`, `[keys]`).
     #[serde(default)]
@@ -262,6 +271,32 @@ pub struct ActionDef {
     pub extensions: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnnotatorDef {
+    /// Passed to the component's `annotate`.
+    pub id: String,
+    /// Shown in its errors.
+    pub name: String,
+    /// The files it applies to (all, if empty).
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// The syntax tree's leaf kinds it's given as tokens (`(`, `{`).
+    #[serde(default)]
+    pub tokens: Vec<String>,
+}
+
+/// `[colors]`: `[colors.dark]` and `[colors.light]`, each key → a theme's
+/// syntax value.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ColorsDef {
+    #[serde(default)]
+    pub dark: toml::Table,
+    #[serde(default)]
+    pub light: toml::Table,
+}
+
 impl Manifest {
     /// Read and check a manifest's text.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -308,8 +343,26 @@ impl Manifest {
                 return Err(format!("language {}: no extensions or file names", l.id));
             }
         }
-        if (!self.inspections.is_empty() || !self.actions.is_empty()) && self.component.is_none() {
-            return Err("inspections and actions need a component".into());
+        if (!self.inspections.is_empty() || !self.actions.is_empty() || !self.annotators.is_empty())
+            && self.component.is_none()
+        {
+            return Err("inspections, actions and annotators need a component".into());
+        }
+        for a in &self.annotators {
+            if !ok_id(&a.id) {
+                return Err(format!("annotator id {:?} isn't valid", a.id));
+            }
+        }
+        if let Some(c) = &self.colors {
+            let own = format!("{}.", self.id);
+            if let Some(k) = c
+                .dark
+                .keys()
+                .chain(c.light.keys())
+                .find(|k| !k.starts_with(&own) || k.len() == own.len())
+            {
+                return Err(format!("color {k:?}: its name starts with \"{own}\""));
+            }
         }
         for a in &self.actions {
             if !ok_id(&a.id) {
@@ -401,5 +454,24 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("component")
         );
+        // Colors named for the plugin only.
+        assert!(
+            Manifest::parse(&format!(
+                "id = \"x\"\n{base}[colors.dark]\n\"keyword\" = \"#ffffff\"\n"
+            ))
+            .unwrap_err()
+            .contains("keyword")
+        );
+    }
+
+    #[test]
+    fn annotators_and_colors_read() {
+        let m = Manifest::parse(
+            "id = \"rb\"\nname = \"RB\"\nversion = \"1\"\ncomponent = \"rb.wasm\"\n[[annotator]]\nid = \"brackets\"\nname = \"Brackets\"\ntokens = [\"(\", \")\"]\n[colors.dark]\n\"rb.1\" = \"#ffd700\"\n[colors.light]\n\"rb.1\" = { color = \"#806000\", bold = true }\n",
+        )
+        .unwrap();
+        assert_eq!(m.annotators[0].tokens, ["(", ")"]);
+        let c = m.colors.unwrap();
+        assert!(c.dark.contains_key("rb.1") && c.light.contains_key("rb.1"));
     }
 }

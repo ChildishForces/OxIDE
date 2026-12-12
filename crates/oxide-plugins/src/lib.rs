@@ -31,6 +31,9 @@ pub struct Plugin {
     pub dir: PathBuf,
     /// Its manifest, or why it can't be read.
     pub manifest: Result<Manifest, String>,
+    /// Its component's bytes (if its manifest names one), read with the
+    /// manifest: one snapshot of the plugin for every window.
+    pub component: Option<host::ComponentBytes>,
     pub enabled: bool,
 }
 
@@ -90,6 +93,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             let mut p = Plugin {
                 dir: d,
                 manifest,
+                component: None,
                 enabled: true,
             };
             let id = p.id();
@@ -97,6 +101,14 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 continue;
             }
             p.enabled = !state.disabled.contains(&id);
+            // An enabled plugin's code, read now with its manifest (a
+            // disabled one is found again when it's turned on).
+            if p.enabled
+                && let Ok(m) = &p.manifest
+                && let Some(c) = &m.component
+            {
+                p.component = Some(host::ComponentBytes::read(&p.dir.join(c)));
+            }
             found.push(p);
         }
     }
@@ -579,10 +591,10 @@ pub fn extensions_cached_in(
     let mut out = Extensions::default();
     for p in plugins.iter().filter(|p| p.enabled) {
         let Ok(m) = &p.manifest else { continue };
-        let Some(component) = &m.component else {
+        let Some(bytes) = &p.component else {
             continue;
         };
-        let code = Arc::new(host::Code::new(&m.id, p.dir.join(component), cache.clone()));
+        let code = Arc::new(host::Code::new(&m.id, bytes.clone(), cache.clone()));
         for i in &m.inspections {
             let (code, id) = (code.clone(), i.id.clone());
             out.inspections.push(InspectionContribution {
@@ -635,8 +647,57 @@ pub fn extensions_cached_in(
                 }),
             });
         }
+        for a in &m.annotators {
+            let (code, id) = (code.clone(), a.id.clone());
+            out.annotators.push(AnnotatorContribution {
+                name: format!("{} ({})", a.name, m.name),
+                extensions: a.extensions.clone(),
+                tokens: a.tokens.clone(),
+                annotate: Arc::new(move |input: &AnnotateInput| {
+                    let found = code.annotate(
+                        &id,
+                        &host::AnnotateContext {
+                            path: input.path.to_string_lossy().into_owned(),
+                            language: input.language.clone(),
+                            text: input.text.clone(),
+                            tokens: input
+                                .tokens
+                                .iter()
+                                .map(|(r, kind)| host::Token {
+                                    start: r.start as u32,
+                                    end: r.end as u32,
+                                    kind: kind.clone(),
+                                })
+                                .collect(),
+                        },
+                    )?;
+                    Ok(found
+                        .into_iter()
+                        .map(|a| Annotation {
+                            bytes: a.start as usize..a.end as usize,
+                            style: a.style,
+                        })
+                        .collect())
+                }),
+            });
+        }
     }
     out
+}
+
+/// The enabled plugins' syntax colors (D-1797046249): each one's id and
+/// its dark and light defaults, as `oxide_ui::theme::set_plugin_syntax`
+/// takes them.
+pub fn colors(plugins: &[Plugin]) -> Vec<(String, toml::Table, toml::Table)> {
+    plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .filter_map(|p| {
+            let m = p.manifest.as_ref().ok()?;
+            let c = m.colors.clone()?;
+            Some((m.id.clone(), c.dark, c.light))
+        })
+        .collect()
 }
 
 /// A plugin's problem, if its range is inside the text.

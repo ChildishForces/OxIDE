@@ -491,6 +491,8 @@ A changed server command or server settings restarts that server (`Analysis::rec
 **Plugins (ADR 0018, D-378 to D-381).** `oxide-plugins` finds plugins (the data folder's `plugins/`, `OXIDE_PLUGIN_PATH`):
 - their languages become `PluginLanguage`s, contributions like a built-in language's;
 - their inspections and actions become `extensions::Extensions`, run by `extensions::Runner` on worker threads; problems go to `Analysis::set_inspected`, edits are one undo step;
+- their annotators (D-1797046249) are `extensions::AnnotatorContribution`s too: `run_annotators` hands the runner every open editor whose text has a fresh tree (`Syntax::annotation_tree`, `DocSyntax::fresh_tree`) not yet annotated in this theme, one run at a time. The worker walks the tree for the leaf kinds asked for (`oxide_syntax::leaves_of`), calls the annotators and turns their styled ranges into rows (`semantic::byte_rows`); `Syntax::set_annotations` puts them in a layer of the document's styles between the server's tokens and its marks, moved with edits as they are;
+- their colors' defaults (`[colors]`) go to `themes::set_plugin_colors`, under every theme's own syntax styles (`theme::set_plugin_syntax`);
 - a plugin's language server waits for the user's consent (`consent.rs`, `LanguageServer::consent`);
 - Settings ▸ Plugins (`plugins_page.rs`) goes through the app's `PluginManager`.
 

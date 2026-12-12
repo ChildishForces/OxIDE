@@ -44,6 +44,8 @@ const PARSE_NOW_BUDGET: std::time::Duration = std::time::Duration::from_millis(1
 struct Styles {
     syntax: Option<Rc<RefCell<DocSyntax>>>,
     semantic: Rc<RefCell<Rows>>,
+    /// Annotators' styles (D-1797046249), over the server's.
+    annotations: Rc<RefCell<Rows>>,
     /// Code the language server marks unused, inactive or deprecated
     /// (D-598), over everything else.
     marks: Rc<RefCell<Rows>>,
@@ -77,6 +79,7 @@ impl Styles {
     /// `rows`, not from the cache.
     fn compute(&self, rope: &Rope, rows: Range<usize>) -> Vec<RowStyles> {
         let semantic = self.semantic.borrow();
+        let annotations = self.annotations.borrow();
         let marks = self.marks.borrow();
         let (grammar, foreign) = self.grammar(rope, rows.clone());
         grammar
@@ -99,6 +102,12 @@ impl Styles {
                         semantic::overlay(&line, &top, |below, top| top.over(below))
                     }
                     None => line,
+                };
+                let line = match annotations.get(row) {
+                    Some(top) if !top.is_empty() => {
+                        semantic::overlay(&line, top, |below, top| top.over(below))
+                    }
+                    _ => line,
                 };
                 let line = match marks.get(row) {
                     Some(top) if !top.is_empty() => {
@@ -214,6 +223,7 @@ struct Doc {
     /// The parse, for documents with a grammar: (service id, syntax).
     parse: Option<(u64, Rc<RefCell<DocSyntax>>)>,
     semantic: Rc<RefCell<Rows>>,
+    annotations: Rc<RefCell<Rows>>,
     marks: Rc<RefCell<Rows>>,
     semantic_gen: Rc<std::cell::Cell<u64>>,
     /// Bumped as edits are applied (the styles' cache goes).
@@ -454,12 +464,14 @@ impl Syntax {
                 (doc_id, Rc::new(RefCell::new(syntax)))
             });
             let semantic = Rc::new(RefCell::new(Rows::new()));
+            let annotations = Rc::new(RefCell::new(Rows::new()));
             let marks = Rc::new(RefCell::new(Rows::new()));
             let semantic_gen: Rc<std::cell::Cell<u64>> = Rc::default();
             let edits: Rc<std::cell::Cell<u64>> = Rc::default();
             editor.set_line_styles(Rc::new(Styles {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
+                annotations: annotations.clone(),
                 marks: marks.clone(),
                 semantic_gen: semantic_gen.clone(),
                 edits: edits.clone(),
@@ -482,6 +494,7 @@ impl Syntax {
                 Doc {
                     parse,
                     semantic,
+                    annotations,
                     marks,
                     semantic_gen,
                     edits,
@@ -496,6 +509,7 @@ impl Syntax {
             let Some(c) = changes.get(id) else { continue };
             doc.edits.set(doc.edits.get() + 1);
             semantic::edited(&mut doc.semantic.borrow_mut(), c);
+            semantic::edited(&mut doc.annotations.borrow_mut(), c);
             semantic::edited(&mut doc.marks.borrow_mut(), c);
             let (Some(service), Some((doc_id, syntax))) = (&self.service, &doc.parse) else {
                 continue;
@@ -781,6 +795,40 @@ impl Syntax {
         doc.semantic_gen.set(doc.semantic_gen.get() + 1);
         let new = doc.semantic.borrow();
         repaint_changed(tree, editor, &old, &new);
+    }
+
+    /// Annotators' styles for an editor's document, matching its current
+    /// text (D-1797046249): the rows whose styles changed repainted.
+    pub fn set_annotations(&mut self, tree: &mut WidgetTree, editor: WidgetId, rows: Rows) {
+        let Some(doc) = self.docs.get(&editor) else {
+            return;
+        };
+        if *doc.annotations.borrow() == rows {
+            return;
+        }
+        let old = std::mem::replace(&mut *doc.annotations.borrow_mut(), rows);
+        doc.semantic_gen.set(doc.semantic_gen.get() + 1);
+        let new = doc.annotations.borrow();
+        repaint_changed(tree, editor, &old, &new);
+    }
+
+    /// What annotators need of an editor's document (D-1797046249):
+    /// `None` while it isn't open here or an edit waits for its re-parse
+    /// (annotate when the parse lands); else its tree with the version it
+    /// was parsed from and the grammar's name, or `Some(None)` for a
+    /// document without a grammar.
+    #[allow(clippy::type_complexity)]
+    pub fn annotation_tree(
+        &self,
+        editor: WidgetId,
+    ) -> Option<Option<(oxide_syntax::tree_sitter::Tree, u64, &'static str)>> {
+        let doc = self.docs.get(&editor)?;
+        let Some((_, syntax)) = &doc.parse else {
+            return Some(None);
+        };
+        let syntax = syntax.borrow();
+        let (tree, version) = syntax.fresh_tree()?;
+        Some(Some((tree, version, syntax.grammar().name)))
     }
 
     /// Code the language server marks unused, inactive or deprecated, for

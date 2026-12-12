@@ -84,7 +84,10 @@ impl Theme {
     /// A capture's style, by its exact name: `Some(None)` for a known name
     /// with the default style, `None` for a name the theme doesn't know.
     pub fn syntax(&self, name: &str) -> Option<Option<SyntaxStyle>> {
-        self.syntax.get(name).copied()
+        self.syntax
+            .get(name)
+            .copied()
+            .or_else(|| plugin_syntax(self.dark, name).map(Some))
     }
 
     /// A colour key's colour (`editor.caret`), if it's a key.
@@ -96,6 +99,11 @@ impl Theme {
     /// editor's syntax rows, D-592).
     pub fn syntax_names(&self) -> Vec<String> {
         let mut v: Vec<String> = self.syntax.keys().cloned().collect();
+        v.extend(
+            plugin_syntax_names(self.dark)
+                .into_iter()
+                .filter(|n| !self.syntax.contains_key(n)),
+        );
         v.sort();
         v
     }
@@ -233,6 +241,95 @@ impl Theme {
             warnings,
         ))
     }
+}
+
+/// Plugins' syntax colors (D-1797046249): the keys an annotator draws in,
+/// with a default for dark themes and one for light. A theme's own style
+/// for a key wins, so the Color Scheme page edits them as any other
+/// capture, and Restore Defaults goes back to the plugin's.
+#[derive(Default)]
+struct PluginSyntax {
+    dark: HashMap<String, SyntaxStyle>,
+    light: HashMap<String, SyntaxStyle>,
+}
+
+static PLUGIN_SYNTAX: std::sync::RwLock<Option<PluginSyntax>> = std::sync::RwLock::new(None);
+/// Whether any are set: most lookups that miss a theme's own keys (the
+/// prefix fallback's) then skip the lock.
+static HAS_PLUGIN_SYNTAX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn plugin_syntax(dark: bool, name: &str) -> Option<SyntaxStyle> {
+    if !HAS_PLUGIN_SYNTAX.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let p = PLUGIN_SYNTAX.read().unwrap_or_else(|e| e.into_inner());
+    let p = p.as_ref()?;
+    if dark { &p.dark } else { &p.light }.get(name).copied()
+}
+
+fn plugin_syntax_names(dark: bool) -> Vec<String> {
+    let p = PLUGIN_SYNTAX.read().unwrap_or_else(|e| e.into_inner());
+    p.as_ref()
+        .map(|p| {
+            if dark { &p.dark } else { &p.light }
+                .keys()
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Set plugins' syntax colors (D-1797046249), replacing any set before:
+/// for each plugin (by name, for messages), its keys' styles for dark
+/// themes and for light, written as a theme's `[syntax]` values
+/// (`"#rrggbb"` or a style table). A key belongs to the first plugin that
+/// gives it: another's value for it is left out, so one plugin can't
+/// change another's colors. Returns what couldn't be read or was left
+/// out, the rest still set. Callers bump the theme's generation
+/// (`set_current`) so caches of drawn styles go.
+pub fn set_plugin_syntax(sets: &[(&str, &toml::Table, &toml::Table)]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut out = PluginSyntax::default();
+    let (entries, palette) = (HashMap::new(), HashMap::new());
+    let mut owners: HashMap<&str, &str> = HashMap::new();
+    for (plugin, dark, light) in sets {
+        for k in dark.keys().chain(light.keys()) {
+            if let Some(owner) = owners.get(k.as_str())
+                && owner != plugin
+            {
+                warnings.push(format!("{plugin}: `{k}` is {owner}'s, left out"));
+            }
+        }
+        for k in dark.keys().chain(light.keys()) {
+            owners.entry(k.as_str()).or_insert(*plugin);
+        }
+        for (table, into) in [(dark, &mut out.dark), (light, &mut out.light)] {
+            let mut r = Resolver {
+                entries: &entries,
+                palette: &palette,
+                syntax: Some(table),
+                base: None,
+                done: HashMap::new(),
+                stack: Vec::new(),
+            };
+            for (k, v) in table.iter() {
+                if owners.get(k.as_str()) != Some(plugin) {
+                    continue;
+                }
+                match r.syntax(v) {
+                    Ok(Some(s)) => {
+                        into.insert(k.clone(), s);
+                    }
+                    Ok(None) => {}
+                    Err(e) => warnings.push(format!("{plugin}: `{k}`: {e}")),
+                }
+            }
+        }
+    }
+    let any = !out.dark.is_empty() || !out.light.is_empty();
+    *PLUGIN_SYNTAX.write().unwrap_or_else(|e| e.into_inner()) = Some(out);
+    HAS_PLUGIN_SYNTAX.store(any, std::sync::atomic::Ordering::Release);
+    warnings
 }
 
 /// An unset key in a theme with nothing to extend: loud, so it's noticed.
@@ -758,5 +855,48 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].to_string().contains("broken.toml"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Plugins' colors (D-1797046249): each theme kind gets its own
+    /// default, listed among the theme's captures; a theme's own style for
+    /// the key wins; bad values are reported, the rest kept.
+    #[test]
+    fn plugin_syntax_is_a_default_under_the_theme() {
+        let dark: toml::Table =
+            "\"test-plugin.a\" = \"#112233\"\n\"test-plugin.b\" = { color = \"#445566\", bold = true }\n\"test-plugin.bad\" = 3"
+                .parse()
+                .unwrap();
+        let light: toml::Table = "\"test-plugin.a\" = \"#ddeeff\"".parse().unwrap();
+        // Another plugin giving one of its keys again: left out.
+        let other: toml::Table = "\"test-plugin.a\" = \"#ffffff\"".parse().unwrap();
+        let w = set_plugin_syntax(&[
+            ("test-plugin", &dark, &light),
+            ("test", &other, &toml::Table::new()),
+        ]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().any(|w| w.contains("test-plugin's")), "{w:?}");
+        let d = builtin("Dark").unwrap();
+        let l = builtin("Light").unwrap();
+        let color = |t: &Theme, k: &str| t.syntax(k).flatten().and_then(|s| s.color);
+        assert_eq!(color(d, "test-plugin.a"), parse_color("#112233"));
+        assert!(d.syntax("test-plugin.b").flatten().unwrap().bold);
+        assert_eq!(color(l, "test-plugin.a"), parse_color("#ddeeff"));
+        assert_eq!(l.syntax("test-plugin.b"), None);
+        assert!(d.syntax_names().contains(&"test-plugin.b".to_string()));
+        // The theme's own wins.
+        let (own, _) = Theme::parse(
+            "extends = \"Dark\"\n[syntax]\n\"test-plugin.a\" = \"#000000\"",
+            "x",
+            builtin,
+        )
+        .unwrap();
+        assert_eq!(color(&own, "test-plugin.a"), parse_color("#000000"));
+        assert_eq!(
+            own.syntax_names()
+                .iter()
+                .filter(|n| *n == "test-plugin.a")
+                .count(),
+            1
+        );
     }
 }

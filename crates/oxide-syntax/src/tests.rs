@@ -738,3 +738,47 @@ fn highlighting_many_rows_is_linear() {
     }
     assert!(!all[0].is_empty());
 }
+
+/// An annotator's tokens (D-1797046249): brackets in code, in order, and
+/// none from inside strings or comments.
+#[test]
+fn leaves_of_finds_code_brackets_only() {
+    let src = "fn a(x: [u8; 2]) { let s = \"(\"; /* { */ b(x[0]); }\n";
+    let doc = SyntaxDoc::new(rust(), &Languages::none(), &Rope::from_str(src));
+    let tree = doc.tree().unwrap();
+    let kinds = ["(", ")", "[", "]", "{", "}"];
+    let got: String = leaves_of(tree, &kinds)
+        .into_iter()
+        .map(|(r, k)| {
+            assert_eq!(&src[r], k);
+            k
+        })
+        .collect();
+    assert_eq!(got, "([]){([])}");
+    assert!(leaves_of(tree, &[]).is_empty());
+}
+
+/// A tree is fresh only while no edit waits for its re-parse.
+#[test]
+fn fresh_tree_waits_for_the_reparse() {
+    let rust = rust();
+    let mut b = oxide_text::Buffer::new("fn a() {}\n");
+    b.track_changes();
+    let mut doc = DocSyntax::new(rust.clone(), Languages::none());
+    assert!(doc.fresh_tree().is_none());
+    let (tree, injections) = doc
+        .parse_now(&b.rope(), b.version(), std::time::Duration::from_secs(10))
+        .unwrap();
+    doc.parsed(b.version(), tree, injections);
+    assert_eq!(doc.fresh_tree().map(|(_, v)| v), Some(b.version()));
+    b.set_caret(b.line_col_to_char(0, 8), false);
+    b.insert("()");
+    let c = b.take_changes();
+    doc.edited(b.version(), &c);
+    assert!(doc.fresh_tree().is_none());
+    let reparsed = SyntaxDoc::new(rust, &Languages::none(), &b.rope());
+    doc.parsed(b.version(), reparsed.tree().unwrap().clone(), Vec::new());
+    let (tree, v) = doc.fresh_tree().unwrap();
+    assert_eq!(v, b.version());
+    assert_eq!(leaves_of(&tree, &["("]).len(), 2);
+}

@@ -1,4 +1,5 @@
-// OxIDE's plugin interface, v1 (ADR 0018, D-380).
+// OxIDE's plugin interface, v1 (ADR 0018, D-380). 1.1 adds the world
+// `annotator` (D-1797046249); a component made for 1.0 still loads.
 //
 // A plugin's code is a WebAssembly component. The host owns all state and
 // calls in with plain data; a plugin calls back only through `host`. It
@@ -6,7 +7,7 @@
 // a language server) are data in its `plugin.toml`, not code.
 //
 // Positions are UTF-8 byte offsets into the text given.
-package oxide:plugin@1.0.0;
+package oxide:plugin@1.1.0;
 
 interface types {
     enum severity {
@@ -45,6 +46,33 @@ interface types {
         edits: list<edit>,
         message: option<string>,
     }
+
+    /// A leaf of the file's syntax tree, of a kind the annotator asked for
+    /// in `plugin.toml` (`tokens`): `start..end` bytes, and its kind as
+    /// the grammar names it (`(`, `identifier`).
+    record token {
+        start: u32,
+        end: u32,
+        kind: string,
+    }
+
+    /// What an annotator looks at: the file, its language (the grammar's
+    /// name; empty without one), its text, and its tokens in order.
+    record annotate-context {
+        path: string,
+        language: string,
+        text: string,
+        tokens: list<token>,
+    }
+
+    /// Draw `start..end` in `style`: a syntax color key (a theme's, such
+    /// as `keyword`, or one of the plugin's own `colors`), falling back by
+    /// prefix as captures do.
+    record annotation {
+        start: u32,
+        end: u32,
+        style: string,
+    }
 }
 
 interface host {
@@ -63,4 +91,16 @@ world plugin {
     /// Run the action `action` (an id from `plugin.toml`). An error is
     /// shown to the user.
     export run-action: func(action: string, context: action-context) -> result<action-result, string>;
+}
+
+/// Annotators (1.1): styles over the grammar's and the language server's
+/// colors, for the whole file, after each parse (IntelliJ's `Annotator`).
+/// A component may implement this world alone, or with `plugin`.
+world annotator {
+    use types.{annotate-context, annotation};
+    import host;
+
+    /// Run the annotator `annotator` (an id from `plugin.toml`). Return
+    /// nothing for an annotator you don't have.
+    export annotate: func(annotator: string, context: annotate-context) -> list<annotation>;
 }

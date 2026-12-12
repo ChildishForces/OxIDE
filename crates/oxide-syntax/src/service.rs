@@ -395,6 +395,17 @@ impl DocSyntax {
         self.tree.is_some()
     }
 
+    /// The tree and the text version it was parsed from, when no edit has
+    /// been made since (none waits for a re-parse): a tree whose nodes
+    /// all match the text, for work done off the UI thread (D-1797046249).
+    /// Cloning a tree is cheap (its nodes are shared).
+    pub fn fresh_tree(&self) -> Option<(Tree, u64)> {
+        let tree = self.tree.as_ref()?;
+        self.pending
+            .is_empty()
+            .then(|| (tree.clone(), self.tree_version))
+    }
+
     /// A local edit at buffer `version`: keep the tree's positions aligned
     /// until the re-parse arrives.
     pub fn edited(&mut self, version: u64, changes: &[TextChange]) {
