@@ -147,6 +147,9 @@ icon!(archive, "archive.svg");
 // Font files (D-547): IntelliJ's expui `fileTypes/font`.
 icon!(font, "font.svg");
 icon!(config, "config.svg");
+// A plugin without an icon of its own (Settings ▸ Plugins): IntelliJ's
+// expui `nodes/plugin`.
+icon!(plugin, "plugin.svg");
 icon!(editor_config, "editorConfig.svg");
 // Tool window stripe buttons (20×20).
 icon!(tool_window_project, "toolWindowProject.svg");

@@ -34,6 +34,10 @@ impl Link {
         }
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// An icon before the text (a help mark).
     pub fn icon(mut self, icon: &Icon) -> Self {
         self.icon = Some(icon.clone());

@@ -183,7 +183,6 @@ Low gaps placed here by S19 (D-918):
 
 - [ ] Dependencies on other plugins, required and optional.
 - [ ] Installing, removing and switching plugins without rebuilding the window: the language API's leaked `&'static str`s go first (D-378).
-- [ ] Metadata for the marketplace and notices: icon, vendor, homepage, license.
 - [ ] **On hold:** OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567). The native interface (C ABI or Rust ABI) is undecided; a Rust-dylib spike comes first.
 
 ## Small follow-ups

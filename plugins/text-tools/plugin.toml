@@ -5,6 +5,9 @@ name = "Text Tools"
 version = "0.1.0"
 description = "TODO and FIXME comments as weak warnings; Sort Lines and Remove Duplicate Lines."
 authors = ["OxIDE"]
+vendor = "OxIDE"
+homepage = "https://github.com/ChildishForces/OxIDE/tree/main/plugins/text-tools"
+license = "Apache-2.0"
 component = "text_tools.wasm"
 
 [[inspection]]

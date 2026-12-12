@@ -7,6 +7,10 @@
 //! oxide = ">=0.3"
 //! description = "Highlighting, structure and zls for Zig."
 //! authors = ["Someone"]
+//! vendor = "Someone"
+//! homepage = "https://example.com/zig-plugin"
+//! license = "Apache-2.0"
+//! icon = "icon.svg"
 //!
 //! [[language]]
 //! id = "zig"
@@ -43,6 +47,19 @@ pub struct Manifest {
     pub description: String,
     #[serde(default)]
     pub authors: Vec<String>,
+    /// Who publishes it (a person or a company), shown with it.
+    #[serde(default)]
+    pub vendor: Option<String>,
+    /// Its web page (`https://…`), linked from Settings ▸ Plugins.
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Its license, as an SPDX expression (`MIT OR Apache-2.0`).
+    #[serde(default)]
+    pub license: Option<String>,
+    /// An SVG in its folder, shown beside its name (IntelliJ's
+    /// `pluginIcon.svg`; drawn at 32 px).
+    #[serde(default)]
+    pub icon: Option<String>,
     /// Its WebAssembly component (inspections and actions), if it has code.
     #[serde(default)]
     pub component: Option<String>,
@@ -356,6 +373,21 @@ impl Manifest {
             semver::VersionReq::parse(r)
                 .map_err(|e| format!("oxide {r:?} isn't a version requirement: {e}"))?;
         }
+        if let Some(h) = &self.homepage
+            && !(h.starts_with("https://") || h.starts_with("http://"))
+        {
+            return Err(format!("homepage {h:?}: an http(s) address"));
+        }
+        if let Some(i) = &self.icon
+            && (i.is_empty() || i.contains("..") || i.starts_with('/') || !i.ends_with(".svg"))
+        {
+            return Err(format!("icon {i:?}: an SVG file in the plugin's folder"));
+        }
+        if let Some(l) = &self.license
+            && l.trim().is_empty()
+        {
+            return Err("license is empty".into());
+        }
         if let Some(k) = self
             .keymaps
             .iter()
@@ -498,6 +530,22 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
+    }
+
+    #[test]
+    fn metadata_reads_and_is_checked() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\n";
+        let m = Manifest::parse(&format!(
+            "{base}vendor = \"Acme\"\nhomepage = \"https://acme.dev/x\"\nlicense = \"MIT OR Apache-2.0\"\nicon = \"icon.svg\"\n"
+        ))
+        .unwrap();
+        assert_eq!(m.vendor.as_deref(), Some("Acme"));
+        assert_eq!(m.license.as_deref(), Some("MIT OR Apache-2.0"));
+        let bad = |extra: &str| Manifest::parse(&format!("{base}{extra}\n")).unwrap_err();
+        assert!(bad("homepage = \"javascript:alert(1)\"").contains("homepage"));
+        assert!(bad("icon = \"../icon.svg\"").contains("icon"));
+        assert!(bad("icon = \"icon.png\"").contains("icon"));
+        assert!(bad("license = \" \"").contains("license"));
     }
 
     #[test]

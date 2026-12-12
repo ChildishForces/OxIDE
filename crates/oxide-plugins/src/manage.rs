@@ -80,11 +80,18 @@ impl PluginManager for Manager {
                     Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
                     Err(_) => (p.id(), String::new(), String::new()),
                 };
+                let m = p.manifest.as_ref().ok();
                 PluginInfo {
                     id: p.id(),
                     name,
                     version,
                     description,
+                    vendor: m.and_then(|m| m.vendor.clone()),
+                    homepage: m.and_then(|m| m.homepage.clone()),
+                    license: m.and_then(|m| m.license.clone()),
+                    icon: m
+                        .and_then(|m| m.icon.as_ref())
+                        .and_then(|i| std::fs::read(p.dir.join(i)).ok()),
                     contributes: summary(&p),
                     error: p
                         .manifest
