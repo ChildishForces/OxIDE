@@ -42,6 +42,8 @@ ADR 0018 named the next steps but not how to grant capabilities or how the WIT g
 ## B. How the WIT grows
 
 - **B1. One interface per feature, exported optionally (recommended).** `oxide:plugin@1.x` defines interfaces (`inspector`, `actions`, `annotator`, `completion`, …). A component exports the ones it implements, and the host instantiates it against whichever exports it has, checking them when it loads. Adding a feature is a new interface, and old components keep working untouched. Types and imports stay in shared interfaces and only grow additively. A breaking change is `@2.0.0` alongside `@1`.
+
+  v1's world `plugin` exports `inspect` and `run-action` at its root, not through interfaces. It stays bound as it is: the host keeps its `bindgen!` world for `plugin` beside the new features' bindings, so components built for 1.0 keep their inspections and actions with no adapter and no rebuild. New features never add exports to `plugin`.
 - B2. One world, versioned as a whole (`@1.1.0`, `@1.2.0`, each a superset). The host keeps bindings for every published world and matches a component to one. That's simple for one or two versions, but every plugin must implement or stub every export of its world, and the host carries a binding per version.
 - B3. One generic export (`call(name, json) -> json`): never breaks, but loses WIT's typing and documentation, which is what makes components pleasant to write.
 
@@ -59,7 +61,7 @@ The manifest gains `oxide = ">=0.3"`, the OxIDE versions it works with (IntelliJ
 
 ## Consequences
 
-- With A1, B1 and C1: §1 of `ROADMAP.md`'s list needs no further decision, §2 needs A1's `read`, and §3 needs A1's `run` and `network`.
-- The host links interfaces by what a component exports, so `host.rs` moves from one `bindgen!` world to one per feature interface, with a shared linker.
+- With A1, B1 and C1: §1 of `ROADMAP.md`'s list needs no further decision, §2 needs A1's `read`, §3 needs B1, and §4 and §5 need A1's `run` and `network`.
+- The host links features by what a component exports: `host.rs` keeps v1's `plugin` world binding (`inspect`, `run-action`) and adds a binding per feature, with a shared linker and one compiled component.
 - Dynamic load and unload (no restart) is separate work: the language API's `&'static str`s are leaked per run today (D-378), and that has to change first.
 - Plugins extending other plugins (IntelliJ's extension points defined by plugins) stay out of scope until a plugin needs one.
