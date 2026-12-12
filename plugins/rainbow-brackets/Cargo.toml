@@ -1,0 +1,22 @@
+[package]
+name = "rainbow-brackets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# An example annotator plugin (D-1797046249): brackets colored
+# by how deep they nest, compiled to a WebAssembly component. Build it with
+# `./build.sh`.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]

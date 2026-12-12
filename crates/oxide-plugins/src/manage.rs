@@ -64,6 +64,9 @@ pub fn summary(p: &Plugin) -> String {
     if !m.actions.is_empty() {
         parts.push(n(m.actions.len(), "action", "actions"));
     }
+    if !m.annotators.is_empty() {
+        parts.push(n(m.annotators.len(), "annotator", "annotators"));
+    }
     parts.join(" · ")
 }
 
@@ -245,5 +248,6 @@ mod tests {
         let by = |id: &str| summary(plugins.iter().find(|p| p.id() == id).unwrap());
         assert_eq!(by("zig"), "Zig language, with zls");
         assert_eq!(by("text-tools"), "1 inspection · 2 actions");
+        assert_eq!(by("rainbow-brackets"), "1 annotator");
     }
 }

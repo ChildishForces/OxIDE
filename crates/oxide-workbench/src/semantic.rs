@@ -102,6 +102,145 @@ pub fn edited(rows: &mut Rows, changes: &[TextChange]) {
     }
 }
 
+/// Styles at byte ranges of `rope`'s text, in the order given (a later one
+/// painted over an earlier one where they overlap), as styled rows: a
+/// range over several lines is split at each, without the line breaks
+/// (annotators', D-1797046249). At most `max_pieces` row pieces are made;
+/// the flag says the rest were left out. Only lines with text are
+/// visited, so the work is bounded by the pieces made plus two lines a
+/// range, however many empty lines a range spans. Styles here never
+/// protect what's below them (`protect` is cleared).
+pub fn byte_rows(
+    rope: &Rope,
+    styled: Vec<(Range<usize>, Highlight)>,
+    max_pieces: usize,
+) -> (Rows, bool) {
+    // Each line's first byte and its text's length (without its break,
+    // `\n` or `\r\n`), worked out once.
+    let mut starts = Vec::with_capacity(rope.len_lines());
+    let mut text_lens = Vec::with_capacity(rope.len_lines());
+    let mut at = 0;
+    for line in rope.lines() {
+        let mut text_len = line.len_bytes();
+        for _ in 0..2 {
+            if text_len > 0 && matches!(line.byte(text_len - 1), b'\n' | b'\r') {
+                text_len -= 1;
+            }
+        }
+        starts.push(at);
+        text_lens.push(text_len);
+        at += line.len_bytes();
+    }
+    let line_of = |byte: usize| starts.partition_point(|&s| s <= byte).saturating_sub(1);
+    // The lines with text, so a range over many empty lines skips them.
+    let texts: Vec<usize> = (0..starts.len()).filter(|&i| text_lens[i] > 0).collect();
+    // Each row's pieces, in the order given.
+    let mut pieces: Rows = vec![Vec::new(); starts.len()];
+    let (len, mut made, mut cut) = (rope.len_bytes(), 0, false);
+    'ranges: for (r, h) in styled {
+        let (start, end) = (r.start.min(len), r.end.min(len));
+        if start >= end {
+            continue;
+        }
+        let h = Highlight {
+            protect: false,
+            ..h
+        };
+        let (first, last) = (line_of(start), line_of(end - 1));
+        let from = texts.partition_point(|&i| i < first);
+        let to = texts.partition_point(|&i| i <= last);
+        // Every line here but the first has a piece: a range spanning a
+        // line with text covers some of it.
+        for &row in &texts[from..to] {
+            let a = start.max(starts[row]) - starts[row];
+            let z = (end - starts[row]).min(text_lens[row]);
+            if a < z {
+                if made == max_pieces {
+                    cut = true;
+                    break 'ranges;
+                }
+                pieces[row].push((a..z, h));
+                made += 1;
+            }
+        }
+    }
+    for row in &mut pieces {
+        if row.len() < 2 {
+            continue;
+        }
+        // Usually none overlap (brackets): sorted, they're the row as is.
+        let mut sorted = row.clone();
+        sorted.sort_by_key(|(r, _)| r.start);
+        *row = if sorted.windows(2).all(|w| w[0].0.end <= w[1].0.start) {
+            sorted
+        } else {
+            layered(row)
+        };
+    }
+    (pieces, cut)
+}
+
+/// Overlapping pieces of a row, each painted over the ones before it, in
+/// one sweep. None protects (`byte_rows` clears it), so a stretch's style
+/// is the latest covering piece's colour (that has one) with every
+/// covering piece's styles: kept as the pieces start and end, it costs
+/// O(log n) a point, O(n log n) in all however deeply they overlap.
+fn layered(row: &[(Range<usize>, Highlight)]) -> Vec<(Range<usize>, Highlight)> {
+    let mut events: Vec<(usize, bool, usize)> = Vec::with_capacity(row.len() * 2);
+    for (i, (r, _)) in row.iter().enumerate() {
+        events.push((r.start, true, i));
+        events.push((r.end, false, i));
+    }
+    events.sort_unstable_by_key(|e| e.0);
+    // The covering pieces with a colour, by order, and how many cover
+    // with each style (bold, italic, underline, strikethrough).
+    let mut colored = std::collections::BTreeSet::new();
+    let (mut covering, mut styles) = (0usize, [0usize; 4]);
+    let mut out: Vec<(Range<usize>, Highlight)> = Vec::new();
+    let mut k = 0;
+    while k < events.len() {
+        let at = events[k].0;
+        while k < events.len() && events[k].0 == at {
+            let (_, starts, i) = events[k];
+            let h = row[i].1;
+            if h.color.is_some() {
+                if starts {
+                    colored.insert(i);
+                } else {
+                    colored.remove(&i);
+                }
+            }
+            let flags = [h.bold, h.italic, h.underline, h.strikethrough];
+            for (n, on) in styles.iter_mut().zip(flags) {
+                if on {
+                    *n = if starts { *n + 1 } else { *n - 1 };
+                }
+            }
+            covering = if starts { covering + 1 } else { covering - 1 };
+            k += 1;
+        }
+        let Some(&(next, _, _)) = events.get(k) else {
+            break;
+        };
+        if covering == 0 {
+            continue;
+        }
+        let h = Highlight {
+            color: colored.last().and_then(|&i| row[i].1.color),
+            bold: styles[0] > 0,
+            italic: styles[1] > 0,
+            underline: styles[2] > 0,
+            strikethrough: styles[3] > 0,
+            protect: false,
+        };
+        match out.last_mut() {
+            Some((r, last)) if r.end == at && *last == h => r.end = next,
+            _ => out.push((at..next, h)),
+        }
+    }
+    out
+}
+
 /// `top` painted over `base` (each sorted and non-overlapping): where
 /// both cover a byte, `merge(Some(base), top)`; where only `top` does,
 /// `merge(None, top)`. Equal neighbours are joined.
@@ -272,5 +411,84 @@ mod tests {
             overlay(&[(0..2, A), (2..4, A)], &[(1..3, A)], |_, t| t),
             vec![(0..4, A)]
         );
+    }
+
+    /// Annotators' ranges (D-1797046249): split at lines, line breaks
+    /// left out, later ones over earlier ones.
+    #[test]
+    fn byte_rows_split_and_layer() {
+        let rope = Rope::from_str("ab\r\ncd\nef");
+        let (rows, cut) = byte_rows(
+            &rope,
+            vec![(1..7, h(A)), (5..6, h(B)), (8..99, h(B))],
+            usize::MAX,
+        );
+        assert!(!cut);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], [(1..2, h(A))]);
+        assert_eq!(rows[1], [(0..1, h(A)), (1..2, h(B))]);
+        assert_eq!(rows[2], [(1..2, h(B))]);
+        // The budget: pieces past it are left out, and it says so.
+        let (rows, cut) = byte_rows(&rope, vec![(0..9, h(A)), (8..9, h(B))], 2);
+        assert!(cut);
+        assert_eq!(rows[1], [(0..2, h(A))]);
+        assert!(rows[2].is_empty());
+        // Many ranges over many empty lines visit only the lines with
+        // text: this finishes at once rather than after 10^10 steps.
+        let rope = Rope::from_str(&format!("a{}b", "\n".repeat(100_000)));
+        let len = rope.len_bytes();
+        let (rows, cut) = byte_rows(&rope, vec![(0..len, h(A)); 100_000], usize::MAX);
+        assert!(!cut);
+        assert_eq!(rows[0], [(0..1, h(A))]);
+        assert_eq!(rows[100_000], [(0..1, h(A))]);
+        assert!(rows[1..100_000].iter().all(Vec::is_empty));
+    }
+
+    /// Overlaps layer in the order given, whichever comes first in the
+    /// row, and the result is what painting each over the last gives.
+    #[test]
+    fn layered_matches_painting_one_by_one() {
+        let bold = Highlight {
+            bold: true,
+            ..Highlight::default()
+        };
+        let row = vec![
+            (0..10, bold),
+            (2..3, h(A)),
+            (5..8, h(B)),
+            (6..7, h(A)),
+            (0..1, h(B)),
+        ];
+        let mut one_by_one = Vec::new();
+        for p in &row {
+            one_by_one = overlay(&one_by_one, std::slice::from_ref(p), |below, top| {
+                top.over(below)
+            });
+        }
+        assert_eq!(layered(&row), one_by_one);
+        // A whole-line style under many small ones.
+        let mut many = vec![(0..40_000, bold)];
+        many.extend((0..10_000).map(|i| (i * 4..i * 4 + 1, h(A))));
+        let out = layered(&many);
+        assert_eq!(out.len(), 20_000);
+        assert_eq!(out[0], (0..1, h(A).over(Some(bold))));
+        // Deeply nested pieces (each inside the last) stay linear-ish:
+        // the innermost stretch takes the last colour and every style.
+        let n = 20_000;
+        let nested: Vec<_> = (0..n)
+            .map(|i| {
+                (
+                    i..2 * n - i,
+                    match i {
+                        0 => bold,
+                        _ if i % 2 == 1 => h(B),
+                        _ => h(A),
+                    },
+                )
+            })
+            .collect();
+        let out = layered(&nested);
+        assert_eq!(out.len(), 2 * n - 1);
+        assert_eq!(out[n - 1], (n - 1..n + 1, h(B).over(Some(bold))));
     }
 }

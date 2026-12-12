@@ -5,10 +5,12 @@ A plugin adds to OxIDE without rebuilding it ([ADR 0018](adr/0018-plugin-api.md)
 - **a language**: a tree-sitter grammar compiled to WebAssembly, its queries (highlighting, injections), folds, structure, comments, a file icon, and a language server. All of this is data, with no code.
 - **inspections**: code that reads a file and reports problems.
 - **actions**: code that runs on the active file and edits it.
+- **annotators**: code that styles ranges of a file over its colors (since 1.1), with **colors** of its own the user can change.
 
-There are two examples in the repository:
+There are three examples in the repository:
 - [`plugins/lang-zig`](../plugins/lang-zig), a language pack;
-- [`plugins/text-tools`](../plugins/text-tools), an inspection and two actions.
+- [`plugins/text-tools`](../plugins/text-tools), an inspection and two actions;
+- [`plugins/rainbow-brackets`](../plugins/rainbow-brackets), an annotator that colors brackets by how deeply they nest.
 
 ## A plugin is a folder
 
@@ -36,7 +38,7 @@ name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
-component = "plugin.wasm"   # only if it has inspections or actions
+component = "plugin.wasm"   # only if it has inspections, actions or annotators
 ```
 
 Unknown keys are errors, so a misspelling is reported in Settings ▸ Plugins rather than ignored.
@@ -174,6 +176,35 @@ extensions = []             # the files it applies to; all if empty
 
 Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`.
 
+### Annotators and colors
+
+An annotator styles ranges of a file, drawn over the grammar's colors and the language server's (IntelliJ's annotators). It runs on every open file when it opens, after each change once the file is parsed again, and when the theme changes:
+
+```toml
+[[annotator]]
+id = "brackets"             # passed to your annotate()
+name = "Rainbow brackets"   # shown in its errors
+extensions = []             # the files it looks at; all if empty
+tokens = ["(", ")", "[", "]", "{", "}"]   # the syntax tree's leaves it's given
+```
+
+- **Tokens** are the leaves of the file's syntax tree whose kind is in `tokens`, in order, each with its byte range and kind. Kinds are the grammar's names, including anonymous ones such as `(`, and differ between grammars: Bash's command substitution opens with `$(` and closes with `)`. Brackets in strings and comments are part of those nodes, not leaves of their own, so they never come as tokens. Injected code (a fenced block in Markdown) isn't included. A file without a grammar gets no tokens, only its text.
+- **What it returns:** ranges of the text, each with a style, which is a syntax color key. A key can be the theme's (`keyword`, `string`) or one of the plugin's own colors. A longer key falls back to its prefix, as captures do. A key with no color in the theme draws nothing. Only the style's color, weight and lines are used: the language server's marks (unused, deprecated) still show over it. At most 1,000,000 ranges from a run are drawn.
+- **Edits:** the rows an edit touches lose the plugin's styles until the file is annotated again, a few milliseconds later.
+
+A plugin's own colors have a default for dark themes and one for light ones. Each key starts with the plugin's id and a dot:
+
+```toml
+[colors.dark]
+"rainbow-brackets.1" = "#e6c07b"
+"rainbow-brackets.2" = { color = "#d197d9", bold = true }
+
+[colors.light]
+"rainbow-brackets.1" = "#9a6a00"
+```
+
+Values are written as a theme's `[syntax]` values: a color, or a table with `color`, `bold`, `italic`, `underline` and `strikethrough`. A key belongs to the first plugin that gives it; another plugin's value for it is left out, with a message. A plugin's theme can refer to its colors (`"syntax.rainbow-brackets.1"`) if it extends a built-in theme. The keys show under **Settings ▸ Editor ▸ Color Scheme** with the theme's own, where the user can change them. A theme that sets a key wins. Restore Defaults returns a theme to the one it extends: to that theme's value for a key if it sets one, and to the plugin's only if it doesn't. A theme without `extends` keeps its own values, because Restore Defaults has nothing to return it to. Style keys are at most 128 bytes; a longer one is left plain.
+
 ### Keymaps
 
 A plugin can offer predefined keymaps, which show in **Settings ▸ Keymap**'s list beside the built-in ones (D-902). List their files in the manifest:
@@ -218,7 +249,7 @@ Each is a catalogue (`language`, `name`, `[messages]` mapping English text to it
 
 ## Code: a WebAssembly component
 
-Code implements the world `plugin` in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.0.0`):
+Code implements one or both of the worlds in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.1.0`). The world `plugin` has inspections and actions:
 
 ```wit
 export inspect: func(inspection: string, path: string, text: string) -> list<problem>;
@@ -226,9 +257,19 @@ export run-action: func(action: string, context: action-context) -> result<actio
 import host;   // log(message)
 ```
 
+The world `annotator` (1.1) has annotators:
+
+```wit
+export annotate: func(annotator: string, context: annotate-context) -> list<annotation>;
+import host;
+```
+
+A component made for 1.0 still loads. To implement both worlds, make a world of your own that includes them (`world mine { include plugin; include annotator; }`). OxIDE calls each world through an instance of its own, so the two don't share state.
+
 - **Positions:** byte offsets (UTF-8) into the text given.
 - **Problems:** a range, a severity (`error`, `warning`, `weak-warning`) and a message. Weak warnings show as warnings for now.
 - **Actions** get the file's path, its text and the selection. They return edits (ranges in that text, applied together as one undo step) and an optional message. An error shows to the user. If the text changed while the action ran, nothing is applied.
+- **Annotators** get the file's path, its language (the grammar's name), its text and its tokens. They return styled ranges. A range outside the text, or one that splits a character, is dropped. If the text changed while the annotator ran, its result is dropped and it runs again on the new text.
 
 In Rust, with [`wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen):
 
@@ -267,8 +308,8 @@ Any language that builds WebAssembly components (C, Go, JavaScript, Python throu
 ### What code may do
 
 - **No files, network, environment or processes:** what a call needs comes in as arguments.
-- **Where it runs:** on worker threads, one call at a time per plugin. Inspections run when a file opens and after typing pauses for 400 ms.
-- **Time limits:** an inspection gets 2 seconds and an action 5. A call that runs over is stopped, and the next call gets a fresh instance (its state is lost).
+- **Where it runs:** on worker threads, one call at a time per plugin. Inspections run when a file opens and after typing pauses for 400 ms. Annotators run when a file opens and after each parse, one file at a time.
+- **Time limits:** an inspection or an annotator gets 2 seconds, and an action 5. A call that runs over is stopped, and the next call gets a fresh instance (its state is lost).
 - **First call:** compiles the component, taking tens of ms. The compiled code is cached in the data folder (`plugin-cache/`).
 
 ## Settings ▸ Plugins

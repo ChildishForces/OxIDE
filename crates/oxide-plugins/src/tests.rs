@@ -259,3 +259,102 @@ fn a_language_pack_gives_intentions() {
     assert_eq!(i.surround[0].head, "if ($0) {");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The Rainbow Brackets component through the world `annotator` (1.1,
+/// D-1797046249): its manifest reads, its colors are named for it, and
+/// pairs get their depth's key; a 1.0 component (Text Tools) still links.
+#[test]
+fn an_annotator_colors_brackets_by_depth() {
+    use oxide_workbench::extensions::*;
+    let plugins = discover(&[repo_plugins()], &State::default());
+    let p = plugins
+        .iter()
+        .find(|p| p.id() == "rainbow-brackets")
+        .unwrap();
+    assert!(p.manifest.is_ok(), "{:?}", p.manifest);
+    let colors = colors(std::slice::from_ref(p));
+    assert_eq!(colors.len(), 1);
+    assert_eq!(colors[0].0, "rainbow-brackets");
+    assert_eq!(colors[0].1.len(), 6);
+    assert_eq!(colors[0].2.len(), 6);
+    let ext = extensions_cached_in(std::slice::from_ref(p), None);
+    assert_eq!(ext.annotators.len(), 1);
+    let a = &ext.annotators[0];
+    assert!(a.tokens.iter().any(|t| t == "{"));
+    let text = "f(a[b]) { g() }";
+    let tokens = text
+        .char_indices()
+        .filter(|(_, c)| "()[]{}".contains(*c))
+        .map(|(i, c)| (i..i + 1, c.to_string()))
+        .collect();
+    let t = std::time::Instant::now();
+    let found = (a.annotate)(&AnnotateInput {
+        path: "/p/a.rs".into(),
+        language: "rust".into(),
+        text: text.into(),
+        tokens,
+    })
+    .unwrap();
+    eprintln!(
+        "first annotation (compiles the component): {:?}",
+        t.elapsed()
+    );
+    let got: Vec<(&str, &str)> = found
+        .iter()
+        .map(|a| (&text[a.bytes.clone()], a.style.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("(", "rainbow-brackets.1"),
+            ("[", "rainbow-brackets.2"),
+            ("]", "rainbow-brackets.2"),
+            (")", "rainbow-brackets.1"),
+            ("{", "rainbow-brackets.1"),
+            ("(", "rainbow-brackets.2"),
+            (")", "rainbow-brackets.2"),
+            ("}", "rainbow-brackets.1"),
+        ]
+    );
+    // A component without the world: an error, not a crash.
+    let tt = plugins.iter().find(|p| p.id() == "text-tools").unwrap();
+    let code = host::Code::new("text-tools", tt.component.clone().unwrap(), None);
+    let ctx = host::AnnotateContext {
+        path: String::new(),
+        language: String::new(),
+        text: String::new(),
+        tokens: Vec::new(),
+    };
+    assert!(code.annotate("x", &ctx).is_err());
+    // Its 1.0 world still links against the 1.1 host.
+    assert!(
+        code.inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
+            .is_ok()
+    );
+}
+
+/// A component runs as it was when its plugin was found: replacing the
+/// folder afterwards (Install from Disk over it) changes nothing for any
+/// window built from that list, until Apply Now finds the plugins again.
+#[test]
+fn code_is_what_was_activated() {
+    let dir = std::env::temp_dir().join(format!("oxide-activated-{}", std::process::id()));
+    let folder = dir.join("text-tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    for f in ["plugin.toml", "text_tools.wasm"] {
+        std::fs::copy(repo_plugins().join("text-tools").join(f), folder.join(f)).unwrap();
+    }
+    let plugins = discover(std::slice::from_ref(&dir), &State::default());
+    std::fs::write(folder.join("text_tools.wasm"), b"not a component").unwrap();
+    // Two windows built after the replacement both run what was found.
+    for _ in 0..2 {
+        let ext = extensions_cached_in(&plugins, None);
+        let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO");
+        assert_eq!(found.unwrap().len(), 1);
+    }
+    // Found again (Apply Now): the new bytes, which don't load.
+    let again = discover(std::slice::from_ref(&dir), &State::default());
+    let ext = extensions_cached_in(&again, None);
+    assert!((ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
