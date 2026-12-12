@@ -6,17 +6,26 @@
 //! - an open editor's text must be what the server computed the edit for;
 //! - a file on disk must exist, unless the edit creates it.
 //!
+//! A scratch file, outside every project, may be edited too.
+//!
 //! Then, in this order, so what can fail goes first:
-//! - new files are made (their folders too), each only where the folder
-//!   it goes in, as far as it exists, is a folder inside the project
-//!   once links are followed;
-//! - other files change on disk, which the server's own file watcher
-//!   picks up;
+//! - files on disk, in the order given: new ones are made (their folders
+//!   too), each only where the folder it goes in, as far as it exists, is
+//!   a folder inside the project once links are followed; closed ones
+//!   change, which the server's own file watcher picks up;
 //! - open files change in their editor, one undo step each (autosave
 //!   writes them).
 //!
+//! Each file's changes are applied in the order given. A new file is
+//! written through the handle that made it; a changed one is replaced
+//! whole (written beside it and renamed over it), kept first as a hard
+//! link beside it.
+//!
 //! If making or writing a file fails, what was done is undone: files and
-//! folders made are removed, files changed get their bytes back.
+//! folders made are removed first (freeing their space), then files
+//! changed are renamed back from their links (or get their bytes back
+//! where a link couldn't be made). One that can't be put back is named
+//! in the error, with where its old contents are.
 
 use std::path::{Path, PathBuf};
 
@@ -97,25 +106,128 @@ pub(crate) fn lands_inside(path: &Path, root: &Path) -> bool {
     false
 }
 
+type Edits = Vec<(oxide_lsp::Range, String)>;
+
 /// What applying has done so far, to undo it.
 #[derive(Default)]
 struct Undo {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
-    rewritten: Vec<(PathBuf, Vec<u8>)>,
+    /// Files changed (their real paths) and how to put each back.
+    kept: Vec<(PathBuf, Backup)>,
+}
+
+enum Backup {
+    /// A hard link to the file as it was, beside it: putting it back is a
+    /// rename, which needs no space.
+    Link(PathBuf),
+    /// Its bytes, where a link can't be made.
+    Bytes(Vec<u8>),
+}
+
+/// A hidden name beside `path` for this run's `what`.
+fn beside(path: &Path, what: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".oxide-{what}-{}", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Write `bytes` over the file at `path` whole or not at all: into a new
+/// file beside it with its permissions, then renamed over it. A read-only
+/// file is refused, as writing it would be.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let meta = std::fs::metadata(path)?;
+    if meta.permissions().readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "it's read-only",
+        ));
+    }
+    let tmp = beside(path, "tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.set_permissions(meta.permissions())?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 impl Undo {
-    fn undo(self) {
-        for (path, bytes) in self.rewritten.into_iter().rev() {
-            let _ = std::fs::write(path, bytes);
+    /// Keep how `target` (a real path) is now, the first time it changes.
+    fn keep(&mut self, target: &Path) -> std::io::Result<()> {
+        if self.kept.iter().any(|(p, _)| p == target) {
+            return Ok(());
         }
+        let link = beside(target, "undo");
+        let _ = std::fs::remove_file(&link);
+        let backup = match std::fs::hard_link(target, &link) {
+            Ok(()) => Backup::Link(link),
+            Err(_) => Backup::Bytes(std::fs::read(target)?),
+        };
+        self.kept.push((target.to_path_buf(), backup));
+        Ok(())
+    }
+
+    /// Put everything back: what was made goes first (freeing its space),
+    /// then changed files get their old contents. Says which couldn't be,
+    /// and where its old contents are if anywhere.
+    fn undo(self) -> Vec<String> {
         for f in self.files.into_iter().rev() {
             let _ = std::fs::remove_file(f);
         }
         // Deepest first; only if still empty.
         for d in self.dirs.into_iter().rev() {
             let _ = std::fs::remove_dir(d);
+        }
+        let mut failed = Vec::new();
+        for (path, backup) in self.kept.into_iter().rev() {
+            let shown = path.display();
+            match backup {
+                Backup::Link(link) => match std::fs::rename(&link, &path) {
+                    // A file that never changed is still the link's: the
+                    // rename does nothing then (POSIX), and the link goes.
+                    Ok(()) => {
+                        if link.symlink_metadata().is_ok() {
+                            let _ = std::fs::remove_file(&link);
+                        }
+                    }
+                    Err(e) => failed.push(format!(
+                        "{shown} ({e}; its old contents are in {})",
+                        link.display()
+                    )),
+                },
+                Backup::Bytes(bytes) => {
+                    if let Err(e) = replace(&path, &bytes) {
+                        let copy = crate::agent_pages::backup_path(&path);
+                        failed.push(match std::fs::write(&copy, &bytes) {
+                            Ok(()) => {
+                                format!("{shown} ({e}; its old contents are in {})", copy.display())
+                            }
+                            Err(_) => format!("{shown} ({e})"),
+                        });
+                    }
+                }
+            }
+        }
+        failed
+    }
+
+    /// Everything applied: the links kept for undoing go.
+    fn done(self) {
+        for (_, backup) in self.kept {
+            if let Backup::Link(link) = backup {
+                let _ = std::fs::remove_file(link);
+            }
         }
     }
 }
@@ -139,10 +251,22 @@ fn make_dirs(path: &Path, undo: &mut Undo) -> std::io::Result<()> {
 }
 
 enum Step {
-    /// A new file; whether it may replace one there.
-    Create(PathBuf, bool),
-    Editor(WidgetId, Vec<(oxide_lsp::Range, String)>),
-    Disk(PathBuf, Vec<(oxide_lsp::Range, String)>),
+    /// A new file (whether it may replace one there), then the edits made
+    /// to it, in order.
+    Create(PathBuf, bool, Vec<Edits>),
+    Editor(WidgetId, Edits),
+    /// A closed file's edits, in order.
+    Disk(PathBuf, Vec<Edits>),
+}
+
+impl Step {
+    /// The file on disk it changes.
+    fn file(&self) -> Option<&Path> {
+        match self {
+            Step::Create(p, ..) | Step::Disk(p, _) => Some(p),
+            Step::Editor(..) => None,
+        }
+    }
 }
 
 /// Apply `edit`. `open_editor` finds an open editor showing a path (for
@@ -159,26 +283,34 @@ pub fn apply(
         return Err("This change also renames or deletes files, which OxIDE can't do yet".into());
     }
     let name = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
-    let mut steps = Vec::new();
-    let mut created: Vec<PathBuf> = Vec::new();
+    let scratches = crate::state::scratches_dir();
+    let mut steps: Vec<Step> = Vec::new();
     for change in &edit.changes {
         let uri = match change {
             FileChange::Edit { uri, .. } | FileChange::Create { uri, .. } => uri,
         };
         let path = uri_to_path(uri).ok_or_else(|| format!("Can't change {uri}"))?;
-        if !path.starts_with(root) {
+        // A scratch file is outside every project but the user's own, so
+        // it may be edited (not made).
+        let scratch = matches!(change, FileChange::Edit { .. })
+            && scratches.as_ref().is_some_and(|d| path.starts_with(d));
+        if !path.starts_with(root) && !scratch {
             return Err(format!(
                 "Can't change {}: it's outside the project",
                 path.display()
             ));
         }
+        // The last step on this file, which its next edits join, so each
+        // file's changes stay in the order given.
+        let last = steps.iter().rposition(|s| s.file() == Some(&path));
         match change {
             FileChange::Create {
                 overwrite,
                 ignore_if_exists,
                 ..
             } => {
-                if path.exists() && !overwrite {
+                let made = last.is_some_and(|i| matches!(steps[i], Step::Create(..)));
+                if (made || path.exists()) && !overwrite {
                     if *ignore_if_exists {
                         continue;
                     }
@@ -190,8 +322,7 @@ pub fn apply(
                         name(&path)
                     ));
                 }
-                created.push(path.clone());
-                steps.push(Step::Create(path, *overwrite));
+                steps.push(Step::Create(path, *overwrite, Vec::new()));
             }
             FileChange::Edit { version, edits, .. } => {
                 let editor = match analysis.open_doc(tree, uri, *version) {
@@ -201,8 +332,8 @@ pub fn apply(
                     Some((editor, true)) => Some(editor),
                     None => open_editor(&path),
                 };
-                match editor {
-                    Some(editor) => {
+                match (editor, last) {
+                    (Some(editor), _) => {
                         let read_only = tree
                             .get_mut_quiet::<EditorView>(editor)
                             .is_none_or(|e| e.buffer.read_only());
@@ -211,56 +342,40 @@ pub fn apply(
                         }
                         steps.push(Step::Editor(editor, edits.clone()));
                     }
-                    None if path.is_file() || created.contains(&path) => {
-                        steps.push(Step::Disk(path, edits.clone()));
+                    (None, Some(i)) => match &mut steps[i] {
+                        Step::Create(_, _, all) | Step::Disk(_, all) => all.push(edits.clone()),
+                        Step::Editor(..) => unreachable!("only files' steps have a path"),
+                    },
+                    (None, None) if path.is_file() => {
+                        steps.push(Step::Disk(path, vec![edits.clone()]));
                     }
-                    None => return Err(format!("{} doesn't exist", name(&path))),
+                    (None, None) => return Err(format!("{} doesn't exist", name(&path))),
                 }
             }
         }
     }
     let mut files = 0;
     let mut editors = Vec::new();
-    // Files first (new ones, then changed ones), editors last: only the
-    // first two can fail, and they can be undone.
-    steps.sort_by_key(|s| match s {
-        Step::Create(..) => 0,
-        Step::Disk(..) => 1,
-        Step::Editor(..) => 2,
-    });
+    // Files first, in the order given (each file's steps depend on the
+    // ones before), editors last: only files can fail, and they can be
+    // undone.
+    steps.sort_by_key(|s| matches!(s, Step::Editor(..)));
     let mut undo = Undo::default();
     for step in steps {
         let done: Result<(), String> = match &step {
-            // Overwriting one that's there: its bytes kept to put back.
-            Step::Create(path, true) if path.exists() => std::fs::read(path)
-                .map(|bytes| undo.rewritten.push((path.clone(), bytes)))
-                .and_then(|()| std::fs::write(path, ""))
-                .map_err(|e| format!("{}: {e}", name(path))),
-            // A new one made only if nothing is there by now (never
-            // writing through whatever appeared since the checks).
-            Step::Create(path, _) => make_dirs(path, &mut undo)
-                .and_then(|()| {
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)
-                })
-                .map(|_| undo.files.push(path.clone()))
+            Step::Create(path, overwrite, edits) => create(path, *overwrite, edits, &mut undo)
                 .map_err(|e| format!("{}: {e}", name(path))),
             Step::Disk(path, edits) => {
-                if !undo.files.contains(path)
-                    && !undo.rewritten.iter().any(|(p, _)| p == path)
-                    && let Ok(bytes) = std::fs::read(path)
-                {
-                    undo.rewritten.push((path.clone(), bytes));
-                }
-                edit_on_disk(path, edits).map_err(|e| format!("{}: {e}", name(path)))
+                edit_on_disk(path, edits, &mut undo).map_err(|e| format!("{}: {e}", name(path)))
             }
             Step::Editor(..) => Ok(()),
         };
         if let Err(e) = done {
-            undo.undo();
-            return Err(e);
+            let failed = undo.undo();
+            if failed.is_empty() {
+                return Err(e);
+            }
+            return Err(format!("{e}; couldn't put back {}", failed.join(", ")));
         }
         match step {
             Step::Create(..) | Step::Disk(..) => files += 1,
@@ -280,22 +395,50 @@ pub fn apply(
             }
         }
     }
+    undo.done();
     Ok((files, editors))
 }
 
+/// `text` with each of `edits`' sets applied in turn.
+fn applied(text: String, edits: &[Edits]) -> String {
+    edits.iter().fold(text, |t, e| apply_to_text(&t, e))
+}
+
+/// Make the file at `path` with `edits` applied to nothing. A new one is
+/// made only if nothing is there by now, and written through the handle
+/// that made it (never through whatever appears at its name since); one
+/// replacing a file there is kept for undoing first.
+fn create(path: &Path, overwrite: bool, edits: &[Edits], undo: &mut Undo) -> Result<(), String> {
+    use std::io::Write;
+    let bytes = oxide_text::encode(
+        &applied(String::new(), edits),
+        &oxide_text::FileFormat::default(),
+    );
+    if overwrite && path.symlink_metadata().is_ok() {
+        let target = path.canonicalize().map_err(|e| e.to_string())?;
+        undo.keep(&target).map_err(|e| e.to_string())?;
+        return replace(&target, &bytes).map_err(|e| e.to_string());
+    }
+    make_dirs(path, undo).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    undo.files.push(path.to_path_buf());
+    f.write_all(&bytes).map_err(|e| e.to_string())
+}
+
 /// Apply `edits` to a file that isn't open, in its own line separator and
-/// encoding (D-150). A file that exists but isn't text is left alone (it
-/// used to be overwritten with the edits alone); a missing one is created.
-fn edit_on_disk(path: &Path, edits: &[(oxide_lsp::Range, String)]) -> Result<(), String> {
-    let (text, format) = match oxide_text::read_text(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            (String::new(), oxide_text::FileFormat::default())
-        }
-        Err(e) => return Err(e.to_string()),
-    };
-    let bytes = oxide_text::encode(&apply_to_text(&text, edits), &format);
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+/// encoding (D-150), replacing it whole, kept for undoing first. A file
+/// that isn't text is left alone (it used to be overwritten with the
+/// edits alone). Written through links, as saving it would be.
+fn edit_on_disk(path: &Path, edits: &[Edits], undo: &mut Undo) -> Result<(), String> {
+    let target = path.canonicalize().map_err(|e| e.to_string())?;
+    let (text, format) = oxide_text::read_text(&target).map_err(|e| e.to_string())?;
+    let bytes = oxide_text::encode(&applied(text, edits), &format);
+    undo.keep(&target).map_err(|e| e.to_string())?;
+    replace(&target, &bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -325,11 +468,13 @@ mod tests {
             },
             "c".to_string(),
         )];
-        edit_on_disk(&f, &rename).unwrap();
+        let mut undo = Undo::default();
+        edit_on_disk(&f, std::slice::from_ref(&rename), &mut undo).unwrap();
+        undo.done();
         assert_eq!(std::fs::read(&f).unwrap(), b"let a = 1;\r\nlet c = 2;\r\n");
         let bin = dir.join("b.bin");
         std::fs::write(&bin, [0xc3, 0x28, 0x00]).unwrap();
-        assert!(edit_on_disk(&bin, &rename).is_err());
+        assert!(edit_on_disk(&bin, &[rename], &mut Undo::default()).is_err());
         assert_eq!(
             std::fs::read(&bin).unwrap(),
             [0xc3, 0x28, 0x00],
@@ -413,6 +558,88 @@ mod tests {
             "old\n"
         );
         assert!(!root.join("made").exists(), "its folders went too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each file's changes apply in the order given: an overwrite after an
+    /// edit replaces it, and edits after a creation fill the new file.
+    /// Nothing is left beside the files afterwards, and after a failure
+    /// the changed file is back as it was.
+    #[test]
+    fn each_file_s_changes_apply_in_order() {
+        let dir = std::env::temp_dir().join(format!("oxide-wsorder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "old").unwrap();
+        let uri = |p: &str| oxide_lsp::path_to_uri(&root.join(p));
+        let insert = |p: &str, t: &str| FileChange::Edit {
+            uri: uri(p),
+            version: None,
+            edits: vec![(
+                Range {
+                    start: at(0, 0),
+                    end: at(0, 0),
+                },
+                t.into(),
+            )],
+        };
+        let create = |p: &str, overwrite: bool| FileChange::Create {
+            uri: uri(p),
+            overwrite,
+            ignore_if_exists: false,
+        };
+        let edit = WorkspaceEdit {
+            changes: vec![
+                insert("a.txt", "X"),
+                create("new.txt", false),
+                create("a.txt", true),
+                insert("new.txt", "N"),
+                insert("a.txt", "Y"),
+                insert("new.txt", "M"),
+            ],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let analysis = Analysis::new(Vec::new());
+        assert_eq!(
+            apply(&mut tree, &analysis, &root, &|_| None, &edit)
+                .unwrap()
+                .0,
+            3
+        );
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(read("a.txt"), "Y");
+        assert_eq!(read("new.txt"), "MN");
+        let names = || -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(), ["a.txt", "new.txt"]);
+        // Writing a read-only file fails after a.txt and b.txt changed:
+        // both are put back, and the one made goes.
+        let ro = root.join("ro.txt");
+        std::fs::write(&ro, "").unwrap();
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro, perms).unwrap();
+        let edit = WorkspaceEdit {
+            changes: vec![
+                insert("a.txt", "Z"),
+                insert("new.txt", "O"),
+                create("c.txt", false),
+                insert("ro.txt", "R"),
+            ],
+            ..Default::default()
+        };
+        assert!(apply(&mut tree, &analysis, &root, &|_| None, &edit).is_err());
+        assert_eq!(read("a.txt"), "Y");
+        assert_eq!(read("new.txt"), "MN");
+        assert_eq!(names(), ["a.txt", "new.txt", "ro.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -54,6 +54,8 @@ pub(crate) struct PendingMenu {
     pub(crate) key: u64,
     pub(crate) place: ActionPlace,
     pub(crate) deadline: Instant,
+    /// What had the focus when it was asked for.
+    pub(crate) focus: Option<oxide_ui::kit::WidgetId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +105,10 @@ fn positions(text: &str, bytes: &[usize]) -> HashMap<usize, oxide_lsp::Position>
     out
 }
 
-/// Whether `edits` lie in `text`, on character boundaries, apart.
+/// Whether `edits` lie in `text`, on character boundaries, apart: none
+/// overlap and no two share a start (which of an insertion and a
+/// replacement there goes first can't be told, and applying them would
+/// replace the inserted text).
 fn edits_fit(text: &str, edits: &[(Range<usize>, String)]) -> bool {
     let mut sorted: Vec<&Range<usize>> = edits.iter().map(|(r, _)| r).collect();
     sorted.sort_by_key(|r| (r.start, r.end));
@@ -112,7 +117,9 @@ fn edits_fit(text: &str, edits: &[(Range<usize>, String)]) -> bool {
             && r.end <= text.len()
             && text.is_char_boundary(r.start)
             && text.is_char_boundary(r.end)
-    }) && sorted.windows(2).all(|w| w[0].end <= w[1].start)
+    }) && sorted
+        .windows(2)
+        .all(|w| w[0].end <= w[1].start && w[0].start < w[1].start)
 }
 
 /// An action's outcome as one change across files, checked against what
@@ -158,7 +165,7 @@ pub(crate) fn outcome_edit(
         };
         if !edits_fit(text, edits) {
             return Err(format!(
-                "its edits to {} are outside the text or overlap",
+                "its edits to {} are outside the text, overlap or share a start",
                 name(path)
             ));
         }
@@ -427,6 +434,13 @@ impl Workbench {
             }
             self.sync_toolbar_actions(tree, &source, key);
         }
+        if let Some(p) = self.action_states.pending.clone()
+            && !self.menu_context_holds(tree, &p)
+        {
+            // Dismissed or moved on from (another tab, a click, a key):
+            // the menu was for what's gone.
+            self.action_states.pending = None;
+        }
         if let Some(p) = self.action_states.pending.clone() {
             let ready = self
                 .extensions
@@ -450,6 +464,22 @@ impl Workbench {
                 tree.invalidate_at(r, p.deadline);
             }
         }
+    }
+
+    /// Whether what a waiting menu was asked for is still so: the same
+    /// focus, and the same context (file, text, carets or selection).
+    fn menu_context_holds(&mut self, tree: &mut WidgetTree, p: &PendingMenu) -> bool {
+        if tree.focused() != p.focus {
+            return false;
+        }
+        let (source, versions) = match &p.menu {
+            MenuKind::Editor(_) | MenuKind::Generate(_) => self.editor_event(tree, p.place),
+            MenuKind::Project(path) => {
+                let files = self.project_menu_files(tree, path);
+                self.project_event(tree, &files)
+            }
+        };
+        source.key(&versions) == p.key
     }
 
     /// The main toolbar's buttons for the editor context keyed `key`, as
@@ -521,6 +551,7 @@ impl Workbench {
             key,
             place,
             deadline,
+            focus: tree.focused(),
         });
         let r = tree.frame(self.status_left);
         tree.invalidate_at(r, deadline);
@@ -576,12 +607,16 @@ impl Workbench {
     /// or Find Action: it applies to the active file and its last update
     /// has it enabled and shown.
     pub(crate) fn extension_action_enabled(&self, a: &ActionContribution) -> bool {
-        let Some(d) = self.editors.active() else {
-            return a.extensions.is_empty() && a.update.is_some();
+        // With no editor, only one that isn't for files and says, through
+        // its update, when it applies; with one, only one for its file.
+        let applies = match self.editors.active() {
+            None => a.extensions.is_empty() && a.update.is_some(),
+            Some(d) => a.applies_to(&d.path),
         };
-        if !a.applies_to(&d.path) {
+        if !applies {
             return false;
         }
+        // As its last update has it.
         match self
             .action_states
             .states
@@ -680,23 +715,25 @@ impl Workbench {
                 .iter()
                 .find(|(_, p)| p == path)
                 .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
-                .map(|e| e.buffer.version());
+                .map(|e| (e.buffer.version(), e.buffer.text()));
             let was = a.versions.iter().find(|(p, _)| p == path).map(|(_, v)| *v);
+            // The text it was given for the file.
+            let given = a
+                .event
+                .file
+                .iter()
+                .chain(&a.event.selected)
+                .find(|f| f.path == *path)
+                .and_then(|f| f.text.as_deref());
             let same = match (open, was) {
-                (Some(now), Some(then)) => now == then,
+                // The version, and the text too: a file closed and opened
+                // again meanwhile starts at version 0 with what's on disk.
+                (Some((now, text)), Some(then)) => now == then && Some(text.as_str()) == given,
                 (Some(_), None) => false,
                 (None, Some(_)) => false,
-                (None, None) => {
-                    let given = a
-                        .event
-                        .selected
-                        .iter()
-                        .find(|f| f.path == *path)
-                        .and_then(|f| f.text.as_deref());
-                    oxide_text::read_text(path)
-                        .ok()
-                        .is_some_and(|(t, _)| Some(t.as_str()) == given)
-                }
+                (None, None) => oxide_text::read_text(path)
+                    .ok()
+                    .is_some_and(|(t, _)| Some(t.as_str()) == given),
             };
             if !same {
                 let name = path.strip_prefix(&self.root_dir).unwrap_or(path);
@@ -846,6 +883,17 @@ mod tests {
                 edits: vec![
                     (root.join("a.txt"), vec![(0..2, "x".into())]),
                     (root.join("a.txt"), vec![(1..3, "y".into())]),
+                ],
+                ..Default::default()
+            })
+            .contains("overlap")
+        );
+        // An insertion and a replacement at one start, in two entries.
+        assert!(
+            bad(ActionOutcome {
+                edits: vec![
+                    (root.join("a.txt"), vec![(0..0, "X".into())]),
+                    (root.join("a.txt"), vec![(0..1, "Y".into())]),
                 ],
                 ..Default::default()
             })

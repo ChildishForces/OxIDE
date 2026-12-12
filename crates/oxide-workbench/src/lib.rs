@@ -24021,28 +24021,6 @@ impl Workbench {
                     .map_or(edit.items.len(), |i| i + 1);
                 edit.items.insert(at, MenuItem::Action(voice::VOICE_INPUT));
             }
-            // Plugins' actions in the Edit or Code menu (D-380).
-            for a in &self.extensions.actions {
-                let title = match a.menu {
-                    extensions::MenuPlace::Edit => "Edit",
-                    extensions::MenuPlace::Code => "Code",
-                    extensions::MenuPlace::Tools => "Tools",
-                    extensions::MenuPlace::None => continue,
-                };
-                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == title)
-                    && !m
-                        .items
-                        .iter()
-                        .any(|i| matches!(i, MenuItem::Action(x) if *x == a.action))
-                {
-                    if !m.items.iter().any(
-                        |i| matches!(i, MenuItem::Action(x) if x.as_str().starts_with("plugin.")),
-                    ) {
-                        m.items.push(MenuItem::Separator);
-                    }
-                    m.items.push(MenuItem::Action(a.action.clone()));
-                }
-            }
             // File › Local History (D-219).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
                 && !file
@@ -24084,6 +24062,29 @@ impl Workbench {
                         ],
                     ),
                 );
+            }
+            // Plugins' actions in the Edit, Code or Tools menu (D-380), after
+            // Tools is made.
+            for a in &self.extensions.actions {
+                let title = match a.menu {
+                    extensions::MenuPlace::Edit => "Edit",
+                    extensions::MenuPlace::Code => "Code",
+                    extensions::MenuPlace::Tools => "Tools",
+                    extensions::MenuPlace::None => continue,
+                };
+                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == title)
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(x) if *x == a.action))
+                {
+                    if !m.items.iter().any(
+                        |i| matches!(i, MenuItem::Action(x) if x.as_str().starts_with("plugin.")),
+                    ) {
+                        m.items.push(MenuItem::Separator);
+                    }
+                    m.items.push(MenuItem::Action(a.action.clone()));
+                }
             }
             if !bar.menus.iter().any(|m| m.title == "Git") {
                 let at = ["Tools", "Run"]
@@ -47899,9 +47900,28 @@ but your token has only been granted the: ['repo'] scopes."
     /// Type Info, with their keys, and never among the tool windows.
     /// A Tools menu between Run and Git, with Save as Live Template, as
     /// IntelliJ's (D-629); installing twice adds it once.
+    ///
+    /// A plugin's action placed in Tools is there from the first install.
     #[test]
     fn tools_menu_sits_between_run_and_git() {
-        let (_tree, wb, _dir) = bench();
+        let (_tree, mut wb, _dir) = bench();
+        let tool = Action::new("plugin.test.tool");
+        wb.extensions = std::sync::Arc::new(extensions::Extensions {
+            actions: vec![extensions::ActionContribution {
+                action: tool.clone(),
+                title: "Tool".into(),
+                keys: None,
+                menu: extensions::MenuPlace::Tools,
+                places: Vec::new(),
+                icon: None,
+                extensions: Vec::new(),
+                update: None,
+                run: std::sync::Arc::new(|_: &extensions::ActionEvent| {
+                    Ok(extensions::ActionOutcome::default())
+                }),
+            }],
+            ..Default::default()
+        });
         let mut keymap = Keymap::default();
         let mut registry = ActionRegistry::default();
         let mut menu = Some(MenuBar::standard("OxIDE"));
@@ -47921,6 +47941,14 @@ but your token has only been granted the: ['repo'] scopes."
         };
         assert!(has("Tools"));
         assert!(!has("Code"));
+        let tools = &bar.menus[at("Tools")].items;
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|i| matches!(i, MenuItem::Action(a) if *a == tool))
+                .count(),
+            1
+        );
     }
 
     /// A failed test's mark covers the failing call's name (D-629).

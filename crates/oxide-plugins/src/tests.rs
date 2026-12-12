@@ -721,3 +721,18 @@ fn a_fix_s_edits_are_apart() {
         "two insertions at one place"
     );
 }
+
+/// An action's edit names a file it was given as it was given, though
+/// the interface had the name as a string (a name that isn't UTF-8 came
+/// to it changed); another name is taken from the project's folder.
+#[cfg(unix)]
+#[test]
+fn an_edit_names_the_file_it_was_given() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/p/a\xff.txt"));
+    let mut e = editor_event("/p/b.txt", "", 0..0);
+    e.file.as_mut().unwrap().path = odd.clone();
+    assert_eq!(edited_path(&e, &odd.to_string_lossy()), odd);
+    assert_eq!(edited_path(&e, "c.txt"), PathBuf::from("/p/c.txt"));
+    assert_eq!(edited_path(&e, "/q/d.txt"), PathBuf::from("/q/d.txt"));
+}

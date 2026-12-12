@@ -972,8 +972,10 @@ fn action(
         "main-toolbar" => Some(ActionPlace::MainToolbar),
         _ => None,
     };
+    // Read as the Plugins page reads a plugin's icon: inside its folder
+    // once links are followed, a file, and icon-sized.
     let icon = a.icon.as_ref().and_then(|rel| {
-        let svg = std::fs::read(p.dir.join(rel)).ok()?;
+        let svg = manage::read_icon(&p.dir, rel)?;
         oxide_render::Icon::from_svg(&svg)
     });
     let update: Option<UpdateFn> = a.update.then(|| {
@@ -1004,11 +1006,7 @@ fn action(
         update,
         run: Arc::new(move |e: &ActionEvent| {
             let r = code.perform_action(&id, &wit_event(e))?;
-            let root = &e.root;
-            let path = |p: &str| {
-                let p = PathBuf::from(p);
-                if p.is_absolute() { p } else { root.join(p) }
-            };
+            let path = |p: &str| edited_path(e, p);
             let caret = |c: &host::Caret| Caret {
                 offset: c.offset as usize,
                 selection: c.start as usize..c.end as usize,
@@ -1035,6 +1033,25 @@ fn action(
                 message: r.message,
             })
         }),
+    }
+}
+
+/// The file an action's edit names: a file it was given, named as it was
+/// given (the interface's paths are strings, so a name that isn't UTF-8
+/// reached it changed, and would come back as another file), else `p`
+/// from the project's folder.
+fn edited_path(e: &oxide_workbench::extensions::ActionEvent, p: &str) -> PathBuf {
+    let mut given = e
+        .file
+        .iter()
+        .chain(&e.selected)
+        .filter(|g| g.path.to_string_lossy() == p);
+    match (given.next(), given.next()) {
+        (Some(g), None) => g.path.clone(),
+        _ => {
+            let p = PathBuf::from(p);
+            if p.is_absolute() { p } else { e.root.join(p) }
+        }
     }
 }
 

@@ -234,9 +234,9 @@ pub(crate) const STAGING: &str = ".installing-";
 /// The most an icon may be: far more than any toolbar-sized SVG needs.
 const ICON_LIMIT: u64 = 256 * 1024;
 
-/// A plugin's icon, `None` (the generic icon) unless it's a file inside the
+/// A plugin's icon or an action's, `None` (the generic icon) unless it's a file inside the
 /// plugin's folder once links are followed, and no bigger than `ICON_LIMIT`.
-fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
     let folder = dir.canonicalize().ok()?;
     let path = dir.join(icon).canonicalize().ok()?;
     if !path.starts_with(&folder) || !path.metadata().ok()?.is_file() {
