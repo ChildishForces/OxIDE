@@ -6,7 +6,7 @@
 //! - [`tree`]: virtualized file tree with speed search.
 //! - [`text_input`]: single-line input with IME composition.
 //!
-//! This is deliberately not a framework yet (decisions.md D-020): views are
+//! This is deliberately not a framework yet (D-020): views are
 //! plain structs with explicit layout. The spikes built on it tell us what
 //! the real `oxide-ui` needs.
 

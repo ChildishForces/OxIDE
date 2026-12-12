@@ -154,7 +154,7 @@ A plugin language becomes the same `LanguageContributions` as a built-in one. Th
 
 ### Performance budgets
 
-These are measured, and the numbers are in [`docs/decisions.md`](docs/decisions.md):
+These are measured, and the numbers are in [`docs/contributing/performance-verification.md`](docs/contributing/performance-verification.md):
 
 - **Frames:** 120 Hz, with a frame's CPU well under 8.33 ms.
 - **Idle:** about 0% CPU, or about 0.7% with a blinking caret.
@@ -194,7 +194,7 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 The working rules are in [`CLAUDE.md`](CLAUDE.md) (`AGENTS.md` points there), and they apply to people and agents alike. The essentials:
 
 - **Pull requests:** every change reaches `main` through a pull request, one per distinct piece of work (a feature, a fix, a small change), on a branch from `main`; release notes are made from them.
-- **Decisions:** log each non-trivial decision in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN`. Big, hard-to-reverse choices get an ADR in [`docs/adr/`](docs/adr/).
+- **Decisions:** log each non-trivial decision as a file of its own in [`docs/decisions/`](docs/decisions/README.md), `D-<unix epoch>.md`; the rules they add up to are in [`docs/contributing/`](docs/contributing/README.md). Big, hard-to-reverse choices get an ADR in [`docs/adr/`](docs/adr/).
 - **Docs:** keep the how-it-works docs and the user documentation current, and retake screenshots a change shows.
 
 **Before every commit:**
@@ -230,7 +230,8 @@ All of these are described under "Verification" in `CLAUDE.md`.
 |---|---|
 | [`crates/oxide-workbench/src/docs/pages/`](crates/oxide-workbench/src/docs/pages/) | The user documentation, shown in **Help ▸ OxIDE Documentation**. Each language's pages are in its crate's `docs/` |
 | [`ROADMAP.md`](ROADMAP.md) | The direction, and everything still to build |
-| [`docs/decisions.md`](docs/decisions.md) | Every decision, `D-001` onward, with why and when to revisit |
+| [`docs/contributing/`](docs/contributing/README.md) | The contribution guides: the rules and designs that hold in each area, with why, citing the decisions behind them |
+| [`docs/decisions/`](docs/decisions/README.md) | Every decision since December 2026, one file each (`D-<unix epoch>.md`), with why and when to revisit |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
 | [`docs/phase0-report.md`](docs/phase0-report.md), [`docs/remote-spike-report.md`](docs/remote-spike-report.md) | Spike reports: the architecture spikes, and running remotely |
 | [`docs/plugin-research.md`](docs/plugin-research.md) | The findings behind the plugin decisions |

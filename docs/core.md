@@ -1,6 +1,6 @@
 # Threading and incremental computation (Phase 0)
 
-This document explains `spikes/core-spike`: how OxIDE will compute derived data (parse trees, symbols, resolution, diagnostics) incrementally and concurrently without blocking typing. The decisions are D-029 to D-034 in [`decisions.md`](decisions.md).
+This document explains `spikes/core-spike`: how OxIDE will compute derived data (parse trees, symbols, resolution, diagnostics) incrementally and concurrently without blocking typing. The decisions are D-029 to D-034, collated in [`contributing/core-language-servers.md`](contributing/core-language-servers.md).
 
 ---
 
@@ -99,7 +99,7 @@ Both are too much for the UI thread at 120 Hz (8.3 ms per frame), so OxIDE uses 
 
 ## 5. Numbers
 
-See decisions.md, "Spike 3 results". Headlines for a 1.3M-line workspace:
+See "Spike 3 results" in [`contributing/performance-verification.md`](contributing/performance-verification.md). Headlines for a 1.3M-line workspace:
 
 | Measure | Result |
 |---|---|

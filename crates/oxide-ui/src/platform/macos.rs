@@ -1,5 +1,5 @@
 //! macOS: CAMetalLayer settings for artifact-free live resize
-//! (decisions.md D-048).
+//! (D-048).
 //!
 //! During a live resize AppKit resizes the window immediately, but our next
 //! frame only arrives later. In between, Core Animation shows the *old*

@@ -6,11 +6,12 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Process
 
-- **Log every non-trivial decision** in [`docs/decisions.md`](docs/decisions.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions the maintainers made as `(maintainer)`. Superseding a decision means a new entry that says so, not an edit of the old one.
+- **Log every non-trivial decision** as a file of its own in [`docs/decisions/`](docs/decisions/README.md): `D-<unix epoch>.md` (`date +%s`), copied from [`template.md`](docs/decisions/template.md), saying what was decided, why, and when to revisit. Set `decided-by: maintainer` for decisions the maintainers made. Superseding a decision is a new file that lists the old id in `supersedes` (the old file's `status` becomes `superseded by D-…`), not a rewrite of the old one (D-1797012660).
+- **The rules that hold today, area by area, are in [`docs/contributing/`](docs/contributing/README.md)**, collated from the old `D-001`…`D-1164` log; an old `D-NNN` cited in the code is found by searching there. Read the guide for the area you're changing, and when a decision adds or changes a rule, update its guide in the same PR.
 - **Big, hard-to-reverse choices get an ADR** in [`docs/adr/`](docs/adr/). Present options with a recommendation and **let the maintainers decide**: framework models, licensing, platform priorities, anything user-visible in product direction. Don't pick these yourself.
 - **Ask when a decision is genuinely the maintainers'.** Otherwise choose a sensible default, log it, and keep going.
 - **What's left to build is in [`ROADMAP.md`](ROADMAP.md), and only that** (D-1100). Work its items as it says, remove each one in the commit that finishes it, and add new open work there, not in a plan file of its own.
-- **Docs file names:** UPPERCASE at the repository's root (`README.md`, `ROADMAP.md`, `CLAUDE.md`), lowercase with hyphens in `docs/` (maintainer, D-1037).
+- **Docs file names:** UPPERCASE at the repository's root (`README.md`, `ROADMAP.md`, `CLAUDE.md`), lowercase with hyphens in `docs/` (maintainer, D-1037), except the decisions' `D-<unix epoch>.md` (D-1797012660).
 - **Report honestly.** Give measured numbers, say what you couldn't verify and why, and include results that didn't go as hoped (see D-047).
 - **Finish what you start (maintainer, D-630).** A feature is done when all of it works as its reference (RustRover, IntelliJ) does, not when the main path works. Don't end a task with a "Not done" list of parts you could have built: build them. Leave something out only when it's genuinely blocked (it needs a decision that is the maintainer's, a tool or service that isn't available, or it belongs to a separate roadmap stage), and say which and why.
 
@@ -19,9 +20,8 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Every change reaches `main` through a pull request, and each distinct piece of work is its own PR (maintainer, D-1145).** A piece of work is anything a release's notes would list on its own: a feature, a fix, a small change. Release notes are made from the PRs, so a PR that bundles unrelated work hides it.
 - **Split as you go.** When one session deals with several things, each gets its own branch and PR; don't pile them onto one branch. Finish and commit one piece on its branch before starting the next on a new branch. Something found along the way that is a separate fix gets its own branch too, not a line in the current PR. Work that needs an unmerged PR branches from that PR's branch, and its PR says so.
 - **Branch from the latest `main`:** `git fetch origin && git switch -c <short-name> origin/main`, named for the work (`tool-window-sizes`, `fix-thai-wrapping`). Commit at each working milestone on it.
-- **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title is a Conventional Commit's header that reads as a release note: `type(scope): what a user gets` (`feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `build`, `ci`, `chore`, `style`, `revert`; scope and `!` optional; user, D-1153), checked by the PR Title workflow and `cargo xtask pr-title`; the body follows `.github/pull_request_template.md` (D-1155): what changed and why, what was checked and measured, what wasn't, and the decisions' `D-NNN`. A follow-up to an open PR is a commit on its branch.
+- **Push the branch and open its PR** (`git push -u origin <branch>`, `gh pr create --base main`). The title is a Conventional Commit's header that reads as a release note: `type(scope): what a user gets` (`feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `build`, `ci`, `chore`, `style`, `revert`; scope and `!` optional; user, D-1153), checked by the PR Title workflow and `cargo xtask pr-title`; the body follows `.github/pull_request_template.md` (D-1155): what changed and why, what was checked and measured, what wasn't, and the decisions' ids. A follow-up to an open PR is a commit on its branch.
 - **Never commit or push to `main`, never merge a PR, and never force-push a branch with an open PR** without being asked: the maintainers review and merge. The phase branches (`phase-0`, `phase-1`, `phase-4`, `phase-5`) are kept as they ended.
-- **Decision numbers in parallel PRs:** take the next `D-NNN` on `main`; if a PR merged first took it, renumber yours on your branch before it merges.
 - Do not end commit messages with the co-author line from your harness instructions.
 - **Before every commit** (the PR Checks workflow runs the same on every pull request, D-1153):
   ```sh
@@ -77,7 +77,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `xtask/` | Build and release tasks, the same locally and on CI (`cargo xtask help`; D-1130): the macOS app and DMG, the third-party notices, the version, the update feeds. Put a new CI or release task here, in Rust, not in a script or a workflow's shell |
 | `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference), and `docs-screenshots/`, which takes the documentation's screenshots (D-1045) |
-| `docs/` | `decisions.md`, `adr/`, and how-it-works docs |
+| `docs/` | `decisions/` (one file per decision), `contributing/` (the guides), `adr/`, and how-it-works docs |
 
 **Keep the how-it-works docs current when you change the code they describe:**
 - [`rendering.md`](docs/rendering.md): the renderer;
@@ -176,7 +176,7 @@ The framework is AppKit-style retained widgets, chosen by the maintainer. A Swif
 - **Idle:** about 0% CPU, or about 0.7% with a blinking caret (D-040/D-047).
 - **Startup:** under 1 s to a usable window.
 - **Analysis:** an edit must never block typing. Open-file results should arrive within a few ms.
-- **Measure before and after** performance work, and put the numbers in the decision log.
+- **Measure before and after** performance work, and put the numbers in the decision.
 
 ## Verification
 
