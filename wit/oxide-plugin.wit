@@ -81,9 +81,12 @@ interface host {
     /// Write to OxIDE's log (stderr).
     log: func(message: string);
 
-    /// Whether the plugin `id` is installed, turned on and loaded (1.2):
-    /// for features that work with another plugin when it's there (name
-    /// it in `optional_depends`).
+    /// Whether the plugin `id` was loaded with this one (1.2): installed,
+    /// turned on, made for this OxIDE, the plugins it requires loaded, and
+    /// its component (if it has one) a WebAssembly component. Whether
+    /// that component compiles and runs is found only when it's called,
+    /// so a call to it may still fail. For features that work with
+    /// another plugin when it's there (name it in `optional_depends`).
     plugin-active: func(id: string) -> bool;
 }
 

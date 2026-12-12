@@ -375,11 +375,16 @@ fn code_is_what_was_activated() {
         let ext = extensions_cached_in(&plugins, None);
         assert_eq!(inspect_with(&ext.inspections[0], "// TODO").len(), 1);
     }
-    // Found again (Apply Now): the new bytes, which don't load, so it
-    // finds nothing.
+    // Found again (Apply Now): the new bytes aren't a component, so the
+    // plugin can't load, says why, and contributes nothing.
     let again = discover(std::slice::from_ref(&dir), &State::default());
-    let ext = extensions_cached_in(&again, None);
-    assert!(inspect_with(&ext.inspections[0], "// TODO").is_empty());
+    assert!(
+        again[0]
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("not a WebAssembly component"))
+    );
+    assert!(extensions_cached_in(&again, None).inspections.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -443,5 +448,38 @@ fn dependencies_settle_who_loads_and_in_what_order() {
     // Turning "a-top" on turns on what it requires, through the chain.
     assert_eq!(required_off(&off, "a-top"), ["base"]);
     assert!(required_off(&all, "a-top").is_empty());
+
+    // "base"'s component isn't one: it can't load, so neither can what
+    // requires it, and those optionally after it still do.
+    plugin("base", "component = \"base.wasm\"\n");
+    std::fs::write(dir.join("base/base.wasm"), b"not wasm").unwrap();
+    let broken = discover(std::slice::from_ref(&dir), &State::default());
+    assert!(
+        why(&broken, "base")
+            .unwrap()
+            .starts_with("its component can't load: ")
+    );
+    assert_eq!(
+        why(&broken, "mid").as_deref(),
+        Some("needs BASE, which can't load")
+    );
+    assert_eq!(why(&broken, "opt"), None);
+    assert!(broken.iter().all(|p| p.component.is_none()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plugins that name each other (a cycle) keep the order they were found
+/// in, after what the cycle depends on, so the first found still owns a
+/// key both give.
+#[test]
+fn a_dependency_cycle_keeps_the_order_found() {
+    let deps = |e: &[&[usize]]| dependency_order(&e.iter().map(|d| d.to_vec()).collect::<Vec<_>>());
+    // 0 ⇄ 1: found order.
+    assert_eq!(deps(&[&[1], &[0]]), [0, 1]);
+    // 0 → 1 → 2 → 1, and 1 → 3: 3 first, the cycle {1, 2} in order, then 0.
+    assert_eq!(deps(&[&[1], &[2, 3], &[1], &[]]), [3, 1, 2, 0]);
+    // A chain: dependencies first.
+    assert_eq!(deps(&[&[1], &[2], &[]]), [2, 1, 0]);
+    // Independent ones keep the order found.
+    assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
 }

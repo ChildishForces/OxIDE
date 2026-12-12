@@ -11257,7 +11257,7 @@ impl Workbench {
     }
 
     /// The project's required plugins (S21), checked once: a notification
-    /// for those not installed or turned off.
+    /// for those not installed, turned off or unable to load.
     fn check_required_plugins(&mut self) {
         if self.required_checked || !self.persist {
             return;
@@ -11270,12 +11270,12 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let (absent, off) = required_plugins::missing(&req, &m.list());
-        let Some(text) = required_plugins::notice(&absent, &off) else {
+        let missing = required_plugins::missing(&req, &m.status());
+        let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
-        self.required_off = off.iter().map(|(id, _)| id.clone()).collect();
-        let actions = if off.is_empty() {
+        self.required_off = missing.off.iter().map(|(id, _)| id.clone()).collect();
+        let actions = if missing.off.is_empty() {
             vec!["Open Plugins".to_string()]
         } else {
             vec!["Turn Them On".to_string(), "Open Plugins".to_string()]
