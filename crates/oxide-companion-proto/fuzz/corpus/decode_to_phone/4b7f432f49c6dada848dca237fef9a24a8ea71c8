@@ -1,0 +1,1 @@
+{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":1,"body":{"kind":"user","text":"x"}},{"id":2,"body":{"kind":"agent","markdown":"*x*"}},{"id":6,"body":{"kind":"tool","title":"t","status":"running","detail":null,"ansHere":false}}],"answered":false}},{"i:6,"body":{"type":"choice","options":["a],""mult":true}

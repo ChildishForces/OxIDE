@@ -1,0 +1,2 @@
+{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":1,"body":{"kind":"user","text":"x"}},{"id":2,"body":{"kind":"diff","path":"a","patch":"-a5e+b","truncated":false}},{"id":5,"body":{"kind":"permission","request":"r","title":"t","options":[{"id":"a","name":"Allow","kind":"allow_once"}],"answered":null}},{"id":6,"body":{"kind":"question","request":"q","title":"t","fields":[{"id":"f","label":"l","kind":{"type":"choice","options":["a"],"multiple":false}}],"answered":false}},		
+{"id":9,"body":{"kind":"notice","text":"n"}}],"last":true}

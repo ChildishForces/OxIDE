@@ -1,6 +1,6 @@
 # ADR 0026: A mobile companion for agent sessions
 
-- **Status:** accepted (maintainer, 2026-12-13, D-1797172190). Each choice was the recommended option: direct connections first (1A), TLS 1.3 with pinned P-256 keys (2A), scoped devices with biometrics per act (3A), iOS first on a shared Rust core (4C). The app lives in this repository's `apps/` directory (`apps/ios/`). It ships through the App Store on the maintainer's developer account (maintainer, D-1797172324). Proposed in D-1797171926.
+- **Status:** accepted (maintainer, 2026-12-13; D-1797172190, D-1797193778, D-1797193779, D-1797193780). Each choice was the recommended option: direct connections first (1A), TLS 1.3 with pinned P-256 keys (2A), scoped devices with biometrics per act (3A), iOS first on a shared Rust core (4C). The app lives in this repository's `apps/` directory (`apps/ios/`). It ships through the App Store on the maintainer's developer account (maintainer, D-1797172324). Proposed in D-1797171926.
 - **Builds on:**
   - ADR 0014 (coding agents over ACP: sessions, modes, permission cards, questions, the chat tab);
   - D-693, D-705, D-777, D-866, D-867 (the MCP server: loopback only, a token per client app, revocation that closes connections, request limits);
@@ -136,7 +136,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 - **For:** half the work; macOS-first users likely carry iPhones.
 - **Against:** Android users wait.
 
-**Recommendation: C, then A.** iOS first with the shared Rust core, so Android is a UI on the same core. **Where the app's code lives:** this repository's `apps/` directory, `apps/ios/` first (maintainer, D-1797172190). **Its distribution:** the App Store, on the maintainer's developer account (maintainer, D-1797172324).
+**Recommendation: C, then A.** iOS first with the shared Rust core, so Android is a UI on the same core. **Where the app's code lives:** this repository's `apps/` directory, `apps/ios/` first (maintainer, D-1797193780). **Its distribution:** the App Store, on the maintainer's developer account (maintainer, D-1797172324).
 
 **Push notifications** ("Claude needs your answer"), which need a server holding APNs/FCM credentials, belong with Question 1's B: they come only with a relay, and their payloads carry nothing but an encrypted blob the app decrypts with its device key (no project names, no prompts, no file names in Apple's or Google's hands).
 
@@ -152,7 +152,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 
 1. The user turns on **Settings ▸ Tools ▸ Mobile Devices** (off by default) and clicks **Pair a Device**. Only then does OxIDE listen, and only on the interfaces chosen there.
 2. The dialog shows a QR code holding: the Mac's public key hash, the addresses and port, a **single-use 128-bit pairing secret**, and an expiry **two minutes** out. The secret is never written to disk; the dialog closing, the expiry, or one use ends it.
-3. The phone scans it, connects, and proves knowledge of the secret by its handshake (the secret keys a MAC over the TLS exporter, RFC 5705, so it's bound to this connection and useless to replay). It sends its two public keys and its name.
+3. The phone scans it and connects. The Mac has no key pinned for it yet, so this is a **pairing connection**: while the dialog is open, the Mac accepts a P-256 client key it doesn't know, the phone still pins the Mac's key from the QR code, and the connection may carry nothing but the pairing exchange. The phone proves knowledge of the secret (the secret keys a MAC over the TLS exporter, RFC 5705, so it's bound to this connection and useless to replay) and sends its two public keys and its name. Any other message, a wrong proof, or the dialog closing ends the connection; no session, transcript or act reaches it before Approve.
 4. **The Mac asks:** "Pair *My iPhone*?", with a **six-digit code** derived from both keys and the transcript, shown on both screens to compare (defeats T4: someone who scanned a screen-shared QR code gets a different code, and needs the user to click Approve). Scopes are chosen here.
 5. The Mac stores the phone's public keys and scopes; its own private key is in the Keychain (`keyring`, D-887), never in a file. The phone stores the Mac's key hash and its own keys in the Secure Enclave.
 
@@ -160,7 +160,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 ### Connections
 
-- **TLS 1.3 only**, mutual, pinned; anything else is closed before a byte of the protocol is read. No HTTP, so browsers and DNS rebinding can't reach it.
+- **TLS 1.3 only**, mutual, pinned; anything else is closed before a byte of the protocol is read. The one exception is a pairing connection (above): only while the pairing dialog is open, only for the pairing exchange, and closed if it sends anything else. No HTTP, so browsers and DNS rebinding can't reach it.
 - **Limits** (as D-705): a few devices connected at once; a frame at most 1 MB (a diff larger than that is sent in parts or truncated with a note); per-device rate limits on acts; handshakes from unknown keys throttled per address; a connection idle 5 minutes is closed (the app reconnects).
 - **Revocation** from the Mac closes the device's connections at once (as D-777's tokens), and the phone erases its cache on its next contact.
 - **Auto-off:** listening stops after a chosen time without any device connecting (default 24 h, or "never"), and on the Mac's sleep if the user chooses.
