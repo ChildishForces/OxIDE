@@ -981,7 +981,7 @@ fn inspection(
                 .collect(),
             Err(e) => {
                 eprintln!("inspection {full}: {e}");
-                (req.failed)(format!("{full}: {e}"));
+                (req.failed)(&full, format!("{full}: {e}"));
                 Vec::new()
             }
         }

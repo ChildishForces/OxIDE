@@ -7,7 +7,7 @@
 //! (`Analysis::set_local`), and its fixes are kept for ⌥⏎ while the text
 //! is the one inspected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +35,19 @@ type Key = (u64, u64, u64, u64);
 /// An Inspect Code run's editors (each with whether it's the run's own),
 /// its profile, and its id (another run, or the profile changed: another
 /// id).
-pub type RunProfile<'a> = (&'a [(WidgetId, bool)], &'a std::rc::Rc<Resolver>, u64);
+#[derive(Clone, Copy)]
+pub struct RunProfile<'a> {
+    /// Its editors, each with whether it's the run's own (hidden).
+    pub editors: &'a [(WidgetId, bool)],
+    /// Its profile, when it isn't the window's.
+    pub resolver: Option<&'a std::rc::Rc<Resolver>>,
+    /// Which run and profile: a new id runs its files again.
+    pub id: u64,
+    /// In its own editors, only these inspections are asked for (Code
+    /// Cleanup's, Run Inspection by Name's one): a plugin's check that
+    /// can't take part isn't called.
+    pub only: Option<&'a Arc<HashSet<String>>>,
+}
 
 /// A finished run: the editor, what it was for, and what each source
 /// found.
@@ -44,7 +56,7 @@ type Done = (
     Key,
     Vec<(&'static str, Vec<Found>)>,
     Vec<(usize, String)>,
-    Vec<String>,
+    Vec<(String, String)>,
 );
 
 /// What a run found, to show: the editor and each source's problems.
@@ -69,7 +81,9 @@ pub struct LocalRunner {
     /// Per editor: what its last run was started for.
     asked: HashMap<WidgetId, Key>,
     /// Per editor: why checks of its last finished run couldn't be done.
-    failed: HashMap<WidgetId, Vec<String>>,
+    /// Checks of each editor's last finished run that couldn't be done:
+    /// (inspection id, why).
+    failed: HashMap<WidgetId, Vec<(String, String)>>,
     /// Per editor: what its last finished run was for.
     finished: HashMap<WidgetId, Key>,
     /// Per editor: what a run should be for now (it may be waiting for a
@@ -211,6 +225,8 @@ impl LocalRunner {
             let passes = self.passes(path);
             let hint_passes = self.hint_passes(path);
             if passes.is_empty() && hint_passes.is_empty() {
+                // Nothing inspects it now (renamed): no check of it failed.
+                self.failed.remove(editor);
                 continue;
             }
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(*editor) else {
@@ -220,13 +236,14 @@ impl LocalRunner {
             let (own, own_at) = again_for.get(editor).copied().unwrap_or((0, now));
             // In an Inspect Code run: whether it's the run's own editor,
             // and the run (its profile cloned only when a run starts).
-            let in_run = run.and_then(|(eds, r, id)| {
-                eds.iter()
+            let in_run = run.and_then(|r| {
+                r.editors
+                    .iter()
                     .find(|(e, _)| e == editor)
-                    .map(|(_, own)| (*own, r, id))
+                    .map(|(_, own)| (*own, r))
             });
-            let run_only = in_run.is_some_and(|(own, ..)| own);
-            let key = (version, generation, own, in_run.map_or(0, |(.., id)| id));
+            let run_only = in_run.is_some_and(|(own, _)| own);
+            let key = (version, generation, own, in_run.map_or(0, |(_, r)| r.id));
             self.wanted.insert(*editor, key);
             if self.asked.get(editor) == Some(&key) {
                 continue;
@@ -268,6 +285,7 @@ impl LocalRunner {
                 self.asked.insert(*editor, key);
                 self.finished.insert(*editor, key);
                 self.fixes.remove(editor);
+                self.failed.remove(editor);
                 if let Some(before) = self.sources.remove(editor) {
                     out.push((
                         *editor,
@@ -282,7 +300,10 @@ impl LocalRunner {
             let tx = self.tx.clone();
             let (editor, path, root) = (*editor, path.clone(), root.to_path_buf());
             let resolver = Resolver::clone(resolver);
-            let run_resolver = in_run.map(|(_, r, _)| Resolver::clone(r));
+            let run_resolver = in_run.and_then(|(_, r)| r.resolver.map(|r| Resolver::clone(r)));
+            let only = in_run
+                .filter(|(own, _)| *own)
+                .and_then(|(_, r)| r.only.cloned());
             let again = self.again_handle_for(editor);
             let waker = waker.cloned();
             if std::thread::Builder::new()
@@ -290,15 +311,19 @@ impl LocalRunner {
                 .spawn(move || {
                     // Per scope too (D-724), in either profile.
                     let enabled = |id: &str| {
-                        let run = run_resolver
-                            .as_ref()
-                            .is_some_and(|r| r.enabled_in(id, &path));
-                        run || !run_only && resolver.enabled_in(id, &path)
+                        if only.as_ref().is_some_and(|o| !o.contains(id)) {
+                            return false;
+                        }
+                        match &run_resolver {
+                            Some(r) if run_only => r.enabled_in(id, &path),
+                            Some(r) => r.enabled_in(id, &path) || resolver.enabled_in(id, &path),
+                            None => resolver.enabled_in(id, &path),
+                        }
                     };
                     let failures = Mutex::new(Vec::new());
-                    let failed = |why: String| {
+                    let failed = |id: &str, why: String| {
                         if let Ok(mut f) = failures.lock() {
-                            f.push(why);
+                            f.push((id.to_string(), why));
                         }
                     };
                     let req = LocalRequest {
@@ -454,7 +479,7 @@ impl LocalRunner {
     /// Inspect Code run's too), and nothing newer going or waiting.
     /// Why checks of the editor's last finished run couldn't be done
     /// (none: they all ran).
-    pub fn failures(&self, editor: WidgetId) -> &[String] {
+    pub fn failures(&self, editor: WidgetId) -> &[(String, String)] {
         self.failed.get(&editor).map_or(&[], Vec::as_slice)
     }
 
@@ -509,7 +534,7 @@ impl LocalRunner {
             root,
             enabled: &enabled,
             wake: Arc::new(|| {}),
-            failed: &|_| {},
+            failed: &|_, _| {},
         };
         self.passes(path)
             .iter()
@@ -664,7 +689,12 @@ mod tests {
             &docs,
             Path::new("/nowhere"),
             &resolver,
-            Some((&eds, &run_resolver, 7)),
+            Some(RunProfile {
+                editors: &eds,
+                resolver: Some(&run_resolver),
+                id: 7,
+                only: None,
+            }),
             None,
         );
         assert!(
@@ -674,9 +704,84 @@ mod tests {
         assert!(settle(
             &mut runner,
             &mut tree,
-            Some((&eds, &run_resolver, 7))
+            Some(RunProfile {
+                editors: &eds,
+                resolver: Some(&run_resolver),
+                id: 7,
+                only: None
+            })
         ));
         assert_eq!(runs.load(Ordering::SeqCst), 2 * first);
+    }
+
+    /// A run that asks for some inspections only (Code Cleanup's, Run
+    /// Inspection by Name's) calls no other check in its own editors; an
+    /// open file's on-the-fly checks are all still called.
+    #[test]
+    fn a_run_s_own_editors_ask_only_for_its_inspections() {
+        let seen: Arc<Mutex<Vec<(PathBuf, bool, bool)>>> = Arc::default();
+        let s = seen.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            if let Ok(mut s) = s.lock() {
+                s.push((
+                    req.path.to_path_buf(),
+                    (req.enabled)("fix"),
+                    (req.enabled)("other"),
+                ));
+            }
+            Vec::new()
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let docs: Vec<(WidgetId, PathBuf)> = ["open", "own"]
+            .iter()
+            .map(|n| {
+                let p = PathBuf::from(format!("/nowhere/{n}.txt"));
+                let e = tree.add_child(
+                    root,
+                    oxide_editor::EditorView::new("x", Some(p.clone()), Box::new(|_| Vec::new())),
+                );
+                (e, p)
+            })
+            .collect();
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let eds = [(docs[0].0, false), (docs[1].0, true)];
+        let only = Arc::new(HashSet::from(["fix".to_string()]));
+        let run = RunProfile {
+            editors: &eds,
+            resolver: None,
+            id: 3,
+            only: Some(&only),
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !docs.iter().all(|(e, _)| runner.current(&mut tree, *e)) {
+            runner.step(
+                &mut tree,
+                &docs,
+                Path::new("/nowhere"),
+                &resolver,
+                Some(run),
+                None,
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut seen = seen.lock().unwrap().clone();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                (docs[0].1.clone(), true, true),
+                (docs[1].1.clone(), true, false),
+            ]
+        );
     }
 
     /// A file's runs never overlap: texts typed while one runs wait for
@@ -760,7 +865,7 @@ mod tests {
         let f = fail.clone();
         let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
             if f.load(Ordering::SeqCst) {
-                (req.failed)("plugin.p.t: trapped".into());
+                (req.failed)("plugin.p.t", "plugin.p.t: trapped".into());
             }
             Vec::new()
         });
@@ -792,10 +897,29 @@ mod tests {
             }
         };
         settle(&mut tree, &mut runner);
-        assert_eq!(runner.failures(e), ["plugin.p.t: trapped"]);
+        assert_eq!(
+            runner.failures(e),
+            [("plugin.p.t".to_string(), "plugin.p.t: trapped".to_string())]
+        );
         fail.store(false, Ordering::SeqCst);
         runner.again();
         settle(&mut tree, &mut runner);
+        assert!(runner.failures(e).is_empty());
+        // Failed again, then renamed to what nothing inspects: no run, and
+        // no failure kept for it.
+        fail.store(true, Ordering::SeqCst);
+        runner.again();
+        settle(&mut tree, &mut runner);
+        assert!(!runner.failures(e).is_empty());
+        let renamed = vec![(e, PathBuf::from("/nowhere/a.bin"))];
+        runner.step(
+            &mut tree,
+            &renamed,
+            Path::new("/nowhere"),
+            &resolver,
+            None,
+            None,
+        );
         assert!(runner.failures(e).is_empty());
     }
 }
