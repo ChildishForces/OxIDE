@@ -102,6 +102,8 @@ To copy part of a message, select it: drag across the text, double-click a word 
 
 Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
 
+While the agent watches commands in the background (a monitor, which wakes it when the command prints something), a **Monitors** pill says how many are at work. Its menu lists each by what it watches for, with its command, **Copy Command** and **Add to Message**. A monitor leaves the list when the agent stops it, when it times out, or when the agent stops. Agents report when a monitor starts and when it's stopped, not when its command ends on its own, so one whose command has finished stays listed until it times out.
+
 You can also click a link in a message or a plan. A web address opens in your browser. An address the agent writes out in its text without making it a link works too, if it starts with `http://` or `https://`; addresses in code don't. A link to a file opens it in an editor, at the line the link names (`src/main.rs:12`, `src/main.rs#L12`), and a link to a folder shows the folder in your file manager.
 
 ## Adding files and selections to the chat

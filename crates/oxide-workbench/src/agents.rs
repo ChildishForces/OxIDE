@@ -94,6 +94,42 @@ pub struct AgentContribution {
     /// task finishing), which no prompt's response ends. `None`: such
     /// turns aren't followed (their output joins the last turn).
     pub turn_end: Option<TurnEndReader>,
+    /// What an update says of the agent's background tasks, if this agent
+    /// reports them: a monitor started or a task stopped. The chat lists
+    /// the monitors at work in a pill above the composer. `None`: none
+    /// are listed.
+    pub tasks: Option<TaskReader>,
+}
+
+/// Reads a task's start or stop from a tool call's update: its `_meta`,
+/// and the call's input so far (the update's own, else the one it had).
+pub type TaskReader = fn(&Value, Option<&Value>) -> Option<TaskEvent>;
+
+/// A change in the agent's background tasks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskEvent {
+    /// A monitor started: the agent watches a command's output in the
+    /// background, and is told of each line. It runs until it's stopped,
+    /// its command ends or `timeout_ms` passes (`None`: until the session
+    /// ends).
+    Monitor {
+        id: String,
+        description: String,
+        command: String,
+        timeout_ms: Option<u64>,
+    },
+    /// The task with this id was stopped.
+    Stopped(String),
+}
+
+/// A monitor at work in a chat, as its pill lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Monitor {
+    pub id: String,
+    pub description: String,
+    pub command: String,
+    /// When it times out, if it does.
+    pub expires: Option<std::time::Instant>,
 }
 
 /// Reads whether an update ends the agent's turn (D-1114), and what began
@@ -1003,6 +1039,11 @@ pub struct AssetItem {
 pub enum AssetTarget {
     Url(String),
     File(PathBuf),
+    /// A monitor at work: its task's id and the command it watches.
+    Monitor {
+        id: String,
+        command: String,
+    },
 }
 
 /// A click in a chat.
@@ -1049,6 +1090,8 @@ enum ChatClick {
     Fold(String),
     /// The References (true) or Artifacts pill.
     Assets(bool),
+    /// The Monitors pill.
+    Monitors,
     /// The Changes sidebar's Rollback All, its Hide (or Review Code).
     RollbackAll,
     TogglePane,
@@ -1085,6 +1128,30 @@ enum ChatClick {
 }
 
 impl Chat {
+    /// A monitor started (listed once) or a task stopped (unlisted).
+    fn task(&mut self, t: TaskEvent) {
+        match t {
+            TaskEvent::Monitor {
+                id,
+                description,
+                command,
+                timeout_ms,
+            } => {
+                if !self.monitors.iter().any(|m| m.id == id) {
+                    self.monitors.push(Monitor {
+                        id,
+                        description,
+                        command,
+                        expires: timeout_ms.map(|ms| {
+                            std::time::Instant::now() + std::time::Duration::from_millis(ms)
+                        }),
+                    });
+                }
+            }
+            TaskEvent::Stopped(id) => self.monitors.retain(|m| m.id != id),
+        }
+    }
+
     /// The agent works: on your prompt, or on a turn it began on its own
     /// (D-1114).
     fn working(&self) -> bool {
@@ -1219,6 +1286,12 @@ struct Chat {
     jump: WidgetId,
     assets: Vec<log::Asset>,
     assets_seen: u64,
+    /// The monitors at work (the agent watching commands in the
+    /// background), the ones the pills show, and when the next times out
+    /// (a frame is asked for then).
+    monitors: Vec<Monitor>,
+    shown_monitors: Vec<Monitor>,
+    monitors_wake: Option<std::time::Instant>,
     /// The Changes sidebar; hidden by you; showing the last turn only;
     /// what it shows.
     pane: panes::ChangesPane,
@@ -3003,6 +3076,9 @@ impl Agents {
             jump: w.jump,
             assets: Vec::new(),
             assets_seen: 0,
+            monitors: Vec::new(),
+            shown_monitors: Vec::new(),
+            monitors_wake: None,
             pane: w.pane,
             pane_hidden: false,
             last_turn: false,
@@ -3932,6 +4008,21 @@ impl Agents {
                         .subagents
                         .map(|read| read(&meta, input))
                         .unwrap_or_default();
+                    // A monitor started or a task stopped; not in a loaded
+                    // session's history, whose tasks ended with its process.
+                    let task = match (self.agents[self.agent_of(a)].tasks, &id) {
+                        (Some(read), Some(id)) if !self.chats[i].loading => {
+                            let had = input
+                                .is_none()
+                                .then(|| self.chats[i].log.call_input(id).cloned())
+                                .flatten();
+                            read(&meta, input.or(had.as_ref()))
+                        }
+                        _ => None,
+                    };
+                    if let Some(t) = task {
+                        self.chats[i].task(t);
+                    }
                     if sub.launches
                         && let Some(id) = &id
                     {
@@ -4346,6 +4437,8 @@ impl Agents {
                     c.turn = None;
                     c.session = None;
                     c.opening = None;
+                    // Its monitors ended with it.
+                    c.monitors.clear();
                     c.loading = !c.record.id.is_empty();
                     c.log.end_turn();
                     c.log.push(Entry::Note {
@@ -4900,6 +4993,16 @@ impl Agents {
                         .map(|ch| (ch.path.clone(), ch.steps.clone()))
                         .collect();
                     out.push(Effect::ReviewAll(all));
+                }
+                ChatClick::Monitors => {
+                    let c = &self.chats[i];
+                    let items = panes::monitor_items(&c.monitors);
+                    let f = tree.frame(c.pills);
+                    out.push(Effect::AssetsMenu {
+                        chat: i,
+                        at: (f.x, f.y - 4.0 - 28.0 * (items.len() as f32 + 1.0).min(8.0)),
+                        items,
+                    });
                 }
                 ChatClick::Assets(refs) => {
                     let c = &self.chats[i];
@@ -5909,12 +6012,27 @@ impl Agents {
             c.shown_meters = shown;
             tree.set_needs_layout();
         }
+        // Monitors that timed out go; a frame comes when the next does.
+        let now = std::time::Instant::now();
+        c.monitors.retain(|m| m.expires.is_none_or(|e| e > now));
+        let next = c.monitors.iter().filter_map(|m| m.expires).min();
+        if next != c.monitors_wake {
+            c.monitors_wake = next;
+            if let Some(at) = next {
+                let f = tree.frame(c.pills);
+                tree.invalidate_at(f, at);
+            }
+        }
+        let mut pills = c.monitors != c.shown_monitors;
+        if pills {
+            c.shown_monitors = c.monitors.clone();
+        }
         if c.assets_seen != c.log.version {
             c.assets_seen = c.log.version;
             let assets = log::assets(&c.log.entries, &root);
             if assets != c.assets {
                 c.assets = assets;
-                panes::sync_pills(tree, c.pills, &c.assets, &c.clicks);
+                pills = true;
             }
             // Titles for new references, ten at a time, off the UI thread.
             let wanted: Vec<String> = c
@@ -5955,6 +6073,9 @@ impl Agents {
             }
         }
         let c = &mut self.chats[i];
+        if pills {
+            panes::sync_pills(tree, c.pills, &c.assets, c.monitors.len(), &c.clicks);
+        }
         // Jump to Latest while scrolled away from the end; earlier rows
         // when scrolled to the top (D-265).
         let (at_end, top) = tree
@@ -7954,6 +8075,7 @@ mod tests {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8203,6 +8325,7 @@ mod tests {
             limits: None,
             subagents: Some(read),
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8349,6 +8472,7 @@ mod tests {
             limits: None,
             subagents: Some(read),
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8492,6 +8616,143 @@ mod tests {
         assert!(agents.subtabs.is_empty());
     }
 
+    /// Monitors the agent runs, listed in a pill above the composer (as
+    /// its agent's reader reports them): one started shows "1 Monitor",
+    /// its menu naming it; it goes when stopped, when it times out and
+    /// when the agent stops; a loaded session's history lists none.
+    #[test]
+    fn monitors_at_work_show_in_a_pill() {
+        fn tasks(meta: &Value, input: Option<&Value>) -> Option<TaskEvent> {
+            match meta["tool"].as_str()? {
+                "watch" => Some(TaskEvent::Monitor {
+                    id: meta["task"].as_str()?.into(),
+                    description: input?["description"].as_str()?.into(),
+                    command: input?["command"].as_str()?.into(),
+                    timeout_ms: meta["timeout"].as_u64(),
+                }),
+                "stop" => Some(TaskEvent::Stopped(meta["task"].as_str()?.into())),
+                _ => None,
+            }
+        }
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: Some(tasks),
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let send = |agents: &mut Agents, update: SessionUpdate, meta: Value| {
+            agents.event(
+                0,
+                AcpEvent::Update {
+                    session_id: "s".into(),
+                    update,
+                    meta,
+                    message_id: None,
+                },
+            );
+        };
+        // The call with its input, then its result naming the task (no
+        // input in that update: the call's is used).
+        let watch = |agents: &mut Agents, call: &str, task: &str, timeout: Option<u64>| {
+            send(
+                agents,
+                SessionUpdate::ToolCall(ToolCall {
+                    id: call.into(),
+                    title: "Watch".into(),
+                    kind: "other".into(),
+                    status: "pending".into(),
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    raw_input: Some(json!({ "description": "ticks", "command": "tail -f log" })),
+                    output: None,
+                    exit_code: None,
+                }),
+                json!({ "tool": "watch" }),
+            );
+            send(
+                agents,
+                SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                    id: call.into(),
+                    ..Default::default()
+                }),
+                json!({ "tool": "watch", "task": task, "timeout": timeout }),
+            );
+        };
+        let pills = |agents: &mut Agents, tree: &mut WidgetTree| -> Vec<String> {
+            agents.poll(tree, None);
+            let row = agents.chats[0].pills;
+            if tree.is_hidden(row) {
+                return Vec::new();
+            }
+            tree.children(row)
+                .to_vec()
+                .into_iter()
+                .filter_map(|w| {
+                    tree.get_mut_quiet::<panes::Pill>(w)
+                        .map(|p| p.title().to_string())
+                })
+                .collect()
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].session = Some("s".into());
+        assert!(pills(&mut agents, &mut tree).is_empty());
+        watch(&mut agents, "c1", "t1", None);
+        assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
+        // Its result again (a later update) doesn't list it twice.
+        watch(&mut agents, "c1", "t1", None);
+        watch(&mut agents, "c2", "t2", Some(60_000));
+        assert_eq!(pills(&mut agents, &mut tree), ["2 Monitors"]);
+        let items = panes::monitor_items(&agents.chats[0].monitors);
+        assert_eq!(items[0].label, "ticks");
+        assert_eq!(
+            items[0].target,
+            AssetTarget::Monitor {
+                id: "t1".into(),
+                command: "tail -f log".into()
+            }
+        );
+        // Stopped.
+        send(
+            &mut agents,
+            SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                id: "c3".into(),
+                ..Default::default()
+            }),
+            json!({ "tool": "stop", "task": "t1" }),
+        );
+        assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
+        // Timed out.
+        agents.chats[0].monitors[0].expires = Some(std::time::Instant::now());
+        assert!(pills(&mut agents, &mut tree).is_empty());
+        // A loaded session's history: its monitors ended with its process.
+        agents.chats[0].loading = true;
+        watch(&mut agents, "c4", "t4", None);
+        agents.chats[0].loading = false;
+        assert!(pills(&mut agents, &mut tree).is_empty());
+        // The agent stopped: its monitors with it.
+        watch(&mut agents, "c5", "t5", None);
+        assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
+        agents.event(
+            0,
+            AcpEvent::Exited {
+                stderr: String::new(),
+            },
+        );
+        assert!(pills(&mut agents, &mut tree).is_empty());
+    }
+
     /// A turn the agent begins on its own (D-1114), as traced through
     /// Claude Code's adapter: a prompt starts a monitor and ends; when the
     /// monitor fires, the agent's reply comes with no prompt open. It
@@ -8522,6 +8783,7 @@ mod tests {
             limits: None,
             subagents: None,
             turn_end,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8662,6 +8924,7 @@ mod tests {
             limits: None,
             subagents: Some(read),
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -8819,6 +9082,7 @@ mod tests {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9059,6 +9323,7 @@ mod tests {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9132,6 +9397,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9274,6 +9540,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9385,6 +9652,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9497,6 +9765,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9634,6 +9903,7 @@ done"##,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9737,6 +10007,7 @@ done"#;
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -9820,6 +10091,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: Some("FAKE_API_KEY"),
@@ -9904,6 +10176,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10167,6 +10440,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10284,6 +10558,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10320,6 +10595,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10383,6 +10659,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10442,6 +10719,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10488,6 +10766,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10528,6 +10807,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10654,6 +10934,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10706,6 +10987,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10771,6 +11053,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -10939,6 +11222,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -11013,6 +11297,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -11084,6 +11369,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -11149,6 +11435,7 @@ done"#,
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,

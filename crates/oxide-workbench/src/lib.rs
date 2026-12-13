@@ -18005,6 +18005,7 @@ impl Workbench {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -18421,7 +18422,29 @@ impl Workbench {
                                 .into(),
                         );
                     }
+                    // A monitor: the command it watches, to copy or
+                    // name in a message (nothing to open).
+                    if let agents::AssetTarget::Monitor { id, command } = &item.target {
+                        let mut sub: Vec<MenuEntry> = Vec::new();
+                        acts.push(CtxAct::CopyText(String::new()));
+                        sub.push(
+                            MenuRow::new(command.clone(), acts.len() - 1)
+                                .enabled(false)
+                                .into(),
+                        );
+                        sub.push(MenuEntry::Separator);
+                        acts.push(CtxAct::CopyText(command.clone()));
+                        sub.push(MenuRow::new("Copy Command", acts.len() - 1).into());
+                        acts.push(CtxAct::AgentInsert(
+                            *chat,
+                            format!("the monitor \"{}\" (task {id})", item.label),
+                        ));
+                        sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
+                        entries.push(MenuRow::submenu(&item.label, sub).into());
+                        continue;
+                    }
                     let (open, copy, insert) = match &item.target {
+                        agents::AssetTarget::Monitor { .. } => continue,
                         agents::AssetTarget::Url(u) => (
                             CtxAct::OpenUrl(u.clone()),
                             ("Copy Link", u.clone()),
@@ -51458,6 +51481,7 @@ but your token has only been granted the: ['repo'] scopes."
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
