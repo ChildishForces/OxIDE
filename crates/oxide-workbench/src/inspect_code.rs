@@ -1109,7 +1109,7 @@ impl Workbench {
             for id in &ids {
                 // Only a fix that changed the text counts (`Some(0)`: none
                 // applied, D-719).
-                if let Some(n) = self.fix_local_all(tree, editor, version, id)
+                if let Some(n) = self.fix_local_all(tree, editor, Some(&path), version, id)
                     && n > 0
                 {
                     run.fixed += n;

@@ -286,7 +286,7 @@ impl Workbench {
             return;
         };
         let version = e.buffer.version();
-        if let Some(n) = self.fix_local_all(tree, editor, version, id) {
+        if let Some(n) = self.fix_local_all(tree, editor, None, version, id) {
             self.notice = Some(match n {
                 0 => "No fixes to apply".to_string(),
                 1 => "Fixed 1 problem".to_string(),
@@ -313,21 +313,29 @@ impl Workbench {
     /// A local inspection's problems in `editor` all fixed (each one's
     /// first fix that edits, leaving out overlaps), as one edit: how many,
     /// or `None` when it has none there (D-713: Code Cleanup's too).
+    /// `path` is the editor's file when the caller knows it (Code
+    /// Cleanup's hidden editors, which `path_of` doesn't find); else it's
+    /// looked up.
     pub(crate) fn fix_local_all(
         &mut self,
         tree: &mut WidgetTree,
         editor: WidgetId,
+        path: Option<&std::path::Path>,
         version: u64,
         id: &str,
     ) -> Option<usize> {
         let mut local = self.local_runner.all_of(editor, version, id);
         // Not those a `noinspection` comment suppresses: only what the
         // editor and Problems show is fixed (as `analysis::resolve` drops
-        // them, and a server's Fix all takes only those shown).
-        if let Some(path) = self.path_of(editor)
+        // them, and a server's Fix all takes only those shown). The
+        // suppressor looks for the comments in the whole text (a marker
+        // may straddle the rope's chunks) and is cached by it.
+        if !local.is_empty()
+            && let Some(path) = path
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.path_of(editor))
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
             && e.buffer.version() == version
-            && e.buffer.rope().chunks().any(|c| c.contains("noinspection"))
         {
             let rope = e.buffer.rope().clone();
             let s = self

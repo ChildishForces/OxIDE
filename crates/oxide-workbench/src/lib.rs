@@ -50294,6 +50294,80 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
     }
 
+    /// D-1797190759: Code Cleanup's hidden editors (which `path_of`
+    /// doesn't find) leave what a `noinspection` comment suppresses, and
+    /// Fix all finds a comment whose marker straddles the rope's chunks.
+    #[test]
+    fn cleanup_and_fix_all_leave_suppressed_problems() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "# noinspection shout\nalpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::Project,
+                tests: true,
+                profile: inspections::PROJECT_DEFAULT.into(),
+                only: None,
+                cleanup: true,
+                then_save: None,
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ALPHA\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "# noinspection shout\nalpha\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 1 problem fixed"));
+
+        // A first line long enough that a chunk ends inside its marker
+        // (and enough after it that the chunks aren't rebalanced).
+        let text = (0..4000)
+            .map(|k| {
+                format!(
+                    "#{} noinspection shout\nalpha\n{}",
+                    " ".repeat(k),
+                    "beta\n".repeat(1000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        std::fs::write(dir.join("d.txt"), &text).unwrap();
+        wb.open(&mut tree, &dir.join("d.txt")).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(
+            !e.buffer.rope().chunks().any(|c| c.contains("noinspection")),
+            "the marker isn't split in the editor's text"
+        );
+        assert!(!wb.local_runner.all_of(editor, version, "shout").is_empty());
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout"),
+            None
+        );
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), text);
+    }
+
     /// D-718: Inspect Code's files are read on the worker and opened in
     /// hidden editors a few a frame (one in tests), not all in one frame.
     #[test]
@@ -50509,7 +50583,10 @@ but your token has only been granted the: ['repo'] scopes."
             .unwrap()
             .buffer
             .version();
-        assert_eq!(wb.fix_local_all(&mut tree, editor, version, "shout"), None);
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout"),
+            None
+        );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
