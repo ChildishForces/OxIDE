@@ -148,7 +148,7 @@ impl oxide::plugin::host::Host for State {
 /// `Ok` if `file` is a regular file (through links): a FIFO, device or
 /// folder at a component's path is refused before it's opened, as opening
 /// a FIFO waits for a writer and would hold the Plugins page.
-fn regular_file(file: &std::path::Path) -> Result<std::fs::File, String> {
+pub(crate) fn regular_file(file: &std::path::Path) -> Result<std::fs::File, String> {
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
     // Opening a FIFO waits for a writer: not with O_NONBLOCK, which a
