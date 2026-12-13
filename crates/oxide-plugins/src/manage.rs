@@ -71,9 +71,7 @@ impl Manager {
                     }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
-                    installed: std::fs::metadata(p.dir.join("plugin.toml"))
-                        .and_then(|m| m.modified())
-                        .ok(),
+                    installed: install_identity(&p.dir),
                 }
             })
             .collect()
@@ -177,39 +175,38 @@ impl PluginManager for Manager {
         }
         // Moved aside first (one rename, out of discovery's sight), so a
         // replacement landing now isn't what's deleted; then checked again.
-        let aside = installed.join(format!("{STAGING}{}-removing", std::process::id()));
-        let _ = std::fs::remove_dir_all(&aside);
+        // A folder of this removal's own: never one an earlier removal
+        // left behind.
+        let aside = kept_dir(&installed, id, "removing");
         std::fs::rename(&info.folder, &aside).map_err(|e| e.to_string())?;
-        // What was moved is the install asked about only if its manifest
-        // is that one: same id and version, written at the same time (a
-        // reinstall of the same version, by another process just before
-        // the move, writes it anew).
-        let manifest = aside.join("plugin.toml");
-        let moved = crate::Manifest::parse(&std::fs::read_to_string(&manifest).unwrap_or_default());
-        let written = std::fs::metadata(&manifest).and_then(|m| m.modified()).ok();
-        let same = moved.is_ok_and(|m| m.id == id && m.version == info.version)
-            && written == info.installed;
-        if !same {
-            return match std::fs::rename(&aside, &info.folder) {
-                Ok(()) => Err(oxide_workbench::plugins_page::CHANGED.into()),
-                // Its folder taken meanwhile: kept where nothing deletes
-                // it (not the next removal's `aside`), and said so.
-                Err(e) => {
-                    let kept = recovery_dir(&installed, id);
-                    match std::fs::rename(&aside, &kept) {
-                        Ok(()) => Err(format!(
-                            "it changed since you were asked, and couldn't be put back ({e}); it's kept in {}",
-                            kept.display()
-                        )),
-                        Err(e2) => Err(format!(
-                            "it changed since you were asked, and couldn't be put back ({e}, {e2}); it's in {}",
-                            aside.display()
-                        )),
-                    }
-                }
+        // What was moved is the install asked about only if it's that
+        // install (its token) and says what its row said: the same id and
+        // version, or, its manifest broken, still broken.
+        let moved = crate::Manifest::parse(
+            &std::fs::read_to_string(aside.join("plugin.toml")).unwrap_or_default(),
+        );
+        let same = install_identity(&aside) == info.installed
+            && match moved {
+                Ok(m) => m.id == id && m.version == info.version,
+                Err(_) => info.version.is_empty(),
             };
+        if !same {
+            return Err(put_back(&aside, &info.folder, &installed, id).map_or_else(
+                |kept| kept,
+                |()| oxide_workbench::plugins_page::CHANGED.into(),
+            ));
         }
-        std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::remove_dir_all(&aside) {
+            // Part of it may be gone: what's left goes back where it was
+            // (so it's listed, and Remove can be tried again), else is
+            // kept and said where.
+            return Err(match put_back(&aside, &info.folder, &installed, id) {
+                Ok(()) => {
+                    format!("couldn't delete all of it ({e}); what's left is back in its folder")
+                }
+                Err(kept) => format!("couldn't delete all of it ({e}); {kept}"),
+            });
+        }
         let _ = oxide_workbench::consent::forget(&format!("{id}@"));
         Ok(())
     }
@@ -224,13 +221,60 @@ impl PluginManager for Manager {
     }
 }
 
-/// A folder of its own, hidden from discovery, for an install Remove
-/// moved aside and couldn't put back.
-fn recovery_dir(installed: &Path, id: &str) -> PathBuf {
+/// The file Install from Disk writes into each install, with a token no
+/// other install has: what Remove checks it's removing.
+pub(crate) const INSTALL_MARK: &str = ".oxide-install";
+
+/// A token for one install: the process, the time and a count, so two
+/// installs in one clock tick still differ.
+fn new_install_token() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    installed.join(format!("{STAGING}{id}-kept-{}-{nanos}", std::process::id()))
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
+}
+
+/// Which install the plugin in `dir` is: its install token, else (one
+/// installed before tokens, or by hand) when its manifest was written.
+fn install_identity(dir: &Path) -> Option<String> {
+    if let Ok(t) = std::fs::read_to_string(dir.join(INSTALL_MARK)) {
+        return Some(t);
+    }
+    let t = std::fs::metadata(dir.join("plugin.toml"))
+        .and_then(|m| m.modified())
+        .ok()?;
+    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("written {}.{:09}", d.as_secs(), d.subsec_nanos()))
+}
+
+/// A folder of its own, hidden from discovery (`what`: why it's there):
+/// unique, so nothing another removal left is reused or deleted. The id
+/// is cut short so the name fits a file system's limit.
+fn kept_dir(installed: &Path, id: &str, what: &str) -> PathBuf {
+    let short: String = id.chars().take(64).collect();
+    installed.join(format!("{STAGING}{short}-{what}-{}", new_install_token()))
+}
+
+/// `aside` moved back to `folder`; if that can't be (the folder taken
+/// meanwhile), to a folder of its own that nothing deletes. `Err` says
+/// where it is then.
+fn put_back(aside: &Path, folder: &Path, installed: &Path, id: &str) -> Result<(), String> {
+    let Err(e) = std::fs::rename(aside, folder) else {
+        return Ok(());
+    };
+    let kept = kept_dir(installed, id, "kept");
+    match std::fs::rename(aside, &kept) {
+        Ok(()) => Err(format!(
+            "it couldn't be put back ({e}); it's kept in {}",
+            kept.display()
+        )),
+        Err(e2) => Err(format!(
+            "it couldn't be put back ({e}, {e2}); it's in {}",
+            aside.display()
+        )),
+    }
 }
 
 /// Unpack `file` into `dir`/<its id>; returns its name. `installed`: whether
@@ -265,6 +309,9 @@ pub fn install_into(
                 m.name
             ));
         }
+        // This install's own token (one the archive brought is replaced):
+        // what Remove checks it's removing.
+        std::fs::write(root.join(INSTALL_MARK), new_install_token()).map_err(|e| e.to_string())?;
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         }
@@ -611,6 +658,29 @@ mod tests {
             oxide_workbench::plugins_page::CHANGED
         );
         assert!(plugin.join("plugin.toml").is_file(), "put back");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "nothing left aside");
+        // Installed by Install from Disk: its token tells installs apart
+        // even within one clock tick.
+        std::fs::write(plugin.join(INSTALL_MARK), "first").unwrap();
+        let reinstall = |_: &PluginInfo| {
+            std::fs::write(plugin.join(INSTALL_MARK), "second").unwrap();
+            true
+        };
+        assert_eq!(
+            m.remove("demo", &reinstall).unwrap_err(),
+            oxide_workbench::plugins_page::CHANGED
+        );
+        assert_eq!(
+            std::fs::read_to_string(plugin.join(INSTALL_MARK)).unwrap(),
+            "second"
+        );
+        // One whose manifest is broken, unchanged, is removed.
+        let broken = dir.join("oxide-broken-remove-test");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("plugin.toml"), "id = [").unwrap();
+        m.remove("oxide-broken-remove-test", &|_| true).unwrap();
+        assert!(!broken.exists());
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
         assert_eq!(left.len(), 1, "nothing left aside");
         let _ = std::fs::remove_dir_all(&dir);

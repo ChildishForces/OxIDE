@@ -526,9 +526,10 @@ fn dependencies_settle_who_loads_and_in_what_order() {
         Some("needs MID, which can't load")
     );
     assert!(off.iter().filter(|p| p.active()).all(|p| p.id() != "mid"));
-    // Those that don't load pull nothing ahead: found order, so they
-    // can't change which loaded plugin is first to give a key.
-    assert_eq!(ids(&off), ["a-top", "base", "loner", "mid", "opt"]);
+    // The order is what's installed's, whatever is on: the same as with
+    // all on, so turning one off changes no other's place (which loaded
+    // plugin is first to give a key).
+    assert_eq!(ids(&off), ids(&all));
     // Stopped only by what it requires: turning that on may help.
     let by_dep = |ps: &[Plugin], id: &str| ps.iter().find(|p| p.id() == id).unwrap().by_dependency;
     assert!(by_dep(&off, "mid") && by_dep(&off, "a-top"));

@@ -302,7 +302,8 @@ impl Workbench {
             }
             // Asked again when they're in (`fix_all_when_suppressions_in`).
             Err(SuppressionsPending) => {
-                self.fix_all_waiting = Some((editor, id.to_string()));
+                let path = self.path_of(editor);
+                self.fix_all_waiting = path.map(|p| (editor, id.to_string(), p));
                 self.notice = Some("Reading the file's noinspection comments first…".into());
                 return;
             }
@@ -413,19 +414,26 @@ impl Workbench {
 
     /// A Fix All that waited for a big file's suppression comments (D-715):
     /// run once the worker finding them is done (it wakes the window), on
-    /// the text as it is then. Given up if the editor closed.
+    /// the text as it is then. Given up if the editor closed, or its file
+    /// moved meanwhile: what was found for the old path isn't the new
+    /// one's (a fix may depend on where the file is).
     pub(crate) fn fix_all_when_suppressions_in(&mut self, tree: &mut WidgetTree) {
-        let Some((editor, _)) = &self.fix_all_waiting else {
+        let Some((editor, _, asked)) = &self.fix_all_waiting else {
             return;
         };
         let Some(path) = self.path_of(*editor) else {
             self.fix_all_waiting = None;
             return;
         };
+        if path != *asked {
+            self.fix_all_waiting = None;
+            self.notice = Some("The file moved, so Fix all was canceled".into());
+            return;
+        }
         if self.analysis.resolver.finding_suppressions(&path) {
             return;
         }
-        if let Some((editor, id)) = self.fix_all_waiting.take() {
+        if let Some((editor, id, _)) = self.fix_all_waiting.take() {
             self.fix_all(tree, editor, &id);
         }
     }
