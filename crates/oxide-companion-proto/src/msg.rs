@@ -74,6 +74,11 @@ pub enum ToMac {
     Ping {
         n: u64,
     },
+    /// The phone has [`ToPhone::Bye`] with [`ByeReason::Revoked`] and is
+    /// erasing this Mac's cache, keys and pin: the only message besides
+    /// `Hello` the Mac reads on a revoked connection (ADR 0026,
+    /// D-1797200935). It proves the notice arrived, not what was erased.
+    RevocationReceived {},
 }
 
 /// From the Mac to the phone.
@@ -494,7 +499,10 @@ impl Validate for ToMac {
             }
             ToMac::Open { session } | ToMac::Close { session } => session.validate(),
             ToMac::Act { act } => act.act.validate(),
-            ToMac::ListSessions {} | ToMac::NonceRequest {} | ToMac::Ping { .. } => Ok(()),
+            ToMac::ListSessions {}
+            | ToMac::NonceRequest {}
+            | ToMac::Ping { .. }
+            | ToMac::RevocationReceived {} => Ok(()),
         }
     }
 }

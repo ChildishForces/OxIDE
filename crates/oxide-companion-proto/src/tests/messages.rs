@@ -145,6 +145,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
         ToMac::Open { session: session() },
         ToMac::Close { session: session() },
         ToMac::NonceRequest {},
+        ToMac::RevocationReceived {},
         ToMac::Act { act },
         ToMac::Ping { n: 7 },
     ];
@@ -428,6 +429,7 @@ fn messages_without_fields_refuse_extra_ones() {
     for json in [
         r#"{"type":"list_sessions","extra":1}"#,
         r#"{"type":"nonce_request","extra":1}"#,
+        r#"{"type":"revocation_received","extra":1}"#,
     ] {
         assert!(
             matches!(decode::<ToMac>(json.as_bytes()), Err(Error::Malformed(_))),
