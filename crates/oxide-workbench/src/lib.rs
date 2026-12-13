@@ -11376,7 +11376,7 @@ impl Workbench {
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
-        self.required_off = missing.off.iter().map(|(id, _)| id.clone()).collect();
+        self.required_off = missing.turn_on.clone();
         let actions = if missing.off.is_empty() {
             vec!["Open Plugins".to_string()]
         } else {
@@ -33822,14 +33822,29 @@ impl Workbench {
             // or the Plugins page.
             if key == "required_plugins" {
                 if link == 0 && !self.required_off.is_empty() {
+                    // Exactly what the notice named, and only if that's
+                    // still what's needed: plugins installed, removed or
+                    // switched since would make it another set.
+                    let named = std::mem::take(&mut self.required_off);
                     if let Some(m) = &self.plugin_manager {
-                        for id in std::mem::take(&mut self.required_off) {
-                            if let Err(e) = m.set_enabled(&id, true) {
-                                self.notice = Some(format!("Can't turn on {id}: {e}"));
+                        let req = required_plugins::required(&self.root_dir);
+                        let mut now = required_plugins::missing(&req, &m.status()).turn_on;
+                        let mut was = named.clone();
+                        now.sort();
+                        was.sort();
+                        if now == was {
+                            match m.turn_on(&named) {
+                                Ok(()) => self.reload_asked = true,
+                                Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
                             }
+                            continue;
                         }
+                        self.notice = Some(
+                            "The project's plugins changed since; nothing was turned on".into(),
+                        );
                     }
-                    self.reload_asked = true;
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    self.settings_dialog.select_page(tree, "Plugins");
                 } else {
                     self.settings_dialog.show(tree, &self.settings, true);
                     self.settings_dialog.select_page(tree, "Plugins");
@@ -47894,6 +47909,39 @@ but your token has only been granted the: ['repo'] scopes."
         wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
         assert_eq!(wb.call_hierarchy.direction(), Direction::Callees);
         assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
+    }
+
+    /// An Inspect Code run keeps its own profile when the window's
+    /// changes: one started with the window's gets its own once the window
+    /// switches to another, and none again once it's back.
+    #[test]
+    fn an_inspect_run_keeps_its_profile_when_the_window_s_changes() {
+        let (mut tree, mut wb, _dir) = bench();
+        let mut store = inspections::Store::from_settings(&wb.settings);
+        store.ide.push(inspections::Profile::named("Other"));
+        store.write(&mut wb.settings);
+        let req = inspect_code::InspectRequest {
+            scope: inspect_code::InspectScope::Project,
+            tests: true,
+            profile: store.current.clone(),
+            only: None,
+            cleanup: false,
+            then_save: None,
+        };
+        wb.start_inspection(&mut tree, req);
+        let id = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver_id;
+        let own = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver.is_some();
+        assert!(!own(&wb));
+        let first = id(&wb);
+        let mut other = store.clone();
+        other.current = "Other".into();
+        other.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(own(&wb), "the run's own profile, not the window's new one");
+        assert_ne!(id(&wb), first);
+        store.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(!own(&wb));
     }
 
     /// A language's server requests (D-595) are actions in View after

@@ -10,13 +10,23 @@ fn inspect_with(
     c: &oxide_workbench::inspections::InspectionContribution,
     text: &str,
 ) -> Vec<oxide_workbench::inspections::Found> {
+    inspect_in(c, "/p/a.rs", text)
+}
+
+/// `inspect_with` for a file at `path`.
+fn inspect_in(
+    c: &oxide_workbench::inspections::InspectionContribution,
+    path: &str,
+    text: &str,
+) -> Vec<oxide_workbench::inspections::Found> {
     let (_, pass) = c.local.as_ref().expect("a local pass");
     pass(&oxide_workbench::inspections::LocalRequest {
-        path: std::path::Path::new("/p/a.rs"),
+        path: std::path::Path::new(path),
         text,
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
+        failed: &|_| {},
     })
 }
 
@@ -204,7 +214,24 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 3);
     assert_eq!(edits(&found[0]), [(0..13, String::new())]);
     assert!(found[1].fixes.is_empty());
-    assert_eq!(&blocks[edits(&found[2])[0].0.clone()], "<!-- TODO c -->\n");
+    // Only the file type's own markers are comments: `<!--` isn't Rust's.
+    assert!(found[2].fixes.is_empty());
+    let html = "<!-- TODO c -->\n";
+    let found = inspect_in(&ext.inspections[0], "/p/a.html", html);
+    assert_eq!(edits(&found[0]), [(0..16, String::new())]);
+    // Markdown's `#` is a heading, not a comment; Python's is one; a
+    // type it doesn't know gets no fix.
+    let heading = "# TODO: intro\n";
+    let found = inspect_in(&ext.inspections[0], "/p/README.md", heading);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
+    let found = inspect_in(&ext.inspections[0], "/p/a.py", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/Makefile", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/notes.txt", "// TODO x\n");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
     // Fix All, not Code Cleanup, unless the manifest says otherwise.
     assert!(def.batch);
     assert!(!def.cleanup);
@@ -243,6 +270,7 @@ fn a_component_inspects_and_acts() {
         root: std::path::Path::new("/p"),
         enabled: &|id| id != "plugin.text-tools.todo",
         wake: Arc::new(|| {}),
+        failed: &|_| {},
     });
     assert!(off.is_empty());
 }
@@ -735,4 +763,46 @@ fn an_edit_names_the_file_it_was_given() {
     assert_eq!(edited_path(&e, &odd.to_string_lossy()), odd);
     assert_eq!(edited_path(&e, "c.txt"), PathBuf::from("/p/c.txt"));
     assert_eq!(edited_path(&e, "/q/d.txt"), PathBuf::from("/q/d.txt"));
+}
+
+/// Inspection and action ids may have dots, but two plugins can't make
+/// one full id: plugin "a.b"'s "c" and plugin "a"'s "b.c" are both
+/// `plugin.a.b.c`, so the one found later can't load, saying why.
+#[test]
+fn a_full_id_belongs_to_one_plugin() {
+    let base = std::env::temp_dir().join(format!("oxide-clash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |dir: &str, id: &str, inner: &str| {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("c.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            d.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\ncomponent = \"c.wasm\"\n\
+                 [[inspection]]\nid = \"{inner}\"\nname = \"N\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("1", "a.b", "c");
+    write("2", "a", "b.c");
+    write("3", "z", "b.c");
+    let found = discover(
+        &[base.join("1"), base.join("2"), base.join("3")],
+        &State::default(),
+    );
+    let by = |id: &str| found.iter().find(|p| p.id() == id).unwrap();
+    assert!(by("a.b").active());
+    assert!(!by("a").active());
+    assert!(
+        by("a")
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("plugin.a.b.c") && w.contains("a.b")),
+        "{:?}",
+        by("a").unavailable
+    );
+    assert!(by("z").active(), "its own dotted id");
+    let _ = std::fs::remove_dir_all(&base);
 }

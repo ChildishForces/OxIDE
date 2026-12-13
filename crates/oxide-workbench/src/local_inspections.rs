@@ -52,6 +52,7 @@ type Done = (
     Key,
     Vec<(&'static str, Vec<Found>)>,
     Vec<(usize, String)>,
+    Vec<String>,
 );
 
 /// What a run found, to show: the editor and each source's problems.
@@ -75,6 +76,8 @@ pub struct LocalRunner {
     rx: Receiver<Done>,
     /// Per editor: what its last run was started for.
     asked: HashMap<WidgetId, Key>,
+    /// Per editor: why checks of its last finished run couldn't be done.
+    failed: HashMap<WidgetId, Vec<String>>,
     /// Per editor: what its last finished run was for.
     finished: HashMap<WidgetId, Key>,
     /// Per editor: what a run should be for now (it may be waiting for a
@@ -107,6 +110,7 @@ impl Default for LocalRunner {
             tx,
             rx,
             asked: HashMap::new(),
+            failed: HashMap::new(),
             finished: HashMap::new(),
             wanted: HashMap::new(),
             busy: Default::default(),
@@ -314,12 +318,19 @@ impl LocalRunner {
                             .is_some_and(|r| r.enabled_in(id, &path));
                         run || !run_only && resolver.enabled_in(id, &path)
                     };
+                    let failures = Mutex::new(Vec::new());
+                    let failed = |why: String| {
+                        if let Ok(mut f) = failures.lock() {
+                            f.push(why);
+                        }
+                    };
                     let req = LocalRequest {
                         path: &path,
                         text: &text,
                         root: &root,
                         enabled: &enabled,
                         wake: again,
+                        failed: &failed,
                     };
                     let found = passes
                         .iter()
@@ -330,7 +341,8 @@ impl LocalRunner {
                         })
                         .collect();
                     let hints = hint_passes.iter().flat_map(|h| h(&req)).collect();
-                    let _ = tx.send((editor, key, found, hints));
+                    let failures = failures.into_inner().unwrap_or_default();
+                    let _ = tx.send((editor, key, found, hints, failures));
                     if let Some(w) = waker {
                         w.wake();
                     }
@@ -350,6 +362,7 @@ impl LocalRunner {
         self.finished
             .retain(|e, _| docs.iter().any(|(d, _)| d == e));
         self.wanted.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        self.failed.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         (out, due)
     }
 
@@ -362,13 +375,24 @@ impl LocalRunner {
         resolver: &std::rc::Rc<Resolver>,
     ) -> Vec<Shown> {
         let mut out = Vec::new();
-        while let Ok((editor, key, found, hints)) = self.rx.try_recv() {
+        while let Ok((editor, key, found, hints, failures)) = self.rx.try_recv() {
             self.busy.remove(&editor);
             // A run for an older ask (another generation: the profile
             // changed since) isn't shown; the newer one is coming.
             if self.asked.get(&editor) != Some(&key) {
                 continue;
             }
+            // Nor one for the path it had before a rename (the rename
+            // keeps the editor and its version): the run for its new path
+            // is asked next.
+            let Some(path) = docs
+                .iter()
+                .find(|(d, _)| *d == editor)
+                .map(|(_, p)| p.clone())
+                .filter(|p| path_hash(p) == key.4)
+            else {
+                continue;
+            };
             let version = key.0;
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
                 continue;
@@ -377,12 +401,12 @@ impl LocalRunner {
                 continue;
             }
             self.finished.insert(editor, key);
+            if failures.is_empty() {
+                self.failed.remove(&editor);
+            } else {
+                self.failed.insert(editor, failures);
+            }
             let rope = e.buffer.rope().clone();
-            let path = docs
-                .iter()
-                .find(|(d, _)| *d == editor)
-                .map(|(_, p)| p.clone())
-                .unwrap_or_default();
             if !self.hint_passes(&path).is_empty() {
                 let inlays = hints
                     .into_iter()
@@ -457,6 +481,12 @@ impl LocalRunner {
     /// Whether `editor`'s last finished run is the one it wants now: for
     /// its text as it is, with the profiles it's inspected with now (an
     /// Inspect Code run's too), and nothing newer going or waiting.
+    /// Why checks of the editor's last finished run couldn't be done
+    /// (none: they all ran).
+    pub fn failures(&self, editor: WidgetId) -> &[String] {
+        self.failed.get(&editor).map_or(&[], Vec::as_slice)
+    }
+
     pub fn current(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
             return true;
@@ -508,6 +538,7 @@ impl LocalRunner {
             root,
             enabled: &enabled,
             wake: Arc::new(|| {}),
+            failed: &|_| {},
         };
         self.passes(path)
             .iter()
@@ -803,5 +834,117 @@ mod tests {
         let gone = run(&mut tree, &mut runner, Path::new("/nowhere/c.md"));
         assert_eq!(gone.len(), 1);
         assert!(gone[0].1.iter().all(|(_, d)| d.is_empty()), "cleared");
+    }
+
+    /// A check that couldn't be done is kept with the editor's run, so
+    /// Inspect Code doesn't count the file as clean; a later run that
+    /// works clears it.
+    #[test]
+    fn a_failed_check_is_kept_with_its_run() {
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let f = fail.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            if f.load(Ordering::SeqCst) {
+                (req.failed)("plugin.p.t: trapped".into());
+            }
+            Vec::new()
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let a = PathBuf::from("/nowhere/a.txt");
+        let e = tree.add_child(
+            root,
+            oxide_editor::EditorView::new("x", Some(a.clone()), Box::new(|_| Vec::new())),
+        );
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let docs = vec![(e, a.clone())];
+        let settle = |tree: &mut WidgetTree, runner: &mut LocalRunner| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                runner.step(tree, &docs, Path::new("/nowhere"), &resolver, None, None);
+                if runner.current(tree, e) || Instant::now() > until {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(&mut tree, &mut runner);
+        assert_eq!(runner.failures(e), ["plugin.p.t: trapped"]);
+        fail.store(false, Ordering::SeqCst);
+        runner.again();
+        settle(&mut tree, &mut runner);
+        assert!(runner.failures(e).is_empty());
+    }
+
+    /// A run for the path a file had before a rename, finishing after it,
+    /// isn't shown for the new path; the new path's run is.
+    #[test]
+    fn a_run_for_the_old_path_is_dropped() {
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = open.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            vec![Found {
+                range: 0..1,
+                id: "t".into(),
+                message: req.path.display().to_string(),
+                fixes: Vec::new(),
+            }]
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let (a, b) = (
+            PathBuf::from("/nowhere/a.txt"),
+            PathBuf::from("/nowhere/b.txt"),
+        );
+        let e = tree.add_child(
+            root,
+            oxide_editor::EditorView::new("x", Some(a.clone()), Box::new(|_| Vec::new())),
+        );
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let mut step = |tree: &mut WidgetTree, p: &Path| {
+            let docs = vec![(e, p.to_path_buf())];
+            runner
+                .step(tree, &docs, Path::new("/nowhere"), &resolver, None, None)
+                .0
+        };
+        // Asked for a.txt; renamed to b.txt while it runs.
+        assert!(step(&mut tree, &a).is_empty());
+        assert!(step(&mut tree, &b).is_empty());
+        open.store(true, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(5);
+        let shown = loop {
+            let shown = step(&mut tree, &b);
+            if !shown.is_empty() || Instant::now() > until {
+                break shown;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let messages: Vec<&str> = shown
+            .iter()
+            .flat_map(|(_, s)| {
+                s.iter()
+                    .flat_map(|(_, d)| d.iter().map(|d| d.message.as_str()))
+            })
+            .collect();
+        assert_eq!(messages, ["/nowhere/b.txt"]);
     }
 }
