@@ -87,6 +87,9 @@ pub struct LocalRunner {
     /// Editors whose text is too big to inspect ([`MAX_BYTES`]): counted
     /// as done, but not inspected.
     too_big: std::collections::HashSet<WidgetId>,
+    /// The editors closed ones were last forgotten for (a hash of their
+    /// ids): pruning waits for them to change.
+    pruned_for: Option<u64>,
     /// Per editor: what its last finished run was for.
     finished: HashMap<WidgetId, Key>,
     /// Per editor: what a run should be for now (it may be waiting for a
@@ -121,6 +124,7 @@ impl Default for LocalRunner {
             asked: HashMap::new(),
             failed: HashMap::new(),
             too_big: Default::default(),
+            pruned_for: None,
             finished: HashMap::new(),
             wanted: HashMap::new(),
             busy: Default::default(),
@@ -356,19 +360,31 @@ impl LocalRunner {
                 self.busy.remove(&editor);
             }
         }
-        // Closed editors forgotten (a set, as this runs each frame over
-        // every open file).
-        let open: std::collections::HashSet<WidgetId> = docs.iter().map(|(d, _)| *d).collect();
-        self.asked.retain(|e, _| open.contains(e));
-        if let Ok(mut a) = self.again_for.lock() {
-            a.retain(|e, _| open.contains(e));
+        // Closed editors forgotten, only when the editors changed (they're
+        // the same frame after frame), through a set.
+        let docs_now = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            docs.len().hash(&mut h);
+            for (d, _) in docs {
+                d.hash(&mut h);
+            }
+            h.finish()
+        };
+        if self.pruned_for != Some(docs_now) {
+            self.pruned_for = Some(docs_now);
+            let open: HashSet<WidgetId> = docs.iter().map(|(d, _)| *d).collect();
+            self.asked.retain(|e, _| open.contains(e));
+            if let Ok(mut a) = self.again_for.lock() {
+                a.retain(|e, _| open.contains(e));
+            }
+            self.resting.retain(|e, _| open.contains(e));
+            self.fixes.retain(|e, _| open.contains(e));
+            self.finished.retain(|e, _| open.contains(e));
+            self.wanted.retain(|e, _| open.contains(e));
+            self.failed.retain(|e, _| open.contains(e));
+            self.too_big.retain(|e| open.contains(e));
         }
-        self.resting.retain(|e, _| open.contains(e));
-        self.fixes.retain(|e, _| open.contains(e));
-        self.finished.retain(|e, _| open.contains(e));
-        self.wanted.retain(|e, _| open.contains(e));
-        self.failed.retain(|e, _| open.contains(e));
-        self.too_big.retain(|e| open.contains(e));
         (out, due)
     }
 
@@ -476,6 +492,22 @@ impl LocalRunner {
         self.contributions
             .iter()
             .any(|c| c.local.is_some() && c.applies(path))
+    }
+
+    /// Whether some local pass inspects `path` with an inspection
+    /// `enabled` says is on: one of its contribution's inspections.
+    pub fn inspects_with(&self, path: &Path, enabled: impl Fn(&str) -> bool) -> bool {
+        self.contributions
+            .iter()
+            .filter(|c| c.local.is_some() && c.applies(path))
+            .any(|c| {
+                c.catalogue
+                    .map(|f| f())
+                    .unwrap_or_default()
+                    .iter()
+                    .chain(&c.defs)
+                    .any(|d| enabled(&d.id))
+            })
     }
 
     /// Why checks of the editor's last finished run couldn't be done

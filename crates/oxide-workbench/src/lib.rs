@@ -50776,6 +50776,43 @@ but your token has only been granted the: ['repo'] scopes."
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file too big to inspect counts only when a check the run uses
+    /// applies to it: with the inspection off, the run is complete.
+    #[test]
+    fn command_line_inspect_ignores_files_only_off_checks_skip() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        // Every local check that applies to it off: the test's, and the
+        // spelling and grammar checks every text gets.
+        wb.change_profile(&mut tree, |p| {
+            for id in ["shout", "SpellCheckingInspection", "GrazieInspection"] {
+                p.set_enabled(id, Some(false));
+            }
+        });
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(wb.batch_exit, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `oxide docs export` (D-1044): the docs as built with the keys in
     /// effect, `{{oxide}}` the installed app's, written as JSON that
     /// reads back.

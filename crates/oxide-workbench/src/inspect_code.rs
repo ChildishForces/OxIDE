@@ -1060,16 +1060,24 @@ impl Workbench {
     /// looked at: no editor (past [`MAX_OPENED`], or unreadable), or too
     /// big to inspect.
     fn skipped_files(&self, run: &InspectRun) -> usize {
+        // Only checks the run uses count: its profile's, and its one
+        // inspection or Cleanup's (as for its failures).
+        let resolver = run.resolver.as_ref().unwrap_or(&self.analysis.resolver);
+        let wanted = |p: &Path| {
+            self.local_runner.inspects_with(p, |id| {
+                run.only_ids.as_ref().is_none_or(|o| o.contains(id)) && resolver.enabled_in(id, p)
+            })
+        };
         let opened: HashSet<&Path> = run.editors.iter().map(|(_, p)| p.as_path()).collect();
         let unopened = run
             .files
             .iter()
-            .filter(|p| !opened.contains(p.as_path()) && self.local_runner.inspects(p))
+            .filter(|p| !opened.contains(p.as_path()) && wanted(p))
             .count();
         let too_big = run
             .editors
             .iter()
-            .filter(|(e, p)| self.local_runner.inspects(p) && self.local_runner.too_big(*e))
+            .filter(|(e, p)| self.local_runner.too_big(*e) && wanted(p))
             .count();
         unopened + too_big
     }
