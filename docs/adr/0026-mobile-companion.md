@@ -162,7 +162,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 - **TLS 1.3 only**, mutual, pinned; anything else is closed before a byte of the protocol is read. The one exception is a pairing connection (above): only while the pairing dialog is open, only for the pairing exchange, and closed if it sends anything else. No HTTP, so browsers and DNS rebinding can't reach it.
 - **Limits** (as D-705): a few devices connected at once; a frame at most 1 MB (a diff larger than that is sent in parts or truncated with a note); per-device rate limits on acts; handshakes from unknown keys throttled per address; a connection idle 5 minutes is closed (the app reconnects).
-- **Revocation** from the Mac closes the device's connections at once (as D-777's tokens), and the phone erases its cache on its next contact.
+- **Revocation** from the Mac closes the device's connections at once (as D-777's tokens), and the phone erases its cache on its next contact. A phone that was offline or missed the notice would otherwise only see its handshake refused, which tells it nothing it can trust. So the Mac **keeps a revoked device's channel key** (its fingerprint, shown on the devices page until the user forgets it) and accepts its handshake as a **revoked connection**. The phone has verified the Mac's pinned key by then, so it can trust what comes next. The Mac sends one `Bye { reason: revoked }` and closes, reading nothing but `Hello`. No session, transcript or act reaches a revoked connection. The phone erases its cache, its keys and the Mac's pin when it gets that notice. As a backstop, it also erases a Mac's cached transcripts after 30 days without reaching it. The Mac can't confirm that a phone erased anything, so the devices page says the notice was "delivered", not that the phone was wiped. A thief who keeps the phone offline keeps what was cached (T5), which is why the cache is in protected storage and holds no more than the transcripts the user opened.
 - **Auto-off:** listening stops after a chosen time without any device connecting (default 24 h, or "never"), and on the Mac's sleep if the user chooses.
 
 ### On the Mac
@@ -176,7 +176,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 - **App lock:** biometrics to open the app; a privacy cover in the app switcher; screenshots allowed but not of the pairing screen.
 - **Content is untrusted (T7):** Markdown is drawn without loading remote images or HTML; a link shows its full URL and asks before opening; code and diffs are text. Nothing in a transcript can trigger an act.
-- **Cache:** transcripts kept only in the app's protected storage (iOS Data Protection Complete, Android's encrypted storage), erased on revocation or sign-out.
+- **Cache:** transcripts kept only in the app's protected storage (iOS Data Protection Complete, Android's encrypted storage), erased on revocation (the revoked connection's notice, above) or sign-out, and after 30 days without reaching that Mac.
 
 ### Engineering safeguards
 
