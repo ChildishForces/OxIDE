@@ -17,6 +17,7 @@ fn inspect_with(
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
+        failed: &|_| {},
     })
 }
 
@@ -194,6 +195,7 @@ fn a_component_inspects_and_acts() {
         root: std::path::Path::new("/p"),
         enabled: &|id| id != "plugin.text-tools.todo",
         wake: Arc::new(|| {}),
+        failed: &|_| {},
     });
     assert!(off.is_empty());
 }
@@ -487,4 +489,46 @@ fn a_dependency_cycle_keeps_the_order_found() {
     assert_eq!(deps(&[&[1], &[2], &[]]), [2, 1, 0]);
     // Independent ones keep the order found.
     assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
+}
+
+/// Inspection and action ids may have dots, but two plugins can't make
+/// one full id: plugin "a.b"'s "c" and plugin "a"'s "b.c" are both
+/// `plugin.a.b.c`, so the one found later can't load, saying why.
+#[test]
+fn a_full_id_belongs_to_one_plugin() {
+    let base = std::env::temp_dir().join(format!("oxide-clash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |dir: &str, id: &str, inner: &str| {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("c.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            d.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\ncomponent = \"c.wasm\"\n\
+                 [[inspection]]\nid = \"{inner}\"\nname = \"N\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("1", "a.b", "c");
+    write("2", "a", "b.c");
+    write("3", "z", "b.c");
+    let found = discover(
+        &[base.join("1"), base.join("2"), base.join("3")],
+        &State::default(),
+    );
+    let by = |id: &str| found.iter().find(|p| p.id() == id).unwrap();
+    assert!(by("a.b").active());
+    assert!(!by("a").active());
+    assert!(
+        by("a")
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("plugin.a.b.c") && w.contains("a.b")),
+        "{:?}",
+        by("a").unavailable
+    );
+    assert!(by("z").active(), "its own dotted id");
+    let _ = std::fs::remove_dir_all(&base);
 }

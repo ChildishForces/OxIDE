@@ -834,6 +834,7 @@ jobs:
             root: &dir,
             enabled: &|_| true,
             wake: std::sync::Arc::new(|| {}),
+            failed: &|_| {},
         };
         let msgs: Vec<String> = problems(&req).into_iter().map(|f| f.message).collect();
         assert_eq!(

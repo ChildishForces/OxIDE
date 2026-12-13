@@ -458,13 +458,14 @@ impl Manifest {
             return Err("inspections, actions and annotators need a component".into());
         }
         // An inspection's and an action's id follow the plugin's as
-        // `plugin.<plugin id>.<id>`; without a dot of their own, that's
-        // one plugin's one id (plugin ids may have dots).
-        let own_id = |s: &str| ok_id(s) && !s.contains('.');
+        // `plugin.<plugin id>.<id>`. Both may have dots (as before 1.3),
+        // so two plugins can make one full id: discovery refuses the
+        // later one (`lib.rs`, `clashing_ids`).
+        let own_id = ok_id;
         for (n, i) in self.inspections.iter().enumerate() {
             if !own_id(&i.id) {
                 return Err(format!(
-                    "inspection id {:?} isn't valid (lower case, digits, - and _)",
+                    "inspection id {:?} isn't valid (lower case, digits, '-', '.' and '_')",
                     i.id
                 ));
             }
@@ -499,7 +500,7 @@ impl Manifest {
         for (n, a) in self.actions.iter().enumerate() {
             if !own_id(&a.id) {
                 return Err(format!(
-                    "action id {:?} isn't valid (lower case, digits, - and _)",
+                    "action id {:?} isn't valid (lower case, digits, '-', '.' and '_')",
                     a.id
                 ));
             }
@@ -600,17 +601,15 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
-        // An inspection's or action's id has no dot: plugin "a.b"'s "c"
-        // and plugin "a"'s "b.c" would both be `plugin.a.b.c`.
+        // An inspection's or action's id may have dots (as before 1.3),
+        // not be given twice.
         let code = "component = \"c.wasm\"\n";
         for kind in ["inspection", "action"] {
             let field = if kind == "action" { "title" } else { "name" };
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{field} = \"N\"\n");
             let err = |body: String| Manifest::parse(&format!("id = \"a\"\n{base}{code}{body}"));
-            assert!(
-                err(one("b.c")).unwrap_err().contains("isn't valid"),
-                "{kind}"
-            );
+            assert!(err(one("b.c")).is_ok(), "{kind}");
+            assert!(err(one("B")).unwrap_err().contains("isn't valid"), "{kind}");
             assert!(
                 err(format!("{}{}", one("c"), one("c")))
                     .unwrap_err()
