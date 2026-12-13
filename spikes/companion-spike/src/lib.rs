@@ -400,7 +400,12 @@ fn describe<C>(conn: &rustls::ConnectionCommon<C>) -> Result<Session, String> {
     })
 }
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long either side waits for the other with a software key.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long either side waits when the phone's key asks for Touch ID or
+/// the password: a person has to answer the prompt mid-handshake.
+pub const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Runs one connection over loopback TCP: the handshake, then a ping the
 /// server answers, so the client learns whether the server accepted it
@@ -409,11 +414,20 @@ pub fn connect(
     server: Arc<ServerConfig>,
     client: Arc<ClientConfig>,
 ) -> (Result<Session, String>, Result<Session, String>) {
+    connect_within(server, client, TIMEOUT)
+}
+
+/// [`connect`], with each side waiting up to `timeout` for the other.
+pub fn connect_within(
+    server: Arc<ServerConfig>,
+    client: Arc<ClientConfig>,
+    timeout: Duration,
+) -> (Result<Session, String>, Result<Session, String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local address");
     let server_side = std::thread::spawn(move || -> Result<Session, String> {
         let (mut tcp, _) = listener.accept().map_err(|e| e.to_string())?;
-        tcp.set_read_timeout(Some(TIMEOUT)).ok();
+        tcp.set_read_timeout(Some(timeout)).ok();
         let mut conn = ServerConnection::new(server).map_err(|e| e.to_string())?;
         while conn.is_handshaking() {
             conn.complete_io(&mut tcp).map_err(|e| e.to_string())?;
@@ -428,7 +442,7 @@ pub fn connect(
     });
     let client_side = (|| -> Result<Session, String> {
         let mut tcp = TcpStream::connect(addr).map_err(|e| e.to_string())?;
-        tcp.set_read_timeout(Some(TIMEOUT)).ok();
+        tcp.set_read_timeout(Some(timeout)).ok();
         let name = ServerName::try_from("oxide-companion").expect("a valid name");
         let mut conn = ClientConnection::new(client, name).map_err(|e| e.to_string())?;
         while conn.is_handshaking() {
