@@ -180,13 +180,7 @@ fn clashing_ids(found: &mut [Plugin]) {
             continue;
         }
         let Ok(m) = &p.manifest else { continue };
-        let ids: Vec<String> = m
-            .inspections
-            .iter()
-            .map(|i| &i.id)
-            .chain(m.actions.iter().map(|a| &a.id))
-            .map(|id| format!("plugin.{}.{id}", m.id))
-            .collect();
+        let ids = full_ids(m);
         if let Some((id, other)) = ids
             .iter()
             .find_map(|id| taken.get(id).map(|o| (id.clone(), o.clone())))
@@ -198,6 +192,38 @@ fn clashing_ids(found: &mut [Plugin]) {
             taken.insert(id, m.name.clone());
         }
     }
+}
+
+/// The full ids (`plugin.<plugin>.<id>`) of a plugin's inspections and
+/// actions.
+fn full_ids(m: &Manifest) -> Vec<String> {
+    m.inspections
+        .iter()
+        .map(|i| &i.id)
+        .chain(m.actions.iter().map(|a| &a.id))
+        .map(|id| format!("plugin.{}.{id}", m.id))
+        .collect()
+}
+
+/// Whether turning on the plugins `on` would make a full id that another
+/// of them, or a plugin that loads, also makes: then one of the two can't
+/// load ([`clashing_ids`]), whichever is found first, so turning them on
+/// can't be what makes them all load.
+pub(crate) fn would_clash(plugins: &[Plugin], on: &HashSet<String>) -> bool {
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for p in plugins {
+        let Ok(m) = &p.manifest else { continue };
+        if !(p.active() || on.contains(&m.id)) {
+            continue;
+        }
+        for id in full_ids(m) {
+            if taken.get(&id).is_some_and(|other| *other != m.id) {
+                return true;
+            }
+            taken.insert(id, m.id.clone());
+        }
+    }
+    false
 }
 
 /// `found` with dependencies settled (IntelliJ's `<depends>`): a plugin
