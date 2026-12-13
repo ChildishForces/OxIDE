@@ -1,6 +1,6 @@
 # ADR 0025: Growing the plugin API: capabilities, versions, and host-drawn prompts
 
-- **Status:** proposed (D-1797045893). The maintainers choose; each section gives the options and a recommendation.
+- **Status:** accepted (maintainer, 2026-12-12, D-1797084764). Each choice was the recommended option: capabilities declared and consented (A1), one interface per feature exported optionally (B1), host-drawn prompts now (C1). Proposed in D-1797045893.
 - **Builds on:**
   - ADR 0018 (the plugin API, v1: language packs, inspections and actions; one language API, two loaders);
   - D-043 (WASM components on wasmtime, sandboxed);

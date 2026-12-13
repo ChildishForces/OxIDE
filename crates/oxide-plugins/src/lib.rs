@@ -35,9 +35,17 @@ pub struct Plugin {
     /// manifest: one snapshot of the plugin for every window.
     pub component: Option<host::ComponentBytes>,
     pub enabled: bool,
+    /// Why it doesn't work with this OxIDE (its `oxide` range), if it
+    /// doesn't: listed with the reason, never loaded.
+    pub incompatible: Option<String>,
 }
 
 impl Plugin {
+    /// Whether it loads: turned on, and made for this OxIDE.
+    pub fn active(&self) -> bool {
+        self.enabled && self.incompatible.is_none()
+    }
+
     /// Its id: the manifest's, else its folder's name.
     pub fn id(&self) -> String {
         match &self.manifest {
@@ -95,15 +103,21 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 manifest,
                 component: None,
                 enabled: true,
+                incompatible: None,
             };
             let id = p.id();
             if found.iter().any(|f| f.id() == id) {
                 continue;
             }
             p.enabled = !state.disabled.contains(&id);
-            // An enabled plugin's code, read now with its manifest (a
+            p.incompatible = p
+                .manifest
+                .as_ref()
+                .ok()
+                .and_then(|m| m.incompatible_with(manifest::oxide_version()));
+            // An active plugin's code, read now with its manifest (a
             // disabled one is found again when it's turned on).
-            if p.enabled
+            if p.active()
                 && let Ok(m) = &p.manifest
                 && let Some(c) = &m.component
             {
@@ -191,7 +205,7 @@ pub struct PluginLanguage {
 /// can't be read is reported and left out.
 pub fn keymaps(plugins: &[Plugin]) -> Vec<oxide_workbench::keymap_page::KeymapPreset> {
     let mut out = Vec::new();
-    for p in plugins.iter().filter(|p| p.enabled) {
+    for p in plugins.iter().filter(|p| p.active()) {
         let Ok(m) = &p.manifest else { continue };
         for file in &m.keymaps {
             let read = std::fs::read_to_string(p.dir.join(file))
@@ -210,7 +224,7 @@ pub fn keymaps(plugins: &[Plugin]) -> Vec<oxide_workbench::keymap_page::KeymapPr
 /// can't be read is reported and left out.
 pub fn themes(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
     let mut out = Vec::new();
-    for p in plugins.iter().filter(|p| p.enabled) {
+    for p in plugins.iter().filter(|p| p.active()) {
         let Ok(m) = &p.manifest else { continue };
         for file in &m.themes {
             let path = p.dir.join(file);
@@ -227,7 +241,7 @@ pub fn themes(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
 /// one that can't be read is reported and left out.
 pub fn translations(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
     let mut out = Vec::new();
-    for p in plugins.iter().filter(|p| p.enabled) {
+    for p in plugins.iter().filter(|p| p.active()) {
         let Ok(m) = &p.manifest else { continue };
         for file in &m.translations {
             let path = p.dir.join(file);
@@ -244,7 +258,7 @@ pub fn translations(plugins: &[Plugin]) -> Vec<(std::path::PathBuf, String)> {
 pub fn languages(plugins: &[Plugin]) -> Vec<PluginLanguage> {
     plugins
         .iter()
-        .filter(|p| p.enabled)
+        .filter(|p| p.active())
         .filter_map(|p| p.manifest.as_ref().ok().map(|m| (p, m)))
         .flat_map(|(p, m)| {
             m.languages.iter().map(|l| PluginLanguage {
@@ -589,7 +603,7 @@ pub fn extensions_cached_in(
 ) -> oxide_workbench::extensions::Extensions {
     use oxide_workbench::extensions::*;
     let mut out = Extensions::default();
-    for p in plugins.iter().filter(|p| p.enabled) {
+    for p in plugins.iter().filter(|p| p.active()) {
         let Ok(m) = &p.manifest else { continue };
         let Some(bytes) = &p.component else {
             continue;
@@ -691,7 +705,7 @@ pub fn extensions_cached_in(
 pub fn colors(plugins: &[Plugin]) -> Vec<(String, toml::Table, toml::Table)> {
     plugins
         .iter()
-        .filter(|p| p.enabled)
+        .filter(|p| p.active())
         .filter_map(|p| {
             let m = p.manifest.as_ref().ok()?;
             let c = m.colors.clone()?;

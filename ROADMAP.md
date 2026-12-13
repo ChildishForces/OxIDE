@@ -138,7 +138,7 @@ Low gaps placed here by S19 (D-918):
 
 **Goal:** a plugin API that covers what IntelliJ's extension points do for a language, an inspection or a tool, inside D-043's sandbox (D-1797045893).
 
-**Notes:** **ADR 0025 (proposed) waits on the maintainers:** how capabilities are granted (A), how the WIT grows (B) and plugin prompts before the component API (C). Items marked *(ADR 0025)* wait on it; the rest follow ADR 0018's rule (a contribution goes into `LanguageContributions` first, then the manifest or WIT). Each item is its own PR, documented in `docs/plugins.md`, with an example in `plugins/` where it's code.
+**Notes:** ADR 0025 is accepted with A1 (capabilities declared and consented), B1 (one optional interface per feature) and C1 (host-drawn prompts) (D-1797084764). Items marked *(ADR 0025)* follow it; the rest follow ADR 0018's rule (a contribution goes into `LanguageContributions` first, then the manifest or WIT). Each item is its own PR, documented in `docs/plugins.md`, with an example in `plugins/` where it's code.
 
 - [ ] A design system and a public component API for plugins' UI, starting with an ADR (maintainer, D-061).
 
@@ -181,7 +181,6 @@ Low gaps placed here by S19 (D-918):
 
 ### 7. Lifecycle
 
-- [ ] The OxIDE versions a plugin works with (`oxide = ">=…"`, IntelliJ's `since-build`), refused with the reason in Settings ▸ Plugins.
 - [ ] Dependencies on other plugins, required and optional.
 - [ ] Installing, removing and switching plugins without rebuilding the window: the language API's leaked `&'static str`s go first (D-378).
 - [ ] Metadata for the marketplace and notices: icon, vendor, homepage, license.

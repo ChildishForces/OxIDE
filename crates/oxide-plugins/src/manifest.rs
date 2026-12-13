@@ -4,6 +4,7 @@
 //! id = "zig"
 //! name = "Zig"
 //! version = "0.1.0"
+//! oxide = ">=0.3"
 //! description = "Highlighting, structure and zls for Zig."
 //! authors = ["Someone"]
 //!
@@ -33,6 +34,11 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The OxIDE versions it works with, as a semver requirement
+    /// (`">=0.3"`, `">=0.3, <0.5"`; IntelliJ's `since-build` and
+    /// `until-build`, ADR 0025). None: any.
+    #[serde(default)]
+    pub oxide: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -297,7 +303,33 @@ pub struct ColorsDef {
     pub light: toml::Table,
 }
 
+static OXIDE_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set this OxIDE's version (the app's, which a release's tag sets),
+/// before plugins are found. Once; later calls are ignored.
+pub fn set_oxide_version(version: &str) {
+    let _ = OXIDE_VERSION.set(version.to_string());
+}
+
+/// This OxIDE's version; none before [`set_oxide_version`] (no plugin
+/// is refused then).
+pub fn oxide_version() -> Option<&'static str> {
+    OXIDE_VERSION.get().map(String::as_str)
+}
+
 impl Manifest {
+    /// Why this plugin doesn't work with OxIDE `version`, if it doesn't
+    /// (its `oxide` requirement). A pre-release (`0.3.0-rc.1`) counts as
+    /// its release, so `>=0.3` takes the release candidates too.
+    pub fn incompatible_with(&self, version: Option<&str>) -> Option<String> {
+        let version = version?;
+        let r = self.oxide.as_ref()?;
+        let req = semver::VersionReq::parse(r).ok()?;
+        let mut v = semver::Version::parse(version).ok()?;
+        v.pre = semver::Prerelease::EMPTY;
+        (!req.matches(&v)).then(|| format!("needs OxIDE {r}; this is {version}"))
+    }
+
     /// Read and check a manifest's text.
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -319,6 +351,10 @@ impl Manifest {
         }
         if self.name.trim().is_empty() {
             return Err("name is empty".into());
+        }
+        if let Some(r) = &self.oxide {
+            semver::VersionReq::parse(r)
+                .map_err(|e| format!("oxide {r:?} isn't a version requirement: {e}"))?;
         }
         if let Some(k) = self
             .keymaps
@@ -462,6 +498,32 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
+    }
+
+    #[test]
+    fn the_oxide_range_is_checked() {
+        let m = |r: &str| {
+            Manifest::parse(&format!(
+                "id = \"x\"\nname = \"X\"\nversion = \"1\"\noxide = \"{r}\"\n"
+            ))
+        };
+        assert!(m("not a range").unwrap_err().contains("oxide"));
+        let at_least = m(">=0.3").unwrap();
+        assert_eq!(
+            at_least.incompatible_with(Some("0.2.5")).as_deref(),
+            Some("needs OxIDE >=0.3; this is 0.2.5")
+        );
+        assert_eq!(at_least.incompatible_with(Some("0.3.0")), None);
+        // A release candidate counts as its release.
+        assert_eq!(at_least.incompatible_with(Some("0.3.0-rc.1")), None);
+        let between = m(">=0.2, <0.3").unwrap();
+        assert_eq!(between.incompatible_with(Some("0.2.5")), None);
+        assert!(between.incompatible_with(Some("0.3.1")).is_some());
+        // No range: any version.
+        let any = Manifest::parse("id = \"x\"\nname = \"X\"\nversion = \"1\"\n").unwrap();
+        assert_eq!(any.incompatible_with(Some("9.9.9")), None);
+        // OxIDE's version not given (tools, tests): nothing refused.
+        assert_eq!(at_least.incompatible_with(None), None);
     }
 
     #[test]

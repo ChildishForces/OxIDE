@@ -358,6 +358,8 @@ fn project_tool_window(
 }
 
 fn main() {
+    // Plugins name the OxIDE versions they work with (ADR 0025).
+    oxide_plugins::manifest::set_oxide_version(env!("CARGO_PKG_VERSION"));
     // sourcekit-lsp's build server for an Xcode project (D-341), started
     // from the project's `buildServer.json`: no window.
     let all: Vec<String> = std::env::args().collect();
