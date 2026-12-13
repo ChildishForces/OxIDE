@@ -44,6 +44,10 @@ pub fn decode<T: DeserializeOwned + Validate>(body: &[u8]) -> Result<T, Error> {
 #[derive(Default)]
 pub struct FrameReader {
     buf: Vec<u8>,
+    /// Where the bytes not yet given out start in `buf`. Frames are taken
+    /// by moving it, and `push` drops what's before it, so a batch of many
+    /// small frames is read in linear time, not shifted once per frame.
+    start: usize,
     failed: Option<Error>,
 }
 
@@ -57,9 +61,11 @@ impl FrameReader {
     /// [`next_frame`](Self::next_frame) has returned `None`.
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.check()?;
-        if self.buf.len() + bytes.len() > 2 * (HEADER + MAX_FRAME) {
-            return self.fail(Error::FrameLength((self.buf.len() + bytes.len()) as u64));
+        if self.pending() + bytes.len() > 2 * (HEADER + MAX_FRAME) {
+            return self.fail(Error::FrameLength((self.pending() + bytes.len()) as u64));
         }
+        self.buf.drain(..self.start);
+        self.start = 0;
         self.buf.extend_from_slice(bytes);
         Ok(())
     }
@@ -67,24 +73,29 @@ impl FrameReader {
     /// The next whole frame's body, or `None` until more bytes come.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, Error> {
         self.check()?;
-        if self.buf.len() < HEADER {
+        let held = &self.buf[self.start..];
+        if held.len() < HEADER {
             return Ok(None);
         }
-        let len = u32::from_be_bytes(self.buf[..HEADER].try_into().expect("4 bytes")) as usize;
+        let len = u32::from_be_bytes(held[..HEADER].try_into().expect("4 bytes")) as usize;
         if len == 0 || len > MAX_FRAME {
             return self.fail(Error::FrameLength(len as u64));
         }
-        if self.buf.len() < HEADER + len {
+        if held.len() < HEADER + len {
             return Ok(None);
         }
-        let body = self.buf[HEADER..HEADER + len].to_vec();
-        self.buf.drain(..HEADER + len);
+        let body = held[HEADER..HEADER + len].to_vec();
+        self.start += HEADER + len;
+        if self.start == self.buf.len() {
+            self.buf.clear();
+            self.start = 0;
+        }
         Ok(Some(body))
     }
 
     /// Bytes held that aren't a whole frame yet.
     pub fn pending(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.start
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -96,6 +107,7 @@ impl FrameReader {
 
     fn fail<T>(&mut self, e: Error) -> Result<T, Error> {
         self.buf = Vec::new();
+        self.start = 0;
         self.failed = Some(e.clone());
         Err(e)
     }

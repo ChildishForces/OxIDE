@@ -55,7 +55,7 @@ pub enum ToMac {
     /// The sessions the device may see, answered with
     /// [`ToPhone::Sessions`] and kept current with
     /// [`ToPhone::SessionChanged`].
-    ListSessions,
+    ListSessions {},
     /// Start following a session: its transcript in pages, then each
     /// entry as it's added or changes.
     Open {
@@ -66,7 +66,7 @@ pub enum ToMac {
         session: SessionRef,
     },
     /// A nonce for the next act ([`ToPhone::Nonce`]).
-    NonceRequest,
+    NonceRequest {},
     /// Something to do, signed.
     Act {
         act: SignedAct,
@@ -211,6 +211,7 @@ pub enum EntryBody {
     Tool {
         title: String,
         status: ToolStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
     Diff {
@@ -224,6 +225,7 @@ pub enum EntryBody {
         title: String,
         options: Vec<PermissionChoice>,
         /// The option chosen, once answered (here or on the phone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         answered: Option<String>,
     },
     Question {
@@ -318,15 +320,15 @@ pub enum Refusal {
     },
     /// Never from a phone, whatever its scopes (a mode that skips
     /// permissions, for one).
-    NotAllowed,
-    BadSignature,
+    NotAllowed {},
+    BadSignature {},
     /// The nonce is unknown, used or expired: ask for another.
-    StaleNonce,
-    UnknownSession,
+    StaleNonce {},
+    UnknownSession {},
     /// The card or question was answered already, or never existed.
-    UnknownRequest,
+    UnknownRequest {},
     /// Too many acts too quickly.
-    RateLimited,
+    RateLimited {},
     Failed {
         message: String,
     },
@@ -492,7 +494,7 @@ impl Validate for ToMac {
             }
             ToMac::Open { session } | ToMac::Close { session } => session.validate(),
             ToMac::Act { act } => act.act.validate(),
-            ToMac::ListSessions | ToMac::NonceRequest | ToMac::Ping { .. } => Ok(()),
+            ToMac::ListSessions {} | ToMac::NonceRequest {} | ToMac::Ping { .. } => Ok(()),
         }
     }
 }

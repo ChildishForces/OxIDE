@@ -38,6 +38,7 @@ pub struct Act {
     #[serde(with = "crate::b64::fixed")]
     pub nonce: [u8; 16],
     /// The session it's for; `None` only for [`ActKind::NewSession`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
     pub kind: ActKind,
 }
@@ -64,7 +65,7 @@ pub enum ActKind {
         text: String,
     },
     /// Stop the running turn.
-    Stop,
+    Stop {},
     SetModel {
         value: String,
     },
@@ -96,7 +97,7 @@ impl ActKind {
                 Scope::Answer
             }
             ActKind::Prompt { .. }
-            | ActKind::Stop
+            | ActKind::Stop {}
             | ActKind::SetModel { .. }
             | ActKind::NewSession { .. } => Scope::Prompt,
             ActKind::SetMode { .. } => Scope::Modes,
@@ -148,7 +149,7 @@ impl Validate for Act {
                 }
                 check_text(text, MAX_TEXT, "prompt")
             }
-            ActKind::Stop => Ok(()),
+            ActKind::Stop {} => Ok(()),
             ActKind::SetModel { value } => check_id(value, "model"),
             ActKind::SetMode { mode } => check_id(mode, "mode"),
             ActKind::NewSession { project, agent } => {
@@ -207,7 +208,7 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(4);
             w.str(text);
         }
-        ActKind::Stop => w.tag(5),
+        ActKind::Stop {} => w.tag(5),
         ActKind::SetModel { value } => {
             w.tag(6);
             w.str(value);

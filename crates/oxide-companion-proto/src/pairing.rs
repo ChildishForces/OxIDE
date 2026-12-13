@@ -46,20 +46,29 @@ pub struct Invite {
 
 impl Invite {
     /// A new invite with a fresh secret, good for [`VALIDITY_SECS`].
+    /// Refused if its text would be longer than [`MAX_INVITE`] (eight long
+    /// IPv6 addresses with scopes), which [`Invite::parse`] wouldn't read.
     pub fn new(mac: [u8; 32], addrs: Vec<SocketAddr>, now: u64) -> Result<Self, Error> {
         if addrs.is_empty() || addrs.len() > MAX_ADDRS {
             return Err(Error::BadInvite("one to eight addresses".into()));
         }
+        let Some(expires) = now.checked_add(VALIDITY_SECS) else {
+            return Err(Error::BadInvite("a bad time".into()));
+        };
         let mut secret = [0u8; 16];
         SystemRandom::new()
             .fill(&mut secret)
             .map_err(|_| Error::BadInvite("no randomness".into()))?;
-        Ok(Self {
+        let invite = Self {
             mac,
             secret,
             addrs,
-            expires: now + VALIDITY_SECS,
-        })
+            expires,
+        };
+        if invite.to_text().len() > MAX_INVITE {
+            return Err(Error::BadInvite("too many long addresses".into()));
+        }
+        Ok(invite)
     }
 
     /// The QR code's text.
@@ -103,9 +112,11 @@ impl Invite {
                     if addrs.len() == MAX_ADDRS {
                         return bad("too many addresses");
                     }
+                    // Only as `to_text` writes it, so an accepted invite
+                    // never grows past MAX_INVITE when it's written back.
                     match value.parse::<SocketAddr>() {
-                        Ok(a) => addrs.push(a),
-                        Err(_) => return bad("a bad address"),
+                        Ok(a) if a.to_string() == value => addrs.push(a),
+                        _ => return bad("a bad address"),
                     }
                     continue;
                 }
@@ -147,8 +158,10 @@ impl Invite {
     /// Whether the phone should refuse it: past its expiry, or claiming to
     /// last longer than an invite can (allowing for clocks that differ).
     pub fn check_time(&self, now: u64) -> Result<(), Error> {
-        let latest = now + VALIDITY_SECS + CLOCK_SKEW_SECS;
-        if self.expires + CLOCK_SKEW_SECS <= now || self.expires > latest {
+        // Saturating: an expiry or a clock near u64::MAX is refused, not
+        // an overflow.
+        let latest = now.saturating_add(VALIDITY_SECS + CLOCK_SKEW_SECS);
+        if self.expires.saturating_add(CLOCK_SKEW_SECS) <= now || self.expires > latest {
             return Err(Error::Expired);
         }
         Ok(())

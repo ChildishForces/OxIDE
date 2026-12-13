@@ -166,3 +166,48 @@ fn codes_are_six_digits() {
     assert!(code(&[0xff; 32]) < 1_000_000);
     assert_ne!(code(&[1; 32]), code(&[2; 32]));
 }
+
+#[test]
+fn every_invite_made_or_read_fits_its_limit() {
+    // Eight of the longest addresses don't fit: `new` says so rather than
+    // making a code `parse` refuses.
+    let longest: SocketAddr = "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535"
+        .parse()
+        .unwrap();
+    assert!(matches!(
+        Invite::new([7; 32], vec![longest; MAX_ADDRS], 1_797_000_000),
+        Err(Error::BadInvite(_))
+    ));
+    let inv = Invite::new([7; 32], vec![longest; 4], 1_797_000_000).unwrap();
+    assert!(inv.to_text().len() <= MAX_INVITE);
+    assert_eq!(Invite::parse(&inv.to_text()).unwrap(), inv);
+
+    // Addresses are read only as they're written, so nothing grows when
+    // it's written back.
+    let good = Invite::new([7; 32], addrs(), 1_000).unwrap().to_text();
+    for (written, other) in [
+        ("[::ffff:1.2.3.4]:1", "[::ffff:102:304]:1"),
+        ("[fd7a:115c::1]:1", "[FD7A:115C::1]:1"),
+        ("[fd7a:115c::1]:1", "[fd7a:115c:0::1]:1"),
+        ("10.0.0.1:1", "10.0.0.1:01"),
+    ] {
+        let ok = format!("{good}&a={written}");
+        assert!(Invite::parse(&ok).is_ok(), "refused {ok}");
+        let bad = format!("{good}&a={other}");
+        assert!(
+            matches!(Invite::parse(&bad), Err(Error::BadInvite(_))),
+            "accepted {bad}"
+        );
+    }
+}
+
+#[test]
+fn the_largest_expiry_is_expired_not_a_panic() {
+    let mut inv = Invite::new([7; 32], addrs(), 1_000).unwrap();
+    inv.expires = u64::MAX;
+    let parsed = Invite::parse(&inv.to_text()).unwrap();
+    assert_eq!(parsed.check_time(1_797_000_000), Err(Error::Expired));
+    assert_eq!(parsed.check_time(u64::MAX), Err(Error::Expired));
+    assert_eq!(parsed.check_time(0), Err(Error::Expired));
+    assert!(Invite::new([7; 32], addrs(), u64::MAX).is_err());
+}

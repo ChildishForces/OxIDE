@@ -48,7 +48,15 @@ pub(crate) mod var {
 
     pub const MAX_BYTES: usize = 256;
 
+    /// Refuses what [`deserialize`] would: what's sent keeps the limits
+    /// of what's read.
     pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        if v.len() > MAX_BYTES {
+            return Err(serde::ser::Error::custom(format!(
+                "{} bytes, more than {MAX_BYTES}",
+                v.len()
+            )));
+        }
         s.serialize_str(&encode(v))
     }
 

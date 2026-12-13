@@ -130,7 +130,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             id: 1,
             nonce: [3; 16],
             session: Some(session()),
-            kind: ActKind::Stop,
+            kind: ActKind::Stop {},
         },
         signature: vec![1, 2, 3],
     };
@@ -141,10 +141,10 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             act_key: crate::tls::spki(&[4; 65]),
             proof: [9; 32],
         },
-        ToMac::ListSessions,
+        ToMac::ListSessions {},
         ToMac::Open { session: session() },
         ToMac::Close { session: session() },
-        ToMac::NonceRequest,
+        ToMac::NonceRequest {},
         ToMac::Act { act },
         ToMac::Ping { n: 7 },
     ];
@@ -419,4 +419,125 @@ fn bad_lengths_fail_the_reader_for_good() {
     assert_eq!(r.next_frame().unwrap().unwrap().len(), MAX_FRAME);
     let mut r = FrameReader::new();
     assert!(r.push(&vec![0; 2 * (MAX_FRAME + 4) + 1]).is_err());
+}
+
+#[test]
+fn messages_without_fields_refuse_extra_ones() {
+    // serde's internally tagged unit variants ignore unknown fields even
+    // with `deny_unknown_fields`; these are empty struct variants instead.
+    for json in [
+        r#"{"type":"list_sessions","extra":1}"#,
+        r#"{"type":"nonce_request","extra":1}"#,
+    ] {
+        assert!(
+            matches!(decode::<ToMac>(json.as_bytes()), Err(Error::Malformed(_))),
+            "accepted {json}"
+        );
+    }
+    for why in [
+        "not_allowed",
+        "bad_signature",
+        "stale_nonce",
+        "unknown_session",
+        "unknown_request",
+        "rate_limited",
+    ] {
+        let json = format!(r#"{{"type":"act_refused","id":1,"reason":{{"why":"{why}","x":1}}}}"#);
+        assert!(
+            matches!(decode::<ToPhone>(json.as_bytes()), Err(Error::Malformed(_))),
+            "accepted {json}"
+        );
+        let plain = json.replace(r#","x":1"#, "");
+        assert!(
+            decode::<ToPhone>(plain.as_bytes()).is_ok(),
+            "refused {plain}"
+        );
+    }
+    let stop = r#"{"id":1,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p","session":"s"},"kind":{"act":"stop","x":1}}"#;
+    assert!(serde_json::from_str::<Act>(stop).is_err());
+    assert!(serde_json::from_str::<Act>(&stop.replace(r#","x":1"#, "")).is_ok());
+    // The wire form is the same as a unit variant's.
+    assert_eq!(
+        body(&encode(&ToMac::ListSessions {}).unwrap()),
+        br#"{"type":"list_sessions"}"#
+    );
+}
+
+#[test]
+fn byte_fields_too_long_to_read_arent_sent() {
+    let act = |len: usize| ToMac::Act {
+        act: SignedAct {
+            act: Act {
+                id: 1,
+                nonce: [6; 16],
+                session: Some(session()),
+                kind: ActKind::Stop {},
+            },
+            signature: vec![1; len],
+        },
+    };
+    let f = encode(&act(256)).unwrap();
+    assert!(decode::<ToMac>(body(&f)).is_ok());
+    assert!(encode(&act(257)).is_err());
+}
+
+#[test]
+fn what_is_read_writes_back_within_a_frame() {
+    // A full frame that leaves out an optional field: written back, the
+    // field mustn't come back as `null` and push it over the limit.
+    let entry = |id: usize, text: &str| {
+        format!(r#"{{"id":{id},"body":{{"kind":"user","text":"{text}"}}}}"#)
+    };
+    let tool = r#"{"id":4,"body":{"kind":"tool","title":"t","status":"done"}}"#;
+    let full = "x".repeat(MAX_TEXT);
+    let frame = |filler: usize| {
+        format!(
+            r#"{{"type":"transcript","session":{{"project":"p","session":"s"}},"entries":[{},{},{},{},{tool}],"last":true}}"#,
+            entry(0, &full),
+            entry(1, &full),
+            entry(2, &full),
+            entry(3, &"x".repeat(filler)),
+        )
+    };
+    let filler = MAX_FRAME - frame(0).len();
+    let json = frame(filler);
+    assert_eq!(json.len(), MAX_FRAME);
+    let msg = decode::<ToPhone>(json.as_bytes()).unwrap();
+    let again = encode(&msg).expect("an accepted message encodes");
+    assert_eq!(decode::<ToPhone>(body(&again)).unwrap(), msg);
+}
+
+#[test]
+fn a_batch_of_small_frames_is_read_in_linear_time() {
+    let one = encode(&ToMac::Ping { n: 1 }).unwrap();
+    let count = 2 * (MAX_FRAME + 4) / one.len();
+    let batch: Vec<u8> = one
+        .iter()
+        .copied()
+        .cycle()
+        .take(count * one.len())
+        .collect();
+    let mut r = FrameReader::new();
+    let t = std::time::Instant::now();
+    r.push(&batch).unwrap();
+    let mut n = 0;
+    while let Some(f) = r.next_frame().unwrap() {
+        assert_eq!(f, &one[4..]);
+        n += 1;
+        assert_eq!(r.pending(), (count - n) * one.len());
+    }
+    assert_eq!(n, count);
+    assert_eq!(r.pending(), 0);
+    // Shifting what's left after every frame took 1.4 s here on an M4 Max
+    // (about 88 GB copied); reading by offset takes a few ms.
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
+    // And it keeps reading what's pushed afterwards.
+    r.push(&one[..10]).unwrap();
+    assert_eq!(r.next_frame().unwrap(), None);
+    r.push(&one[10..]).unwrap();
+    assert_eq!(r.next_frame().unwrap().unwrap(), &one[4..]);
 }

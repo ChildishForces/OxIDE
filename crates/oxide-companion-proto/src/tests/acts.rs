@@ -40,7 +40,7 @@ fn kinds() -> Vec<ActKind> {
         ActKind::Prompt {
             text: "Carry on".into(),
         },
-        ActKind::Stop,
+        ActKind::Stop {},
         ActKind::SetModel {
             value: "big".into(),
         },
@@ -150,7 +150,7 @@ fn the_encoding_has_no_two_readings() {
 
 #[test]
 fn acts_name_their_session_except_a_new_one() {
-    let mut a = act(ActKind::Stop);
+    let mut a = act(ActKind::Stop {});
     assert!(a.validate().is_ok());
     a.session = None;
     assert!(a.validate().is_err());
@@ -223,7 +223,7 @@ fn scopes() {
         Scope::Answer
     );
     assert_eq!(scope(Prompt { text: "x".into() }), Scope::Prompt);
-    assert_eq!(scope(Stop), Scope::Prompt);
+    assert_eq!(scope(Stop {}), Scope::Prompt);
     assert_eq!(scope(SetModel { value: "m".into() }), Scope::Prompt);
     assert_eq!(
         scope(NewSession {
