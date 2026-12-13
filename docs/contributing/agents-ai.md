@@ -200,7 +200,7 @@ Built-in inspections under "AI Agents" (`agent_files.rs`, D-989): **Agent skill 
 The rules for the phone app that controls agent sessions, decided before it's built (D-1797172190, maintainer). Its threat model in ADR 0026 is the checklist for every change to it.
 
 - **Crates:** `oxide-companion-proto` (the wire messages, framing, the pairing payload and signed acts; no I/O, no `unsafe`; shared with the app through UniFFI), `oxide-companion` (the Mac's side: listener, TLS, pairing, devices, limits, the audit log) and the workbench's `companion.rs` (the bridge to the agents). They're platform crates and name no agent.
-- **The app lives in `apps/`**, iOS first (`apps/ios/`, SwiftUI on the shared Rust core); Android later on the same core.
+- **The app lives in `apps/`**, iOS first (`apps/ios/`, SwiftUI on the shared Rust core); Android later on the same core. It ships through the App Store on the maintainer's developer account; signing identities, profiles and App Store Connect credentials never go into the repository (D-1797172324).
 - **Off by default.** OxIDE listens only after Settings ▸ Tools ▸ Mobile Devices is turned on, only on the interfaces chosen there, and never because of an imported setting or an agent's tool call.
 - **Direct connections only** (the local network or the user's VPN); the protocol is end to end between the devices, so a relay, if one is chosen later, only carries bytes.
 - **TLS 1.3 only, mutual, with P-256 keys pinned at pairing** (rustls, D-766). No passwords or bearer tokens on the network; no HTTP. The Mac's private key is in the system's store (`keyring`, D-887); the phone's are in the Secure Enclave.

@@ -1,6 +1,6 @@
 # ADR 0026: A mobile companion for agent sessions
 
-- **Status:** accepted (maintainer, 2026-12-13, D-1797172190). Each choice was the recommended option: direct connections first (1A), TLS 1.3 with pinned P-256 keys (2A), scoped devices with biometrics per act (3A), iOS first on a shared Rust core (4C). The app lives in this repository's `apps/` directory (`apps/ios/`). Its distribution is still open. Proposed in D-1797171926.
+- **Status:** accepted (maintainer, 2026-12-13, D-1797172190). Each choice was the recommended option: direct connections first (1A), TLS 1.3 with pinned P-256 keys (2A), scoped devices with biometrics per act (3A), iOS first on a shared Rust core (4C). The app lives in this repository's `apps/` directory (`apps/ios/`). It ships through the App Store on the maintainer's developer account (maintainer, D-1797172324). Proposed in D-1797171926.
 - **Builds on:**
   - ADR 0014 (coding agents over ACP: sessions, modes, permission cards, questions, the chat tab);
   - D-693, D-705, D-777, D-866, D-867 (the MCP server: loopback only, a token per client app, revocation that closes connections, request limits);
@@ -136,7 +136,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 - **For:** half the work; macOS-first users likely carry iPhones.
 - **Against:** Android users wait.
 
-**Recommendation: C, then A.** iOS first with the shared Rust core, so Android is a UI on the same core. **Where the app's code lives:** this repository's `apps/` directory, `apps/ios/` first (maintainer, D-1797172190). **Its distribution** (TestFlight, the App Store, the developer account) is still the maintainers' to choose before release.
+**Recommendation: C, then A.** iOS first with the shared Rust core, so Android is a UI on the same core. **Where the app's code lives:** this repository's `apps/` directory, `apps/ios/` first (maintainer, D-1797172190). **Its distribution:** the App Store, on the maintainer's developer account (maintainer, D-1797172324).
 
 **Push notifications** ("Claude needs your answer"), which need a server holding APNs/FCM credentials, belong with Question 1's B: they come only with a relay, and their payloads carry nothing but an encrypted blob the app decrypts with its device key (no project names, no prompts, no file names in Apple's or Google's hands).
 
