@@ -26,7 +26,7 @@ fn inspect_in(
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
-        failed: &|_| {},
+        failed: &|_, _| {},
     })
 }
 
@@ -250,7 +250,7 @@ fn a_component_inspects_and_acts() {
         root: std::path::Path::new("/p"),
         enabled: &|id| id != "plugin.text-tools.todo",
         wake: Arc::new(|| {}),
-        failed: &|_| {},
+        failed: &|_, _| {},
     });
     assert!(off.is_empty());
 }

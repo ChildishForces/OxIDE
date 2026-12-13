@@ -272,9 +272,10 @@ pub struct LocalRequest<'a> {
     pub enabled: &'a (dyn Fn(&str) -> bool + Sync),
     /// Look again later: what it was waiting for (a download) came.
     pub wake: Arc<dyn Fn() + Send + Sync>,
-    /// Its check couldn't be done (why: a plugin's call failed), so the
-    /// file isn't counted as clean.
-    pub failed: &'a (dyn Fn(String) + Sync),
+    /// A check couldn't be done (the inspection's id, and why: a plugin's
+    /// call failed), so the file isn't counted as clean by a run that
+    /// has that inspection on.
+    pub failed: &'a (dyn Fn(&str, String) + Sync),
 }
 
 /// What a local inspection found: where (bytes), which inspection, what,
