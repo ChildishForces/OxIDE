@@ -35,9 +35,12 @@ pub struct PluginInfo {
     /// Why it can't load.
     pub error: Option<String>,
     pub enabled: bool,
-    /// The names of the plugins it requires (through chains of them) that
-    /// are turned off: turning it on turns them on too.
-    pub requires_off: Vec<String>,
+    /// The plugins it requires (through chains of them) that are turned
+    /// off (id, name): turning it on turns them on too. `None` when
+    /// turning plugins on can't make it load (it, or one it requires, is
+    /// missing, made for another OxIDE, or broken): then only its own
+    /// switch changes.
+    pub requires_off: Option<Vec<(String, String)>>,
     /// Installed in the data folder (not a development path): it can be
     /// removed.
     pub removable: bool,
@@ -53,6 +56,9 @@ pub trait PluginManager {
         self.list()
     }
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String>;
+    /// Turn on exactly these plugins, nothing they require besides: what a
+    /// notice named, and the user agreed to.
+    fn turn_on(&self, ids: &[String]) -> Result<(), String>;
     /// Delete an installed plugin (and forget the answers about running its
     /// programs).
     fn remove(&self, id: &str) -> Result<(), String>;
@@ -505,6 +511,12 @@ mod tests {
             }
             Ok(())
         }
+        fn turn_on(&self, ids: &[String]) -> Result<(), String> {
+            for id in ids {
+                self.set_enabled(id, true)?;
+            }
+            Ok(())
+        }
         fn remove(&self, id: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("remove {id}"));
             self.plugins.borrow_mut().retain(|p| p.id != id);
@@ -562,7 +574,7 @@ mod tests {
             contributes: "Zig language, with zls".into(),
             error: None,
             enabled: true,
-            requires_off: Vec::new(),
+            requires_off: Some(Vec::new()),
             removable: true,
             folder: "/p/zig".into(),
         });

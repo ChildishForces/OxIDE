@@ -61,10 +61,14 @@ impl Manager {
                     contributes: summary(p),
                     error: p.manifest.as_ref().err().cloned().or(p.unavailable.clone()),
                     enabled: p.enabled,
-                    requires_off: requires_off(&plugins, p)
-                        .iter()
-                        .map(|id| name_of(id))
-                        .collect(),
+                    requires_off: requires_off(&plugins, p).map(|ids| {
+                        ids.into_iter()
+                            .map(|id| {
+                                let name = name_of(&id);
+                                (id, name)
+                            })
+                            .collect()
+                    }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
                 }
@@ -135,12 +139,24 @@ impl PluginManager for Manager {
         let mut s = State::load();
         if enabled {
             s.disabled.remove(id);
-            // What it requires, turned on with it.
-            for dep in crate::required_off(&self.plugins(), id) {
-                s.disabled.remove(&dep);
+            // What it requires, turned on with it, only when that makes it
+            // load: nothing else is turned on for one that can't.
+            let plugins = self.plugins();
+            if let Some(p) = plugins.iter().find(|p| p.id() == id) {
+                for dep in requires_off(&plugins, p).unwrap_or_default() {
+                    s.disabled.remove(&dep);
+                }
             }
         } else {
             s.disabled.insert(id.to_string());
+        }
+        s.save().map_err(|e| e.to_string())
+    }
+
+    fn turn_on(&self, ids: &[String]) -> Result<(), String> {
+        let mut s = State::load();
+        for id in ids {
+            s.disabled.remove(id);
         }
         s.save().map_err(|e| e.to_string())
     }
@@ -251,15 +267,23 @@ fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= ICON_LIMIT).then_some(bytes)
 }
 
-/// The turned-off plugins `p` requires, by id: only when its own failure
-/// isn't what stops it, since turning those on can't make a plugin made
-/// for another OxIDE, or with a broken component, load.
-fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Vec<String> {
-    if p.unavailable.is_none() || p.by_dependency {
-        crate::required_off(plugins, &p.id())
-    } else {
-        Vec::new()
+/// The turned-off plugins `p` requires (through chains of them), by id;
+/// `None` when turning plugins on can't make it load: it, or one it
+/// requires, is missing, made for another OxIDE, or broken.
+fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<String>> {
+    let mut todo = vec![p.id()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let q = plugins.iter().find(|q| q.id() == id)?;
+        if q.manifest.is_err() || (q.unavailable.is_some() && !q.by_dependency) {
+            return None;
+        }
+        todo.extend(q.depends().0.iter().cloned());
     }
+    Some(crate::required_off(plugins, &p.id()))
 }
 
 #[cfg(test)]
@@ -388,7 +412,8 @@ mod tests {
     }
 
     /// A plugin stopped only by a turned-off plugin it requires names it
-    /// (turning it on is the remedy); one that can't load anyway doesn't.
+    /// (turning it on is the remedy); one that can't load anyway, or that
+    /// requires one that can't, doesn't.
     #[test]
     fn only_a_dependency_s_failure_names_what_to_turn_on() {
         let base = std::env::temp_dir().join(format!("oxide-off-{}", std::process::id()));
@@ -404,14 +429,18 @@ mod tests {
         write("base", "");
         write("child", "depends = [\"base\"]\n");
         write("future", "oxide = \">=999\"\ndepends = [\"base\"]\n");
+        // On, but needing one made for another OxIDE that needs one off.
+        write("over", "depends = [\"future\"]\n");
         crate::manifest::set_oxide_version("0.2.5");
         let state = State {
             disabled: ["base".to_string()].into(),
         };
         let found = discover(std::slice::from_ref(&base), &state);
         let off = |id: &str| requires_off(&found, found.iter().find(|p| p.id() == id).unwrap());
-        assert_eq!(off("child"), ["base"]);
-        assert!(off("future").is_empty());
+        assert_eq!(off("child").unwrap(), ["base"]);
+        assert_eq!(off("base").unwrap(), Vec::<String>::new());
+        assert!(off("future").is_none());
+        assert!(off("over").is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
