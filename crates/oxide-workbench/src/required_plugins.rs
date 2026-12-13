@@ -38,24 +38,53 @@ pub struct Missing {
     /// remedy.
     pub off: Vec<(String, String)>,
     /// Those that can't load whether on or not (name, why): made for
-    /// another OxIDE, or a broken manifest. Another version is the remedy.
+    /// another OxIDE, a broken manifest, or needing such a plugin or one
+    /// not installed. Another version is the remedy.
     pub broken: Vec<(String, String)>,
+    /// Exactly the plugins Turn Them On turns on: those in `off` and what
+    /// they need, as the notice names them.
+    pub turn_on: Vec<String>,
 }
 
 /// What's wrong with `installed` for `required`.
 pub fn missing(required: &[String], installed: &[PluginInfo]) -> Missing {
     let mut m = Missing::default();
     for id in required {
-        match installed.iter().find(|p| p.id == *id) {
-            None => m.absent.push(id.clone()),
-            Some(p) if p.enabled && !p.requires_off.is_empty() => m.off.push((
-                p.id.clone(),
-                format!("{} (needs {})", p.name, p.requires_off.join(", ")),
+        let Some(p) = installed.iter().find(|p| p.id == *id) else {
+            m.absent.push(id.clone());
+            continue;
+        };
+        match &p.requires_off {
+            // Turning plugins on can't help: it, or one it needs, can't
+            // load.
+            None => m.broken.push((
+                p.name.clone(),
+                p.error
+                    .clone()
+                    .unwrap_or_else(|| "it needs a plugin that's missing or can't load".into()),
             )),
-            Some(p) if p.error.is_some() => m
+            // On, nothing it needs is off, and still it can't load.
+            Some(needs) if p.enabled && needs.is_empty() && p.error.is_some() => m
                 .broken
                 .push((p.name.clone(), p.error.clone().unwrap_or_default())),
-            Some(p) if !p.enabled => m.off.push((p.id.clone(), p.name.clone())),
+            Some(needs) if !p.enabled || !needs.is_empty() => {
+                let names: Vec<&str> = needs.iter().map(|(_, n)| n.as_str()).collect();
+                let label = if names.is_empty() {
+                    p.name.clone()
+                } else {
+                    format!("{} (needs {})", p.name, names.join(", "))
+                };
+                m.off.push((p.id.clone(), label));
+                for id in (!p.enabled)
+                    .then(|| p.id.clone())
+                    .into_iter()
+                    .chain(needs.iter().map(|(id, _)| id.clone()))
+                {
+                    if !m.turn_on.contains(&id) {
+                        m.turn_on.push(id);
+                    }
+                }
+            }
             Some(_) => {}
         }
     }
@@ -95,9 +124,10 @@ mod tests {
             contributes: String::new(),
             error: None,
             enabled,
-            requires_off: Vec::new(),
+            requires_off: Some(Vec::new()),
             removable: true,
             folder: "/p".into(),
+            installed: None,
         }
     }
 
@@ -124,18 +154,36 @@ mod tests {
         // On, but a plugin it needs is off: turning it on turns that on.
         let mut child = info("ok", true);
         child.error = Some("needs Base, which is turned off".into());
-        child.requires_off = vec!["Base".into()];
-        let m = missing(&["ok".into()], &[child]);
+        child.requires_off = Some(vec![("base".into(), "Base".into())]);
+        let m = missing(&["ok".into()], &[child.clone()]);
         assert_eq!(
             m.off,
             [("ok".to_string(), "ok plugin (needs Base)".to_string())]
         );
         assert!(m.broken.is_empty());
+        // Turn Them On turns on exactly what the notice names.
+        assert_eq!(m.turn_on, ["base"]);
+        child.enabled = false;
+        assert_eq!(missing(&["ok".into()], &[child]).turn_on, ["ok", "base"]);
+        // Needing one that can't load: turning plugins on can't help.
+        let mut chain = info("ok", true);
+        chain.error = Some("needs B, which can't load".into());
+        chain.requires_off = None;
+        let m = missing(&["ok".into()], &[chain]);
+        assert!(m.off.is_empty() && m.turn_on.is_empty());
+        assert_eq!(
+            m.broken,
+            [(
+                "ok plugin".to_string(),
+                "needs B, which can't load".to_string()
+            )]
+        );
         // On, but made for another OxIDE: it can't load, and turning it on
         // wouldn't help, whether it's on or off.
         for enabled in [true, false] {
             let mut old = info("ok", enabled);
             old.error = Some("needs OxIDE <0.1".into());
+            old.requires_off = None;
             let m = missing(&["ok".into()], &[old]);
             assert!(m.off.is_empty() && m.absent.is_empty());
             assert_eq!(

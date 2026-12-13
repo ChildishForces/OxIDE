@@ -11280,7 +11280,7 @@ impl Workbench {
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
-        self.required_off = missing.off.iter().map(|(id, _)| id.clone()).collect();
+        self.required_off = missing.turn_on.clone();
         let actions = if missing.off.is_empty() {
             vec!["Open Plugins".to_string()]
         } else {
@@ -33688,14 +33688,29 @@ impl Workbench {
             // or the Plugins page.
             if key == "required_plugins" {
                 if link == 0 && !self.required_off.is_empty() {
+                    // Exactly what the notice named, and only if that's
+                    // still what's needed: plugins installed, removed or
+                    // switched since would make it another set.
+                    let named = std::mem::take(&mut self.required_off);
                     if let Some(m) = &self.plugin_manager {
-                        for id in std::mem::take(&mut self.required_off) {
-                            if let Err(e) = m.set_enabled(&id, true) {
-                                self.notice = Some(format!("Can't turn on {id}: {e}"));
+                        let req = required_plugins::required(&self.root_dir);
+                        let mut now = required_plugins::missing(&req, &m.status()).turn_on;
+                        let mut was = named.clone();
+                        now.sort();
+                        was.sort();
+                        if now == was {
+                            match m.turn_on(&named) {
+                                Ok(()) => self.reload_asked = true,
+                                Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
                             }
+                            continue;
                         }
+                        self.notice = Some(
+                            "The project's plugins changed since; nothing was turned on".into(),
+                        );
                     }
-                    self.reload_asked = true;
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    self.settings_dialog.select_page(tree, "Plugins");
                 } else {
                     self.settings_dialog.show(tree, &self.settings, true);
                     self.settings_dialog.select_page(tree, "Plugins");

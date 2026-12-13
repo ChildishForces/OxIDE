@@ -35,13 +35,22 @@ pub struct PluginInfo {
     /// Why it can't load.
     pub error: Option<String>,
     pub enabled: bool,
-    /// The names of the plugins it requires (through chains of them) that
-    /// are turned off: turning it on turns them on too.
-    pub requires_off: Vec<String>,
+    /// The plugins it requires (through chains of them) that are turned
+    /// off (id, name): turning it on in Settings turns them on too, if
+    /// they're still what its row showed. `None` when
+    /// turning plugins on can't make it load (it, or one it requires, is
+    /// missing, made for another OxIDE, or broken): then only its own
+    /// switch changes.
+    pub requires_off: Option<Vec<(String, String)>>,
     /// Installed in the data folder (not a development path): it can be
     /// removed.
     pub removable: bool,
     pub folder: PathBuf,
+    /// Which install it is: the token Install from Disk writes into each
+    /// install (else, for one installed otherwise, when its manifest was
+    /// written). With its version and folder, tells this install from one
+    /// put in the same folder since.
+    pub installed: Option<String>,
 }
 
 /// Lists, switches, removes and installs plugins.
@@ -52,10 +61,15 @@ pub trait PluginManager {
     fn status(&self) -> Vec<PluginInfo> {
         self.list()
     }
+    /// Turn one plugin on or off, and nothing else.
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String>;
+    /// Turn on exactly these plugins, nothing they require besides: what a
+    /// notice named, and the user agreed to.
+    fn turn_on(&self, ids: &[String]) -> Result<(), String>;
     /// Delete an installed plugin (and forget the answers about running its
-    /// programs).
-    fn remove(&self, id: &str) -> Result<(), String>;
+    /// programs), only if it's still the install `still` accepts (checked
+    /// as it's taken out, not before).
+    fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String>;
     /// Install a `.oxideplugin` file (replacing an installed plugin of its
     /// id); returns its name.
     fn install(&self, file: &Path) -> Result<String, String>;
@@ -64,8 +78,12 @@ pub trait PluginManager {
 /// What the page's controls asked for.
 #[derive(Clone, Debug, PartialEq)]
 enum Req {
-    Toggle(String, bool),
-    Remove(String, String),
+    /// A plugin's switch, with the turned-off plugins its row said it
+    /// requires (turned on with it, if that's still so).
+    Toggle(String, bool, Vec<String>),
+    /// Remove (id, name, and the install it was asked about), so another
+    /// installed since isn't removed instead.
+    Remove(String, String, Asked),
     Install,
     /// Enable All or Disable All (S19).
     All(bool),
@@ -121,6 +139,10 @@ impl Widget for PluginIcon {
 }
 
 /// What the page asks of the workbench.
+/// What [`PluginManager::remove`] answers when the plugin is no longer
+/// the install it was asked to remove.
+pub const CHANGED: &str = "changed since";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageOutcome {
     /// Restart OxIDE on the same project.
@@ -130,8 +152,37 @@ pub enum PageOutcome {
     Apply,
 }
 
-/// Remove's question on screen: the plugin, the dialog, the answer.
-type Confirm = (String, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
+/// Which install of a plugin Remove asked about: its version, folder and
+/// when it was installed.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    version: String,
+    folder: PathBuf,
+    installed: Option<String>,
+}
+
+impl Asked {
+    fn of(p: &PluginInfo) -> Self {
+        Self {
+            version: p.version.clone(),
+            folder: p.folder.clone(),
+            installed: p.installed.clone(),
+        }
+    }
+
+    /// Whether `p` is still that install.
+    fn is(&self, p: &PluginInfo) -> bool {
+        *self == Self::of(p)
+    }
+}
+
+/// Remove's question on screen: the plugin (id, and the install asked
+/// about), the dialog, the answer.
+type Confirm = (
+    (String, Asked),
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+);
 
 pub struct PluginsPage {
     parent: WidgetId,
@@ -289,10 +340,18 @@ impl PluginsPage {
             tree.add_child(head, PluginIcon::new(icon, &p.name));
             let r = self.reqs.clone();
             let id = p.id.clone();
+            let shown: Vec<String> = p
+                .requires_off
+                .iter()
+                .flatten()
+                .map(|(id, _)| id.clone())
+                .collect();
             tree.add_child(
                 head,
-                Toggle::new(p.name.clone(), p.enabled)
-                    .on_change(move |_, on| r.borrow_mut().push(Req::Toggle(id.clone(), on))),
+                Toggle::new(p.name.clone(), p.enabled).on_change(move |_, on| {
+                    r.borrow_mut()
+                        .push(Req::Toggle(id.clone(), on, shown.clone()))
+                }),
             );
             tree.add_child(
                 head,
@@ -324,11 +383,12 @@ impl PluginsPage {
             );
             if p.removable {
                 let r = self.reqs.clone();
-                let (id, name) = (p.id.clone(), p.name.clone());
+                let (id, name, asked) = (p.id.clone(), p.name.clone(), Asked::of(&p));
                 tree.add_child(
                     head,
                     Button::new("Remove").on_click(move |_| {
-                        r.borrow_mut().push(Req::Remove(id.clone(), name.clone()))
+                        r.borrow_mut()
+                            .push(Req::Remove(id.clone(), name.clone(), asked.clone()))
                     }),
                 );
             }
@@ -372,6 +432,12 @@ impl PluginsPage {
                         .color(theme::UI_TEXT_SECONDARY),
                 );
             }
+            if let Some(also) = also_turns_on(&p) {
+                tree.add_child(
+                    card,
+                    Label::new(also).size(12.0).color(theme::UI_TEXT_SECONDARY),
+                );
+            }
             if let Some(e) = &p.error {
                 tree.add_child(
                     card,
@@ -397,15 +463,21 @@ impl PluginsPage {
         if let Some((id, overlay, choice)) = &self.confirm
             && let Some(c) = choice.take()
         {
-            let (id, overlay) = (id.clone(), *overlay);
+            let ((id, asked), overlay) = (id.clone(), *overlay);
             tree.close_overlay(overlay);
             self.confirm = None;
+            // Still the one asked about: another window may have replaced
+            // it meanwhile (the manager checks again as it takes it out).
             if c == 1 {
-                self.status = Some(match manager.remove(&id) {
+                self.status = Some(match manager.remove(&id, &|p| asked.is(p)) {
                     Ok(()) => {
                         self.changed = true;
                         ("Removed.".into(), false)
                     }
+                    Err(e) if e == CHANGED => (
+                        "It was changed since you were asked; nothing was removed.".into(),
+                        true,
+                    ),
                     Err(e) => (format!("Couldn't remove it: {e}"), true),
                 });
                 rebuild = true;
@@ -426,8 +498,40 @@ impl PluginsPage {
         let reqs: Vec<Req> = self.reqs.borrow_mut().drain(..).collect();
         for r in reqs {
             match r {
-                Req::Toggle(id, on) => {
-                    if let Err(e) = manager.set_enabled(&id, on) {
+                Req::Toggle(id, on, shown) => {
+                    // A new switch: the last one's message goes.
+                    self.status = None;
+                    if on && !shown.is_empty() {
+                        // What it requires, only when they're still what
+                        // its row showed and turning them on makes it load:
+                        // then it and they in one save.
+                        let now = manager
+                            .status()
+                            .into_iter()
+                            .find(|p| p.id == id)
+                            .and_then(|p| p.requires_off);
+                        let mut now: Option<Vec<String>> =
+                            now.map(|n| n.into_iter().map(|(id, _)| id).collect());
+                        let mut shown = shown;
+                        shown.sort();
+                        if let Some(n) = &mut now {
+                            n.sort();
+                        }
+                        if now.as_ref() == Some(&shown) {
+                            let mut all = vec![id.clone()];
+                            all.extend(shown);
+                            if let Err(e) = manager.turn_on(&all) {
+                                self.status = Some((e, true));
+                            }
+                        } else if let Err(e) = manager.set_enabled(&id, true) {
+                            self.status = Some((e, true));
+                        } else {
+                            self.status = Some((
+                                "What it requires changed since; only it was turned on.".into(),
+                                true,
+                            ));
+                        }
+                    } else if let Err(e) = manager.set_enabled(&id, on) {
                         self.status = Some((e, true));
                     }
                     self.changed = true;
@@ -442,7 +546,7 @@ impl PluginsPage {
                     }
                     rebuild = true;
                 }
-                Req::Remove(id, name) => {
+                Req::Remove(id, name, asked) => {
                     let (overlay, choice) = Dialog::show(
                         tree,
                         &format!("Remove {name}?"),
@@ -451,7 +555,7 @@ impl PluginsPage {
                         0,
                         0,
                     );
-                    self.confirm = Some((id, overlay, choice));
+                    self.confirm = Some(((id, asked), overlay, choice));
                 }
                 Req::Install => {
                     if let Some(w) = tree.native_window()
@@ -481,6 +585,20 @@ impl PluginsPage {
     }
 }
 
+/// For a plugin that's off, every plugin its switch turns on with it
+/// (through chains of them, not only those it names), so none is turned on
+/// unseen.
+fn also_turns_on(p: &PluginInfo) -> Option<String> {
+    let names: Vec<&str> = p
+        .requires_off
+        .iter()
+        .flatten()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    (!p.enabled && !names.is_empty())
+        .then(|| format!("Turning it on also turns on {}", names.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,7 +623,22 @@ mod tests {
             }
             Ok(())
         }
-        fn remove(&self, id: &str) -> Result<(), String> {
+        fn turn_on(&self, ids: &[String]) -> Result<(), String> {
+            // One save.
+            self.calls
+                .borrow_mut()
+                .push(format!("turn on {}", ids.join(" ")));
+            for p in self.plugins.borrow_mut().iter_mut() {
+                if ids.contains(&p.id) {
+                    p.enabled = true;
+                }
+            }
+            Ok(())
+        }
+        fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String> {
+            if !self.plugins.borrow().iter().any(|p| p.id == id && still(p)) {
+                return Err(CHANGED.into());
+            }
             self.calls.borrow_mut().push(format!("remove {id}"));
             self.plugins.borrow_mut().retain(|p| p.id != id);
             Ok(())
@@ -562,9 +695,10 @@ mod tests {
             contributes: "Zig language, with zls".into(),
             error: None,
             enabled: true,
-            requires_off: Vec::new(),
+            requires_off: Some(Vec::new()),
             removable: true,
             folder: "/p/zig".into(),
+            installed: None,
         });
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style::default()));
@@ -587,7 +721,7 @@ mod tests {
 
         page.reqs
             .borrow_mut()
-            .push(Req::Toggle("zig".into(), false));
+            .push(Req::Toggle("zig".into(), false, Vec::new()));
         assert_eq!(page.sync(&mut tree, &fake, || {}), None);
         assert_eq!(fake.calls.borrow().as_slice(), ["enable zig false"]);
         // Enable All (S19): only what's off; Disable All, what's on.
@@ -605,9 +739,30 @@ mod tests {
         assert!(text.contains(&"[Restart OxIDE]".to_string()), "{text:?}");
         assert!(text.contains(&"[Apply Now]".to_string()), "{text:?}");
 
-        page.reqs
-            .borrow_mut()
-            .push(Req::Remove("zig".into(), "Zig".into()));
+        // Asked about 0.0.9, but 0.1.0 is there now; or about 0.1.0 as
+        // installed earlier, reinstalled since: nothing removed.
+        let asked = |version: &str, installed| Asked {
+            version: version.into(),
+            folder: "/p/zig".into(),
+            installed,
+        };
+        let earlier = Some("an earlier install".to_string());
+        for a in [asked("0.0.9", None), asked("0.1.0", earlier)] {
+            page.reqs
+                .borrow_mut()
+                .push(Req::Remove("zig".into(), "Zig".into(), a));
+            page.sync(&mut tree, &fake, || {});
+            let (_, _, choice) = page.confirm.clone().expect("it asks first");
+            choice.set(Some(1));
+            page.sync(&mut tree, &fake, || {});
+            assert!(!fake.calls.borrow().iter().any(|c| c.starts_with("remove")));
+            assert_eq!(fake.plugins.borrow().len(), 1);
+        }
+        page.reqs.borrow_mut().push(Req::Remove(
+            "zig".into(),
+            "Zig".into(),
+            asked("0.1.0", None),
+        ));
         page.sync(&mut tree, &fake, || {});
         let (_, _, choice) = page.confirm.clone().expect("it asks first");
         choice.set(Some(1));
@@ -633,5 +788,73 @@ mod tests {
         // Apply Now (S21): the window built again.
         page.reqs.borrow_mut().push(Req::Apply);
         assert_eq!(page.sync(&mut tree, &fake, || {}), Some(PageOutcome::Apply));
+    }
+
+    /// A plugin's switch turns on what its row said it requires, only
+    /// while that's still what it requires; otherwise only it.
+    #[test]
+    fn a_switch_turns_on_what_its_row_showed_it_requires() {
+        let fake = Fake::default();
+        let info = |id: &str, enabled: bool, needs: &[&str]| PluginInfo {
+            id: id.into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            vendor: None,
+            homepage: None,
+            license: None,
+            icon: None,
+            contributes: String::new(),
+            error: None,
+            enabled,
+            requires_off: Some(
+                needs
+                    .iter()
+                    .map(|n| (n.to_string(), n.to_string()))
+                    .collect(),
+            ),
+            removable: true,
+            folder: format!("/p/{id}").into(),
+            installed: None,
+        };
+        fake.plugins
+            .borrow_mut()
+            .extend([info("child", false, &["base"]), info("base", false, &[])]);
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut page = PluginsPage::build(&mut tree, root, &fake);
+        page.reqs
+            .borrow_mut()
+            .push(Req::Toggle("child".into(), true, vec!["base".into()]));
+        page.sync(&mut tree, &fake, || {});
+        // It and what it requires in one save.
+        assert_eq!(fake.calls.borrow().as_slice(), ["turn on child base"]);
+        // Replaced meanwhile by one that requires something else.
+        fake.calls.borrow_mut().clear();
+        *fake.plugins.borrow_mut() = vec![info("child", false, &["other"])];
+        page.reqs
+            .borrow_mut()
+            .push(Req::Toggle("child".into(), true, vec!["base".into()]));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(fake.calls.borrow().as_slice(), ["enable child true"]);
+        assert!(page.status.as_ref().is_some_and(|(_, error)| *error));
+        // Off, then on again with what it now requires: that message goes.
+        *fake.plugins.borrow_mut() =
+            vec![info("child", false, &["other"]), info("other", false, &[])];
+        page.reqs
+            .borrow_mut()
+            .push(Req::Toggle("child".into(), true, vec!["other".into()]));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(page.status, None);
+        // Its row names all it turns on, the chain's end too.
+        let mut top = info("top", false, &["mid", "base"]);
+        assert_eq!(
+            also_turns_on(&top).as_deref(),
+            Some("Turning it on also turns on mid, base")
+        );
+        top.enabled = true;
+        assert_eq!(also_turns_on(&top), None);
+        assert_eq!(also_turns_on(&info("base", false, &[])), None);
     }
 }
