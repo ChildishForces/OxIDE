@@ -22,9 +22,10 @@
 //!   current profile, without asking.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -137,6 +138,12 @@ pub(crate) struct InspectRun {
     /// The editors of the files opened (theirs or hidden).
     editors: Vec<(WidgetId, PathBuf)>,
     hidden: Vec<WidgetId>,
+    /// `editors`, each with whether it's in `hidden`: kept as they're
+    /// opened, not worked out each frame.
+    editor_ids: Vec<(WidgetId, bool)>,
+    /// The inspections asked for in its own editors, when not all: Code
+    /// Cleanup's, or Run Inspection by Name's one.
+    pub only_ids: Option<Arc<HashSet<String>>>,
     /// Its profile, when it isn't the window's: OxIDE's own passes run
     /// with it too in the run's files, so what it turns on is found.
     pub resolver: Option<std::rc::Rc<Resolver>>,
@@ -174,11 +181,17 @@ fn next_run_id() -> u64 {
 impl InspectRun {
     /// The editors of its files, each with whether it's the run's own
     /// (hidden, opened for it).
-    pub(crate) fn editor_ids(&self) -> Vec<(WidgetId, bool)> {
-        self.editors
-            .iter()
-            .map(|(e, _)| (*e, self.hidden.contains(e)))
-            .collect()
+    pub(crate) fn editor_ids(&self) -> &[(WidgetId, bool)] {
+        &self.editor_ids
+    }
+
+    /// The editor of one of its files, the run's own (hidden) or not.
+    fn add_editor(&mut self, editor: WidgetId, path: PathBuf, own: bool) {
+        if own {
+            self.hidden.push(editor);
+        }
+        self.editors.push((editor, path));
+        self.editor_ids.push((editor, own));
     }
 }
 
@@ -656,6 +669,7 @@ impl Workbench {
         };
         self.inspect_status = Some(format!("{what}: finding files…"));
         let resolver = self.own_run_resolver(&req);
+        let only_ids = self.run_only_ids(&req);
         self.inspect_run = Some(InspectRun {
             req,
             stage: Stage::Collecting,
@@ -664,6 +678,8 @@ impl Workbench {
             files: Vec::new(),
             editors: Vec::new(),
             hidden: Vec::new(),
+            editor_ids: Vec::new(),
+            only_ids,
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
@@ -779,7 +795,7 @@ impl Workbench {
                 let open = self.all_docs();
                 for p in &files {
                     if let Some((e, _)) = open.iter().find(|(_, q)| q == p) {
-                        run.editors.push((*e, p.clone()));
+                        run.add_editor(*e, p.clone(), false);
                     }
                 }
                 run.to_open = read
@@ -876,13 +892,7 @@ impl Workbench {
                     return true;
                 }
                 run.incomplete = !local_done;
-                let failures: Vec<&[String]> = run
-                    .editors
-                    .iter()
-                    .map(|(e, _)| self.local_runner.failures(*e))
-                    .filter(|f| !f.is_empty())
-                    .collect();
-                run.failed = failures.first().map(|f| (failures.len(), f[0].clone()));
+                run.failed = self.run_failures(run);
                 if run.req.cleanup {
                     run.queue = run.editors.iter().map(|(e, _)| *e).collect();
                     run.stage = Stage::Cleaning;
@@ -895,6 +905,7 @@ impl Workbench {
                     self.batch_results = Some(results.clone());
                 }
                 let n = results.items.len();
+                let incomplete = results.incomplete.clone();
                 self.problems.show_inspection(results);
                 self.show_tool_window(
                     tree,
@@ -907,12 +918,9 @@ impl Workbench {
                     1 => "1 problem".to_string(),
                     n => format!("{n} problems"),
                 };
-                self.notice = Some(match (&run.failed, run.incomplete) {
-                    (Some(f), _) => format!("Inspection incomplete ({}): {found}", failed_note(f)),
-                    (None, true) => format!(
-                        "Inspection incomplete (some files weren't inspected in time): {found}"
-                    ),
-                    (None, false) => format!("Inspection finished: {found}"),
+                self.notice = Some(match &incomplete {
+                    Some(why) => format!("Inspection incomplete ({why}): {found}"),
+                    None => format!("Inspection finished: {found}"),
                 });
                 false
             }
@@ -926,8 +934,7 @@ impl Workbench {
         let start = Instant::now();
         while let Some((p, text, format)) = run.to_open.pop_front() {
             if let Some(e) = self.hidden_editor(tree, run, &p, &text, format) {
-                run.hidden.push(e);
-                run.editors.push((e, p));
+                run.add_editor(e, p, true);
             }
             if start.elapsed() >= OPEN_BUDGET {
                 break;
@@ -993,6 +1000,46 @@ impl Workbench {
             run.resolver = resolver;
             run.resolver_id = next_run_id();
         }
+    }
+
+    /// The inspections a run asks for in its own editors, when not all:
+    /// Run Inspection by Name's one, or Code Cleanup's (those whose fixes
+    /// it applies). What else would be found there isn't shown or used.
+    fn run_only_ids(&self, req: &InspectRequest) -> Option<Arc<HashSet<String>>> {
+        if let Some(only) = &req.only {
+            return Some(Arc::new(HashSet::from([only.clone()])));
+        }
+        req.cleanup.then(|| {
+            Arc::new(
+                self.analysis
+                    .resolver
+                    .defs
+                    .values()
+                    .filter(|d| d.cleanup)
+                    .map(|d| d.id.clone())
+                    .collect(),
+            )
+        })
+    }
+
+    /// The run's files whose checks failed, and the first reason: only
+    /// checks the run has on (its profile, and its one inspection or
+    /// Cleanup's), not those run for the window's profile alone.
+    fn run_failures(&self, run: &InspectRun) -> Option<(usize, String)> {
+        let resolver = run.resolver.as_ref().unwrap_or(&self.analysis.resolver);
+        let mut files = 0;
+        let mut first = None;
+        for (e, path) in &run.editors {
+            let mut its = self.local_runner.failures(*e).iter().filter(|(id, _)| {
+                run.only_ids.as_ref().is_none_or(|o| o.contains(id))
+                    && resolver.enabled_in(id, path)
+            });
+            if let Some((_, why)) = its.next() {
+                files += 1;
+                first.get_or_insert_with(|| why.clone());
+            }
+        }
+        first.map(|why| (files, why))
     }
 
     /// The run's own profile, when it isn't the window's.
@@ -1061,6 +1108,11 @@ impl Workbench {
         InspectionResults {
             title: format!("{name} on {}", run.req.scope.title(&self.root_dir)),
             items,
+            incomplete: match (&run.failed, run.incomplete) {
+                (Some(f), _) => Some(failed_note(f)),
+                (None, true) => Some("some files weren't inspected in time".into()),
+                (None, false) => None,
+            },
         }
     }
 
@@ -1089,6 +1141,11 @@ impl Workbench {
             if !fresh && since.elapsed() < FIX_WAIT {
                 self.wake_inspection_later(tree);
                 return true;
+            }
+            // Its own inspections of the new text didn't finish in time:
+            // what's left in it wasn't seen.
+            if local && !self.local_runner.current(tree, editor) {
+                run.incomplete = true;
             }
             run.stale = None;
         }
@@ -1184,7 +1241,9 @@ impl Workbench {
             n => format!("{n} problems fixed"),
         };
         // Files whose own inspections didn't finish in time weren't
-        // cleaned up: said apart from what was fixed.
+        // cleaned up: said apart from what was fixed. Their checks as of
+        // the last passes, after its fixes.
+        run.failed = self.run_failures(run);
         let why = match (&run.failed, run.incomplete) {
             (Some(f), _) => Some(failed_note(f)),
             (None, true) => Some("some files weren't inspected in time".to_string()),
@@ -1271,6 +1330,9 @@ pub struct InspectionResults {
     /// "Project Default on Project 'app'".
     pub title: String,
     pub items: Vec<crate::problems::InspectionItem>,
+    /// Why the run didn't inspect everything (a check failed, or files
+    /// weren't inspected in time); `None` when it did.
+    pub incomplete: Option<String>,
 }
 
 /// What a run says of files whose checks failed: how many, and the

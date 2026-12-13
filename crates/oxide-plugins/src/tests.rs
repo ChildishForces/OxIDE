@@ -26,7 +26,7 @@ fn inspect_in(
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
-        failed: &|_| {},
+        failed: &|_, _| {},
     })
 }
 
@@ -229,6 +229,11 @@ fn a_component_inspects_and_acts() {
     assert_eq!(edits(&found[0]), [(0..14, String::new())]);
     let found = inspect_in(&ext.inspections[0], "/p/Makefile", heading);
     assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    // GraphQL's comments are `#` too, `//` isn't one.
+    let found = inspect_in(&ext.inspections[0], "/p/schema.graphql", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/q.gql", "// TODO x\n");
+    assert!(found.is_empty() || found[0].fixes.is_empty());
     let found = inspect_in(&ext.inspections[0], "/p/notes.txt", "// TODO x\n");
     assert_eq!(found.len(), 1);
     assert!(found[0].fixes.is_empty());
@@ -270,7 +275,7 @@ fn a_component_inspects_and_acts() {
         root: std::path::Path::new("/p"),
         enabled: &|id| id != "plugin.text-tools.todo",
         wake: Arc::new(|| {}),
-        failed: &|_| {},
+        failed: &|_, _| {},
     });
     assert!(off.is_empty());
 }
@@ -688,6 +693,9 @@ fn dependencies_settle_who_loads_and_in_what_order() {
         Some("needs MID, which can't load")
     );
     assert!(off.iter().filter(|p| p.active()).all(|p| p.id() != "mid"));
+    // Those that don't load pull nothing ahead: found order, so they
+    // can't change which loaded plugin is first to give a key.
+    assert_eq!(ids(&off), ["a-top", "base", "loner", "mid", "opt"]);
     // Stopped only by what it requires: turning that on may help.
     let by_dep = |ps: &[Plugin], id: &str| ps.iter().find(|p| p.id() == id).unwrap().by_dependency;
     assert!(by_dep(&off, "mid") && by_dep(&off, "a-top"));

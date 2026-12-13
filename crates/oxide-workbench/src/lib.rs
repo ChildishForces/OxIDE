@@ -11123,7 +11123,16 @@ impl Workbench {
                             results.items.len(),
                             file.display()
                         );
-                        self.end_batch(0);
+                        // Not everything inspected: told apart from a
+                        // clean run, and from a report that can't be
+                        // written.
+                        match &results.incomplete {
+                            Some(why) => {
+                                eprintln!("oxide inspect: incomplete ({why})");
+                                self.end_batch(1);
+                            }
+                            None => self.end_batch(0),
+                        }
                     }
                     Err(e) => {
                         eprintln!("oxide inspect: can't write {}: {e}", output.display());
@@ -35392,13 +35401,18 @@ impl Workbench {
         let run = self
             .inspect_run
             .as_ref()
-            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?, r.resolver_id)));
+            .map(|r| local_inspections::RunProfile {
+                editors: r.editor_ids(),
+                resolver: r.resolver.as_ref(),
+                id: r.resolver_id,
+                only: r.only_ids.as_ref(),
+            });
         let (done, due) = self.local_runner.step(
             tree,
             &docs,
             &self.root_dir,
             &resolver,
-            run.as_ref().map(|(e, r, id)| (e.as_slice(), r, *id)),
+            run,
             self.waker.as_ref(),
         );
         for (editor, sources) in done {
@@ -50829,6 +50843,7 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.batch_exit, Some(0));
         let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true);
         let problems = v["problems"].as_array().unwrap();
         assert!(!problems.is_empty());
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));

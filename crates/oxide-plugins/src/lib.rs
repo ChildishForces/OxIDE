@@ -247,9 +247,15 @@ fn with_dependencies(mut found: Vec<Plugin>) -> Vec<Plugin> {
     // dependencies first; a cycle is one component, whose members keep
     // the order they were found in.
     let ids: Vec<String> = found.iter().map(Plugin::id).collect();
+    // Only plugins that load pull others ahead: one that's off or can't
+    // load keeps its place and moves nothing, so it can't change which
+    // loaded plugin is first to give a key.
     let edges: Vec<Vec<usize>> = found
         .iter()
         .map(|p| {
+            if !p.active() {
+                return Vec::new();
+            }
             let (required, optional) = p.depends();
             required
                 .iter()
@@ -973,7 +979,7 @@ fn inspection(
                 .collect(),
             Err(e) => {
                 eprintln!("inspection {full}: {e}");
-                (req.failed)(format!("{full}: {e}"));
+                (req.failed)(&full, format!("{full}: {e}"));
                 Vec::new()
             }
         }
