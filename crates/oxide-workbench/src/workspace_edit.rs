@@ -118,6 +118,9 @@ struct Undo {
     dirs: Vec<PathBuf>,
     /// Files changed (their real paths) and how to put each back.
     kept: Vec<(PathBuf, Backup)>,
+    /// The files the edit writes (real paths where their folders exist):
+    /// a backup never takes one of their names.
+    planned: Vec<PathBuf>,
 }
 
 enum Backup {
@@ -128,12 +131,24 @@ enum Backup {
     Bytes(Vec<u8>),
 }
 
-/// A hidden name beside `path` for this run's `what`, the `n`th tried.
+/// The most of a file's name a name beside it repeats: what's added
+/// keeps it well under the 255 bytes file systems allow a name.
+const BESIDE_STEM: usize = 32;
+
+/// A hidden name beside `path` for this run's `what`, the `n`th tried:
+/// the start of its name (for whoever finds one left behind), then
+/// OxIDE's, so it fits whatever the file's name is.
 fn beside(path: &Path, what: &str, n: u32) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".oxide-{what}-{}-{n}", std::process::id()));
-    path.with_file_name(name)
+    let full = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut end = full.len().min(BESIDE_STEM);
+    while !full.is_char_boundary(end) {
+        end -= 1;
+    }
+    path.with_file_name(format!(
+        ".{}.oxide-{what}-{}-{n}",
+        &full[..end],
+        std::process::id()
+    ))
 }
 
 /// Claim a hidden name beside `path` with `make`, which fails with
@@ -199,7 +214,13 @@ impl Undo {
         if self.kept.iter().any(|(p, _)| p == target) || self.made.iter().any(|p| p == target) {
             return Ok(());
         }
-        let backup = match claim_beside(target, "undo", |p| std::fs::hard_link(target, p)) {
+        let planned = &self.planned;
+        let backup = match claim_beside(target, "undo", |p| {
+            if planned.iter().any(|q| q == p) {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::hard_link(target, p)
+        }) {
             Ok(link) => Backup::Link(link),
             Err(_) => Backup::Bytes(std::fs::read(target)?),
         };
@@ -298,6 +319,18 @@ impl Step {
     }
 }
 
+/// `path` with its folder's links resolved, when the folder exists: how
+/// a name beside a file's real path is compared with it.
+fn real_path(path: &Path) -> PathBuf {
+    match (
+        path.parent().and_then(|d| d.canonicalize().ok()),
+        path.file_name(),
+    ) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Apply `edit`. `open_editor` finds an open editor showing a path (for
 /// files no server tracks). Returns how many files changed and the
 /// editors among them, or why nothing was.
@@ -389,7 +422,10 @@ pub fn apply(
     // ones before), editors last: only files can fail, and they can be
     // undone.
     steps.sort_by_key(|s| matches!(s, Step::Editor(..)));
-    let mut undo = Undo::default();
+    let mut undo = Undo {
+        planned: steps.iter().filter_map(Step::file).map(real_path).collect(),
+        ..Undo::default()
+    };
     for step in steps {
         let done: Result<(), String> = match &step {
             Step::Create(path, overwrite, edits) => create(path, *overwrite, edits, &mut undo)
@@ -745,6 +781,60 @@ mod tests {
             !root.join("new").exists(),
             "the file made, and its folder, went"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose name is near the longest allowed is still edited
+    /// (the names beside it are bounded), and a backup never takes a name
+    /// the edit creates: that file is there after it's applied.
+    #[test]
+    fn names_beside_fit_and_leave_the_edit_s_own_alone() {
+        let dir = std::env::temp_dir().join(format!("oxide-wslong-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let long = format!("{}.txt", "n".repeat(246));
+        std::fs::write(root.join(&long), "old").unwrap();
+        std::fs::write(root.join("a.txt"), "old").unwrap();
+        let pid = std::process::id();
+        let backup_name = format!(".a.txt.oxide-undo-{pid}-0");
+        let uri = |p: &str| oxide_lsp::path_to_uri(&root.join(p));
+        let start = Range {
+            start: at(0, 0),
+            end: at(0, 0),
+        };
+        let mut tree = WidgetTree::new();
+        let analysis = Analysis::new(Vec::new());
+        let edit = WorkspaceEdit {
+            changes: vec![
+                FileChange::Edit {
+                    uri: uri(&long),
+                    version: None,
+                    edits: vec![(start, "X".into())],
+                },
+                FileChange::Edit {
+                    uri: uri("a.txt"),
+                    version: None,
+                    edits: vec![(start, "Y".into())],
+                },
+                FileChange::Create {
+                    uri: uri(&backup_name),
+                    overwrite: false,
+                    ignore_if_exists: false,
+                },
+                FileChange::Edit {
+                    uri: uri(&backup_name),
+                    version: None,
+                    edits: vec![(start, "made".into())],
+                },
+            ],
+            ..Default::default()
+        };
+        apply(&mut tree, &analysis, &root, &|_| None, &edit).unwrap();
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(read(&long), "Xold");
+        assert_eq!(read("a.txt"), "Yold");
+        assert_eq!(read(&backup_name), "made");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
