@@ -176,6 +176,9 @@ pub(crate) struct InspectRun {
     /// rounds each editor has had (at most [`MAX_ROUNDS`]).
     stale: Option<(WidgetId, Instant)>,
     rounds: std::collections::HashMap<WidgetId, usize>,
+    /// The editor whose big text's suppression comments a worker is
+    /// finding before its fixes (D-715), and since when.
+    suppress_wait: Option<(WidgetId, Instant)>,
 }
 
 /// A new id for a run's profile (never 0, which is no run).
@@ -702,6 +705,7 @@ impl Workbench {
             fixed: 0,
             stale: None,
             rounds: Default::default(),
+            suppress_wait: None,
         });
         self.wake_inspection_later(tree);
     }
@@ -1226,17 +1230,46 @@ impl Workbench {
                 .collect();
             ids.dedup();
             let mut local_fixed = false;
+            let mut pending = false;
             for id in &ids {
                 // Only a fix that changed the text counts (`Some(0)`: none
                 // applied, D-719).
-                if let Some(n) = self.fix_local_all(tree, editor, version, id)
-                    && n > 0
-                {
-                    run.fixed += n;
-                    local_fixed = true;
-                    break;
+                match self.fix_local_all(tree, editor, Some(&path), version, id) {
+                    Ok(Some(n)) if n > 0 => {
+                        run.fixed += n;
+                        local_fixed = true;
+                        break;
+                    }
+                    Err(crate::inspect::SuppressionsPending) => {
+                        pending = true;
+                        break;
+                    }
+                    Ok(_) => {}
                 }
             }
+            if pending {
+                // A big text's suppression comments are being found: this
+                // file again once they're in (not a round of its own), for
+                // as long as a server's fixes get; then it's left, and the
+                // run says it's incomplete.
+                let since = match run.suppress_wait {
+                    Some((e, t)) if e == editor => t,
+                    _ => Instant::now(),
+                };
+                if since.elapsed() < FIX_WAIT {
+                    run.suppress_wait = Some((editor, since));
+                    if let Some(r) = run.rounds.get_mut(&editor) {
+                        *r -= 1;
+                    }
+                    run.queue.push_front(editor);
+                    self.wake_inspection_later(tree);
+                    return true;
+                }
+                run.suppress_wait = None;
+                run.incomplete = true;
+                continue;
+            }
+            run.suppress_wait = None;
             if local_fixed {
                 // Its text changed: the server's fixes once its problems
                 // are for the new text.
