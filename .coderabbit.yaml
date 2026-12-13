@@ -24,6 +24,7 @@ reviews:
   auto_approvals:
     enabled: false
   auto_review:
+    auto_pause_after_reviewed_commits: 0
     enabled: true
     drafts: false
   pre_merge_checks:
