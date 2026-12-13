@@ -50565,7 +50565,15 @@ but your token has only been granted the: ['repo'] scopes."
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         wait(&mut wb, &mut tree, 0);
+        // Fix all (and Code Cleanup through it) leaves what's suppressed.
+        let version = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .version();
+        assert_eq!(wb.fix_local_all(&mut tree, editor, version, "shout"), None);
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
         e.buffer.set_caret(1, false);
         wait(&mut wb, &mut tree, 2);
