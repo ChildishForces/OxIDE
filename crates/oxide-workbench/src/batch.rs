@@ -8,6 +8,10 @@
 //! - **`oxide inspect PROJECT OUTPUT [-d FOLDER]`**: Inspect Code over the
 //!   project (or a folder in it) with its default inspection profile, the
 //!   problems written to `OUTPUT/inspections.json`, a summary printed.
+//!   A run that didn't inspect everything (a check failed, files not
+//!   inspected in time) says so in the file (`complete`, `incomplete`)
+//!   and on stderr, and exits with status 1 (2: the file can't be
+//!   written).
 //!   Code ▸ View Offline Inspection Results… reads the file back.
 //! - **`oxide docs export FILE`** (D-1044): the documentation as the
 //!   Documentation window shows it on a fresh install (the default keys,
@@ -127,7 +131,15 @@ pub fn results_json(root: &Path, r: &crate::inspect_code::InspectionResults) -> 
             })
         })
         .collect();
-    json!({ "title": r.title, "problems": items })
+    let mut v = json!({
+        "title": r.title,
+        "complete": r.incomplete.is_none(),
+        "problems": items,
+    });
+    if let Some(why) = &r.incomplete {
+        v["incomplete"] = json!(why);
+    }
+    v
 }
 
 /// `inspections.json` read back (View Offline Inspection Results).
@@ -189,6 +201,7 @@ pub fn results_from_json(
     Ok(crate::inspect_code::InspectionResults {
         title: format!("{} (offline)", v["title"].as_str().unwrap_or("Inspection")),
         items,
+        incomplete: v["incomplete"].as_str().map(String::from),
     })
 }
 
@@ -250,8 +263,10 @@ mod tests {
                 },
                 excluded: false,
             }],
+            incomplete: None,
         };
         let v = results_json(root, &r);
+        assert_eq!(v["complete"], true);
         assert_eq!(v["problems"][0]["file"], "src/a.rs");
         assert_eq!(v["problems"][0]["line"], 3);
         let back = results_from_json(root, &v).unwrap();
@@ -260,5 +275,20 @@ mod tests {
         assert_eq!(back.items[0].diagnostic.message, "unused variable");
         assert!(back.title.ends_with("(offline)"));
         assert!(results_from_json(root, &json!({})).is_err());
+        // A run that didn't inspect everything says so, and why.
+        let partial = crate::inspect_code::InspectionResults {
+            incomplete: Some("checks failed on 1 file: plugin.p.t: trapped".into()),
+            ..r.clone()
+        };
+        let v = results_json(root, &partial);
+        assert_eq!(v["complete"], false);
+        assert_eq!(
+            v["incomplete"],
+            "checks failed on 1 file: plugin.p.t: trapped"
+        );
+        assert_eq!(
+            results_from_json(root, &v).unwrap().incomplete,
+            partial.incomplete
+        );
     }
 }
