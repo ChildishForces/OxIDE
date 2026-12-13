@@ -91,6 +91,20 @@ pub fn missing(required: &[String], installed: &[PluginInfo]) -> Missing {
     m
 }
 
+/// Turning `m.turn_on` on together would give two plugins one full id
+/// (each checked alone may not): Turn Them On isn't offered, and those
+/// it would have turned on are named as plugins that can't load.
+pub fn clashing(m: &mut Missing) {
+    for (_, label) in m.off.drain(..) {
+        m.broken.push((
+            label,
+            "turning it on with the others would give two plugins the same inspection or action id"
+                .into(),
+        ));
+    }
+    m.turn_on.clear();
+}
+
 /// The notification's text, if anything is missing.
 pub fn notice(m: &Missing) -> Option<String> {
     let mut lines = Vec::new();
@@ -192,5 +206,20 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two plugins each fine alone, clashing together: no Turn Them On,
+    /// both named as unable to load.
+    #[test]
+    fn plugins_that_clash_together_aren_t_offered() {
+        let mut m = missing(
+            &["x".into(), "x.y".into()],
+            &[info("x", false), info("x.y", false)],
+        );
+        assert_eq!(m.turn_on.len(), 2);
+        clashing(&mut m);
+        assert!(m.turn_on.is_empty() && m.off.is_empty());
+        assert_eq!(m.broken.len(), 2);
+        assert!(notice(&m).is_some_and(|t| t.contains("same inspection or action id")));
     }
 }

@@ -206,14 +206,20 @@ fn full_ids(m: &Manifest) -> Vec<String> {
 }
 
 /// Whether turning on the plugins `on` would make a full id that another
-/// of them, or a plugin that loads, also makes: then one of the two can't
-/// load ([`clashing_ids`]), whichever is found first, so turning them on
-/// can't be what makes them all load.
+/// of them, or a plugin that would load then, also makes: then one of the
+/// two can't load ([`clashing_ids`]), whichever is found first, so turning
+/// them on can't be what makes them all load. Those that would load are
+/// discovery's candidates as projected: on (or in `on`), and stopped by
+/// nothing but a plugin they require (which turning these on may fix),
+/// so an enabled dependent waiting on one of `on` counts too; one still
+/// waiting on another counts as well, erring towards not offering.
 pub(crate) fn would_clash(plugins: &[Plugin], on: &HashSet<String>) -> bool {
     let mut taken: HashMap<String, String> = HashMap::new();
     for p in plugins {
         let Ok(m) = &p.manifest else { continue };
-        if !(p.active() || on.contains(&m.id)) {
+        let candidate =
+            (p.enabled || on.contains(&m.id)) && (p.unavailable.is_none() || p.by_dependency);
+        if !candidate {
             continue;
         }
         for id in full_ids(m) {

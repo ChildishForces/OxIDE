@@ -151,6 +151,10 @@ impl PluginManager for Manager {
         s.save().map_err(|e| e.to_string())
     }
 
+    fn would_clash(&self, ids: &[String]) -> bool {
+        crate::would_clash(&self.plugins(), &ids.iter().cloned().collect())
+    }
+
     fn turn_on(&self, ids: &[String]) -> Result<(), String> {
         let mut s = State::load();
         for id in ids {

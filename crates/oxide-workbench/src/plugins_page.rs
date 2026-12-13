@@ -65,6 +65,11 @@ pub trait PluginManager {
     /// Turn on exactly these plugins, nothing they require besides: what a
     /// notice named, and the user agreed to.
     fn turn_on(&self, ids: &[String]) -> Result<(), String>;
+    /// Whether turning on `ids` together would give two plugins the same
+    /// full inspection or action id, so one of them couldn't load.
+    fn would_clash(&self, _ids: &[String]) -> bool {
+        false
+    }
     /// Delete an installed plugin (and forget the answers about running its
     /// programs), only if it's still the install `still` accepts (checked
     /// as it's taken out, not before).

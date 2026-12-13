@@ -11279,7 +11279,11 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let missing = required_plugins::missing(&req, &m.status());
+        let mut missing = required_plugins::missing(&req, &m.status());
+        // Each checked alone; together they mustn't clash either.
+        if !missing.turn_on.is_empty() && m.would_clash(&missing.turn_on) {
+            required_plugins::clashing(&mut missing);
+        }
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
@@ -31493,6 +31497,11 @@ impl Workbench {
                     .and_then(|v| batch::results_from_json(&self.root_dir, &v));
                 match read {
                     Ok(r) => {
+                        // A report of a run that didn't finish says so, as
+                        // the run did: no problems isn't a clean project.
+                        if let Some(why) = &r.incomplete {
+                            self.notice = Some(format!("These results are incomplete ({why})"));
+                        }
                         self.problems.show_inspection(r);
                         self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
                     }
@@ -33676,7 +33685,7 @@ impl Workbench {
                         let mut was = named.clone();
                         now.sort();
                         was.sort();
-                        if now == was {
+                        if now == was && !m.would_clash(&named) {
                             match m.turn_on(&named) {
                                 Ok(()) => self.reload_asked = true,
                                 Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
