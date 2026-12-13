@@ -515,6 +515,8 @@ pub fn inspections() -> Vec<InspectionContribution> {
         },
         InspectionContribution {
             extensions: vec!["rs"],
+            // `declare_id!` only: `Anchor.toml`'s catalogue declares it.
+            reports: vec![KEY_MISMATCH],
             local: Some((
                 "Anchor",
                 Arc::new(|req: &LocalRequest| {
