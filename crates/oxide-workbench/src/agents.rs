@@ -6253,6 +6253,7 @@ impl Agents {
             v.set_node_icons(b.icons);
             v.set_node_spans(b.spans);
             v.set_node_states(b.states);
+            v.set_node_tiles(b.tiles);
             v.set_node_details(b.details);
             v.set_node_detail_colors(b.colors);
             for n in open_now {
@@ -6281,6 +6282,7 @@ struct PanelTree {
     colors: Vec<Option<Vec<Option<oxide_ui::theme::Paint>>>>,
     icons: Vec<Option<Icon>>,
     states: Vec<Option<NodeState>>,
+    tiles: Vec<Option<oxide_ui::tree::NodeTile>>,
     spans: Vec<Option<oxide_ui::tree::NodeSpans>>,
     /// The projects' nodes, and open sessions'.
     projects: Vec<u32>,
@@ -6297,6 +6299,7 @@ impl PanelTree {
             self.colors.push(None);
             self.icons.push(None);
             self.states.push(None);
+            self.tiles.push(None);
             self.spans.push(None);
         }
         let n = self.nodes.len() as u32;
@@ -6323,16 +6326,22 @@ impl PanelTree {
         self.colors.push(None);
         self.icons.push(icon);
         self.states.push(None);
+        self.tiles.push(None);
         self.spans.push(None);
         n
     }
 
-    /// A project: its name in bold, then `detail` (where it is, or that
-    /// it's this window's).
+    /// A project: its tile (its initials on its colour, as the title
+    /// bar's project picker shows it), its name in bold, then `detail`
+    /// (where it is, or that it's this window's).
     fn project(&mut self, name: &str, detail: &str, row: PanelRow) -> u32 {
         let text = format!("{name}  {detail}");
         let n = self.node(0, &text, Some(oxide_ui::icons::folder().clone()), row);
         self.nodes[n as usize].is_dir = true;
+        self.tiles[n as usize] = Some(oxide_ui::tree::NodeTile {
+            text: crate::welcome::recent::initials(name),
+            fill: theme::PROJECT_ICONS[crate::welcome::recent::colour_index(name)].into(),
+        });
         self.spans[n as usize] = Some(vec![
             (
                 0..name.len(),
@@ -7920,6 +7929,24 @@ impl Widget for DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project in Agent Sessions shows its tile, as the title bar's
+    /// project picker does: its initials on its colour, the same for the
+    /// same name; its sessions don't.
+    #[test]
+    fn projects_show_their_tile() {
+        let mut b = PanelTree::default();
+        let p = b.project("my-app", "Opened as project", PanelRow::Project(None));
+        let tile = b.tiles[p as usize].clone().expect("a tile");
+        assert_eq!(tile.text, "MA");
+        let colour = crate::welcome::recent::colour_index("my-app");
+        assert_eq!(tile.fill, theme::PROJECT_ICONS[colour].into());
+        let other = b.project("oxide", "~/code/oxide", PanelRow::Project(None));
+        assert_eq!(b.tiles[other as usize].as_ref().unwrap().text, "OX");
+        let n = b.node(p, "A session", None, PanelRow::Root);
+        assert_eq!(b.tiles[n as usize], None);
+        assert_eq!(b.tiles.len(), b.nodes.len());
+    }
 
     /// A session's state is its icon's in Agent Sessions (D-1039): a
     /// spinner while it starts or works, the attention dot when it waits

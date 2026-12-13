@@ -55,7 +55,7 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 ## The Agent Sessions window
 
-The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Any project's session opens in this window, so you can follow sessions in several projects from one place. A session already open in another OxIDE window is shown there instead, and that window comes to the front.
+The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. A project shows its initials on its color, as the project picker in the title bar does. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Any project's session opens in this window, so you can follow sessions in several projects from one place. A session already open in another OxIDE window is shown there instead, and that window comes to the front.
 
 Under each session are the files it changed, colored by what happened to them (added, modified or deleted), with the lines added and removed. Double-click a file of an open session to see its diff in the session's review; a closed session's file opens in the editor. A session in a worktree lists what git says changed there.
 
