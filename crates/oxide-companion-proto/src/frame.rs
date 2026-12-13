@@ -17,25 +17,81 @@ const HEADER: usize = 4;
 pub fn encode<T: Serialize + Validate>(msg: &T) -> Result<Vec<u8>, Error> {
     // What we send keeps the same rules as what we accept.
     msg.validate()?;
-    let body = serde_json::to_vec(msg).map_err(|e| Error::Malformed(e.to_string()))?;
-    if body.is_empty() || body.len() > MAX_FRAME {
-        return Err(Error::TooLarge(body.len()));
+    // Written straight after the header, stopping at MAX_FRAME rather
+    // than building a body that can't be sent (a page of 4,096 entries of
+    // 256 KiB would be 1 GiB).
+    let mut out = Limited::new(Some(vec![0; HEADER]));
+    if let Err(e) = serde_json::to_writer(&mut out, msg) {
+        return Err(match out.over {
+            true => Error::TooLarge(out.len),
+            false => Error::Malformed(e.to_string()),
+        });
     }
-    let mut out = Vec::with_capacity(HEADER + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(&body);
+    let len = out.len;
+    let mut out = out.buf.expect("kept");
+    if len == 0 {
+        return Err(Error::TooLarge(0));
+    }
+    out[..HEADER].copy_from_slice(&(len as u32).to_be_bytes());
     Ok(out)
 }
 
 /// A frame's body as a message, refused unless it parses exactly (no
 /// unknown fields) and keeps every limit.
-pub fn decode<T: DeserializeOwned + Validate>(body: &[u8]) -> Result<T, Error> {
+pub fn decode<T: DeserializeOwned + Serialize + Validate>(body: &[u8]) -> Result<T, Error> {
     if body.is_empty() || body.len() > MAX_FRAME {
         return Err(Error::FrameLength(body.len() as u64));
     }
     let msg: T = serde_json::from_slice(body).map_err(|e| Error::Malformed(e.to_string()))?;
     msg.validate()?;
+    // What's accepted must write back within a frame. serde's derived
+    // structs also accept the array form (`["p","s"]` for a SessionRef),
+    // which writes back larger; counting is cheaper than refusing it type
+    // by type, and catches any other way a message could grow.
+    let mut count = Limited::new(None);
+    if serde_json::to_writer(&mut count, &msg).is_err() {
+        return Err(Error::Invalid(
+            "larger than a frame when written back".into(),
+        ));
+    }
     Ok(msg)
+}
+
+/// A writer that stops at [`MAX_FRAME`] bytes, keeping them in `buf` if
+/// it has one (after whatever `buf` started with) or only counting.
+struct Limited {
+    buf: Option<Vec<u8>>,
+    len: usize,
+    over: bool,
+}
+
+impl Limited {
+    fn new(buf: Option<Vec<u8>>) -> Self {
+        Self {
+            buf,
+            len: 0,
+            over: false,
+        }
+    }
+}
+
+impl std::io::Write for Limited {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.len + data.len() > MAX_FRAME {
+            self.len += data.len();
+            self.over = true;
+            return Err(std::io::Error::other("larger than a frame"));
+        }
+        self.len += data.len();
+        if let Some(buf) = &mut self.buf {
+            buf.extend_from_slice(data);
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Splits a byte stream into frames' bodies. Bytes are pushed as they

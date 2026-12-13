@@ -61,7 +61,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::FrameLength(n) => write!(f, "a frame of {n} bytes"),
-            Error::TooLarge(n) => write!(f, "a message of {n} bytes is over the limit"),
+            Error::TooLarge(n) => write!(f, "a message of at least {n} bytes is over the limit"),
             Error::Malformed(e) => write!(f, "malformed message: {e}"),
             Error::Invalid(e) => write!(f, "invalid message: {e}"),
             Error::BadInvite(e) => write!(f, "not a pairing invite: {e}"),

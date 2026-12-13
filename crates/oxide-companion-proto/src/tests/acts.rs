@@ -234,3 +234,155 @@ fn scopes() {
     );
     assert_eq!(scope(SetMode { mode: "m".into() }), Scope::Modes);
 }
+
+#[test]
+fn every_field_of_every_act_kind_is_signed() {
+    // Each kind, then copies of it with one field changed to another valid
+    // value, verified against the original's signature.
+    let qa = |field: &str, values: &[&str]| FieldAnswer {
+        field: field.into(),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    };
+    let cases: Vec<(ActKind, Vec<ActKind>)> = vec![
+        (
+            ActKind::Answer {
+                request: "r".into(),
+                option: "o".into(),
+            },
+            vec![
+                ActKind::Answer {
+                    request: "r2".into(),
+                    option: "o".into(),
+                },
+                ActKind::Answer {
+                    request: "r".into(),
+                    option: "o2".into(),
+                },
+            ],
+        ),
+        (
+            ActKind::AnswerQuestion {
+                request: "q".into(),
+                answers: vec![qa("f", &["a"])],
+            },
+            vec![
+                ActKind::AnswerQuestion {
+                    request: "q2".into(),
+                    answers: vec![qa("f", &["a"])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![qa("g", &["a"])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![qa("f", &["b"])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![qa("f", &["a", "b"])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![qa("f", &[])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![qa("f", &["a"]), qa("g", &["a"])],
+                },
+                ActKind::AnswerQuestion {
+                    request: "q".into(),
+                    answers: vec![],
+                },
+            ],
+        ),
+        (
+            ActKind::Decline {
+                request: "q".into(),
+            },
+            vec![ActKind::Decline {
+                request: "q2".into(),
+            }],
+        ),
+        (
+            ActKind::Prompt {
+                text: "Carry on".into(),
+            },
+            vec![
+                ActKind::Prompt {
+                    text: "Carry on!".into(),
+                },
+                ActKind::Prompt {
+                    text: "carry on".into(),
+                },
+            ],
+        ),
+        (
+            ActKind::Stop {},
+            vec![ActKind::Decline {
+                request: "q".into(),
+            }],
+        ),
+        (
+            ActKind::SetModel {
+                value: "big".into(),
+            },
+            vec![
+                ActKind::SetModel {
+                    value: "small".into(),
+                },
+                ActKind::SetMode { mode: "big".into() },
+            ],
+        ),
+        (
+            ActKind::SetMode {
+                mode: "plan".into(),
+            },
+            vec![
+                ActKind::SetMode {
+                    mode: "auto".into(),
+                },
+                ActKind::SetModel {
+                    value: "plan".into(),
+                },
+            ],
+        ),
+        (
+            ActKind::NewSession {
+                project: "p1".into(),
+                agent: "agent".into(),
+            },
+            vec![
+                ActKind::NewSession {
+                    project: "p2".into(),
+                    agent: "agent".into(),
+                },
+                ActKind::NewSession {
+                    project: "p1".into(),
+                    agent: "other".into(),
+                },
+                // A string moved from one field to the other.
+                ActKind::NewSession {
+                    project: "p1a".into(),
+                    agent: "gent".into(),
+                },
+            ],
+        ),
+    ];
+    assert_eq!(cases.len(), kinds().len(), "a case for every kind");
+    let k = SoftwareKey::generate();
+    let act_key = spki(&k.point());
+    for (kind, changed) in cases {
+        let signed = sign(&k, act(kind.clone()), &MAC, &DEVICE).unwrap();
+        verify(&act_key, &MAC, &DEVICE, &signed).unwrap();
+        for other in changed {
+            let mut s = signed.clone();
+            s.act.kind = other.clone();
+            assert_eq!(
+                verify(&act_key, &MAC, &DEVICE, &s),
+                Err(Error::BadSignature),
+                "{kind:?} signed, then changed to {other:?}"
+            );
+        }
+    }
+}

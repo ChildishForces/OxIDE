@@ -541,3 +541,64 @@ fn a_batch_of_small_frames_is_read_in_linear_time() {
     r.push(&one[10..]).unwrap();
     assert_eq!(r.next_frame().unwrap().unwrap(), &one[4..]);
 }
+
+#[test]
+fn what_would_grow_past_a_frame_when_written_back_is_refused() {
+    // serde's derived structs also read the array form; a session written
+    // `["p","s"]` writes back as an object, 20 bytes larger.
+    let entry = |id: usize, text: &str| {
+        format!(r#"{{"id":{id},"body":{{"kind":"user","text":"{text}"}}}}"#)
+    };
+    let full = "x".repeat(MAX_TEXT);
+    let frame = |session: &str, filler: usize| {
+        format!(
+            r#"{{"type":"transcript","session":{session},"entries":[{},{},{},{}],"last":true}}"#,
+            entry(0, &full),
+            entry(1, &full),
+            entry(2, &full),
+            entry(3, &"x".repeat(filler)),
+        )
+    };
+    let array = r#"["p","s"]"#;
+    let object = r#"{"project":"p","session":"s"}"#;
+    // The array form at the limit is refused...
+    let json = frame(array, MAX_FRAME - frame(array, 0).len());
+    assert_eq!(json.len(), MAX_FRAME);
+    assert!(
+        matches!(decode::<ToPhone>(json.as_bytes()), Err(Error::Invalid(_))),
+        "accepted a frame that writes back larger"
+    );
+    // ...the object form at the limit isn't.
+    let json = frame(object, MAX_FRAME - frame(object, 0).len());
+    assert_eq!(json.len(), MAX_FRAME);
+    let msg = decode::<ToPhone>(json.as_bytes()).unwrap();
+    assert_eq!(encode(&msg).unwrap().len(), 4 + MAX_FRAME);
+    // A small message in the array form still reads, and writes back as
+    // an object.
+    let small = decode::<ToMac>(br#"{"type":"open","session":["p","s"]}"#).unwrap();
+    assert_eq!(
+        body(&encode(&small).unwrap()),
+        br#"{"type":"open","session":{"project":"p","session":"s"}}"#
+    );
+}
+
+#[test]
+fn a_page_far_over_a_frame_stops_being_written_at_the_limit() {
+    let page = ToPhone::Transcript {
+        session: session(),
+        entries: (0..64)
+            .map(|i| Entry {
+                id: i,
+                body: EntryBody::User {
+                    text: "x".repeat(MAX_TEXT),
+                },
+            })
+            .collect(),
+        last: true,
+    };
+    match encode(&page) {
+        // Stopped just past the limit, not after all 16 MiB.
+        Err(Error::TooLarge(n)) => assert!(n > MAX_FRAME && n < MAX_FRAME + MAX_TEXT + 64, "{n}"),
+        other => panic!("{other:?}"),
+    }
+}

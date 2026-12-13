@@ -166,14 +166,29 @@ fn a_phone_without_a_key_is_refused() {
 
 #[test]
 fn tls_1_2_is_refused() {
+    // Matching pins throughout, so only the version can be what's refused.
     let (mac, phone) = (key(), key());
-    let client = client_config_with(phone.clone(), pin(&mac), &[&rustls::version::TLS12]).unwrap();
-    let (p, m) = connect(server_config(mac, Some(vec![pin(&phone)])).unwrap(), client);
-    assert!(p.is_err() && m.is_err());
-    // And the Mac never offers it.
-    let server = server_config_with(key(), None, &[&rustls::version::TLS12]).unwrap();
-    let (p, m) = connect(server, client_config(phone, pin(&key())).unwrap());
-    assert!(p.is_err() && m.is_err());
+    let tls12: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
+    let version = |e: &str| e.contains("ProtocolVersion") || e.contains("protocol version");
+    // The control: the same keys over TLS 1.3 connect.
+    let (p, m) = connect(
+        server_config(mac.clone(), Some(vec![pin(&phone)])).unwrap(),
+        client_config(phone.clone(), pin(&mac)).unwrap(),
+    );
+    assert!(p.is_ok() && m.is_ok(), "{p:?} {m:?}");
+    // A phone offering only TLS 1.2 is refused for its version.
+    let client = client_config_with(phone.clone(), pin(&mac), tls12).unwrap();
+    let (p, m) = connect(
+        server_config(mac.clone(), Some(vec![pin(&phone)])).unwrap(),
+        client,
+    );
+    let (p, m) = (p.unwrap_err(), m.unwrap_err());
+    assert!(version(&p) || version(&m), "phone: {p}; Mac: {m}");
+    // And the phone refuses a Mac offering only TLS 1.2.
+    let server = server_config_with(mac.clone(), Some(vec![pin(&phone)]), tls12).unwrap();
+    let (p, m) = connect(server, client_config(phone, pin(&mac)).unwrap());
+    let (p, m) = (p.unwrap_err(), m.unwrap_err());
+    assert!(version(&p) || version(&m), "phone: {p}; Mac: {m}");
 }
 
 #[test]
