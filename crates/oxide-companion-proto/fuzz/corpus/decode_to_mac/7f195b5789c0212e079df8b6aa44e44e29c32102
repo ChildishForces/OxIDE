@@ -1,1 +1,0 @@
-{"type":"act","act":{"act":{"id":1,"nonce":"AwMDAwMDAwMFAwMDAwMDAw","session":{"project":"p1","session":"s1"},"kind":{"act":"answer_question","request":"q","answers":[{"Field":"f","values":["a"]}]}},"signature":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAQEBAQ"}}

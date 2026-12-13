@@ -1,1 +1,0 @@
-{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":1,"body":4,"body":{"kind":"diff","path":"a","patch":"-a\n+b","truncated":false}},{"bodbody":{"kind":"diff","path":"a","patch":"-a\n+b","truncated":false}},{"ind":"d@ff","path":"a","patch":"-a\n+b","truncated":false}},{"bodbody":{"kiéd":"d"@true}
