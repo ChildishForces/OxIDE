@@ -320,7 +320,25 @@ impl Workbench {
         version: u64,
         id: &str,
     ) -> Option<usize> {
-        let local = self.local_runner.all_of(editor, version, id);
+        let mut local = self.local_runner.all_of(editor, version, id);
+        // Not those a `noinspection` comment suppresses: only what the
+        // editor and Problems show is fixed (as `analysis::resolve` drops
+        // them, and a server's Fix all takes only those shown).
+        if let Some(path) = self.path_of(editor)
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && e.buffer.version() == version
+            && e.buffer.rope().chunks().any(|c| c.contains("noinspection"))
+        {
+            let rope = e.buffer.rope().clone();
+            let s = self
+                .analysis
+                .resolver
+                .suppressor_cached(&path, &rope, |w| w == id, None);
+            local.retain(|lf| {
+                let line = rope.byte_to_line(lf.range.start.min(rope.len_bytes()));
+                !s.suppressed(line, id)
+            });
+        }
         if local.is_empty() {
             return None;
         }
