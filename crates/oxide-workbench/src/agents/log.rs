@@ -1528,6 +1528,20 @@ impl Log {
         }
     }
 
+    /// The input tool call `id` was last given, here or in a subagent's
+    /// work.
+    pub fn call_input(&self, id: &str) -> Option<&Value> {
+        self.entries
+            .iter()
+            .rev()
+            .chain(self.children.values().flatten())
+            .find_map(|e| match e {
+                Entry::Tool { call, .. } if call.id == id => Some(call),
+                _ => None,
+            })
+            .and_then(|c| c.raw_input.as_ref())
+    }
+
     /// The subagent launched by `launch` hands its report back: it has
     /// ended (D-1091).
     pub fn hand_back(&mut self, launch: &str, report: Option<String>) {
