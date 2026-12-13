@@ -67,7 +67,7 @@ fn markers(path: &str) -> &'static [&'static str] {
         "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "m" | "mm" | "java" | "kt"
         | "kts" | "groovy" | "gradle" | "scala" | "go" | "swift" | "cs" | "js" | "jsx" | "mjs"
         | "cjs" | "ts" | "tsx" | "mts" | "cts" | "dart" | "zig" | "proto" | "wgsl" | "glsl"
-        | "vert" | "frag" | "metal" | "scss" | "less" | "jsonc" | "graphql" | "wit" => {
+        | "vert" | "frag" | "metal" | "scss" | "less" | "jsonc" | "wit" => {
             &["//", "/*"]
         }
         "php" => &["//", "/*", "#"],
@@ -75,7 +75,7 @@ fn markers(path: &str) -> &'static [&'static str] {
         "py" | "pyi" | "sh" | "bash" | "zsh" | "fish" | "rb" | "pl" | "pm" | "r" | "toml"
         | "yaml" | "yml" | "nix" | "tf" | "hcl" | "mk" | "cmake" | "ps1" | "psm1" | "conf"
         | "cfg" | "properties" | "bzl" | "star" | "just" | "jl" | "ex" | "exs" | "nim"
-        | "gitignore" | "env" | "dockerfile" => &["#"],
+        | "gitignore" | "env" | "dockerfile" | "graphql" | "gql" | "graphqls" => &["#"],
         "ini" => &[";", "#"],
         "sql" | "lua" | "hs" | "elm" | "ada" => &["--"],
         "lisp" | "el" | "clj" | "cljs" | "scm" | "asm" | "s" => &[";"],

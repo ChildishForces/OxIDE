@@ -205,6 +205,11 @@ fn a_component_inspects_and_acts() {
     assert_eq!(edits(&found[0]), [(0..14, String::new())]);
     let found = inspect_in(&ext.inspections[0], "/p/Makefile", heading);
     assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    // GraphQL's comments are `#` too, `//` isn't one.
+    let found = inspect_in(&ext.inspections[0], "/p/schema.graphql", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/q.gql", "// TODO x\n");
+    assert!(found.is_empty() || found[0].fixes.is_empty());
     let found = inspect_in(&ext.inspections[0], "/p/notes.txt", "// TODO x\n");
     assert_eq!(found.len(), 1);
     assert!(found[0].fixes.is_empty());
