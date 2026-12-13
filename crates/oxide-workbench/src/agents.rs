@@ -1138,6 +1138,7 @@ impl Chat {
                 timeout_ms,
             } => {
                 if !self.monitors.iter().any(|m| m.id == id) {
+                    self.monitors_dirty = true;
                     self.monitors.push(Monitor {
                         id,
                         description,
@@ -1148,7 +1149,19 @@ impl Chat {
                     });
                 }
             }
-            TaskEvent::Stopped(id) => self.monitors.retain(|m| m.id != id),
+            TaskEvent::Stopped(id) => {
+                let before = self.monitors.len();
+                self.monitors.retain(|m| m.id != id);
+                self.monitors_dirty |= self.monitors.len() != before;
+            }
+        }
+    }
+
+    /// The agent's process is gone, and its monitors with it.
+    fn drop_monitors(&mut self) {
+        if !self.monitors.is_empty() {
+            self.monitors.clear();
+            self.monitors_dirty = true;
         }
     }
 
@@ -1287,10 +1300,10 @@ struct Chat {
     assets: Vec<log::Asset>,
     assets_seen: u64,
     /// The monitors at work (the agent watching commands in the
-    /// background), the ones the pills show, and when the next times out
-    /// (a frame is asked for then).
+    /// background), whether the list changed since the pills showed it,
+    /// and when the next times out (a frame is asked for then).
     monitors: Vec<Monitor>,
-    shown_monitors: Vec<Monitor>,
+    monitors_dirty: bool,
     monitors_wake: Option<std::time::Instant>,
     /// The Changes sidebar; hidden by you; showing the last turn only;
     /// what it shows.
@@ -2107,6 +2120,9 @@ impl Agents {
             c.opening = None;
             c.needs_sign_in = false;
             c.loading = !c.record.id.is_empty();
+            // The old process (and its monitors) is gone; its exit won't
+            // be read, its runtime dropped.
+            c.drop_monitors();
         }
         self.panel_dirty = true;
     }
@@ -2412,6 +2428,16 @@ impl Agents {
     }
 
     /// Text added to a chat's prompt (a reference's Add to Message).
+    /// Chat `chat`'s composer: a key for it that outlives its index.
+    pub fn composer_of(&self, chat: usize) -> Option<WidgetId> {
+        self.chats.get(chat).map(|c| c.composer)
+    }
+
+    /// The chat whose composer `composer` is, if it's still open.
+    pub fn chat_of_composer(&self, composer: WidgetId) -> Option<usize> {
+        self.chats.iter().position(|c| c.composer == composer)
+    }
+
     pub fn insert_text(&mut self, tree: &mut WidgetTree, chat: usize, text: &str) {
         let Some(c) = self.chats.get(chat) else {
             return;
@@ -3077,7 +3103,7 @@ impl Agents {
             assets: Vec::new(),
             assets_seen: 0,
             monitors: Vec::new(),
-            shown_monitors: Vec::new(),
+            monitors_dirty: false,
             monitors_wake: None,
             pane: w.pane,
             pane_hidden: false,
@@ -4438,7 +4464,7 @@ impl Agents {
                     c.session = None;
                     c.opening = None;
                     // Its monitors ended with it.
-                    c.monitors.clear();
+                    c.drop_monitors();
                     c.loading = !c.record.id.is_empty();
                     c.log.end_turn();
                     c.log.push(Entry::Note {
@@ -6013,19 +6039,24 @@ impl Agents {
             tree.set_needs_layout();
         }
         // Monitors that timed out go; a frame comes when the next does.
-        let now = std::time::Instant::now();
-        c.monitors.retain(|m| m.expires.is_none_or(|e| e > now));
-        let next = c.monitors.iter().filter_map(|m| m.expires).min();
-        if next != c.monitors_wake {
-            c.monitors_wake = next;
-            if let Some(at) = next {
-                let f = tree.frame(c.pills);
-                tree.invalidate_at(f, at);
+        // Only when the list changed or one is due (D-367: not each frame).
+        let mut pills = false;
+        if c.monitors_dirty
+            || c.monitors_wake
+                .is_some_and(|w| w <= std::time::Instant::now())
+        {
+            let now = std::time::Instant::now();
+            c.monitors_dirty = false;
+            c.monitors.retain(|m| m.expires.is_none_or(|e| e > now));
+            let next = c.monitors.iter().filter_map(|m| m.expires).min();
+            if next != c.monitors_wake {
+                c.monitors_wake = next;
+                if let Some(at) = next {
+                    let f = tree.frame(c.pills);
+                    tree.invalidate_at(f, at);
+                }
             }
-        }
-        let mut pills = c.monitors != c.shown_monitors;
-        if pills {
-            c.shown_monitors = c.monitors.clone();
+            pills = true;
         }
         if c.assets_seen != c.log.version {
             c.assets_seen = c.log.version;
@@ -8735,12 +8766,25 @@ mod tests {
         assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
         // Timed out.
         agents.chats[0].monitors[0].expires = Some(std::time::Instant::now());
+        agents.chats[0].monitors_wake = agents.chats[0].monitors[0].expires;
         assert!(pills(&mut agents, &mut tree).is_empty());
         // A loaded session's history: its monitors ended with its process.
         agents.chats[0].loading = true;
         watch(&mut agents, "c4", "t4", None);
         agents.chats[0].loading = false;
         assert!(pills(&mut agents, &mut tree).is_empty());
+        // Restarted (a new API key): the old process's monitors go too,
+        // though its exit is never read.
+        watch(&mut agents, "c6", "t6", None);
+        assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
+        agents.restart(0);
+        assert!(pills(&mut agents, &mut tree).is_empty());
+        agents.chats[0].loading = false;
+        agents.chats[0].session = Some("s".into());
+        // A menu's chat is its composer, still found once chats before
+        // it close.
+        let key = agents.composer_of(0).unwrap();
+        assert_eq!(agents.chat_of_composer(key), Some(0));
         // The agent stopped: its monitors with it.
         watch(&mut agents, "c5", "t5", None);
         assert_eq!(pills(&mut agents, &mut tree), ["1 Monitor"]);
