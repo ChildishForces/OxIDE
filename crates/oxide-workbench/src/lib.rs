@@ -47827,6 +47827,39 @@ but your token has only been granted the: ['repo'] scopes."
     /// Type Info, with their keys, and never among the tool windows.
     /// A Tools menu between Run and Git, with Save as Live Template, as
     /// IntelliJ's (D-629); installing twice adds it once.
+    /// An Inspect Code run keeps its own profile when the window's
+    /// changes: one started with the window's gets its own once the window
+    /// switches to another, and none again once it's back.
+    #[test]
+    fn an_inspect_run_keeps_its_profile_when_the_window_s_changes() {
+        let (mut tree, mut wb, _dir) = bench();
+        let mut store = inspections::Store::from_settings(&wb.settings);
+        store.ide.push(inspections::Profile::named("Other"));
+        store.write(&mut wb.settings);
+        let req = inspect_code::InspectRequest {
+            scope: inspect_code::InspectScope::Project,
+            tests: true,
+            profile: store.current.clone(),
+            only: None,
+            cleanup: false,
+            then_save: None,
+        };
+        wb.start_inspection(&mut tree, req);
+        let id = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver_id;
+        let own = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver.is_some();
+        assert!(!own(&wb));
+        let first = id(&wb);
+        let mut other = store.clone();
+        other.current = "Other".into();
+        other.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(own(&wb), "the run's own profile, not the window's new one");
+        assert_ne!(id(&wb), first);
+        store.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(!own(&wb));
+    }
+
     #[test]
     fn tools_menu_sits_between_run_and_git() {
         let (_tree, wb, _dir) = bench();

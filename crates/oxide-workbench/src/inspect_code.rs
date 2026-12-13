@@ -145,6 +145,9 @@ pub(crate) struct InspectRun {
     pub resolver_id: u64,
     /// Reported before OxIDE's own inspections of every file finished.
     incomplete: bool,
+    /// Files whose own checks failed (a plugin's call), and the first
+    /// reason: not counted as clean.
+    failed: Option<(usize, String)>,
     host: Option<WidgetId>,
     since: Instant,
     saved_at: Option<Instant>,
@@ -652,8 +655,7 @@ impl Workbench {
             "Inspecting code"
         };
         self.inspect_status = Some(format!("{what}: finding files…"));
-        let resolver = (Store::from_settings(&self.settings).current != req.profile)
-            .then(|| std::rc::Rc::new(self.run_resolver(&req)));
+        let resolver = self.own_run_resolver(&req);
         self.inspect_run = Some(InspectRun {
             req,
             stage: Stage::Collecting,
@@ -665,6 +667,7 @@ impl Workbench {
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
+            failed: None,
             host: None,
             since: Instant::now(),
             saved_at: None,
@@ -846,23 +849,40 @@ impl Workbench {
                 let local_done = run.editors.iter().all(|(e, p)| {
                     !self.local_runner.inspects(p) || self.local_runner.current(tree, *e)
                 });
-                let ready = quiet
+                let servers_ready = quiet
                     && run.repulled
-                    && local_done
                     && run
                         .editors
                         .iter()
                         .all(|(e, _)| self.analysis.diagnostics_ready(*e).unwrap_or(true));
+                let ready = servers_ready && local_done;
                 // Servers get SERVER_WAIT; OxIDE's own inspections are
                 // waited for (each run is bounded: a plugin's by its
                 // deadline), up to LOCAL_WAIT, after which the report says
                 // it's incomplete.
                 let local_waited = !local_done && waited < LOCAL_WAIT;
                 if !ready && (waited < SERVER_WAIT || local_waited) {
-                    self.wake_inspection_later(tree);
+                    if servers_ready || waited >= SERVER_WAIT {
+                        // Only OxIDE's own are left: each run wakes the
+                        // window when it finishes, so no polling, just
+                        // the deadline.
+                        tree.invalidate_at(
+                            oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                            Instant::now() + LOCAL_WAIT.saturating_sub(waited),
+                        );
+                    } else {
+                        self.wake_inspection_later(tree);
+                    }
                     return true;
                 }
                 run.incomplete = !local_done;
+                let failures: Vec<&[String]> = run
+                    .editors
+                    .iter()
+                    .map(|(e, _)| self.local_runner.failures(*e))
+                    .filter(|f| !f.is_empty())
+                    .collect();
+                run.failed = failures.first().map(|f| (failures.len(), f[0].clone()));
                 if run.req.cleanup {
                     run.queue = run.editors.iter().map(|(e, _)| *e).collect();
                     run.stage = Stage::Cleaning;
@@ -887,10 +907,12 @@ impl Workbench {
                     1 => "1 problem".to_string(),
                     n => format!("{n} problems"),
                 };
-                self.notice = Some(if run.incomplete {
-                    format!("Inspection incomplete (some files weren't inspected in time): {found}")
-                } else {
-                    format!("Inspection finished: {found}")
+                self.notice = Some(match (&run.failed, run.incomplete) {
+                    (Some(f), _) => format!("Inspection incomplete ({}): {found}", failed_note(f)),
+                    (None, true) => format!(
+                        "Inspection incomplete (some files weren't inspected in time): {found}"
+                    ),
+                    (None, false) => format!("Inspection finished: {found}"),
                 });
                 false
             }
@@ -958,20 +980,25 @@ impl Workbench {
 
     /// The settings changed: a run's profile as they have it now, and a new
     /// id, so its files are inspected again with it.
+    ///
+    /// Every run, including one that started with the window's profile:
+    /// if the window's has changed to another, the run's own is needed
+    /// now, and if it changed to the run's, none is.
     pub(crate) fn refresh_run_profile(&mut self) {
-        let Some(req) = self
-            .inspect_run
-            .as_ref()
-            .filter(|r| r.resolver.is_some())
-            .map(|r| r.req.clone())
-        else {
+        let Some(req) = self.inspect_run.as_ref().map(|r| r.req.clone()) else {
             return;
         };
-        let resolver = std::rc::Rc::new(self.run_resolver(&req));
+        let resolver = self.own_run_resolver(&req);
         if let Some(run) = &mut self.inspect_run {
-            run.resolver = Some(resolver);
+            run.resolver = resolver;
             run.resolver_id = next_run_id();
         }
+    }
+
+    /// The run's own profile, when it isn't the window's.
+    fn own_run_resolver(&self, req: &InspectRequest) -> Option<std::rc::Rc<Resolver>> {
+        (Store::from_settings(&self.settings).current != req.profile)
+            .then(|| std::rc::Rc::new(self.run_resolver(req)))
     }
 
     /// The run's profile, for resolving its problems.
@@ -1151,10 +1178,28 @@ impl Workbench {
         }
         self.inspect_status = None;
         let n = run.fixed;
-        self.notice = Some(match n {
-            0 => "Code Cleanup: nothing to clean up".into(),
-            1 => "Code Cleanup: 1 problem fixed".into(),
-            n => format!("Code Cleanup: {n} problems fixed"),
+        let fixed = match n {
+            0 => "nothing to clean up".to_string(),
+            1 => "1 problem fixed".into(),
+            n => format!("{n} problems fixed"),
+        };
+        // Files whose own inspections didn't finish in time weren't
+        // cleaned up: said apart from what was fixed.
+        let why = match (&run.failed, run.incomplete) {
+            (Some(f), _) => Some(failed_note(f)),
+            (None, true) => Some("some files weren't inspected in time".to_string()),
+            (None, false) => None,
+        };
+        self.notice = Some(match why {
+            Some(why) => {
+                let fixed = if n == 0 {
+                    "nothing fixed".to_string()
+                } else {
+                    fixed
+                };
+                format!("Code Cleanup incomplete ({why}): {fixed}")
+            }
+            None => format!("Code Cleanup: {fixed}"),
         });
         if let Some((reformat, imports)) = run.req.then_save {
             let editors: Vec<WidgetId> = run.editors.iter().map(|(e, _)| *e).collect();
@@ -1226,6 +1271,18 @@ pub struct InspectionResults {
     /// "Project Default on Project 'app'".
     pub title: String,
     pub items: Vec<crate::problems::InspectionItem>,
+}
+
+/// What a run says of files whose checks failed: how many, and the
+/// first reason.
+fn failed_note((n, why): &(usize, String)) -> String {
+    let files = if *n == 1 { "1 file" } else { "files" };
+    let count = if *n == 1 {
+        String::new()
+    } else {
+        format!("{n} ")
+    };
+    format!("checks failed on {count}{files}: {why}")
 }
 
 #[cfg(test)]
