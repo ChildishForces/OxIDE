@@ -1,5 +1,7 @@
 // OxIDE's plugin interface, v1 (ADR 0018, D-380). 1.1 adds the world
-// `annotator` (D-1797046249); a component made for 1.0 still loads.
+// `annotator` (D-1797046249); 1.2 adds `host.plugin-active`. It grows by
+// new worlds, interfaces, types and functions only (ADR 0025 B1), so a
+// component made for an earlier 1.x still loads.
 //
 // A plugin's code is a WebAssembly component. The host owns all state and
 // calls in with plain data; a plugin calls back only through `host`. It
@@ -7,7 +9,7 @@
 // a language server) are data in its `plugin.toml`, not code.
 //
 // Positions are UTF-8 byte offsets into the text given.
-package oxide:plugin@1.1.0;
+package oxide:plugin@1.2.0;
 
 interface types {
     enum severity {
@@ -78,6 +80,14 @@ interface types {
 interface host {
     /// Write to OxIDE's log (stderr).
     log: func(message: string);
+
+    /// Whether the plugin `id` was loaded with this one (1.2): installed,
+    /// turned on, made for this OxIDE, the plugins it requires loaded, and
+    /// its component (if it has one) a WebAssembly component. Whether
+    /// that component compiles and runs is found only when it's called,
+    /// so a call to it may still fail. For features that work with
+    /// another plugin when it's there (name it in `optional_depends`).
+    plugin-active: func(id: string) -> bool;
 }
 
 world plugin {

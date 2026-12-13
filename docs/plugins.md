@@ -41,12 +41,16 @@ vendor = "You"              # who publishes it
 homepage = "https://example.com/zig-plugin"  # http(s) only
 license = "MIT OR Apache-2.0"  # an SPDX expression
 icon = "icon.svg"           # an SVG in its folder, shown at 32 px
+depends = ["lsp-tools"]     # plugins it needs: it doesn't load without them
+optional_depends = ["rainbow-brackets"]  # plugins it works with if they're there
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
 ```
 
 Unknown keys are errors, so a misspelling is reported in Settings ▸ Plugins rather than ignored.
+
+A plugin with `depends` loads only if each plugin named is installed, turned on and loads itself; otherwise Settings ▸ Plugins lists it with the reason ("needs Zig, which is turned off"). Turning it on turns on the plugins it needs too. `optional_depends` never stops it loading. Either way, it loads after the plugins it names, so their color keys and keymaps come first, and its code can ask whether one is there with `host.plugin-active(id)`.
 
 `oxide` is a version requirement, as Cargo writes them: `">=0.3"`, or `">=0.3, <0.5"` for a range. A release candidate counts as its release (`0.3.0-rc.1` meets `>=0.3`). A plugin made for another OxIDE isn't loaded: Settings ▸ Plugins lists it with the reason ("needs OxIDE >=0.3; this is 0.2.5"), and Install from Disk refuses it, keeping the version already installed.
 
@@ -256,12 +260,12 @@ Each is a catalogue (`language`, `name`, `[messages]` mapping English text to it
 
 ## Code: a WebAssembly component
 
-Code implements one or both of the worlds in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.1.0`). The world `plugin` has inspections and actions:
+Code implements one or both of the worlds in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.2.0`). The world `plugin` has inspections and actions:
 
 ```wit
 export inspect: func(inspection: string, path: string, text: string) -> list<problem>;
 export run-action: func(action: string, context: action-context) -> result<action-result, string>;
-import host;   // log(message)
+import host;   // log(message), plugin-active(id) (1.2)
 ```
 
 The world `annotator` (1.1) has annotators:
@@ -271,7 +275,7 @@ export annotate: func(annotator: string, context: annotate-context) -> list<anno
 import host;
 ```
 
-A component made for 1.0 still loads. To implement both worlds, make a world of your own that includes them (`world mine { include plugin; include annotator; }`). OxIDE calls each world through an instance of its own, so the two don't share state.
+A component made for an earlier 1.x still loads: the interface only grows by new worlds, types and functions. To implement both worlds, make a world of your own that includes them (`world mine { include plugin; include annotator; }`). OxIDE calls each world through an instance of its own, so the two don't share state.
 
 - **Positions:** byte offsets (UTF-8) into the text given.
 - **Problems:** a range, a severity (`error`, `warning`, `weak-warning`) and a message. Weak warnings show as warnings for now.

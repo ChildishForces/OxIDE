@@ -35,15 +35,31 @@ pub struct Plugin {
     /// manifest: one snapshot of the plugin for every window.
     pub component: Option<host::ComponentBytes>,
     pub enabled: bool,
-    /// Why it doesn't work with this OxIDE (its `oxide` range), if it
-    /// doesn't: listed with the reason, never loaded.
-    pub incompatible: Option<String>,
+    /// Why it can't load though it's turned on, if it can't: made for
+    /// another OxIDE (its `oxide` range), or a plugin it `depends` on is
+    /// missing, off or can't load itself. Listed with the reason, never
+    /// loaded.
+    pub unavailable: Option<String>,
+    /// Whether `unavailable` is only for a plugin it requires: turning
+    /// those on may help, unlike its own failure (another OxIDE's, its
+    /// component).
+    pub by_dependency: bool,
 }
 
 impl Plugin {
-    /// Whether it loads: turned on, and made for this OxIDE.
+    /// Whether it loads: turned on, its manifest read, made for this
+    /// OxIDE, and the plugins it depends on load.
     pub fn active(&self) -> bool {
-        self.enabled && self.incompatible.is_none()
+        self.enabled && self.unavailable.is_none() && self.manifest.is_ok()
+    }
+
+    /// The ids of the plugins it depends on (required ones), and those it
+    /// loads after if they're there (optional ones).
+    fn depends(&self) -> (&[String], &[String]) {
+        match &self.manifest {
+            Ok(m) => (&m.depends, &m.optional_depends),
+            Err(_) => (&[], &[]),
+        }
     }
 
     /// Its id: the manifest's, else its folder's name.
@@ -109,30 +125,195 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 manifest,
                 component: None,
                 enabled: true,
-                incompatible: None,
+                unavailable: None,
+                by_dependency: false,
             };
             let id = p.id();
             if found.iter().any(|f| f.id() == id) {
                 continue;
             }
             p.enabled = !state.disabled.contains(&id);
-            p.incompatible = p
+            p.unavailable = p
                 .manifest
                 .as_ref()
                 .ok()
                 .and_then(|m| m.incompatible_with(manifest::oxide_version()));
-            // An active plugin's code, read now with its manifest (a
-            // disabled one is found again when it's turned on).
-            if p.active()
-                && let Ok(m) = &p.manifest
-                && let Some(c) = &m.component
-            {
-                p.component = Some(host::ComponentBytes::read(&p.dir.join(c)));
-            }
             found.push(p);
         }
     }
+    // The code of each plugin that would load, read now with its manifest
+    // (a disabled one is found again when it's turned on). One that can't
+    // be read, or isn't a component, makes the plugin unavailable before
+    // dependencies are settled, so the plugins that require it can't load
+    // either and `plugin-active` says so.
+    for p in &mut found {
+        if p.active()
+            && let Ok(m) = &p.manifest
+            && let Some(c) = &m.component
+        {
+            let bytes = host::ComponentBytes::read(&p.dir.join(c));
+            match bytes.error() {
+                Some(e) => p.unavailable = Some(format!("its component can't load: {e}")),
+                None => p.component = Some(bytes),
+            }
+        }
+    }
+    let mut found = with_dependencies(found);
+    // Those that turned out not to load keep no code.
+    for p in &mut found {
+        if !p.active() {
+            p.component = None;
+        }
+    }
     found
+}
+
+/// `found` with dependencies settled (IntelliJ's `<depends>`): a plugin
+/// whose required plugin is missing, turned off or can't load can't load
+/// either (through chains of them), with the reason; and plugins in an
+/// order where each comes after those it depends on, required or
+/// optional, so a plugin's contributions are there before its
+/// dependents' (the first to give a color key or keymap owns it).
+/// Otherwise the order found is kept. A cycle keeps its members' order.
+fn with_dependencies(mut found: Vec<Plugin>) -> Vec<Plugin> {
+    loop {
+        let mut changed = false;
+        for i in 0..found.len() {
+            if !found[i].active() {
+                continue;
+            }
+            let why = found[i].depends().0.iter().find_map(|dep| {
+                match found.iter().find(|f| f.id() == *dep) {
+                    None => Some(format!("needs the plugin {dep}, which isn't installed")),
+                    Some(d) if !d.enabled => Some(format!(
+                        "needs {}, which is turned off",
+                        d.manifest
+                            .as_ref()
+                            .map_or(dep.as_str(), |m| m.name.as_str())
+                    )),
+                    Some(d) if !d.active() => Some(format!(
+                        "needs {}, which can't load",
+                        d.manifest
+                            .as_ref()
+                            .map_or(dep.as_str(), |m| m.name.as_str())
+                    )),
+                    Some(_) => None,
+                }
+            });
+            if why.is_some() {
+                found[i].unavailable = why;
+                found[i].by_dependency = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Each after what it depends on: Tarjan's strongly connected
+    // components, walked depth-first in the order found, come out
+    // dependencies first; a cycle is one component, whose members keep
+    // the order they were found in.
+    let ids: Vec<String> = found.iter().map(Plugin::id).collect();
+    let edges: Vec<Vec<usize>> = found
+        .iter()
+        .map(|p| {
+            let (required, optional) = p.depends();
+            required
+                .iter()
+                .chain(optional)
+                .filter_map(|dep| ids.iter().position(|id| id == dep))
+                .collect()
+        })
+        .collect();
+    let order = dependency_order(&edges);
+    let mut slots: Vec<Option<Plugin>> = found.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// The nodes of the graph `edges` (`i` depends on each of `edges[i]`)
+/// in an order where each comes after what it depends on, starting from
+/// node 0, then 1, …; the members of a cycle stay in index order, after
+/// whatever the cycle depends on.
+fn dependency_order(edges: &[Vec<usize>]) -> Vec<usize> {
+    struct Tarjan<'a> {
+        edges: &'a [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        order: Vec<usize>,
+    }
+    impl Tarjan<'_> {
+        fn visit(&mut self, v: usize) {
+            self.index[v] = Some(self.next);
+            self.low[v] = self.next;
+            self.next += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.edges[v] {
+                match self.index[w] {
+                    None => {
+                        self.visit(w);
+                        self.low[v] = self.low[v].min(self.low[w]);
+                    }
+                    Some(iw) if self.on_stack[w] => self.low[v] = self.low[v].min(iw),
+                    Some(_) => {}
+                }
+            }
+            if Some(self.low[v]) == self.index[v] {
+                let mut component = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                component.sort_unstable();
+                self.order.extend(component);
+            }
+        }
+    }
+    let n = edges.len();
+    let mut t = Tarjan {
+        edges,
+        index: vec![None; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        next: 0,
+        order: Vec::with_capacity(n),
+    };
+    for v in 0..n {
+        if t.index[v].is_none() {
+            t.visit(v);
+        }
+    }
+    t.order
+}
+
+/// The ids of the plugins `id` requires, through chains of them, that
+/// are turned off: turning `id` on turns them on too (IntelliJ offers
+/// the same).
+pub fn required_off(plugins: &[Plugin], id: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut todo = vec![id.to_string()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(next) = todo.pop() {
+        if !seen.insert(next.clone()) {
+            continue;
+        }
+        let Some(p) = plugins.iter().find(|p| p.id() == next) else {
+            continue;
+        };
+        if next != id && !p.enabled {
+            out.push(next.clone());
+        }
+        todo.extend(p.depends().0.iter().cloned());
+    }
+    out
 }
 
 /// Which plugins are turned off (`plugins.json` in the data folder).
@@ -609,12 +790,21 @@ pub fn extensions_cached_in(
 ) -> oxide_workbench::extensions::Extensions {
     use oxide_workbench::extensions::*;
     let mut out = Extensions::default();
+    let active: Arc<std::collections::HashSet<String>> = Arc::new(
+        plugins
+            .iter()
+            .filter(|p| p.active())
+            .map(Plugin::id)
+            .collect(),
+    );
     for p in plugins.iter().filter(|p| p.active()) {
         let Ok(m) = &p.manifest else { continue };
         let Some(bytes) = &p.component else {
             continue;
         };
-        let code = Arc::new(host::Code::new(&m.id, bytes.clone(), cache.clone()));
+        let code = Arc::new(
+            host::Code::new(&m.id, bytes.clone(), cache.clone()).with_active(active.clone()),
+        );
         for i in &m.inspections {
             let (code, id) = (code.clone(), i.id.clone());
             out.inspections.push(InspectionContribution {

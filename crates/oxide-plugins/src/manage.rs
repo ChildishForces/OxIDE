@@ -30,9 +30,16 @@ impl Manager {
     /// The plugins' rows, their icons read only if `icons`.
     fn rows(&self, icons: bool) -> Vec<PluginInfo> {
         let installed = self.installed_dir();
-
-        self.plugins()
-            .into_iter()
+        let plugins = self.plugins();
+        let name_of = |id: &str| {
+            plugins
+                .iter()
+                .find(|p| p.id() == id)
+                .and_then(|p| p.manifest.as_ref().ok())
+                .map_or(id.to_string(), |m| m.name.clone())
+        };
+        plugins
+            .iter()
             .map(|p| {
                 let (name, version, description) = match &p.manifest {
                     Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
@@ -51,14 +58,13 @@ impl Manager {
                         .and_then(|m| m.icon.as_ref())
                         .filter(|_| icons)
                         .and_then(|i| read_icon(&p.dir, i)),
-                    contributes: summary(&p),
-                    error: p
-                        .manifest
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .or(p.incompatible.clone()),
+                    contributes: summary(p),
+                    error: p.manifest.as_ref().err().cloned().or(p.unavailable.clone()),
                     enabled: p.enabled,
+                    requires_off: requires_off(&plugins, p)
+                        .iter()
+                        .map(|id| name_of(id))
+                        .collect(),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
                 }
@@ -110,6 +116,9 @@ pub fn summary(p: &Plugin) -> String {
     if !m.annotators.is_empty() {
         parts.push(n(m.annotators.len(), "annotator", "annotators"));
     }
+    if !m.depends.is_empty() {
+        parts.push(format!("requires {}", m.depends.join(", ")));
+    }
     parts.join(" · ")
 }
 
@@ -126,6 +135,10 @@ impl PluginManager for Manager {
         let mut s = State::load();
         if enabled {
             s.disabled.remove(id);
+            // What it requires, turned on with it.
+            for dep in crate::required_off(&self.plugins(), id) {
+                s.disabled.remove(&dep);
+            }
         } else {
             s.disabled.insert(id.to_string());
         }
@@ -236,6 +249,17 @@ fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= ICON_LIMIT).then_some(bytes)
+}
+
+/// The turned-off plugins `p` requires, by id: only when its own failure
+/// isn't what stops it, since turning those on can't make a plugin made
+/// for another OxIDE, or with a broken component, load.
+fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Vec<String> {
+    if p.unavailable.is_none() || p.by_dependency {
+        crate::required_off(plugins, &p.id())
+    } else {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +384,34 @@ mod tests {
         assert!(list[0].removable);
         m.remove("demo").unwrap();
         assert!(m.list().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A plugin stopped only by a turned-off plugin it requires names it
+    /// (turning it on is the remedy); one that can't load anyway doesn't.
+    #[test]
+    fn only_a_dependency_s_failure_names_what_to_turn_on() {
+        let base = std::env::temp_dir().join(format!("oxide-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let write = |id: &str, extra: &str| {
+            std::fs::create_dir_all(base.join(id)).unwrap();
+            std::fs::write(
+                base.join(id).join("plugin.toml"),
+                format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\n{extra}"),
+            )
+            .unwrap();
+        };
+        write("base", "");
+        write("child", "depends = [\"base\"]\n");
+        write("future", "oxide = \">=999\"\ndepends = [\"base\"]\n");
+        crate::manifest::set_oxide_version("0.2.5");
+        let state = State {
+            disabled: ["base".to_string()].into(),
+        };
+        let found = discover(std::slice::from_ref(&base), &state);
+        let off = |id: &str| requires_off(&found, found.iter().find(|p| p.id() == id).unwrap());
+        assert_eq!(off("child"), ["base"]);
+        assert!(off("future").is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 

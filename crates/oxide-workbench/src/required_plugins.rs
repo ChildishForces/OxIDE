@@ -33,7 +33,9 @@ pub fn required(root: &Path) -> Vec<String> {
 pub struct Missing {
     /// The ids not installed.
     pub absent: Vec<String>,
-    /// Those turned off (id, name): turning them on is the remedy.
+    /// Those turned off, or on but needing plugins that are off (id, what
+    /// to say): turning them on, which turns on what they need, is the
+    /// remedy.
     pub off: Vec<(String, String)>,
     /// Those that can't load whether on or not (name, why): made for
     /// another OxIDE, or a broken manifest. Another version is the remedy.
@@ -46,6 +48,10 @@ pub fn missing(required: &[String], installed: &[PluginInfo]) -> Missing {
     for id in required {
         match installed.iter().find(|p| p.id == *id) {
             None => m.absent.push(id.clone()),
+            Some(p) if p.enabled && !p.requires_off.is_empty() => m.off.push((
+                p.id.clone(),
+                format!("{} (needs {})", p.name, p.requires_off.join(", ")),
+            )),
             Some(p) if p.error.is_some() => m
                 .broken
                 .push((p.name.clone(), p.error.clone().unwrap_or_default())),
@@ -89,6 +95,7 @@ mod tests {
             contributes: String::new(),
             error: None,
             enabled,
+            requires_off: Vec::new(),
             removable: true,
             folder: "/p".into(),
         }
@@ -114,6 +121,16 @@ mod tests {
         let n = notice(&m).unwrap();
         assert!(n.contains("Turned off: zig plugin") && n.contains("Not installed: gleam"));
         assert!(notice(&Missing::default()).is_none());
+        // On, but a plugin it needs is off: turning it on turns that on.
+        let mut child = info("ok", true);
+        child.error = Some("needs Base, which is turned off".into());
+        child.requires_off = vec!["Base".into()];
+        let m = missing(&["ok".into()], &[child]);
+        assert_eq!(
+            m.off,
+            [("ok".to_string(), "ok plugin (needs Base)".to_string())]
+        );
+        assert!(m.broken.is_empty());
         // On, but made for another OxIDE: it can't load, and turning it on
         // wouldn't help, whether it's on or off.
         for enabled in [true, false] {

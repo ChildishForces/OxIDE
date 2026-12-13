@@ -35,6 +35,9 @@ pub struct PluginInfo {
     /// Why it can't load.
     pub error: Option<String>,
     pub enabled: bool,
+    /// The names of the plugins it requires (through chains of them) that
+    /// are turned off: turning it on turns them on too.
+    pub requires_off: Vec<String>,
     /// Installed in the data folder (not a development path): it can be
     /// removed.
     pub removable: bool,
@@ -559,6 +562,7 @@ mod tests {
             contributes: "Zig language, with zls".into(),
             error: None,
             enabled: true,
+            requires_off: Vec::new(),
             removable: true,
             folder: "/p/zig".into(),
         });

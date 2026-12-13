@@ -11,6 +11,7 @@
 //! homepage = "https://example.com/zig-plugin"
 //! license = "Apache-2.0"
 //! icon = "icon.svg"
+//! depends = ["lsp-tools"]
 //!
 //! [[language]]
 //! id = "zig"
@@ -60,6 +61,14 @@ pub struct Manifest {
     /// `pluginIcon.svg`; drawn at 32 px).
     #[serde(default)]
     pub icon: Option<String>,
+    /// Plugins it needs (their ids): it doesn't load unless they do
+    /// (IntelliJ's `<depends>`), and loads after them.
+    #[serde(default)]
+    pub depends: Vec<String>,
+    /// Plugins it loads after if they're there, and can ask about from
+    /// its code (`host.plugin-active`); it loads without them.
+    #[serde(default)]
+    pub optional_depends: Vec<String>,
     /// Its WebAssembly component (inspections and actions), if it has code.
     #[serde(default)]
     pub component: Option<String>,
@@ -381,6 +390,14 @@ impl Manifest {
             semver::VersionReq::parse(r)
                 .map_err(|e| format!("oxide {r:?} isn't a version requirement: {e}"))?;
         }
+        if let Some(d) = self
+            .depends
+            .iter()
+            .chain(&self.optional_depends)
+            .find(|d| !ok_id(d) || **d == self.id)
+        {
+            return Err(format!("depends on {d:?}: another plugin's id"));
+        }
         if let Some(h) = &self.homepage
             && !(h.starts_with("https://") || h.starts_with("http://"))
         {
@@ -542,6 +559,25 @@ settings = { enable_snippets = true }
             .unwrap_err()
             .contains("keyword")
         );
+    }
+
+    #[test]
+    fn dependencies_read_and_are_checked() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\n";
+        let m = Manifest::parse(&format!(
+            "{base}depends = [\"a\"]\noptional_depends = [\"b.c\"]\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            (m.depends, m.optional_depends),
+            (vec!["a".to_string()], vec!["b.c".to_string()])
+        );
+        assert!(
+            Manifest::parse(&format!("{base}depends = [\"x\"]\n"))
+                .unwrap_err()
+                .contains("depends")
+        );
+        assert!(Manifest::parse(&format!("{base}optional_depends = [\"Bad\"]\n")).is_err());
     }
 
     #[test]

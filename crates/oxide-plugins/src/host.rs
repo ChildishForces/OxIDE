@@ -89,6 +89,8 @@ struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     plugin: String,
+    /// The plugins loaded with it (`host.plugin-active`).
+    active: Arc<std::collections::HashSet<String>>,
 }
 
 impl WasiView for State {
@@ -106,6 +108,10 @@ impl oxide::plugin::host::Host for State {
     fn log(&mut self, message: String) {
         eprintln!("plugin {}: {message}", self.plugin);
     }
+
+    fn plugin_active(&mut self, id: String) -> bool {
+        self.active.contains(&id)
+    }
 }
 
 /// A component's bytes, or why they couldn't be read: read once, when
@@ -116,10 +122,29 @@ impl oxide::plugin::host::Host for State {
 pub struct ComponentBytes(Arc<Result<Vec<u8>, String>>);
 
 impl ComponentBytes {
+    /// The file's bytes, or why they aren't a component: it can't be read,
+    /// or it isn't a WebAssembly component (a core module, or no WASM at
+    /// all). Whether it compiles is found when it's first used.
     pub fn read(file: &std::path::Path) -> Self {
         Self(Arc::new(
-            std::fs::read(file).map_err(|e| format!("{}: {e}", file.display())),
+            std::fs::read(file)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    // `\0asm`, then a component's version and layer (a core
+                    // module's layer is 0).
+                    if b.len() >= 8 && b[..4] == *b"\0asm" && b[6..8] == [1, 0] {
+                        Ok(b)
+                    } else {
+                        Err("not a WebAssembly component".to_string())
+                    }
+                })
+                .map_err(|e| format!("{}: {e}", file.display())),
         ))
+    }
+
+    /// Why it can't run, if it can't.
+    pub fn error(&self) -> Option<&str> {
+        self.0.as_ref().as_ref().err().map(String::as_str)
     }
 }
 
@@ -140,6 +165,8 @@ pub struct Code {
     /// since (it applies after Apply Now).
     bytes: ComponentBytes,
     cache: Option<PathBuf>,
+    /// The plugins loaded with it, for `host.plugin-active`.
+    active: Arc<std::collections::HashSet<String>>,
     /// The component, compiled or loaded once for every world.
     component: Mutex<Option<Result<Component, String>>>,
     plugin_world: Mutex<Loaded<PluginPre<State>, Plugin>>,
@@ -172,10 +199,18 @@ impl Code {
             plugin: plugin.to_string(),
             bytes,
             cache,
+            active: Arc::default(),
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
             annotator_world: Mutex::new(Loaded::default()),
         }
+    }
+
+    /// The plugins loaded with it, which `host.plugin-active` answers
+    /// about.
+    pub fn with_active(mut self, active: Arc<std::collections::HashSet<String>>) -> Self {
+        self.active = active;
+        self
     }
 
     /// The component, compiled (or loaded from the cache) on first use.
@@ -275,6 +310,7 @@ impl Code {
                     wasi: WasiCtx::builder().build(),
                     table: ResourceTable::new(),
                     plugin: self.plugin.clone(),
+                    active: self.active.clone(),
                 },
             );
             store.set_epoch_deadline(ticks);
@@ -325,5 +361,24 @@ impl Code {
             |pre, store| pre.instantiate(store),
             |a, s| a.call_annotate(s, annotator, context),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `host.plugin-active` answers from the plugins loaded with it.
+    #[test]
+    fn plugin_active_answers_from_the_loaded_plugins() {
+        use oxide::plugin::host::Host;
+        let mut state = State {
+            wasi: WasiCtx::builder().build(),
+            table: ResourceTable::new(),
+            plugin: "me".into(),
+            active: Arc::new(["zig".to_string()].into()),
+        };
+        assert!(state.plugin_active("zig".into()));
+        assert!(!state.plugin_active("gone".into()));
     }
 }

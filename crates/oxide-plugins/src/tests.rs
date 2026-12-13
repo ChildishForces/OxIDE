@@ -352,9 +352,116 @@ fn code_is_what_was_activated() {
         let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO");
         assert_eq!(found.unwrap().len(), 1);
     }
-    // Found again (Apply Now): the new bytes, which don't load.
+    // Found again (Apply Now): the new bytes aren't a component, so the
+    // plugin can't load, says why, and contributes nothing.
     let again = discover(std::slice::from_ref(&dir), &State::default());
-    let ext = extensions_cached_in(&again, None);
-    assert!((ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO").is_err());
+    assert!(
+        again[0]
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("not a WebAssembly component"))
+    );
+    assert!(extensions_cached_in(&again, None).inspections.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dependencies (IntelliJ's `<depends>`): a plugin whose required plugin
+/// is missing, off or can't load doesn't load either, through chains,
+/// with the reason; optional ones don't stop it; and each loads after
+/// what it depends on.
+#[test]
+fn dependencies_settle_who_loads_and_in_what_order() {
+    let dir = std::env::temp_dir().join(format!("oxide-depends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plugin = |id: &str, extra: &str| {
+        std::fs::create_dir_all(dir.join(id)).unwrap();
+        std::fs::write(
+            dir.join(id).join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{}\"\nversion = \"1\"\n{extra}",
+                id.to_uppercase()
+            ),
+        )
+        .unwrap();
+    };
+    // Found in folder order: "a-top" first, though it needs "base".
+    plugin("a-top", "depends = [\"mid\"]\n");
+    plugin("base", "");
+    plugin("loner", "depends = [\"gone\"]\n");
+    plugin("mid", "depends = [\"base\"]\n");
+    plugin("opt", "optional_depends = [\"gone\", \"base\"]\n");
+    let ids = |ps: &[Plugin]| ps.iter().map(Plugin::id).collect::<Vec<_>>();
+    let why = |ps: &[Plugin], id: &str| {
+        ps.iter()
+            .find(|p| p.id() == id)
+            .unwrap()
+            .unavailable
+            .clone()
+    };
+
+    let all = discover(std::slice::from_ref(&dir), &State::default());
+    assert_eq!(ids(&all), ["base", "mid", "a-top", "loner", "opt"]);
+    assert_eq!(why(&all, "a-top"), None);
+    assert_eq!(why(&all, "opt"), None, "optional ones don't stop it");
+    assert_eq!(
+        why(&all, "loner").as_deref(),
+        Some("needs the plugin gone, which isn't installed")
+    );
+
+    // "base" off: "mid" can't load, so neither can "a-top".
+    let state = State {
+        disabled: ["base".to_string()].into(),
+    };
+    let off = discover(std::slice::from_ref(&dir), &state);
+    assert_eq!(
+        why(&off, "mid").as_deref(),
+        Some("needs BASE, which is turned off")
+    );
+    assert_eq!(
+        why(&off, "a-top").as_deref(),
+        Some("needs MID, which can't load")
+    );
+    assert!(off.iter().filter(|p| p.active()).all(|p| p.id() != "mid"));
+    // Stopped only by what it requires: turning that on may help.
+    let by_dep = |ps: &[Plugin], id: &str| ps.iter().find(|p| p.id() == id).unwrap().by_dependency;
+    assert!(by_dep(&off, "mid") && by_dep(&off, "a-top"));
+    // Turning "a-top" on turns on what it requires, through the chain.
+    assert_eq!(required_off(&off, "a-top"), ["base"]);
+    assert!(required_off(&all, "a-top").is_empty());
+
+    // "base"'s component isn't one: it can't load, so neither can what
+    // requires it, and those optionally after it still do.
+    plugin("base", "component = \"base.wasm\"\n");
+    std::fs::write(dir.join("base/base.wasm"), b"not wasm").unwrap();
+    let broken = discover(std::slice::from_ref(&dir), &State::default());
+    assert!(
+        why(&broken, "base")
+            .unwrap()
+            .starts_with("its component can't load: ")
+    );
+    assert_eq!(
+        why(&broken, "mid").as_deref(),
+        Some("needs BASE, which can't load")
+    );
+    assert_eq!(why(&broken, "opt"), None);
+    // Its own failure isn't a dependency's: turning things on won't help.
+    assert!(!by_dep(&broken, "base") && by_dep(&broken, "mid"));
+    assert!(broken.iter().all(|p| p.component.is_none()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plugins that name each other (a cycle) keep the order they were found
+/// in, after what the cycle depends on, so the first found still owns a
+/// key both give.
+#[test]
+fn a_dependency_cycle_keeps_the_order_found() {
+    let deps = |e: &[&[usize]]| dependency_order(&e.iter().map(|d| d.to_vec()).collect::<Vec<_>>());
+    // 0 ⇄ 1: found order.
+    assert_eq!(deps(&[&[1], &[0]]), [0, 1]);
+    // 0 → 1 → 2 → 1, and 1 → 3: 3 first, the cycle {1, 2} in order, then 0.
+    assert_eq!(deps(&[&[1], &[2, 3], &[1], &[]]), [3, 1, 2, 0]);
+    // A chain: dependencies first.
+    assert_eq!(deps(&[&[1], &[2], &[]]), [2, 1, 0]);
+    // Independent ones keep the order found.
+    assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
 }
