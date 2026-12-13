@@ -153,6 +153,8 @@ pub(crate) struct InspectRun {
     pub resolver_id: u64,
     /// Reported before OxIDE's own inspections of every file finished.
     incomplete: bool,
+    /// The frame at `LOCAL_WAIT`'s deadline was asked for (once a run).
+    local_deadline: bool,
     /// Files OxIDE's own inspections never looked at: past the hidden
     /// editors' limit ([`MAX_OPENED`]), unreadable, or too big.
     skipped: usize,
@@ -687,6 +689,7 @@ impl Workbench {
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
+            local_deadline: false,
             skipped: 0,
             failed: None,
             host: None,
@@ -887,10 +890,15 @@ impl Workbench {
                         // Only OxIDE's own are left: each run wakes the
                         // window when it finishes, so no polling, just
                         // the deadline.
-                        tree.invalidate_at(
-                            oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
-                            Instant::now() + LOCAL_WAIT.saturating_sub(waited),
-                        );
+                        // Asked for once: timers aren't replaced, they'd
+                        // pile up a frame at a time.
+                        if !run.local_deadline {
+                            run.local_deadline = true;
+                            tree.invalidate_at(
+                                oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                                Instant::now() + LOCAL_WAIT.saturating_sub(waited),
+                            );
+                        }
                     } else {
                         self.wake_inspection_later(tree);
                     }
@@ -1052,16 +1060,24 @@ impl Workbench {
     /// looked at: no editor (past [`MAX_OPENED`], or unreadable), or too
     /// big to inspect.
     fn skipped_files(&self, run: &InspectRun) -> usize {
+        // Only checks the run uses count: its profile's, and its one
+        // inspection or Cleanup's (as for its failures).
+        let resolver = run.resolver.as_ref().unwrap_or(&self.analysis.resolver);
+        let wanted = |p: &Path| {
+            self.local_runner.inspects_with(p, |id| {
+                run.only_ids.as_ref().is_none_or(|o| o.contains(id)) && resolver.enabled_in(id, p)
+            })
+        };
         let opened: HashSet<&Path> = run.editors.iter().map(|(_, p)| p.as_path()).collect();
         let unopened = run
             .files
             .iter()
-            .filter(|p| !opened.contains(p.as_path()) && self.local_runner.inspects(p))
+            .filter(|p| !opened.contains(p.as_path()) && wanted(p))
             .count();
         let too_big = run
             .editors
             .iter()
-            .filter(|(e, p)| self.local_runner.inspects(p) && self.local_runner.too_big(*e))
+            .filter(|(e, p)| self.local_runner.too_big(*e) && wanted(p))
             .count();
         unopened + too_big
     }
@@ -1263,6 +1279,8 @@ impl Workbench {
         // Files whose own inspections didn't finish in time weren't
         // cleaned up: said apart from what was fixed. Their checks as of
         // the last passes, after its fixes.
+        // And files the fixes made too big to inspect again.
+        run.skipped = self.skipped_files(run);
         run.failed = self.run_failures(run);
         let why = incomplete_note(run);
         self.notice = Some(match why {

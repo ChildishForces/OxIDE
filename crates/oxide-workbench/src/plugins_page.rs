@@ -65,9 +65,15 @@ pub trait PluginManager {
     /// Turn on exactly these plugins, nothing they require besides: what a
     /// notice named, and the user agreed to.
     fn turn_on(&self, ids: &[String]) -> Result<(), String>;
+    /// Whether turning on `ids` together would give two plugins the same
+    /// full inspection or action id, so one of them couldn't load.
+    fn would_clash(&self, _ids: &[String]) -> bool {
+        false
+    }
     /// Delete an installed plugin (and forget the answers about running its
-    /// programs).
-    fn remove(&self, id: &str) -> Result<(), String>;
+    /// programs), only if it's still the install `still` accepts (checked
+    /// as it's taken out, not before).
+    fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String>;
     /// Install a `.oxideplugin` file (replacing an installed plugin of its
     /// id); returns its name.
     fn install(&self, file: &Path) -> Result<String, String>;
@@ -137,6 +143,10 @@ impl Widget for PluginIcon {
 }
 
 /// What the page asks of the workbench.
+/// What [`PluginManager::remove`] answers when the plugin is no longer
+/// the install it was asked to remove.
+pub const CHANGED: &str = "changed since";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageOutcome {
     /// Restart OxIDE on the same project.
@@ -461,20 +471,17 @@ impl PluginsPage {
             tree.close_overlay(overlay);
             self.confirm = None;
             // Still the one asked about: another window may have replaced
-            // it meanwhile.
-            let same = manager.status().iter().any(|p| p.id == id && asked.is(p));
-            if c == 1 && !same {
-                self.status = Some((
-                    "It was changed since you were asked; nothing was removed.".into(),
-                    true,
-                ));
-                rebuild = true;
-            } else if c == 1 {
-                self.status = Some(match manager.remove(&id) {
+            // it meanwhile (the manager checks again as it takes it out).
+            if c == 1 {
+                self.status = Some(match manager.remove(&id, &|p| asked.is(p)) {
                     Ok(()) => {
                         self.changed = true;
                         ("Removed.".into(), false)
                     }
+                    Err(e) if e == CHANGED => (
+                        "It was changed since you were asked; nothing was removed.".into(),
+                        true,
+                    ),
                     Err(e) => (format!("Couldn't remove it: {e}"), true),
                 });
                 rebuild = true;
@@ -496,11 +503,12 @@ impl PluginsPage {
         for r in reqs {
             match r {
                 Req::Toggle(id, on, shown) => {
-                    if let Err(e) = manager.set_enabled(&id, on) {
-                        self.status = Some((e, true));
-                    } else if on && !shown.is_empty() {
+                    // A new switch: the last one's message goes.
+                    self.status = None;
+                    if on && !shown.is_empty() {
                         // What it requires, only when they're still what
-                        // its row showed and turning them on makes it load.
+                        // its row showed and turning them on makes it load:
+                        // then it and they in one save.
                         let now = manager
                             .status()
                             .into_iter()
@@ -514,15 +522,21 @@ impl PluginsPage {
                             n.sort();
                         }
                         if now.as_ref() == Some(&shown) {
-                            if let Err(e) = manager.turn_on(&shown) {
+                            let mut all = vec![id.clone()];
+                            all.extend(shown);
+                            if let Err(e) = manager.turn_on(&all) {
                                 self.status = Some((e, true));
                             }
+                        } else if let Err(e) = manager.set_enabled(&id, true) {
+                            self.status = Some((e, true));
                         } else {
                             self.status = Some((
                                 "What it requires changed since; only it was turned on.".into(),
                                 true,
                             ));
                         }
+                    } else if let Err(e) = manager.set_enabled(&id, on) {
+                        self.status = Some((e, true));
                     }
                     self.changed = true;
                     rebuild = true;
@@ -614,12 +628,21 @@ mod tests {
             Ok(())
         }
         fn turn_on(&self, ids: &[String]) -> Result<(), String> {
-            for id in ids {
-                self.set_enabled(id, true)?;
+            // One save.
+            self.calls
+                .borrow_mut()
+                .push(format!("turn on {}", ids.join(" ")));
+            for p in self.plugins.borrow_mut().iter_mut() {
+                if ids.contains(&p.id) {
+                    p.enabled = true;
+                }
             }
             Ok(())
         }
-        fn remove(&self, id: &str) -> Result<(), String> {
+        fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String> {
+            if !self.plugins.borrow().iter().any(|p| p.id == id && still(p)) {
+                return Err(CHANGED.into());
+            }
             self.calls.borrow_mut().push(format!("remove {id}"));
             self.plugins.borrow_mut().retain(|p| p.id != id);
             Ok(())
@@ -809,10 +832,8 @@ mod tests {
             .borrow_mut()
             .push(Req::Toggle("child".into(), true, vec!["base".into()]));
         page.sync(&mut tree, &fake, || {});
-        assert_eq!(
-            fake.calls.borrow().as_slice(),
-            ["enable child true", "enable base true"]
-        );
+        // It and what it requires in one save.
+        assert_eq!(fake.calls.borrow().as_slice(), ["turn on child base"]);
         // Replaced meanwhile by one that requires something else.
         fake.calls.borrow_mut().clear();
         *fake.plugins.borrow_mut() = vec![info("child", false, &["other"])];
@@ -821,6 +842,15 @@ mod tests {
             .push(Req::Toggle("child".into(), true, vec!["base".into()]));
         page.sync(&mut tree, &fake, || {});
         assert_eq!(fake.calls.borrow().as_slice(), ["enable child true"]);
+        assert!(page.status.as_ref().is_some_and(|(_, error)| *error));
+        // Off, then on again with what it now requires: that message goes.
+        *fake.plugins.borrow_mut() =
+            vec![info("child", false, &["other"]), info("other", false, &[])];
+        page.reqs
+            .borrow_mut()
+            .push(Req::Toggle("child".into(), true, vec!["other".into()]));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(page.status, None);
         // Its row names all it turns on, the chain's end too.
         let mut top = info("top", false, &["mid", "base"]);
         assert_eq!(

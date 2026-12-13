@@ -11285,7 +11285,11 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let missing = required_plugins::missing(&req, &m.status());
+        let mut missing = required_plugins::missing(&req, &m.status());
+        // Each checked alone; together they mustn't clash either.
+        if !missing.turn_on.is_empty() && m.would_clash(&missing.turn_on) {
+            required_plugins::clashing(&mut missing);
+        }
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
@@ -31524,6 +31528,11 @@ impl Workbench {
                     .and_then(|v| batch::results_from_json(&self.root_dir, &v));
                 match read {
                     Ok(r) => {
+                        // A report of a run that didn't finish says so, as
+                        // the run did: no problems isn't a clean project.
+                        if let Some(why) = &r.incomplete {
+                            self.notice = Some(format!("These results are incomplete ({why})"));
+                        }
                         self.problems.show_inspection(r);
                         self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
                     }
@@ -33707,7 +33716,7 @@ impl Workbench {
                         let mut was = named.clone();
                         now.sort();
                         was.sort();
-                        if now == was {
+                        if now == was && !m.would_clash(&named) {
                             match m.turn_on(&named) {
                                 Ok(()) => self.reload_asked = true,
                                 Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
@@ -50803,6 +50812,43 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(why.contains("1 file wasn't inspected"), "{why}");
         let problems = v["problems"].as_array().unwrap();
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file too big to inspect counts only when a check the run uses
+    /// applies to it: with the inspection off, the run is complete.
+    #[test]
+    fn command_line_inspect_ignores_files_only_off_checks_skip() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        // Every local check that applies to it off: the test's, and the
+        // spelling and grammar checks every text gets.
+        wb.change_profile(&mut tree, |p| {
+            for id in ["shout", "SpellCheckingInspection", "GrazieInspection"] {
+                p.set_enabled(id, Some(false));
+            }
+        });
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(wb.batch_exit, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

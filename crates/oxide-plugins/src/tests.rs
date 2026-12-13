@@ -655,3 +655,38 @@ fn a_full_id_belongs_to_one_plugin() {
     assert!(by("z").active(), "its own dotted id");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Turning plugins on is checked against what would load then, enabled
+/// dependents waiting on them included: discovering "a.b" (on, needing
+/// "base", off) before "a" (off, needing "a.b"), turning on "a" and "base"
+/// would wake "a.b", whose "c" is `plugin.a.b.c` as "a"'s "b.c" is.
+#[test]
+fn a_clash_counts_dependents_that_would_wake() {
+    let base = std::env::temp_dir().join(format!("oxide-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |dir: &str, id: &str, extra: &str, inner: &str| {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("c.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            d.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\ncomponent = \"c.wasm\"\n{extra}\
+                 [[inspection]]\nid = \"{inner}\"\nname = \"N\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("1", "a.b", "depends = [\"base\"]\n", "c");
+    write("2", "a", "depends = [\"a.b\"]\n", "b.c");
+    write("3", "base", "", "own");
+    let state = State {
+        disabled: ["a".to_string(), "base".to_string()].into_iter().collect(),
+    };
+    let found = discover(&[base.join("1"), base.join("2"), base.join("3")], &state);
+    let on = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+    assert!(would_clash(&found, &on(&["a", "base"])));
+    // Without the dependent's clash, turning "base" on alone is fine.
+    assert!(!would_clash(&found, &on(&["base"])));
+    let _ = std::fs::remove_dir_all(&base);
+}

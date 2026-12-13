@@ -151,6 +151,10 @@ impl PluginManager for Manager {
         s.save().map_err(|e| e.to_string())
     }
 
+    fn would_clash(&self, ids: &[String]) -> bool {
+        crate::would_clash(&self.plugins(), &ids.iter().cloned().collect())
+    }
+
     fn turn_on(&self, ids: &[String]) -> Result<(), String> {
         let mut s = State::load();
         for id in ids {
@@ -159,23 +163,74 @@ impl PluginManager for Manager {
         s.save().map_err(|e| e.to_string())
     }
 
-    fn remove(&self, id: &str) -> Result<(), String> {
+    fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String> {
         let installed = self.installed_dir().ok_or("no data folder")?;
-        let p = self
-            .plugins()
+        // The install asked about, checked as it is now: another window
+        // may have replaced it.
+        let info = self
+            .status()
             .into_iter()
-            .find(|p| p.id() == id && p.dir.starts_with(&installed))
+            .find(|p| p.id == id && p.folder.starts_with(&installed))
             .ok_or_else(|| format!("{id} isn't installed"))?;
-        std::fs::remove_dir_all(&p.dir).map_err(|e| e.to_string())?;
+        if !still(&info) {
+            return Err(oxide_workbench::plugins_page::CHANGED.into());
+        }
+        // Moved aside first (one rename, out of discovery's sight), so a
+        // replacement landing now isn't what's deleted; then checked again.
+        let aside = installed.join(format!("{STAGING}{}-removing", std::process::id()));
+        let _ = std::fs::remove_dir_all(&aside);
+        std::fs::rename(&info.folder, &aside).map_err(|e| e.to_string())?;
+        // What was moved is the install asked about only if its manifest
+        // is that one: same id and version, written at the same time (a
+        // reinstall of the same version, by another process just before
+        // the move, writes it anew).
+        let manifest = aside.join("plugin.toml");
+        let moved = crate::Manifest::parse(&std::fs::read_to_string(&manifest).unwrap_or_default());
+        let written = std::fs::metadata(&manifest).and_then(|m| m.modified()).ok();
+        let same = moved.is_ok_and(|m| m.id == id && m.version == info.version)
+            && written == info.installed;
+        if !same {
+            return match std::fs::rename(&aside, &info.folder) {
+                Ok(()) => Err(oxide_workbench::plugins_page::CHANGED.into()),
+                // Its folder taken meanwhile: kept where nothing deletes
+                // it (not the next removal's `aside`), and said so.
+                Err(e) => {
+                    let kept = recovery_dir(&installed, id);
+                    match std::fs::rename(&aside, &kept) {
+                        Ok(()) => Err(format!(
+                            "it changed since you were asked, and couldn't be put back ({e}); it's kept in {}",
+                            kept.display()
+                        )),
+                        Err(e2) => Err(format!(
+                            "it changed since you were asked, and couldn't be put back ({e}, {e2}); it's in {}",
+                            aside.display()
+                        )),
+                    }
+                }
+            };
+        }
+        std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
         let _ = oxide_workbench::consent::forget(&format!("{id}@"));
         Ok(())
     }
 
     fn install(&self, file: &Path) -> Result<String, String> {
         let dir = self.installed_dir().ok_or("no data folder")?;
-        let ids: Vec<String> = self.plugins().iter().map(crate::Plugin::id).collect();
-        install_into(&dir, file, &|id| ids.iter().any(|i| i == id))
+        // Whether what an update needs is installed is asked as it would
+        // replace the copy, not before the archive was unpacked.
+        install_into(&dir, file, &|id| {
+            self.plugins().iter().any(|p| p.id() == id)
+        })
     }
+}
+
+/// A folder of its own, hidden from discovery, for an install Remove
+/// moved aside and couldn't put back.
+fn recovery_dir(installed: &Path, id: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    installed.join(format!("{STAGING}{id}-kept-{}-{nanos}", std::process::id()))
 }
 
 /// Unpack `file` into `dir`/<its id>; returns its name. `installed`: whether
@@ -446,7 +501,7 @@ mod tests {
         };
         let row = m.list().into_iter().find(|p| p.id == "old").unwrap();
         assert!(row.error.unwrap().contains("needs OxIDE <0.1"));
-        m.remove("old").unwrap();
+        m.remove("old", &|_| true).unwrap();
         // Listed, removable, and removed.
         let m = Manager {
             dir: Some(dir.clone()),
@@ -455,8 +510,21 @@ mod tests {
         let list = m.list();
         assert_eq!(list.len(), 1);
         assert!(list[0].removable);
-        m.remove("demo").unwrap();
+        // Not the install asked about (another window replaced it): kept.
+        assert_eq!(
+            m.remove("demo", &|p| p.version == "9"),
+            Err(oxide_workbench::plugins_page::CHANGED.into())
+        );
+        assert_eq!(m.list().len(), 1);
+        m.remove("demo", &|p| p.version == list[0].version).unwrap();
         assert!(m.list().is_empty());
+        // Nothing left aside.
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| { e.file_name().to_string_lossy().ends_with("-removing") })
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -513,6 +581,39 @@ mod tests {
         assert!(off("x").is_none(), "its id would clash with x.y's");
         assert!(off("needs-x").is_none(), "what it requires would clash");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A same-version reinstall landing after Remove's check but before
+    /// its move isn't deleted: the moved manifest's time is checked, and
+    /// the install put back (D-1797190433).
+    #[test]
+    fn remove_puts_back_a_reinstall_it_wasn_t_asked_about() {
+        let dir = std::env::temp_dir().join(format!("oxide-reinstall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = dir.join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), MANIFEST).unwrap();
+        let m = Manager {
+            dir: Some(dir.clone()),
+            ..Manager::default()
+        };
+        let reinstall = |_: &PluginInfo| {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(plugin.join("plugin.toml"))
+                .unwrap();
+            f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                .unwrap();
+            true
+        };
+        assert_eq!(
+            m.remove("demo", &reinstall).unwrap_err(),
+            oxide_workbench::plugins_page::CHANGED
+        );
+        assert!(plugin.join("plugin.toml").is_file(), "put back");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "nothing left aside");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
