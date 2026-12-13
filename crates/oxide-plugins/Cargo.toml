@@ -27,3 +27,7 @@ wasmtime-wasi = "48"
 # `.oxideplugin` files (zips) for Install from Disk (D-381): deflate only,
 # through flate2's pure-Rust backend.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+# O_NONBLOCK, so a component's path that's a FIFO can't block its read.
+libc = "0.2"

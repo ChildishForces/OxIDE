@@ -159,22 +159,42 @@ impl PluginManager for Manager {
         s.save().map_err(|e| e.to_string())
     }
 
-    fn remove(&self, id: &str) -> Result<(), String> {
+    fn remove(&self, id: &str, still: &dyn Fn(&PluginInfo) -> bool) -> Result<(), String> {
         let installed = self.installed_dir().ok_or("no data folder")?;
-        let p = self
-            .plugins()
+        // The install asked about, checked as it is now: another window
+        // may have replaced it.
+        let info = self
+            .status()
             .into_iter()
-            .find(|p| p.id() == id && p.dir.starts_with(&installed))
+            .find(|p| p.id == id && p.folder.starts_with(&installed))
             .ok_or_else(|| format!("{id} isn't installed"))?;
-        std::fs::remove_dir_all(&p.dir).map_err(|e| e.to_string())?;
+        if !still(&info) {
+            return Err(oxide_workbench::plugins_page::CHANGED.into());
+        }
+        // Moved aside first (one rename, out of discovery's sight), so a
+        // replacement landing now isn't what's deleted; then checked again.
+        let aside = installed.join(format!("{STAGING}{}-removing", std::process::id()));
+        let _ = std::fs::remove_dir_all(&aside);
+        std::fs::rename(&info.folder, &aside).map_err(|e| e.to_string())?;
+        let moved = crate::Manifest::parse(
+            &std::fs::read_to_string(aside.join("plugin.toml")).unwrap_or_default(),
+        );
+        if moved.is_ok_and(|m| m.id != id || m.version != info.version) {
+            let _ = std::fs::rename(&aside, &info.folder);
+            return Err(oxide_workbench::plugins_page::CHANGED.into());
+        }
+        std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
         let _ = oxide_workbench::consent::forget(&format!("{id}@"));
         Ok(())
     }
 
     fn install(&self, file: &Path) -> Result<String, String> {
         let dir = self.installed_dir().ok_or("no data folder")?;
-        let ids: Vec<String> = self.plugins().iter().map(crate::Plugin::id).collect();
-        install_into(&dir, file, &|id| ids.iter().any(|i| i == id))
+        // Whether what an update needs is installed is asked as it would
+        // replace the copy, not before the archive was unpacked.
+        install_into(&dir, file, &|id| {
+            self.plugins().iter().any(|p| p.id() == id)
+        })
     }
 }
 
@@ -446,7 +466,7 @@ mod tests {
         };
         let row = m.list().into_iter().find(|p| p.id == "old").unwrap();
         assert!(row.error.unwrap().contains("needs OxIDE <0.1"));
-        m.remove("old").unwrap();
+        m.remove("old", &|_| true).unwrap();
         // Listed, removable, and removed.
         let m = Manager {
             dir: Some(dir.clone()),
@@ -455,8 +475,21 @@ mod tests {
         let list = m.list();
         assert_eq!(list.len(), 1);
         assert!(list[0].removable);
-        m.remove("demo").unwrap();
+        // Not the install asked about (another window replaced it): kept.
+        assert_eq!(
+            m.remove("demo", &|p| p.version == "9"),
+            Err(oxide_workbench::plugins_page::CHANGED.into())
+        );
+        assert_eq!(m.list().len(), 1);
+        m.remove("demo", &|p| p.version == list[0].version).unwrap();
         assert!(m.list().is_empty());
+        // Nothing left aside.
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| { e.file_name().to_string_lossy().ends_with("-removing") })
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
