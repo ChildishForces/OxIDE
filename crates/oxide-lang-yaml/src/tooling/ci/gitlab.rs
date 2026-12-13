@@ -286,6 +286,7 @@ test:
             root: Path::new("/p"),
             enabled: &|_| true,
             wake: Arc::new(|| {}),
+            failed: &|_| {},
         };
         let msgs: Vec<String> = problems(&req).into_iter().map(|f| f.message).collect();
         assert_eq!(

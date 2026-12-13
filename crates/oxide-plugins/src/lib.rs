@@ -15,7 +15,7 @@ pub mod host;
 pub mod manage;
 pub mod manifest;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -158,6 +158,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             }
         }
     }
+    clashing_ids(&mut found);
     let mut found = with_dependencies(found);
     // Those that turned out not to load keep no code.
     for p in &mut found {
@@ -166,6 +167,37 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
         }
     }
     found
+}
+
+/// Plugins that would make an inspection's or action's full id
+/// (`plugin.<plugin>.<id>`) another plugin made first (plugin "a.b"'s "c"
+/// and plugin "a"'s "b.c"): the later one can't load, saying which, so
+/// profiles, `noinspection` comments and keys keep meaning one thing.
+fn clashing_ids(found: &mut [Plugin]) {
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for p in found.iter_mut() {
+        if !p.active() {
+            continue;
+        }
+        let Ok(m) = &p.manifest else { continue };
+        let ids: Vec<String> = m
+            .inspections
+            .iter()
+            .map(|i| &i.id)
+            .chain(m.actions.iter().map(|a| &a.id))
+            .map(|id| format!("plugin.{}.{id}", m.id))
+            .collect();
+        if let Some((id, other)) = ids
+            .iter()
+            .find_map(|id| taken.get(id).map(|o| (id.clone(), o.clone())))
+        {
+            p.unavailable = Some(format!("its id {id} is also {other}'s"));
+            continue;
+        }
+        for id in ids {
+            taken.insert(id, m.name.clone());
+        }
+    }
 }
 
 /// `found` with dependencies settled (IntelliJ's `<depends>`): a plugin
@@ -976,6 +1008,7 @@ fn inspection(
                 .collect(),
             Err(e) => {
                 eprintln!("inspection {full}: {e}");
+                (req.failed)(format!("{full}: {e}"));
                 Vec::new()
             }
         }
