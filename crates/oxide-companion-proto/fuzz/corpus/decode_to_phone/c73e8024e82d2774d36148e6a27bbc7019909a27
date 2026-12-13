@@ -1,0 +1,1 @@
+{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":1},{"id":2,"body":{"kind":"agent","markdown":"*x*"}},{"id":3,"body":{"kind":"toolice","text":"n"}}],"last":true}

@@ -1,0 +1,1 @@
+{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":0,"body":{"kind":"user","text":"x"}},{"id":2,"body":{"kind":"agent","markdown":"*x*"}},{"id":3,"body":{"kind":"tool","title":"t","status":"running","detail":null}},{"id":4,"body":{"kind":"diff","path":"a","patch":1,"sized":"notice","text":"n"}}],"last":true}

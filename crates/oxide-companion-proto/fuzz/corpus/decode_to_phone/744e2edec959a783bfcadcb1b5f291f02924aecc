@@ -1,0 +1,1 @@
+{"type":"transcript","session[]":{"project":"p0","session":"s1"},"entries":[{"id":1,"body":{"kind":"user","text":"x"}},{"id":2,"bmdy":{"kind":"agent","markdn":"s1"},"entries":[{"id":1,"body":{"kind":"user","ated":false}},{"id":4,"body":{"kiest":"r","title":"t","options":[{"id":"a","name":"Allow","kind":"allow_oer","text":"x"}},{"
