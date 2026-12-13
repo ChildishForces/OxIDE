@@ -13,8 +13,8 @@ use std::rc::Rc;
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Rect, Size, Style,
 };
-use oxide_ui::kit::widgets::{Button, Dialog, Label, Panel, Toggle};
-use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::kit::widgets::{Button, Dialog, Label, Link, Panel, Toggle};
+use oxide_ui::kit::{AccessCx, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 /// A plugin as the page shows it.
@@ -24,6 +24,12 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Who publishes it, its web page and its license (SPDX), if given.
+    pub vendor: Option<String>,
+    pub homepage: Option<String>,
+    pub license: Option<String>,
+    /// Its icon's SVG, if it has one (drawn at 32 px beside its name).
+    pub icon: Option<Vec<u8>>,
     /// What it adds, in a line ("Zig language · zls · 2 actions").
     pub contributes: String,
     /// Why it can't load.
@@ -38,6 +44,11 @@ pub struct PluginInfo {
 /// Lists, switches, removes and installs plugins.
 pub trait PluginManager {
     fn list(&self) -> Vec<PluginInfo>;
+    /// The same rows without their icons: for asking what's installed and
+    /// whether it loads, which shouldn't read any plugin's artwork.
+    fn status(&self) -> Vec<PluginInfo> {
+        self.list()
+    }
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String>;
     /// Delete an installed plugin (and forget the answers about running its
     /// programs).
@@ -58,6 +69,52 @@ enum Req {
     Restart,
     Apply,
     Reveal(PathBuf),
+    /// Its homepage, in the browser.
+    Open(String),
+}
+
+/// A plugin's icon, 32 px (IntelliJ's plugin icons are 40; the card's
+/// row is tighter), named for screen readers.
+struct PluginIcon {
+    icon: oxide_render::Icon,
+    name: String,
+}
+
+impl PluginIcon {
+    const SIZE: f32 = 32.0;
+
+    fn new(icon: oxide_render::Icon, plugin: &str) -> Self {
+        Self {
+            icon,
+            name: format!("{plugin} icon"),
+        }
+    }
+}
+
+impl Widget for PluginIcon {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: Size {
+                width: Dimension::length(Self::SIZE),
+                height: Dimension::length(Self::SIZE),
+            },
+            ..Default::default()
+        }
+    }
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (Self::SIZE, Self::SIZE)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.text
+            .paint_icon(cx.scene, &self.icon, (b.x, b.y), Self::SIZE, 1.0);
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Image);
+        cx.node.set_label(self.name.as_str());
+    }
+    oxide_ui::impl_as_any!();
 }
 
 /// What the page asks of the workbench.
@@ -220,6 +277,13 @@ impl PluginsPage {
                 .rounded(8.0),
             );
             let head = tree.add_child(card, Panel::new(row(8.0)));
+            // Its own icon, else the generic one (as IntelliJ shows).
+            let icon = p
+                .icon
+                .as_deref()
+                .and_then(oxide_render::Icon::from_svg)
+                .unwrap_or_else(|| oxide_ui::icons::plugin().clone());
+            tree.add_child(head, PluginIcon::new(icon, &p.name));
             let r = self.reqs.clone();
             let id = p.id.clone();
             tree.add_child(
@@ -267,6 +331,35 @@ impl PluginsPage {
             }
             if !p.description.is_empty() {
                 tree.add_child(card, Label::new(p.description.clone()));
+            }
+            // Who publishes it, its license and its web page.
+            let byline: Vec<String> = [
+                p.vendor.as_ref().map(|v| format!("By {v}")),
+                p.license.as_ref().map(|l| format!("License: {l}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !byline.is_empty() || p.homepage.is_some() {
+                let line = tree.add_child(card, Panel::new(row(12.0)));
+                if !byline.is_empty() {
+                    tree.add_child(
+                        line,
+                        Label::new(byline.join(" · "))
+                            .size(12.0)
+                            .color(theme::UI_TEXT_SECONDARY),
+                    );
+                }
+                if let Some(url) = &p.homepage {
+                    let r = self.reqs.clone();
+                    let url = url.clone();
+                    tree.add_child(
+                        line,
+                        Link::new("Homepage")
+                            .focusable()
+                            .on_click(move |_| r.borrow_mut().push(Req::Open(url.clone()))),
+                    );
+                }
             }
             if !p.contributes.is_empty() {
                 tree.add_child(
@@ -373,6 +466,9 @@ impl PluginsPage {
                 Req::Reveal(folder) => {
                     oxide_ui::reveal_in_file_manager(&folder);
                 }
+                Req::Open(url) => {
+                    oxide_ui::open_url(&url);
+                }
             }
         }
         if rebuild {
@@ -426,9 +522,21 @@ mod tests {
         if let Some(b) = tree.get_mut_quiet::<Button>(id) {
             out.push(format!("[{}]", b.title()));
         }
+        if let Some(l) = tree.get_mut_quiet::<Link>(id) {
+            out.push(format!("<{}>", l.text()));
+        }
         for c in tree.children(id).to_vec() {
             labels(tree, c, out);
         }
+    }
+
+    fn has_icon(tree: &mut WidgetTree, id: WidgetId) -> bool {
+        tree.get_mut_quiet::<PluginIcon>(id).is_some()
+            || tree
+                .children(id)
+                .to_vec()
+                .into_iter()
+                .any(|c| has_icon(tree, c))
     }
 
     /// Switching a plugin off, removing one (after asking) and installing
@@ -441,6 +549,13 @@ mod tests {
             name: "Zig".into(),
             version: "0.1.0".into(),
             description: "Zig support".into(),
+            vendor: Some("Acme".into()),
+            homepage: Some("https://acme.dev/zig".into()),
+            license: Some("MIT".into()),
+            icon: Some(
+                br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#f7a41d"/></svg>"##
+                    .to_vec(),
+            ),
             contributes: "Zig language, with zls".into(),
             error: None,
             enabled: true,
@@ -458,6 +573,12 @@ mod tests {
             "{text:?}"
         );
         assert!(text.contains(&"[Remove]".to_string()));
+        assert!(
+            text.contains(&"By Acme · License: MIT".to_string()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"<Homepage>".to_string()), "{text:?}");
+        assert!(has_icon(&mut tree, root), "the plugin's icon is shown");
         assert!(!text.iter().any(|t| t.contains("Restart")));
 
         page.reqs

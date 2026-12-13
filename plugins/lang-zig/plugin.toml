@@ -5,6 +5,10 @@ name = "Zig"
 version = "0.1.0"
 description = "Zig: highlighting, folding, structure and comments, and zls (the Zig language server) if it's installed."
 authors = ["OxIDE"]
+vendor = "OxIDE"
+homepage = "https://github.com/ChildishForces/OxIDE/tree/main/plugins/lang-zig"
+license = "Apache-2.0 AND MIT"
+icon = "icons/zig.svg"
 
 [[language]]
 id = "zig"

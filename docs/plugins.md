@@ -37,6 +37,10 @@ id = "zig"                  # lower case, digits, - . _ ; stable
 name = "Zig"
 version = "0.1.0"           # a new version asks again before running programs
 oxide = ">=0.2"             # the OxIDE versions it works with (a Cargo-style range); default: any
+vendor = "You"              # who publishes it
+homepage = "https://example.com/zig-plugin"  # http(s) only
+license = "MIT OR Apache-2.0"  # an SPDX expression
+icon = "icon.svg"           # an SVG in its folder, shown at 32 px
 description = "Highlighting, structure and zls for Zig."
 authors = ["You"]
 component = "plugin.wasm"   # only if it has inspections, actions or annotators
@@ -318,7 +322,8 @@ Any language that builds WebAssembly components (C, Go, JavaScript, Python throu
 ## Settings ▸ Plugins
 
 The page lists every plugin found, with:
-- its version, description and what it adds;
+- its icon (a generic plugin icon if it has none), version, description and what it adds;
+- who publishes it, its license, and a link to its homepage;
 - any error in its manifest, or the OxIDE versions it needs if this isn't one of them;
 - a switch to turn it on or off;
 - Show in Finder;
@@ -332,7 +337,7 @@ A project can name the plugins it needs in `.oxide/plugins.toml`, committed with
 required = ["zig", "gleam"]
 ```
 
-When it opens, a notification names those that aren't installed or are turned off, with **Turn Them On** (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
+When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
 
 ## Not yet (later versions)
 

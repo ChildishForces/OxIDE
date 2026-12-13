@@ -1,9 +1,9 @@
 //! Required plugins (S21), IntelliJ's Settings ▸ Build ▸ Required Plugins:
 //! a project names the plugins it needs in `.oxide/plugins.toml`
 //! (`required = ["zig", …]`, their ids), shared through version control.
-//! When it opens, a notification names those not installed or turned off,
-//! offering to turn them on (the window built again with them) or the
-//! Plugins page.
+//! When it opens, a notification names those not installed, turned off or
+//! unable to load (made for another OxIDE), offering to turn them on (the
+//! window built again with them) when that would help, and the Plugins page.
 
 use std::path::Path;
 
@@ -28,33 +28,46 @@ pub fn required(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What's wrong: the ids not installed, and the plugins turned off (id,
-/// name).
-pub fn missing(
-    required: &[String],
-    installed: &[PluginInfo],
-) -> (Vec<String>, Vec<(String, String)>) {
-    let mut absent = Vec::new();
-    let mut off = Vec::new();
+/// What keeps a project's required plugins from working.
+#[derive(Debug, Default, PartialEq)]
+pub struct Missing {
+    /// The ids not installed.
+    pub absent: Vec<String>,
+    /// Those turned off (id, name): turning them on is the remedy.
+    pub off: Vec<(String, String)>,
+    /// Those that can't load whether on or not (name, why): made for
+    /// another OxIDE, or a broken manifest. Another version is the remedy.
+    pub broken: Vec<(String, String)>,
+}
+
+/// What's wrong with `installed` for `required`.
+pub fn missing(required: &[String], installed: &[PluginInfo]) -> Missing {
+    let mut m = Missing::default();
     for id in required {
         match installed.iter().find(|p| p.id == *id) {
-            None => absent.push(id.clone()),
-            Some(p) if !p.enabled => off.push((p.id.clone(), p.name.clone())),
+            None => m.absent.push(id.clone()),
+            Some(p) if p.error.is_some() => m
+                .broken
+                .push((p.name.clone(), p.error.clone().unwrap_or_default())),
+            Some(p) if !p.enabled => m.off.push((p.id.clone(), p.name.clone())),
             Some(_) => {}
         }
     }
-    (absent, off)
+    m
 }
 
 /// The notification's text, if anything is missing.
-pub fn notice(absent: &[String], off: &[(String, String)]) -> Option<String> {
+pub fn notice(m: &Missing) -> Option<String> {
     let mut lines = Vec::new();
-    if !off.is_empty() {
-        let names: Vec<&str> = off.iter().map(|(_, n)| n.as_str()).collect();
+    if !m.off.is_empty() {
+        let names: Vec<&str> = m.off.iter().map(|(_, n)| n.as_str()).collect();
         lines.push(format!("Turned off: {}", names.join(", ")));
     }
-    if !absent.is_empty() {
-        lines.push(format!("Not installed: {}", absent.join(", ")));
+    if !m.absent.is_empty() {
+        lines.push(format!("Not installed: {}", m.absent.join(", ")));
+    }
+    for (name, why) in &m.broken {
+        lines.push(format!("Can't load {name}: {why}"));
     }
     (!lines.is_empty()).then(|| format!("This project requires plugins\n{}", lines.join("\n")))
 }
@@ -69,6 +82,10 @@ mod tests {
             name: format!("{id} plugin"),
             version: "1".into(),
             description: String::new(),
+            vendor: None,
+            homepage: None,
+            license: None,
+            icon: None,
             contributes: String::new(),
             error: None,
             enabled,
@@ -90,12 +107,25 @@ mod tests {
         .unwrap();
         let req = required(&root);
         assert_eq!(req, ["zig", "gleam", "ok"]);
-        let (absent, off) = missing(&req, &[info("zig", false), info("ok", true)]);
-        assert_eq!(absent, ["gleam"]);
-        assert_eq!(off, [("zig".to_string(), "zig plugin".to_string())]);
-        let n = notice(&absent, &off).unwrap();
+        let m = missing(&req, &[info("zig", false), info("ok", true)]);
+        assert_eq!(m.absent, ["gleam"]);
+        assert_eq!(m.off, [("zig".to_string(), "zig plugin".to_string())]);
+        assert!(m.broken.is_empty());
+        let n = notice(&m).unwrap();
         assert!(n.contains("Turned off: zig plugin") && n.contains("Not installed: gleam"));
-        assert!(notice(&[], &[]).is_none());
+        assert!(notice(&Missing::default()).is_none());
+        // On, but made for another OxIDE: it can't load, and turning it on
+        // wouldn't help, whether it's on or off.
+        for enabled in [true, false] {
+            let mut old = info("ok", enabled);
+            old.error = Some("needs OxIDE <0.1".into());
+            let m = missing(&["ok".into()], &[old]);
+            assert!(m.off.is_empty() && m.absent.is_empty());
+            assert_eq!(
+                notice(&m).unwrap(),
+                "This project requires plugins\nCan't load ok plugin: needs OxIDE <0.1"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

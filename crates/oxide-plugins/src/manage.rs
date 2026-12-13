@@ -20,9 +20,52 @@ use crate::{Plugin, State, discover, plugins_dir, search_dirs};
 pub struct Manager {
     /// Where plugins are installed; `None`: the data folder's `plugins/`.
     pub dir: Option<PathBuf>,
+    /// Leave plugins' icons unread: a start with `--disable-plugins`, which
+    /// keeps clear of everything a plugin ships but still lists, turns on
+    /// and removes them.
+    pub no_icons: bool,
 }
 
 impl Manager {
+    /// The plugins' rows, their icons read only if `icons`.
+    fn rows(&self, icons: bool) -> Vec<PluginInfo> {
+        let installed = self.installed_dir();
+
+        self.plugins()
+            .into_iter()
+            .map(|p| {
+                let (name, version, description) = match &p.manifest {
+                    Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
+                    Err(_) => (p.id(), String::new(), String::new()),
+                };
+                let m = p.manifest.as_ref().ok();
+                PluginInfo {
+                    id: p.id(),
+                    name,
+                    version,
+                    description,
+                    vendor: m.and_then(|m| m.vendor.clone()),
+                    homepage: m.and_then(|m| m.homepage.clone()),
+                    license: m.and_then(|m| m.license.clone()),
+                    icon: m
+                        .and_then(|m| m.icon.as_ref())
+                        .filter(|_| icons)
+                        .and_then(|i| read_icon(&p.dir, i)),
+                    contributes: summary(&p),
+                    error: p
+                        .manifest
+                        .as_ref()
+                        .err()
+                        .cloned()
+                        .or(p.incompatible.clone()),
+                    enabled: p.enabled,
+                    removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
+                    folder: p.dir.clone(),
+                }
+            })
+            .collect()
+    }
+
     fn installed_dir(&self) -> Option<PathBuf> {
         self.dir.clone().or_else(plugins_dir)
     }
@@ -72,32 +115,11 @@ pub fn summary(p: &Plugin) -> String {
 
 impl PluginManager for Manager {
     fn list(&self) -> Vec<PluginInfo> {
-        let installed = self.installed_dir();
-        self.plugins()
-            .into_iter()
-            .map(|p| {
-                let (name, version, description) = match &p.manifest {
-                    Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
-                    Err(_) => (p.id(), String::new(), String::new()),
-                };
-                PluginInfo {
-                    id: p.id(),
-                    name,
-                    version,
-                    description,
-                    contributes: summary(&p),
-                    error: p
-                        .manifest
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .or(p.incompatible.clone()),
-                    enabled: p.enabled,
-                    removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
-                    folder: p.dir.clone(),
-                }
-            })
-            .collect()
+        self.rows(!self.no_icons)
+    }
+
+    fn status(&self) -> Vec<PluginInfo> {
+        self.rows(false)
     }
 
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
@@ -131,7 +153,7 @@ impl PluginManager for Manager {
 /// Unpack `file` into `dir`/<its id>; returns its name.
 pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let staging = dir.join(format!(".installing-{}", std::process::id()));
+    let staging = dir.join(format!("{STAGING}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     let r = unpack(file, &staging).and_then(|root| {
         let text = std::fs::read_to_string(root.join("plugin.toml"))
@@ -191,6 +213,31 @@ fn unpack(file: &Path, into: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Where an install is unpacked, in the plugins folder, before it's
+/// moved into place: `.installing-<pid>`. No plugin id starts so (an id
+/// may start with a dot, but not with this), and discovery skips it.
+pub(crate) const STAGING: &str = ".installing-";
+
+/// The most an icon may be: far more than any toolbar-sized SVG needs.
+const ICON_LIMIT: u64 = 256 * 1024;
+
+/// A plugin's icon, `None` (the generic icon) unless it's a file inside the
+/// plugin's folder once links are followed, and no bigger than `ICON_LIMIT`.
+fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
+    let folder = dir.canonicalize().ok()?;
+    let path = dir.join(icon).canonicalize().ok()?;
+    if !path.starts_with(&folder) || !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(ICON_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= ICON_LIMIT).then_some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +255,26 @@ mod tests {
     }
 
     const MANIFEST: &str = "id = \"demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\n";
+
+    /// An icon is read only from inside its plugin's folder, links
+    /// followed, and only when it's icon-sized.
+    #[cfg(unix)]
+    #[test]
+    fn an_icon_stays_in_its_folder() {
+        let base = std::env::temp_dir().join(format!("oxide-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("demo");
+        std::fs::create_dir_all(dir.join("art")).unwrap();
+        std::fs::write(dir.join("art/icon.svg"), "<svg/>").unwrap();
+        std::fs::write(base.join("secret.svg"), "secret").unwrap();
+        std::os::unix::fs::symlink(base.join("secret.svg"), dir.join("link.svg")).unwrap();
+        std::fs::write(dir.join("big.svg"), vec![b' '; ICON_LIMIT as usize + 1]).unwrap();
+        assert_eq!(read_icon(&dir, "art/icon.svg").unwrap(), b"<svg/>");
+        assert_eq!(read_icon(&dir, "link.svg"), None);
+        assert_eq!(read_icon(&dir, "big.svg"), None);
+        assert_eq!(read_icon(&dir, "missing.svg"), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// A plugin file installs (in a top folder or not), replaces an older
     /// install, and one that would write outside its folder is refused.
@@ -258,11 +325,27 @@ mod tests {
             "id = \"old\"\nname = \"Old\"\nversion = \"1\"\noxide = \"<0.1\"\n",
         )
         .unwrap();
+        // An install cut short, unpacked but not moved into place: not
+        // discovered, so it can't claim an id.
+        std::fs::create_dir_all(dir.join(".installing-1")).unwrap();
+        std::fs::create_dir_all(dir.join(".dotted")).unwrap();
+        std::fs::write(
+            dir.join(".dotted/plugin.toml"),
+            "id = \".dotted\"\nname = \"D\"\nversion = \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".installing-1/plugin.toml"), MANIFEST).unwrap();
         let found = discover(std::slice::from_ref(&dir), &State::default());
         let old = found.iter().find(|p| p.id() == "old").unwrap();
+        assert!(!found.iter().any(|p| p.dir.ends_with(".installing-1")));
+        // Another folder starting with a dot is a plugin like any (an id
+        // may start with one).
+        assert!(found.iter().any(|p| p.id() == ".dotted"), "{found:?}");
+        std::fs::remove_dir_all(dir.join(".dotted")).unwrap();
         assert!(old.enabled && !old.active());
         let m = Manager {
             dir: Some(dir.clone()),
+            ..Manager::default()
         };
         let row = m.list().into_iter().find(|p| p.id == "old").unwrap();
         assert!(row.error.unwrap().contains("needs OxIDE <0.1"));
@@ -270,6 +353,7 @@ mod tests {
         // Listed, removable, and removed.
         let m = Manager {
             dir: Some(dir.clone()),
+            ..Manager::default()
         };
         let list = m.list();
         assert_eq!(list.len(), 1);
