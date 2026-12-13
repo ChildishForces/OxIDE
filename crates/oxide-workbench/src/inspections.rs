@@ -1074,6 +1074,52 @@ impl Resolver {
         s
     }
 
+    /// [`Self::suppressor_cached`], but only one found for this very text:
+    /// for what changes the text (Fix All, Code Cleanup), which mustn't go
+    /// by an older text's. A big text's are found on a worker, started
+    /// here with `later`: `None` until they're in.
+    pub fn suppressor_exact(
+        &self,
+        path: &Path,
+        rope: &ropey::Rope,
+        wanted: impl Fn(&str) -> bool + Copy,
+        later: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<Arc<Suppressor>> {
+        if rope.len_lines() <= BIG_TEXT || later.is_none() {
+            return Some(self.suppressor_cached(path, rope, wanted, None));
+        }
+        let text = rope.to_string();
+        let relevant = text.lines().any(|l| {
+            noinspection_names(l).is_some_and(|n| n.iter().any(|w| w == "ALL" || wanted(w)))
+        });
+        if !relevant {
+            return Some(Arc::default());
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            h.finish()
+        };
+        let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, s)) = cache.iter().find(|(p, h, _)| p == path && *h == hash) {
+            return Some(s.clone());
+        }
+        drop(cache);
+        // Starts the worker (once for this text).
+        self.suppressor_cached(path, rope, wanted, later);
+        None
+    }
+
+    /// Whether a worker is finding `path`'s suppressions.
+    pub fn finding_suppressions(&self, path: &Path) -> bool {
+        self.finding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(p, _)| p == path)
+    }
+
     fn keep_suppressor(&self, path: &Path, hash: u64, s: Arc<Suppressor>) {
         let mut cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|(p, ..)| p != path);

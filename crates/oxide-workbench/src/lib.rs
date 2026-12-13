@@ -3582,6 +3582,9 @@ pub struct Workbench {
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
+    /// Fix All (editor, inspection) waiting for a big file's suppression
+    /// comments to be found (D-715).
+    fix_all_waiting: Option<(WidgetId, String)>,
 }
 
 fn column(grow: bool) -> Style {
@@ -5598,6 +5601,7 @@ impl Workbench {
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
             notice: None,
+            fix_all_waiting: None,
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -13431,6 +13435,7 @@ impl Workbench {
         if !self.cleanup_fixes(tree) {
             self.finish_fix_all(tree);
         }
+        self.fix_all_when_suppressions_in(tree);
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -50361,11 +50366,47 @@ but your token has only been granted the: ['repo'] scopes."
         );
         assert!(!wb.local_runner.all_of(editor, version, "shout").is_empty());
         assert_eq!(
-            wb.fix_local_all(&mut tree, editor, None, version, "shout"),
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
             None
         );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), text);
+
+        // A big text's comments are found on a worker (D-715): until
+        // they're in, nothing is fixed, then what they suppress stays.
+        let big = format!("# noinspection shout\nalpha\n{}", "beta\n".repeat(6000));
+        let path = dir.join("e.txt");
+        std::fs::write(&path, &big).unwrap();
+        wb.open(&mut tree, &path).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut done = false;
+        for _ in 0..500 {
+            let before = wb.analysis.resolver.finding_suppressions(&path);
+            let r = wb.fix_local_all(&mut tree, editor, None, version, "shout");
+            let after = wb.analysis.resolver.finding_suppressions(&path);
+            if before && after {
+                assert_eq!(r, Err(inspect::SuppressionsPending));
+            }
+            if let Ok(r) = r {
+                assert_eq!(r, None);
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done, "the worker found them");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), big);
     }
 
     /// D-718: Inspect Code's files are read on the worker and opened in
@@ -50584,7 +50625,8 @@ but your token has only been granted the: ['repo'] scopes."
             .buffer
             .version();
         assert_eq!(
-            wb.fix_local_all(&mut tree, editor, None, version, "shout"),
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
             None
         );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
