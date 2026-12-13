@@ -127,6 +127,7 @@ mod tests {
             requires_off: Some(Vec::new()),
             removable: true,
             folder: "/p".into(),
+            installed: None,
         }
     }
 

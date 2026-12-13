@@ -114,6 +114,17 @@ impl oxide::plugin::host::Host for State {
     }
 }
 
+/// `Ok` if `file` is a regular file (through links): a FIFO, device or
+/// folder at a component's path is refused before it's opened, as opening
+/// a FIFO waits for a writer and would hold the Plugins page.
+fn regular_file(file: &std::path::Path) -> Result<(), String> {
+    match std::fs::metadata(file) {
+        Ok(m) if m.is_file() => Ok(()),
+        Ok(_) => Err("not a regular file".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// A component's bytes, or why they couldn't be read: read once, when
 /// its plugin is found, and shared by every window built from that list,
 /// so the code that runs is the code beside the manifest that was read,
@@ -127,8 +138,8 @@ impl ComponentBytes {
     /// all). Whether it compiles is found when it's first used.
     pub fn read(file: &std::path::Path) -> Self {
         Self(Arc::new(
-            std::fs::read(file)
-                .map_err(|e| e.to_string())
+            regular_file(file)
+                .and_then(|()| std::fs::read(file).map_err(|e| e.to_string()))
                 .and_then(|b| {
                     // `\0asm`, then a component's version and layer (a core
                     // module's layer is 0).
@@ -148,8 +159,13 @@ impl ComponentBytes {
     pub fn check(file: &std::path::Path) -> Option<String> {
         use std::io::Read;
         let mut head = Vec::with_capacity(8);
-        let why = match std::fs::File::open(file).and_then(|f| f.take(8).read_to_end(&mut head)) {
-            Err(e) => e.to_string(),
+        let read = regular_file(file).and_then(|()| {
+            std::fs::File::open(file)
+                .and_then(|f| f.take(8).read_to_end(&mut head))
+                .map_err(|e| e.to_string())
+        });
+        let why = match read {
+            Err(e) => e,
             Ok(_) if head.len() == 8 && head[..4] == *b"\0asm" && head[6..8] == [1, 0] => {
                 return None;
             }

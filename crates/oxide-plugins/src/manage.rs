@@ -71,6 +71,9 @@ impl Manager {
                     }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
+                    installed: std::fs::metadata(p.dir.join("plugin.toml"))
+                        .and_then(|m| m.modified())
+                        .ok(),
                 }
             })
             .collect()
