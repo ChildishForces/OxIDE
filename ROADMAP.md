@@ -195,6 +195,8 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] A switch to hide TypeScript's suggestion diagnostics (D-1024).
 - [ ] XML: namespace-exact schema matching, `xs:key`/`xs:unique`, `xsi:type`, RELAX NG and Schematron (D-1018); Find by XPath across files, XSLT 2.0 and 3.0 (D-1019).
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
+- [ ] Workspace edits to closed files bound to the text they were computed for: the writer checks the file's bytes again before replacing it, so a change another program made after the check isn't overwritten (D-1797096544).
+- [ ] Workspace edits that survive a crash mid-apply: a record of the files and folders an edit touched, read at startup to finish or undo it and clear its `.oxide-undo-` links (D-1797100823).
 
 ## Later
 
