@@ -1,1 +1,0 @@
-{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"idody":{"kind":"user","text":"x"}},{"id":2,"body":{"kind":"agent","markdown":"*x*"}},{"id":2,"body":{"kind":"tool","title":"t","status":"running","detail":null}},{"session":{"project":"p2","session":"s1"},"entries":[{"id":1,"body":{"kind":"user","text":"x"}},{"id":2,"body":{"kind":"aptionrue}

@@ -1,1 +1,0 @@
-{"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":0,"body":{"kind":"user","text":"x"}},{"id":0,"body":{"kind":"usage","used":0,"size":2}},{"id":9,"body":{"kind":"notice","text":"n"}}],"last":true}
