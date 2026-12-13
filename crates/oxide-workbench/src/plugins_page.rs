@@ -46,10 +46,11 @@ pub struct PluginInfo {
     /// removed.
     pub removable: bool,
     pub folder: PathBuf,
-    /// When its manifest was written (each install writes it anew): with
-    /// its version and folder, tells this install from one put in the
-    /// same folder since.
-    pub installed: Option<std::time::SystemTime>,
+    /// Which install it is: the token Install from Disk writes into each
+    /// install (else, for one installed otherwise, when its manifest was
+    /// written). With its version and folder, tells this install from one
+    /// put in the same folder since.
+    pub installed: Option<String>,
 }
 
 /// Lists, switches, removes and installs plugins.
@@ -157,7 +158,7 @@ pub enum PageOutcome {
 struct Asked {
     version: String,
     folder: PathBuf,
-    installed: Option<std::time::SystemTime>,
+    installed: Option<String>,
 }
 
 impl Asked {
@@ -165,7 +166,7 @@ impl Asked {
         Self {
             version: p.version.clone(),
             folder: p.folder.clone(),
-            installed: p.installed,
+            installed: p.installed.clone(),
         }
     }
 
@@ -745,7 +746,7 @@ mod tests {
             folder: "/p/zig".into(),
             installed,
         };
-        let earlier = Some(std::time::SystemTime::UNIX_EPOCH);
+        let earlier = Some("an earlier install".to_string());
         for a in [asked("0.0.9", None), asked("0.1.0", earlier)] {
             page.reqs
                 .borrow_mut()
