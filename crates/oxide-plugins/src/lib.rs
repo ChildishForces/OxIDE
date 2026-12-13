@@ -44,6 +44,11 @@ pub struct Plugin {
     /// those on may help, unlike its own failure (another OxIDE's, its
     /// component).
     pub by_dependency: bool,
+    /// Which install this is (its install token, else its manifest's
+    /// time), read before the manifest: a reinstall between the two reads
+    /// leaves an identity older than what's shown, which Remove refuses,
+    /// rather than a newer one it would take for what the user saw.
+    pub installed: Option<String>,
 }
 
 impl Plugin {
@@ -116,6 +121,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             v
         };
         for d in candidates {
+            let installed = manage::install_identity(&d);
             let manifest = std::fs::read_to_string(d.join("plugin.toml"))
                 .map_err(|e| e.to_string())
                 .and_then(|t| Manifest::parse(&t))
@@ -127,6 +133,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 enabled: true,
                 unavailable: None,
                 by_dependency: false,
+                installed,
             };
             let id = p.id();
             if found.iter().any(|f| f.id() == id) {
