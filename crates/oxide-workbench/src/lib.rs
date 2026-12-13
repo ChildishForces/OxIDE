@@ -1252,7 +1252,9 @@ pub(crate) enum CtxAct {
     OpenUrl(String),
     CopyText(String),
     OpenFile(PathBuf),
-    AgentInsert(usize, String),
+    /// Text for a chat's prompt; the chat by its composer, which stays
+    /// the same while chats before it close.
+    AgentInsert(WidgetId, String),
     /// A changed file's diff, or its rollback (confirmed first).
     AgentFileDiff(usize, PathBuf),
     AgentRollback(usize, Option<PathBuf>, usize),
@@ -3589,6 +3591,9 @@ pub struct Workbench {
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
+    /// Fix All (editor, inspection) waiting for a big file's suppression
+    /// comments to be found (D-715).
+    fix_all_waiting: Option<(WidgetId, String)>,
 }
 
 fn column(grow: bool) -> Style {
@@ -5606,6 +5611,7 @@ impl Workbench {
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
             notice: None,
+            fix_all_waiting: None,
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -9776,7 +9782,11 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {}: {e}", p.display()));
                 }
             }
-            CtxAct::AgentInsert(chat, t) => self.agents.insert_text(tree, chat, &t),
+            CtxAct::AgentInsert(composer, t) => {
+                if let Some(chat) = self.agents.chat_of_composer(composer) {
+                    self.agents.insert_text(tree, chat, &t);
+                }
+            }
             CtxAct::AgentMessage(chat, entry, act) => self.agents.message_action(chat, entry, act),
             CtxAct::AgentSend(chat, t) => self.agents.send_text(chat, &t),
             CtxAct::AgentFileDiff(chat, p) => self.agents.review_file(chat, p),
@@ -11381,7 +11391,11 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let missing = required_plugins::missing(&req, &m.status());
+        let mut missing = required_plugins::missing(&req, &m.status());
+        // Each checked alone; together they mustn't clash either.
+        if !missing.turn_on.is_empty() && m.would_clash(&missing.turn_on) {
+            required_plugins::clashing(&mut missing);
+        }
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
@@ -13542,6 +13556,7 @@ impl Workbench {
         if !self.cleanup_fixes(tree) {
             self.finish_fix_all(tree);
         }
+        self.fix_all_when_suppressions_in(tree);
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -18177,6 +18192,7 @@ impl Workbench {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -18577,6 +18593,9 @@ impl Workbench {
             }
             agents::Effect::AssetsMenu { chat, at, items } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let Some(composer) = self.agents.composer_of(*chat) else {
+                    return;
+                };
                 let mut acts: Vec<CtxAct> = Vec::new();
                 let mut entries: Vec<MenuEntry> = Vec::new();
                 let mut section = "";
@@ -18593,7 +18612,28 @@ impl Workbench {
                                 .into(),
                         );
                     }
+                    // A monitor: the command it watches, to copy or
+                    // name in a message (nothing to open).
+                    if let agents::AssetTarget::Monitor { id, command } = &item.target {
+                        let mut sub: Vec<MenuEntry> = Vec::new();
+                        acts.push(CtxAct::CopyText(String::new()));
+                        // As it is, not respelled: it's what Copy copies.
+                        let mut shown = MenuRow::new("", acts.len() - 1).enabled(false);
+                        shown.title = command.clone();
+                        sub.push(shown.into());
+                        sub.push(MenuEntry::Separator);
+                        acts.push(CtxAct::CopyText(command.clone()));
+                        sub.push(MenuRow::new("Copy Command", acts.len() - 1).into());
+                        acts.push(CtxAct::AgentInsert(
+                            composer,
+                            format!("the monitor \"{}\" (task {id})", item.label),
+                        ));
+                        sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
+                        entries.push(MenuRow::submenu(&item.label, sub).into());
+                        continue;
+                    }
                     let (open, copy, insert) = match &item.target {
+                        agents::AssetTarget::Monitor { .. } => continue,
                         agents::AssetTarget::Url(u) => (
                             CtxAct::OpenUrl(u.clone()),
                             ("Copy Link", u.clone()),
@@ -18613,7 +18653,7 @@ impl Workbench {
                     sub.push(MenuRow::new("Open", acts.len() - 1).into());
                     acts.push(CtxAct::CopyText(copy.1));
                     sub.push(MenuRow::new(copy.0, acts.len() - 1).into());
-                    acts.push(CtxAct::AgentInsert(*chat, insert));
+                    acts.push(CtxAct::AgentInsert(composer, insert));
                     sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
                     entries.push(MenuRow::submenu(&item.label, sub).into());
                 }
@@ -31658,6 +31698,11 @@ impl Workbench {
                     .and_then(|v| batch::results_from_json(&self.root_dir, &v));
                 match read {
                     Ok(r) => {
+                        // A report of a run that didn't finish says so, as
+                        // the run did: no problems isn't a clean project.
+                        if let Some(why) = &r.incomplete {
+                            self.notice = Some(format!("These results are incomplete ({why})"));
+                        }
                         self.problems.show_inspection(r);
                         self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
                     }
@@ -33841,7 +33886,7 @@ impl Workbench {
                         let mut was = named.clone();
                         now.sort();
                         was.sort();
-                        if now == was {
+                        if now == was && !m.would_clash(&named) {
                             match m.turn_on(&named) {
                                 Ok(()) => self.reload_asked = true,
                                 Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
@@ -50476,6 +50521,116 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
     }
 
+    /// D-1797190759: Code Cleanup's hidden editors (which `path_of`
+    /// doesn't find) leave what a `noinspection` comment suppresses, and
+    /// Fix all finds a comment whose marker straddles the rope's chunks.
+    #[test]
+    fn cleanup_and_fix_all_leave_suppressed_problems() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "# noinspection shout\nalpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::Project,
+                tests: true,
+                profile: inspections::PROJECT_DEFAULT.into(),
+                only: None,
+                cleanup: true,
+                then_save: None,
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ALPHA\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "# noinspection shout\nalpha\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 1 problem fixed"));
+
+        // A first line long enough that a chunk ends inside its marker
+        // (and enough after it that the chunks aren't rebalanced).
+        let text = (0..4000)
+            .map(|k| {
+                format!(
+                    "#{} noinspection shout\nalpha\n{}",
+                    " ".repeat(k),
+                    "beta\n".repeat(1000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        std::fs::write(dir.join("d.txt"), &text).unwrap();
+        wb.open(&mut tree, &dir.join("d.txt")).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(
+            !e.buffer.rope().chunks().any(|c| c.contains("noinspection")),
+            "the marker isn't split in the editor's text"
+        );
+        assert!(!wb.local_runner.all_of(editor, version, "shout").is_empty());
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), text);
+
+        // A big text's comments are found on a worker (D-715): until
+        // they're in, nothing is fixed, then what they suppress stays.
+        let big = format!("# noinspection shout\nalpha\n{}", "beta\n".repeat(6000));
+        let path = dir.join("e.txt");
+        std::fs::write(&path, &big).unwrap();
+        wb.open(&mut tree, &path).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut done = false;
+        for _ in 0..500 {
+            let before = wb.analysis.resolver.finding_suppressions(&path);
+            let r = wb.fix_local_all(&mut tree, editor, None, version, "shout");
+            let after = wb.analysis.resolver.finding_suppressions(&path);
+            if before && after {
+                assert_eq!(r, Err(inspect::SuppressionsPending));
+            }
+            if let Ok(r) = r {
+                assert_eq!(r, None);
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done, "the worker found them");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), big);
+    }
+
     /// D-718: Inspect Code's files are read on the worker and opened in
     /// hidden editors a few a frame (one in tests), not all in one frame.
     #[test]
@@ -50691,7 +50846,11 @@ but your token has only been granted the: ['repo'] scopes."
             .unwrap()
             .buffer
             .version();
-        assert_eq!(wb.fix_local_all(&mut tree, editor, version, "shout"), None);
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
@@ -50892,6 +51051,43 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(why.contains("1 file wasn't inspected"), "{why}");
         let problems = v["problems"].as_array().unwrap();
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file too big to inspect counts only when a check the run uses
+    /// applies to it: with the inspection off, the run is complete.
+    #[test]
+    fn command_line_inspect_ignores_files_only_off_checks_skip() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        // Every local check that applies to it off: the test's, and the
+        // spelling and grammar checks every text gets.
+        wb.change_profile(&mut tree, |p| {
+            for id in ["shout", "SpellCheckingInspection", "GrazieInspection"] {
+                p.set_enabled(id, Some(false));
+            }
+        });
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(wb.batch_exit, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -51684,6 +51880,7 @@ but your token has only been granted the: ['repo'] scopes."
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,

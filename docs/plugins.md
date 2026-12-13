@@ -50,7 +50,7 @@ component = "plugin.wasm"   # only if it has inspections, actions or annotators
 
 Unknown keys are errors, so a misspelling is reported in Settings ▸ Plugins rather than ignored.
 
-A plugin with `depends` loads only if each plugin named is installed, turned on and loads itself; otherwise Settings ▸ Plugins lists it with the reason ("needs Zig, which is turned off"). Turning it on turns on the plugins it needs too. `optional_depends` never stops it loading. Either way, it loads after the plugins it names, so their color keys and keymaps come first, and its code can ask whether one is there with `host.plugin-active(id)`.
+A plugin with `depends` loads only if each plugin named is installed, turned on and loads itself; otherwise Settings ▸ Plugins lists it with the reason ("needs Zig, which is turned off"). Turning it on also turns on the plugins it needs that are off, when that makes it load: its row in Settings ▸ Plugins names them ("Turning it on also turns on Zig"), and they're turned on with it only if, when you flip the switch, they're still what it needs. Otherwise (they changed meanwhile, or one of them can't load anyway) only the plugin itself is turned on, and the page says so. `optional_depends` never stops it loading. Either way, it loads after the plugins it names, so their color keys and keymaps come first, and its code can ask whether one is there with `host.plugin-active(id)`.
 
 `oxide` is a version requirement, as Cargo writes them: `">=0.3"`, or `">=0.3, <0.5"` for a range. A release candidate counts as its release (`0.3.0-rc.1` meets `>=0.3`). A plugin made for another OxIDE isn't loaded: Settings ▸ Plugins lists it with the reason ("needs OxIDE >=0.3; this is 0.2.5"), and Install from Disk refuses it, keeping the version already installed.
 
@@ -366,9 +366,9 @@ The page lists every plugin found, with:
 - its icon (a generic plugin icon if it has none), version, description and what it adds;
 - who publishes it, its license, and a link to its homepage;
 - any error in its manifest, or the OxIDE versions it needs if this isn't one of them;
-- a switch to turn it on or off;
+- a switch to turn it on or off, which also turns on the plugins it needs that are off, as its row says (see `depends` above);
 - Show in Finder;
-- Remove, for installed plugins: it deletes the folder and forgets what the user allowed it to run.
+- Remove, for installed plugins: it deletes the folder and forgets what the user allowed it to run. If another window replaced the plugin while you were asked, nothing is removed.
 
 Install from Disk… takes a `.oxideplugin` file, replacing an installed plugin with the same id. **Enable All** and **Disable All** turn every plugin on or off. Changes apply once you click **Apply Now**, which builds the window again with the plugins as they are (other windows take them when they open again), or **Restart OxIDE**.
 
@@ -378,7 +378,7 @@ A project can name the plugins it needs in `.oxide/plugins.toml`, committed with
 required = ["zig", "gleam"]
 ```
 
-When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
+When it opens, a notification names those that aren't installed, are turned off, or can't load (made for another OxIDE, with the reason), with **Turn Them On** when some are only turned off (it turns on what it named, if that's still what they need, and the window is built again with them) and **Open Plugins**. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start, and the Plugins page still lists, turns on and removes them, without reading their icons.
 
 ## Not yet (later versions)
 

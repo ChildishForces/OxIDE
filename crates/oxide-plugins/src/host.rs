@@ -148,9 +148,17 @@ impl oxide::plugin::host::Host for State {
 /// `Ok` if `file` is a regular file (through links): a FIFO, device or
 /// folder at a component's path is refused before it's opened, as opening
 /// a FIFO waits for a writer and would hold the Plugins page.
-fn regular_file(file: &std::path::Path) -> Result<(), String> {
-    match std::fs::metadata(file) {
-        Ok(m) if m.is_file() => Ok(()),
+fn regular_file(file: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    // Opening a FIFO waits for a writer: not with O_NONBLOCK, which a
+    // regular file's reads ignore. The type is then that of what was
+    // opened, so a path swapped after a check can't slip by.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+    let f = open.open(file).map_err(|e| e.to_string())?;
+    match f.metadata() {
+        Ok(m) if m.is_file() => Ok(f),
         Ok(_) => Err("not a regular file".to_string()),
         Err(e) => Err(e.to_string()),
     }
@@ -168,9 +176,13 @@ impl ComponentBytes {
     /// or it isn't a WebAssembly component (a core module, or no WASM at
     /// all). Whether it compiles is found when it's first used.
     pub fn read(file: &std::path::Path) -> Self {
+        use std::io::Read;
         Self(Arc::new(
             regular_file(file)
-                .and_then(|()| std::fs::read(file).map_err(|e| e.to_string()))
+                .and_then(|mut f| {
+                    let mut b = Vec::new();
+                    f.read_to_end(&mut b).map(|_| b).map_err(|e| e.to_string())
+                })
                 .and_then(|b| {
                     // `\0asm`, then a component's version and layer (a core
                     // module's layer is 0).
@@ -190,11 +202,8 @@ impl ComponentBytes {
     pub fn check(file: &std::path::Path) -> Option<String> {
         use std::io::Read;
         let mut head = Vec::with_capacity(8);
-        let read = regular_file(file).and_then(|()| {
-            std::fs::File::open(file)
-                .and_then(|f| f.take(8).read_to_end(&mut head))
-                .map_err(|e| e.to_string())
-        });
+        let read = regular_file(file)
+            .and_then(|f| f.take(8).read_to_end(&mut head).map_err(|e| e.to_string()));
         let why = match read {
             Err(e) => e,
             Ok(_) if head.len() == 8 && head[..4] == *b"\0asm" && head[6..8] == [1, 0] => {

@@ -153,6 +153,8 @@ pub(crate) struct InspectRun {
     pub resolver_id: u64,
     /// Reported before OxIDE's own inspections of every file finished.
     incomplete: bool,
+    /// The frame at `LOCAL_WAIT`'s deadline was asked for (once a run).
+    local_deadline: bool,
     /// Files OxIDE's own inspections never looked at: past the hidden
     /// editors' limit ([`MAX_OPENED`]), unreadable, or too big.
     skipped: usize,
@@ -174,6 +176,9 @@ pub(crate) struct InspectRun {
     /// rounds each editor has had (at most [`MAX_ROUNDS`]).
     stale: Option<(WidgetId, Instant)>,
     rounds: std::collections::HashMap<WidgetId, usize>,
+    /// The editor whose big text's suppression comments a worker is
+    /// finding before its fixes (D-715), and since when.
+    suppress_wait: Option<(WidgetId, Instant)>,
 }
 
 /// A new id for a run's profile (never 0, which is no run).
@@ -687,6 +692,7 @@ impl Workbench {
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
+            local_deadline: false,
             skipped: 0,
             failed: None,
             host: None,
@@ -699,6 +705,7 @@ impl Workbench {
             fixed: 0,
             stale: None,
             rounds: Default::default(),
+            suppress_wait: None,
         });
         self.wake_inspection_later(tree);
     }
@@ -887,10 +894,15 @@ impl Workbench {
                         // Only OxIDE's own are left: each run wakes the
                         // window when it finishes, so no polling, just
                         // the deadline.
-                        tree.invalidate_at(
-                            oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
-                            Instant::now() + LOCAL_WAIT.saturating_sub(waited),
-                        );
+                        // Asked for once: timers aren't replaced, they'd
+                        // pile up a frame at a time.
+                        if !run.local_deadline {
+                            run.local_deadline = true;
+                            tree.invalidate_at(
+                                oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                                Instant::now() + LOCAL_WAIT.saturating_sub(waited),
+                            );
+                        }
                     } else {
                         self.wake_inspection_later(tree);
                     }
@@ -1052,16 +1064,24 @@ impl Workbench {
     /// looked at: no editor (past [`MAX_OPENED`], or unreadable), or too
     /// big to inspect.
     fn skipped_files(&self, run: &InspectRun) -> usize {
+        // Only checks the run uses count: its profile's, and its one
+        // inspection or Cleanup's (as for its failures).
+        let resolver = run.resolver.as_ref().unwrap_or(&self.analysis.resolver);
+        let wanted = |p: &Path| {
+            self.local_runner.inspects_with(p, |id| {
+                run.only_ids.as_ref().is_none_or(|o| o.contains(id)) && resolver.enabled_in(id, p)
+            })
+        };
         let opened: HashSet<&Path> = run.editors.iter().map(|(_, p)| p.as_path()).collect();
         let unopened = run
             .files
             .iter()
-            .filter(|p| !opened.contains(p.as_path()) && self.local_runner.inspects(p))
+            .filter(|p| !opened.contains(p.as_path()) && wanted(p))
             .count();
         let too_big = run
             .editors
             .iter()
-            .filter(|(e, p)| self.local_runner.inspects(p) && self.local_runner.too_big(*e))
+            .filter(|(e, p)| self.local_runner.too_big(*e) && wanted(p))
             .count();
         unopened + too_big
     }
@@ -1210,17 +1230,46 @@ impl Workbench {
                 .collect();
             ids.dedup();
             let mut local_fixed = false;
+            let mut pending = false;
             for id in &ids {
                 // Only a fix that changed the text counts (`Some(0)`: none
                 // applied, D-719).
-                if let Some(n) = self.fix_local_all(tree, editor, version, id)
-                    && n > 0
-                {
-                    run.fixed += n;
-                    local_fixed = true;
-                    break;
+                match self.fix_local_all(tree, editor, Some(&path), version, id) {
+                    Ok(Some(n)) if n > 0 => {
+                        run.fixed += n;
+                        local_fixed = true;
+                        break;
+                    }
+                    Err(crate::inspect::SuppressionsPending) => {
+                        pending = true;
+                        break;
+                    }
+                    Ok(_) => {}
                 }
             }
+            if pending {
+                // A big text's suppression comments are being found: this
+                // file again once they're in (not a round of its own), for
+                // as long as a server's fixes get; then it's left, and the
+                // run says it's incomplete.
+                let since = match run.suppress_wait {
+                    Some((e, t)) if e == editor => t,
+                    _ => Instant::now(),
+                };
+                if since.elapsed() < FIX_WAIT {
+                    run.suppress_wait = Some((editor, since));
+                    if let Some(r) = run.rounds.get_mut(&editor) {
+                        *r -= 1;
+                    }
+                    run.queue.push_front(editor);
+                    self.wake_inspection_later(tree);
+                    return true;
+                }
+                run.suppress_wait = None;
+                run.incomplete = true;
+                continue;
+            }
+            run.suppress_wait = None;
             if local_fixed {
                 // Its text changed: the server's fixes once its problems
                 // are for the new text.
@@ -1263,6 +1312,8 @@ impl Workbench {
         // Files whose own inspections didn't finish in time weren't
         // cleaned up: said apart from what was fixed. Their checks as of
         // the last passes, after its fixes.
+        // And files the fixes made too big to inspect again.
+        run.skipped = self.skipped_files(run);
         run.failed = self.run_failures(run);
         let why = incomplete_note(run);
         self.notice = Some(match why {

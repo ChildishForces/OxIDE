@@ -8199,6 +8199,7 @@ dependencies = [
 name = "oxide-plugins"
 version = "0.2.5"
 dependencies = [
+ "libc",
  "oxide-render",
  "oxide-syntax",
  "oxide-ui",

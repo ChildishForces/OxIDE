@@ -2059,7 +2059,10 @@ impl Analysis {
 
     /// What a big file's suppressions found on a worker call (D-715): the
     /// file's problems shown again on the next frame.
-    fn resuppress_later(&self, path: &Path) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+    pub(crate) fn resuppress_later(
+        &self,
+        path: &Path,
+    ) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         let waker = self.waker.clone();
         let list = self.resuppressed.clone();
         let path = path.to_path_buf();
