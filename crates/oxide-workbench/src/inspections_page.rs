@@ -1029,8 +1029,11 @@ fn row_view(shown: &Shown, i: usize) -> StyledRow {
             StyledRow {
                 spans: vec![(
                     0..text.len(),
+                    // The text colour, as the intentions page's groups: a
+                    // span's default colour is transparent.
                     SpanStyle {
                         bold: true,
+                        color: theme::TEXT.get(),
                         ..Default::default()
                     },
                 )],
@@ -1104,6 +1107,16 @@ mod tests {
                 "Proofreading"
             ]
         );
+        // Group names are drawn in a color that shows (a span's default
+        // is transparent: the names were invisible).
+        {
+            let shown = page.shown.borrow();
+            for i in 0..shown.rows.len() {
+                for (_, style) in row_view(&shown, i).spans {
+                    assert!(style.color.a > 0.0, "row {i} is drawn transparent");
+                }
+            }
+        }
         // Its checkbox: on, in Project Default.
         page.handle(&mut tree, Req::Check(4));
         let store = Store::from_settings(&draft.borrow());

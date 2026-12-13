@@ -740,6 +740,29 @@ fn a_dependency_cycle_keeps_the_order_found() {
     assert_eq!(deps(&[&[], &[], &[0]]), [0, 1, 2]);
 }
 
+/// A FIFO or folder at a component's path is refused without opening it
+/// (opening a FIFO waits for a writer, which would hold the Plugins page).
+#[cfg(unix)]
+#[test]
+fn a_special_file_is_no_component_and_is_not_opened() {
+    let dir = std::env::temp_dir().join(format!("oxide-fifo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let fifo = dir.join("pipe.wasm");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for path in [fifo, dir.join("folder")] {
+        let why = crate::host::ComponentBytes::check(&path).unwrap();
+        assert!(why.ends_with("not a regular file"), "{why}");
+        let read = crate::host::ComponentBytes::read(&path);
+        assert!(read.error().unwrap().ends_with("not a regular file"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A fix's edits apply together only if none overlaps the next and no two
 /// share a start (an insertion before a replacement there).
 #[test]

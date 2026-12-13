@@ -50685,7 +50685,15 @@ but your token has only been granted the: ['repo'] scopes."
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         wait(&mut wb, &mut tree, 0);
+        // Fix all (and Code Cleanup through it) leaves what's suppressed.
+        let version = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .version();
+        assert_eq!(wb.fix_local_all(&mut tree, editor, version, "shout"), None);
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
         e.buffer.set_caret(1, false);
         wait(&mut wb, &mut tree, 2);
@@ -50849,6 +50857,41 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
         let back = batch::results_from_json(&dir, &v).unwrap();
         assert_eq!(back.items.len(), problems.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file OxIDE's own inspections apply to but never looked at (too
+    /// big) makes `oxide inspect` incomplete, not clean (D-1797190591).
+    #[test]
+    fn command_line_inspect_counts_files_never_inspected() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(wb.batch_exit, Some(1));
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], false);
+        let why = v["incomplete"].as_str().unwrap();
+        assert!(why.contains("1 file wasn't inspected"), "{why}");
+        let problems = v["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| p["file"] == "a.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

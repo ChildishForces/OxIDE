@@ -45,8 +45,9 @@ fn path_hash(path: &Path) -> u64 {
 /// id).
 #[derive(Clone, Copy)]
 pub struct RunProfile<'a> {
-    /// Its editors, each with whether it's the run's own (hidden).
-    pub editors: &'a [(WidgetId, bool)],
+    /// Its editors, each with whether it's the run's own (hidden): a map,
+    /// as every open file is looked up in it each frame.
+    pub editors: &'a HashMap<WidgetId, bool>,
     /// Its profile, when it isn't the window's.
     pub resolver: Option<&'a std::rc::Rc<Resolver>>,
     /// Which run and profile: a new id runs its files again.
@@ -88,10 +89,12 @@ pub struct LocalRunner {
     rx: Receiver<Done>,
     /// Per editor: what its last run was started for.
     asked: HashMap<WidgetId, Key>,
-    /// Per editor: why checks of its last finished run couldn't be done.
     /// Checks of each editor's last finished run that couldn't be done:
     /// (inspection id, why).
     failed: HashMap<WidgetId, Vec<(String, String)>>,
+    /// Editors whose text is too big to inspect ([`MAX_BYTES`]): counted
+    /// as done, but not inspected.
+    too_big: std::collections::HashSet<WidgetId>,
     /// Per editor: what its last finished run was for.
     finished: HashMap<WidgetId, Key>,
     /// Per editor: what a run should be for now (it may be waiting for a
@@ -125,6 +128,7 @@ impl Default for LocalRunner {
             rx,
             asked: HashMap::new(),
             failed: HashMap::new(),
+            too_big: Default::default(),
             finished: HashMap::new(),
             wanted: HashMap::new(),
             busy: Default::default(),
@@ -236,6 +240,7 @@ impl LocalRunner {
                 // Renamed to a file none inspects: what was found goes,
                 // and no check of it failed.
                 self.failed.remove(editor);
+                self.too_big.remove(editor);
                 if let Some(before) = self.sources.remove(editor) {
                     self.fixes.remove(editor);
                     self.asked.remove(editor);
@@ -255,12 +260,7 @@ impl LocalRunner {
             let (own, own_at) = again_for.get(editor).copied().unwrap_or((0, now));
             // In an Inspect Code run: whether it's the run's own editor,
             // and the run (its profile cloned only when a run starts).
-            let in_run = run.and_then(|r| {
-                r.editors
-                    .iter()
-                    .find(|(e, _)| e == editor)
-                    .map(|(_, own)| (*own, r))
-            });
+            let in_run = run.and_then(|r| r.editors.get(editor).map(|own| (*own, r)));
             let run_only = in_run.is_some_and(|(own, _)| own);
             let key = (
                 version,
@@ -309,6 +309,7 @@ impl LocalRunner {
                 self.finished.insert(*editor, key);
                 self.fixes.remove(editor);
                 self.failed.remove(editor);
+                self.too_big.insert(*editor);
                 if let Some(before) = self.sources.remove(editor) {
                     out.push((
                         *editor,
@@ -319,6 +320,7 @@ impl LocalRunner {
             }
             self.asked.insert(*editor, key);
             self.busy.insert(*editor);
+            self.too_big.remove(editor);
             let text = e.buffer.text();
             let tx = self.tx.clone();
             let (editor, path, root) = (*editor, path.clone(), root.to_path_buf());
@@ -377,17 +379,19 @@ impl LocalRunner {
                 self.busy.remove(&editor);
             }
         }
-        // Closed editors forgotten.
-        self.asked.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        // Closed editors forgotten (a set, as this runs each frame over
+        // every open file).
+        let open: std::collections::HashSet<WidgetId> = docs.iter().map(|(d, _)| *d).collect();
+        self.asked.retain(|e, _| open.contains(e));
         if let Ok(mut a) = self.again_for.lock() {
-            a.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+            a.retain(|e, _| open.contains(e));
         }
-        self.resting.retain(|e, _| docs.iter().any(|(d, _)| d == e));
-        self.fixes.retain(|e, _| docs.iter().any(|(d, _)| d == e));
-        self.finished
-            .retain(|e, _| docs.iter().any(|(d, _)| d == e));
-        self.wanted.retain(|e, _| docs.iter().any(|(d, _)| d == e));
-        self.failed.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        self.resting.retain(|e, _| open.contains(e));
+        self.fixes.retain(|e, _| open.contains(e));
+        self.finished.retain(|e, _| open.contains(e));
+        self.wanted.retain(|e, _| open.contains(e));
+        self.failed.retain(|e, _| open.contains(e));
+        self.too_big.retain(|e| open.contains(e));
         (out, due)
     }
 
@@ -503,15 +507,21 @@ impl LocalRunner {
             .any(|c| c.local.is_some() && c.applies(path))
     }
 
-    /// Whether `editor`'s last finished run is the one it wants now: for
-    /// its text as it is, with the profiles it's inspected with now (an
-    /// Inspect Code run's too), and nothing newer going or waiting.
     /// Why checks of the editor's last finished run couldn't be done
     /// (none: they all ran).
     pub fn failures(&self, editor: WidgetId) -> &[(String, String)] {
         self.failed.get(&editor).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `editor`'s text was too big to inspect: done, but nothing
+    /// looked at it.
+    pub fn too_big(&self, editor: WidgetId) -> bool {
+        self.too_big.contains(&editor)
+    }
+
+    /// Whether `editor`'s last finished run is the one it wants now: for
+    /// its text as it is, with the profiles it's inspected with now (an
+    /// Inspect Code run's too), and nothing newer going or waiting.
     pub fn current(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
             return true;
@@ -711,7 +721,7 @@ mod tests {
         assert_eq!(first, MAX_WORKERS + 1);
         // A run with its own profile over all of them: more files than
         // workers, so one waits; none is done until all ran again.
-        let eds: Vec<(WidgetId, bool)> = docs.iter().map(|(e, _)| (*e, false)).collect();
+        let eds: HashMap<WidgetId, bool> = docs.iter().map(|(e, _)| (*e, false)).collect();
         let run_resolver = std::rc::Rc::new(Resolver::default());
         runner.step(
             &mut tree,
@@ -782,7 +792,7 @@ mod tests {
             })
             .collect();
         let resolver = std::rc::Rc::new(Resolver::default());
-        let eds = [(docs[0].0, false), (docs[1].0, true)];
+        let eds = HashMap::from([(docs[0].0, false), (docs[1].0, true)]);
         let only = Arc::new(HashSet::from(["fix".to_string()]));
         let run = RunProfile {
             editors: &eds,
