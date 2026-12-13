@@ -1130,6 +1130,33 @@ impl Resolver {
     }
 }
 
+/// Whether `rope` has `needle` (ASCII) anywhere, across its chunks' seams
+/// too: a chunk ends where the storage does, not where words do. No copy
+/// of the text is made.
+pub fn rope_contains(rope: &ropey::Rope, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let keep = n.len() - 1;
+    let mut tail: Vec<u8> = Vec::with_capacity(keep * 2);
+    for c in rope.chunks() {
+        if c.contains(needle) {
+            return true;
+        }
+        let b = c.as_bytes();
+        let mut seam = tail.clone();
+        seam.extend_from_slice(&b[..b.len().min(keep)]);
+        if seam.windows(n.len()).any(|w| w == n) {
+            return true;
+        }
+        tail.extend_from_slice(&b[b.len().saturating_sub(keep)..]);
+        let drop = tail.len().saturating_sub(keep);
+        tail.drain(..drop);
+    }
+    false
+}
+
 /// The ids a `noinspection` comment on a line names, if it has one.
 fn noinspection_names(line: &str) -> Option<Vec<String>> {
     let (_, rest) = line.split_once("noinspection")?;
@@ -1191,6 +1218,44 @@ pub fn line_start(text: &str, line: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A marker is found wherever the rope's chunks split it, and only
+    /// where it is (the review's probe: 970 spaces put the seam inside).
+    #[test]
+    fn rope_contains_finds_a_marker_across_chunks() {
+        for spaces in [0, 969, 970, 971, 1500, 3000] {
+            let text = format!(
+                "// {}noinspection ALL{}\n// TODO\n",
+                " ".repeat(spaces),
+                " ".repeat(4096)
+            );
+            let rope = ropey::Rope::from_str(&text);
+            assert!(rope_contains(&rope, "noinspection"), "{spaces}");
+            assert!(!rope_contains(&rope, "noinspections"), "{spaces}");
+        }
+        let split = (0..4000)
+            .map(|k| {
+                format!(
+                    "// {}noinspection ALL\n{}",
+                    " ".repeat(k),
+                    "x\n".repeat(2000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        assert!(rope_contains(
+            &ropey::Rope::from_str(&split),
+            "noinspection"
+        ));
+        assert!(!rope_contains(
+            &ropey::Rope::from_str("noinspectio"),
+            "noinspection"
+        ));
+    }
 
     fn diag(code: &str, severity: Severity) -> Diagnostic {
         Diagnostic {
