@@ -115,7 +115,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] `oxide-companion-proto`: messages, framing, pairing payload, signed acts, fuzz targets (Medium)
 - [ ] `oxide-companion`: listener, pinned-key TLS, pairing with a compared code, devices in the Keychain, limits, revocation, the audit log (Medium)
 - [ ] The workbench's bridge, read-only first: the devices page, the pairing dialog, the status bar indicator, user docs (Medium)
-- [ ] Acts from the phone, each scoped and signed: answers, prompts, stop, model, modes, and starting a session in an open project (Medium)
+- [ ] Acts from the phone, each scoped and signed: answers, prompts, stop, model, modes, and starting a session in an open project; each agent's crate lists the modes that keep approvals, and a session in any other mode is watch-only from a phone (D-1797201920) (Medium)
 - [ ] The iOS app in `apps/ios/` on the shared Rust core (large)
 - [ ] An external security review before release; then Android, and a relay with notifications if chosen (Medium)
 
