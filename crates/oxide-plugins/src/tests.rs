@@ -10,9 +10,18 @@ fn inspect_with(
     c: &oxide_workbench::inspections::InspectionContribution,
     text: &str,
 ) -> Vec<oxide_workbench::inspections::Found> {
+    inspect_in(c, "/p/a.rs", text)
+}
+
+/// `inspect_with` for a file at `path`.
+fn inspect_in(
+    c: &oxide_workbench::inspections::InspectionContribution,
+    path: &str,
+    text: &str,
+) -> Vec<oxide_workbench::inspections::Found> {
     let (_, pass) = c.local.as_ref().expect("a local pass");
     pass(&oxide_workbench::inspections::LocalRequest {
-        path: std::path::Path::new("/p/a.rs"),
+        path: std::path::Path::new(path),
         text,
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
@@ -181,7 +190,24 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 3);
     assert_eq!(edits(&found[0]), [(0..13, String::new())]);
     assert!(found[1].fixes.is_empty());
-    assert_eq!(&blocks[edits(&found[2])[0].0.clone()], "<!-- TODO c -->\n");
+    // Only the file type's own markers are comments: `<!--` isn't Rust's.
+    assert!(found[2].fixes.is_empty());
+    let html = "<!-- TODO c -->\n";
+    let found = inspect_in(&ext.inspections[0], "/p/a.html", html);
+    assert_eq!(edits(&found[0]), [(0..16, String::new())]);
+    // Markdown's `#` is a heading, not a comment; Python's is one; a
+    // type it doesn't know gets no fix.
+    let heading = "# TODO: intro\n";
+    let found = inspect_in(&ext.inspections[0], "/p/README.md", heading);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
+    let found = inspect_in(&ext.inspections[0], "/p/a.py", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/Makefile", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/notes.txt", "// TODO x\n");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
     // Fix All, not Code Cleanup, unless the manifest says otherwise.
     assert!(def.batch);
     assert!(!def.cleanup);

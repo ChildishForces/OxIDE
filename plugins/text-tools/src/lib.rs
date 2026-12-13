@@ -1,8 +1,9 @@
 //! Text Tools, an example OxIDE plugin with code (ADR 0018):
 //!
 //! - inspection `todo`: `TODO` and `FIXME` in comments, as weak warnings
-//!   (any file), with a quick fix that removes the comment (the world
-//!   `inspector`, 1.3);
+//!   (any file), with a quick fix that removes the comment where the
+//!   file's type says its marker starts a comment (the world `inspector`,
+//!   1.3);
 //! - action `sort-lines`: sort the lines the selection touches (all of
 //!   them with only a caret);
 //! - action `remove-duplicate-lines`: drop repeated lines from the same.
@@ -33,7 +34,12 @@ struct TextTools;
 /// A TODO or FIXME comment: the problem's range, its message, and the
 /// line to remove when the comment is all of it (else no fix: where a
 /// comment starts mid-line can't be told without the language, as in
-/// `i--; // TODO` or `"http://x"`).
+/// `i--; // TODO` or `"http://x"`), and only where the file's type makes
+/// its marker a comment ([`markers`]).
+///
+/// Without a syntax tree it can't tell a comment-like line inside a
+/// multi-line string (`r#"…"#`) from a comment, and offers the fix there
+/// too.
 struct Todo {
     start: usize,
     end: usize,
@@ -41,7 +47,46 @@ struct Todo {
     remove: Option<(usize, usize)>,
 }
 
-fn todos(text: &str) -> Vec<Todo> {
+/// The comment markers of a file's type, by its name or extension: none
+/// for a type it doesn't know (Markdown's `#` is a heading), so no line is
+/// removed there.
+fn markers(path: &str) -> &'static [&'static str] {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "makefile" | "gnumakefile" | "dockerfile" | "containerfile" | "justfile"
+        | ".gitignore" | ".dockerignore" | ".env" | ".editorconfig" | "build"
+        | "workspace" | "gemfile" | "rakefile" | "pipfile" => return &["#"],
+        _ => {}
+    }
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    match ext {
+        "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "m" | "mm" | "java" | "kt"
+        | "kts" | "groovy" | "gradle" | "scala" | "go" | "swift" | "cs" | "js" | "jsx" | "mjs"
+        | "cjs" | "ts" | "tsx" | "mts" | "cts" | "dart" | "zig" | "proto" | "wgsl" | "glsl"
+        | "vert" | "frag" | "metal" | "scss" | "less" | "jsonc" | "graphql" | "wit" => {
+            &["//", "/*"]
+        }
+        "php" => &["//", "/*", "#"],
+        "css" => &["/*"],
+        "py" | "pyi" | "sh" | "bash" | "zsh" | "fish" | "rb" | "pl" | "pm" | "r" | "toml"
+        | "yaml" | "yml" | "nix" | "tf" | "hcl" | "mk" | "cmake" | "ps1" | "psm1" | "conf"
+        | "cfg" | "properties" | "bzl" | "star" | "just" | "jl" | "ex" | "exs" | "nim"
+        | "gitignore" | "env" | "dockerfile" => &["#"],
+        "ini" => &[";", "#"],
+        "sql" | "lua" | "hs" | "elm" | "ada" => &["--"],
+        "lisp" | "el" | "clj" | "cljs" | "scm" | "asm" | "s" => &[";"],
+        "html" | "htm" | "xml" | "svg" | "vue" | "svelte" | "astro" | "md" | "markdown"
+        | "xhtml" | "plist" => &["<!--"],
+        _ => &[],
+    }
+}
+
+fn todos(path: &str, text: &str) -> Vec<Todo> {
+    let markers = markers(path);
     if text.contains("__OXIDE_SPIN__") {
         host::log("spinning (a test of the host's deadline)");
         #[allow(clippy::empty_loop)]
@@ -86,6 +131,7 @@ fn todos(text: &str) -> Vec<Todo> {
                     });
                     let whole = line[..c].trim().is_empty()
                         && !marker.is_empty()
+                        && markers.contains(&marker)
                         && lead.is_some_and(str::is_empty)
                         && if rest.starts_with("/*") {
                             closes("/*", "*/")
@@ -111,11 +157,11 @@ fn todos(text: &str) -> Vec<Todo> {
 }
 
 impl Guest for TextTools {
-    fn inspect(inspection: String, _path: String, text: String) -> Vec<Problem> {
+    fn inspect(inspection: String, path: String, text: String) -> Vec<Problem> {
         if inspection != "todo" {
             return Vec::new();
         }
-        todos(&text)
+        todos(&path, &text)
             .into_iter()
             .map(|t| Problem {
                 start: t.start as u32,
@@ -130,7 +176,7 @@ impl Guest for TextTools {
         if inspection != "todo" {
             return Vec::new();
         }
-        todos(&context.text)
+        todos(&context.path, &context.text)
             .into_iter()
             .map(|t| Finding {
                 start: t.start as u32,
