@@ -1,0 +1,273 @@
+//! Acts: what the phone asks OxIDE to do, each signed by the phone's act
+//! key (an enclave key that signs only after a fresh biometric check)
+//! over a nonce the Mac gave for it (ADR 0026, Question 3). The Mac checks
+//! the signature as well as the channel, so a hijacked connection or an
+//! unlocked phone can't act without the owner.
+//!
+//! What's signed isn't the JSON (whose bytes can vary) but
+//! [`signed_bytes`]: a fixed encoding of the act, bound to this Mac and
+//! this device by their fingerprints. The Mac's other checks (the nonce
+//! is one it issued and unused, the device's scopes, the request is still
+//! open) are `oxide-companion`'s.
+
+use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::msg::{MAX_TEXT, SessionRef, Validate, check_id, check_len, check_text};
+use crate::tls::{P256Key, point_of};
+
+/// What a device must be allowed to do an act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Watch,
+    Answer,
+    Prompt,
+    Modes,
+    /// "Allow Always" answers.
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Act {
+    /// The phone's number for it, echoed in the answer.
+    pub id: u64,
+    /// From [`crate::ToPhone::Nonce`]; good for one act.
+    #[serde(with = "crate::b64::fixed")]
+    pub nonce: [u8; 16],
+    /// The session it's for; `None` only for [`ActKind::NewSession`].
+    pub session: Option<SessionRef>,
+    pub kind: ActKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "act", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ActKind {
+    /// Choose one of a permission card's options. An `AllowAlways` option
+    /// also needs [`Scope::Always`]: the Mac knows the option's kind.
+    Answer {
+        request: String,
+        option: String,
+    },
+    /// Answer a question's form.
+    AnswerQuestion {
+        request: String,
+        answers: Vec<FieldAnswer>,
+    },
+    /// Decline a question.
+    Decline {
+        request: String,
+    },
+    Prompt {
+        text: String,
+    },
+    /// Stop the running turn.
+    Stop,
+    SetModel {
+        value: String,
+    },
+    /// Switch mode. The Mac refuses modes that skip permissions, whatever
+    /// the scopes.
+    SetMode {
+        mode: String,
+    },
+    /// A new session in a project the device may see, with an agent by id.
+    NewSession {
+        project: String,
+        agent: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldAnswer {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+impl ActKind {
+    /// The scope it needs at least (the Mac may need more: see
+    /// [`ActKind::Answer`]).
+    pub fn scope(&self) -> Scope {
+        match self {
+            ActKind::Answer { .. } | ActKind::AnswerQuestion { .. } | ActKind::Decline { .. } => {
+                Scope::Answer
+            }
+            ActKind::Prompt { .. }
+            | ActKind::Stop
+            | ActKind::SetModel { .. }
+            | ActKind::NewSession { .. } => Scope::Prompt,
+            ActKind::SetMode { .. } => Scope::Modes,
+        }
+    }
+}
+
+/// An act and its signature (ECDSA P-256 with SHA-256, DER) over
+/// [`signed_bytes`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedAct {
+    pub act: Act,
+    #[serde(with = "crate::b64::var")]
+    pub signature: Vec<u8>,
+}
+
+impl Validate for Act {
+    fn validate(&self) -> Result<(), Error> {
+        match (&self.kind, &self.session) {
+            (ActKind::NewSession { .. }, None) => {}
+            (ActKind::NewSession { .. }, Some(_)) => {
+                return Err(Error::Invalid("a new session names no session".into()));
+            }
+            (_, None) => return Err(Error::Invalid("an act needs its session".into())),
+            (_, Some(s)) => s.validate()?,
+        }
+        match &self.kind {
+            ActKind::Answer { request, option } => {
+                check_id(request, "request id")?;
+                check_id(option, "option id")
+            }
+            ActKind::AnswerQuestion { request, answers } => {
+                check_id(request, "request id")?;
+                check_len(answers, "answers")?;
+                for a in answers {
+                    check_id(&a.field, "field id")?;
+                    check_len(&a.values, "values")?;
+                    for v in &a.values {
+                        check_text(v, MAX_TEXT, "answer")?;
+                    }
+                }
+                Ok(())
+            }
+            ActKind::Decline { request } => check_id(request, "request id"),
+            ActKind::Prompt { text } => {
+                if text.trim().is_empty() {
+                    return Err(Error::Invalid("an empty prompt".into()));
+                }
+                check_text(text, MAX_TEXT, "prompt")
+            }
+            ActKind::Stop => Ok(()),
+            ActKind::SetModel { value } => check_id(value, "model"),
+            ActKind::SetMode { mode } => check_id(mode, "mode"),
+            ActKind::NewSession { project, agent } => {
+                check_id(project, "project id")?;
+                check_id(agent, "agent id")
+            }
+        }
+    }
+}
+
+/// Separates act signatures from any other use of the key.
+pub const DOMAIN: &[u8] = b"oxide-companion act v1\0";
+
+/// The bytes an act's signature covers: [`DOMAIN`], the Mac's and the
+/// device's channel key fingerprints, then every field of the act in a
+/// fixed order, each string and list length-prefixed (so no two acts
+/// share an encoding).
+pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
+    let mut w = Writer(Vec::with_capacity(256));
+    w.raw(DOMAIN);
+    w.raw(mac);
+    w.raw(device);
+    w.raw(&act.nonce);
+    w.u64(act.id);
+    match &act.session {
+        None => w.tag(0),
+        Some(s) => {
+            w.tag(1);
+            w.str(&s.project);
+            w.str(&s.session);
+        }
+    }
+    match &act.kind {
+        ActKind::Answer { request, option } => {
+            w.tag(1);
+            w.str(request);
+            w.str(option);
+        }
+        ActKind::AnswerQuestion { request, answers } => {
+            w.tag(2);
+            w.str(request);
+            w.u64(answers.len() as u64);
+            for a in answers {
+                w.str(&a.field);
+                w.u64(a.values.len() as u64);
+                for v in &a.values {
+                    w.str(v);
+                }
+            }
+        }
+        ActKind::Decline { request } => {
+            w.tag(3);
+            w.str(request);
+        }
+        ActKind::Prompt { text } => {
+            w.tag(4);
+            w.str(text);
+        }
+        ActKind::Stop => w.tag(5),
+        ActKind::SetModel { value } => {
+            w.tag(6);
+            w.str(value);
+        }
+        ActKind::SetMode { mode } => {
+            w.tag(7);
+            w.str(mode);
+        }
+        ActKind::NewSession { project, agent } => {
+            w.tag(8);
+            w.str(project);
+            w.str(agent);
+        }
+    }
+    w.0
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn raw(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
+    }
+    fn tag(&mut self, t: u8) {
+        self.0.push(t);
+    }
+    fn u64(&mut self, n: u64) {
+        self.0.extend_from_slice(&n.to_be_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        self.u64(s.len() as u64);
+        self.raw(s.as_bytes());
+    }
+}
+
+/// Signs an act with the device's act key (on the phone, the enclave asks
+/// for Face ID here).
+pub fn sign(
+    key: &dyn P256Key,
+    act: Act,
+    mac: &[u8; 32],
+    device: &[u8; 32],
+) -> Result<SignedAct, String> {
+    act.validate().map_err(|e| e.to_string())?;
+    let signature = key.sign(&signed_bytes(&act, mac, device))?;
+    Ok(SignedAct { act, signature })
+}
+
+/// The Mac's check: the act is valid and signed by `act_key` (the device's
+/// act key from pairing, a `SubjectPublicKeyInfo`) for this Mac and this
+/// device.
+pub fn verify(
+    act_key: &[u8],
+    mac: &[u8; 32],
+    device: &[u8; 32],
+    signed: &SignedAct,
+) -> Result<(), Error> {
+    signed.act.validate()?;
+    let point = point_of(act_key)?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+        .verify(&signed_bytes(&signed.act, mac, device), &signed.signature)
+        .map_err(|_| Error::BadSignature)
+}
