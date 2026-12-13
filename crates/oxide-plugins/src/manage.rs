@@ -138,15 +138,10 @@ impl PluginManager for Manager {
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         let mut s = State::load();
         if enabled {
+            // Its own switch only: what it requires is turned on by
+            // `turn_on`, with the set its row showed (Settings checks it's
+            // still that).
             s.disabled.remove(id);
-            // What it requires, turned on with it, only when that makes it
-            // load: nothing else is turned on for one that can't.
-            let plugins = self.plugins();
-            if let Some(p) = plugins.iter().find(|p| p.id() == id) {
-                for dep in requires_off(&plugins, p).unwrap_or_default() {
-                    s.disabled.remove(&dep);
-                }
-            }
         } else {
             s.disabled.insert(id.to_string());
         }
@@ -175,12 +170,19 @@ impl PluginManager for Manager {
 
     fn install(&self, file: &Path) -> Result<String, String> {
         let dir = self.installed_dir().ok_or("no data folder")?;
-        install_into(&dir, file)
+        let ids: Vec<String> = self.plugins().iter().map(crate::Plugin::id).collect();
+        install_into(&dir, file, &|id| ids.iter().any(|i| i == id))
     }
 }
 
-/// Unpack `file` into `dir`/<its id>; returns its name.
-pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
+/// Unpack `file` into `dir`/<its id>; returns its name. `installed`: whether
+/// a plugin is installed, so an update needing one that isn't doesn't
+/// replace the copy that loads.
+pub fn install_into(
+    dir: &Path,
+    file: &Path,
+    installed: &dyn Fn(&str) -> bool,
+) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let staging = dir.join(format!("{STAGING}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -194,6 +196,17 @@ pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
             return Err(format!("{}: {why}", m.name));
         }
         let target = dir.join(&m.id);
+        // An update that couldn't load for want of a plugin: refused, and
+        // the one installed stays (a first install goes in, and says what
+        // it needs in Settings).
+        if target.exists()
+            && let Some(dep) = m.depends.iter().find(|d| !installed(d))
+        {
+            return Err(format!(
+                "{} needs the plugin {dep}, which isn't installed; the version installed is kept",
+                m.name
+            ));
+        }
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         }
@@ -269,7 +282,8 @@ fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
 
 /// The turned-off plugins `p` requires (through chains of them), by id;
 /// `None` when turning plugins on can't make it load: it, or one it
-/// requires, is missing, made for another OxIDE, or broken.
+/// requires, is missing, made for another OxIDE, or broken (its component
+/// too, though it's off and wasn't read).
 fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<String>> {
     let mut todo = vec![p.id()];
     let mut seen = std::collections::HashSet::new();
@@ -279,6 +293,15 @@ fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<Stri
         }
         let q = plugins.iter().find(|q| q.id() == id)?;
         if q.manifest.is_err() || (q.unavailable.is_some() && !q.by_dependency) {
+            return None;
+        }
+        // One that's off had its code left unread: it must be a component
+        // for turning it on to help (as discovery would find).
+        if q.component.is_none()
+            && let Ok(m) = &q.manifest
+            && let Some(c) = &m.component
+            && crate::host::ComponentBytes::check(&q.dir.join(c)).is_some()
+        {
             return None;
         }
         todo.extend(q.depends().0.iter().cloned());
@@ -337,21 +360,25 @@ mod tests {
             &file,
             &[("demo/plugin.toml", MANIFEST), ("demo/readme.txt", "hi")],
         );
-        assert_eq!(install_into(&dir, &file).unwrap(), "Demo");
+        assert_eq!(install_into(&dir, &file, &|_| true).unwrap(), "Demo");
         assert!(dir.join("demo/readme.txt").is_file());
         // Again, flat this time: replaces it.
         zip_of(&file, &[("plugin.toml", MANIFEST), ("new.txt", "x")]);
-        install_into(&dir, &file).unwrap();
+        install_into(&dir, &file, &|_| true).unwrap();
         assert!(dir.join("demo/new.txt").is_file());
         assert!(!dir.join("demo/readme.txt").exists());
         // Outside its folder.
         zip_of(&file, &[("plugin.toml", MANIFEST), ("../escape.txt", "x")]);
-        assert!(install_into(&dir, &file).unwrap_err().contains("outside"));
+        assert!(
+            install_into(&dir, &file, &|_| true)
+                .unwrap_err()
+                .contains("outside")
+        );
         assert!(!dir.join("escape.txt").exists() && !base.join("escape.txt").exists());
         // Not a plugin.
         zip_of(&file, &[("other.txt", "x")]);
         assert!(
-            install_into(&dir, &file)
+            install_into(&dir, &file, &|_| true)
                 .unwrap_err()
                 .contains("plugin.toml")
         );
@@ -360,11 +387,24 @@ mod tests {
         let future = format!("{MANIFEST}oxide = \">=999\"\n");
         zip_of(&file, &[("plugin.toml", &future), ("future.txt", "x")]);
         assert!(
-            install_into(&dir, &file)
+            install_into(&dir, &file, &|_| true)
                 .unwrap_err()
                 .contains("needs OxIDE >=999")
         );
         assert!(dir.join("demo/new.txt").is_file());
+        // An update needing a plugin that isn't installed: refused, and
+        // the one installed stays; with it installed, it goes in.
+        let needs = format!("{MANIFEST}depends = [\"base\"]\n");
+        zip_of(&file, &[("plugin.toml", &needs), ("needs.txt", "x")]);
+        let none = |_: &str| false;
+        assert!(
+            install_into(&dir, &file, &none)
+                .unwrap_err()
+                .contains("needs the plugin base")
+        );
+        assert!(dir.join("demo/new.txt").is_file());
+        install_into(&dir, &file, &|id| id == "base").unwrap();
+        assert!(dir.join("demo/needs.txt").is_file());
         // One already there for another OxIDE (copied in): listed with
         // the reason, and not loaded.
         std::fs::create_dir_all(dir.join("old")).unwrap();
@@ -431,9 +471,15 @@ mod tests {
         write("future", "oxide = \">=999\"\ndepends = [\"base\"]\n");
         // On, but needing one made for another OxIDE that needs one off.
         write("over", "depends = [\"future\"]\n");
+        // Off, so their code wasn't read: one's isn't there, one's is.
+        write("broken", "component = \"missing.wasm\"\n");
+        write("needs-broken", "depends = [\"broken\"]\n");
+        write("coded", "component = \"code.wasm\"\n");
+        std::fs::write(base.join("coded/code.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        write("needs-coded", "depends = [\"coded\"]\n");
         crate::manifest::set_oxide_version("0.2.5");
         let state = State {
-            disabled: ["base".to_string()].into(),
+            disabled: ["base", "broken", "coded"].map(String::from).into(),
         };
         let found = discover(std::slice::from_ref(&base), &state);
         let off = |id: &str| requires_off(&found, found.iter().find(|p| p.id() == id).unwrap());
@@ -441,6 +487,9 @@ mod tests {
         assert_eq!(off("base").unwrap(), Vec::<String>::new());
         assert!(off("future").is_none());
         assert!(off("over").is_none());
+        assert!(off("needs-broken").is_none(), "its requirement can't load");
+        assert!(off("broken").is_none());
+        assert_eq!(off("needs-coded").unwrap(), ["coded"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -156,6 +156,22 @@ impl ComponentBytes {
         ))
     }
 
+    /// Why the file isn't a component, as [`Self::read`] would say, from
+    /// its header alone: for a plugin that's off, without reading all of
+    /// its code.
+    pub fn check(file: &std::path::Path) -> Option<String> {
+        use std::io::Read;
+        let mut head = Vec::with_capacity(8);
+        let why = match std::fs::File::open(file).and_then(|f| f.take(8).read_to_end(&mut head)) {
+            Err(e) => e.to_string(),
+            Ok(_) if head.len() == 8 && head[..4] == *b"\0asm" && head[6..8] == [1, 0] => {
+                return None;
+            }
+            Ok(_) => "not a WebAssembly component".to_string(),
+        };
+        Some(format!("{}: {why}", file.display()))
+    }
+
     /// Why it can't run, if it can't.
     pub fn error(&self) -> Option<&str> {
         self.0.as_ref().as_ref().err().map(String::as_str)
