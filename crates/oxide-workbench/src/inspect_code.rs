@@ -22,7 +22,7 @@
 //!   current profile, without asking.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -139,8 +139,9 @@ pub(crate) struct InspectRun {
     editors: Vec<(WidgetId, PathBuf)>,
     hidden: Vec<WidgetId>,
     /// `editors`, each with whether it's in `hidden`: kept as they're
-    /// opened, not worked out each frame.
-    editor_ids: Vec<(WidgetId, bool)>,
+    /// opened, not worked out each frame, and looked up by id (every open
+    /// file is, each frame).
+    editor_own: HashMap<WidgetId, bool>,
     /// The inspections asked for in its own editors, when not all: Code
     /// Cleanup's, or Run Inspection by Name's one.
     pub only_ids: Option<Arc<HashSet<String>>>,
@@ -152,6 +153,9 @@ pub(crate) struct InspectRun {
     pub resolver_id: u64,
     /// Reported before OxIDE's own inspections of every file finished.
     incomplete: bool,
+    /// Files OxIDE's own inspections never looked at: past the hidden
+    /// editors' limit ([`MAX_OPENED`]), unreadable, or too big.
+    skipped: usize,
     /// Files whose own checks failed (a plugin's call), and the first
     /// reason: not counted as clean.
     failed: Option<(usize, String)>,
@@ -181,8 +185,8 @@ fn next_run_id() -> u64 {
 impl InspectRun {
     /// The editors of its files, each with whether it's the run's own
     /// (hidden, opened for it).
-    pub(crate) fn editor_ids(&self) -> &[(WidgetId, bool)] {
-        &self.editor_ids
+    pub(crate) fn editor_ids(&self) -> &HashMap<WidgetId, bool> {
+        &self.editor_own
     }
 
     /// The editor of one of its files, the run's own (hidden) or not.
@@ -191,7 +195,7 @@ impl InspectRun {
             self.hidden.push(editor);
         }
         self.editors.push((editor, path));
-        self.editor_ids.push((editor, own));
+        self.editor_own.insert(editor, own);
     }
 }
 
@@ -678,11 +682,12 @@ impl Workbench {
             files: Vec::new(),
             editors: Vec::new(),
             hidden: Vec::new(),
-            editor_ids: Vec::new(),
+            editor_own: HashMap::new(),
             only_ids,
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
+            skipped: 0,
             failed: None,
             host: None,
             since: Instant::now(),
@@ -717,7 +722,7 @@ impl Workbench {
             .map(|r| {
                 r.editors
                     .iter()
-                    .filter(|(e, _)| r.hidden.contains(e))
+                    .filter(|(e, _)| r.editor_own.get(e) == Some(&true))
                     .cloned()
                     .collect()
             })
@@ -892,6 +897,7 @@ impl Workbench {
                     return true;
                 }
                 run.incomplete = !local_done;
+                run.skipped = self.skipped_files(run);
                 run.failed = self.run_failures(run);
                 if run.req.cleanup {
                     run.queue = run.editors.iter().map(|(e, _)| *e).collect();
@@ -1042,6 +1048,24 @@ impl Workbench {
         first.map(|why| (files, why))
     }
 
+    /// The run's files that OxIDE's own inspections apply to but never
+    /// looked at: no editor (past [`MAX_OPENED`], or unreadable), or too
+    /// big to inspect.
+    fn skipped_files(&self, run: &InspectRun) -> usize {
+        let opened: HashSet<&Path> = run.editors.iter().map(|(_, p)| p.as_path()).collect();
+        let unopened = run
+            .files
+            .iter()
+            .filter(|p| !opened.contains(p.as_path()) && self.local_runner.inspects(p))
+            .count();
+        let too_big = run
+            .editors
+            .iter()
+            .filter(|(e, p)| self.local_runner.inspects(p) && self.local_runner.too_big(*e))
+            .count();
+        unopened + too_big
+    }
+
     /// The run's own profile, when it isn't the window's.
     fn own_run_resolver(&self, req: &InspectRequest) -> Option<std::rc::Rc<Resolver>> {
         (Store::from_settings(&self.settings).current != req.profile)
@@ -1108,11 +1132,7 @@ impl Workbench {
         InspectionResults {
             title: format!("{name} on {}", run.req.scope.title(&self.root_dir)),
             items,
-            incomplete: match (&run.failed, run.incomplete) {
-                (Some(f), _) => Some(failed_note(f)),
-                (None, true) => Some("some files weren't inspected in time".into()),
-                (None, false) => None,
-            },
+            incomplete: incomplete_note(run),
         }
     }
 
@@ -1244,11 +1264,7 @@ impl Workbench {
         // cleaned up: said apart from what was fixed. Their checks as of
         // the last passes, after its fixes.
         run.failed = self.run_failures(run);
-        let why = match (&run.failed, run.incomplete) {
-            (Some(f), _) => Some(failed_note(f)),
-            (None, true) => Some("some files weren't inspected in time".to_string()),
-            (None, false) => None,
-        };
+        let why = incomplete_note(run);
         self.notice = Some(match why {
             Some(why) => {
                 let fixed = if n == 0 {
@@ -1316,6 +1332,10 @@ impl Workbench {
                 }
                 if let Some(run) = self.inspect_run.as_mut() {
                     run.fixed += n;
+                    // Its text changed: the next step waits for its
+                    // problems, OxIDE's own included, for the new text, so
+                    // what's reported at the end is for the cleaned text.
+                    run.stale = Some((editor, Instant::now()));
                 }
             }
         }
@@ -1333,6 +1353,25 @@ pub struct InspectionResults {
     /// Why the run didn't inspect everything (a check failed, or files
     /// weren't inspected in time); `None` when it did.
     pub incomplete: Option<String>,
+}
+
+/// Why a run's report is incomplete, if it is: checks that failed, files
+/// OxIDE's own inspections never looked at, or didn't finish in time.
+fn incomplete_note(run: &InspectRun) -> Option<String> {
+    if let Some(f) = &run.failed {
+        return Some(failed_note(f));
+    }
+    match run.skipped {
+        0 => {}
+        1 => return Some("1 file wasn't inspected (too many files, unreadable or too big)".into()),
+        n => {
+            return Some(format!(
+                "{n} files weren't inspected (too many files, unreadable or too big)"
+            ));
+        }
+    }
+    run.incomplete
+        .then(|| "some files weren't inspected in time".to_string())
 }
 
 /// What a run says of files whose checks failed: how many, and the

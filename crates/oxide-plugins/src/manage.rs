@@ -71,6 +71,9 @@ impl Manager {
                     }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
+                    installed: std::fs::metadata(p.dir.join("plugin.toml"))
+                        .and_then(|m| m.modified())
+                        .ok(),
                 }
             })
             .collect()
@@ -283,7 +286,8 @@ fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
 /// The turned-off plugins `p` requires (through chains of them), by id;
 /// `None` when turning plugins on can't make it load: it, or one it
 /// requires, is missing, made for another OxIDE, or broken (its component
-/// too, though it's off and wasn't read).
+/// too, though it's off and wasn't read), or once on, one of them would
+/// make an inspection's or action's full id another plugin makes.
 fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<String>> {
     let mut todo = vec![p.id()];
     let mut seen = std::collections::HashSet::new();
@@ -306,7 +310,12 @@ fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<Stri
         }
         todo.extend(q.depends().0.iter().cloned());
     }
-    Some(crate::required_off(plugins, &p.id()))
+    let off = crate::required_off(plugins, &p.id());
+    // Turned on, none of them may clash with another's ids, or one that
+    // loads: discovery would refuse one, so it wouldn't help.
+    let on: std::collections::HashSet<String> =
+        off.iter().cloned().chain(std::iter::once(p.id())).collect();
+    (!crate::would_clash(plugins, &on)).then_some(off)
 }
 
 #[cfg(test)]
@@ -477,9 +486,20 @@ mod tests {
         write("coded", "component = \"code.wasm\"\n");
         std::fs::write(base.join("coded/code.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
         write("needs-coded", "depends = [\"coded\"]\n");
+        // Off, and once on, its inspection's full id would be one that
+        // loads already: plugin.x.y.z.
+        let inspecting = |inner: &str| {
+            format!("component = \"code.wasm\"\n[[inspection]]\nid = \"{inner}\"\nname = \"N\"\n")
+        };
+        write("x.y", &inspecting("z"));
+        write("x", &inspecting("y.z"));
+        write("needs-x", "depends = [\"x\"]\n");
+        for id in ["x.y", "x"] {
+            std::fs::write(base.join(id).join("code.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        }
         crate::manifest::set_oxide_version("0.2.5");
         let state = State {
-            disabled: ["base", "broken", "coded"].map(String::from).into(),
+            disabled: ["base", "broken", "coded", "x"].map(String::from).into(),
         };
         let found = discover(std::slice::from_ref(&base), &state);
         let off = |id: &str| requires_off(&found, found.iter().find(|p| p.id() == id).unwrap());
@@ -490,6 +510,8 @@ mod tests {
         assert!(off("needs-broken").is_none(), "its requirement can't load");
         assert!(off("broken").is_none());
         assert_eq!(off("needs-coded").unwrap(), ["coded"]);
+        assert!(off("x").is_none(), "its id would clash with x.y's");
+        assert!(off("needs-x").is_none(), "what it requires would clash");
         let _ = std::fs::remove_dir_all(&base);
     }
 
