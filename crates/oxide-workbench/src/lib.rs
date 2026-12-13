@@ -34915,6 +34915,8 @@ impl Workbench {
     /// Inspections and actions contributed as code (plugins', D-380).
     pub fn set_extensions(&mut self, e: extensions::Extensions) {
         self.extensions = std::sync::Arc::new(e);
+        // Their inspections join the catalogue.
+        self.inspections_dirty = true;
     }
 
     /// Run a contributed action on the active file (D-380).
@@ -35043,6 +35045,8 @@ impl Workbench {
         // languages'.
         let mut all = self.profile_inspections.clone();
         all.extend(self.language_inspections.iter().cloned());
+        // Plugins' (D-710): in the catalogue and run locally, as ours.
+        all.extend(self.extensions.inspections.iter().cloned());
         self.local_runner.contributions = all.clone();
         // With the project's scopes, for settings in scopes (D-724).
         let facts = self.scope_facts(tree);
@@ -35052,6 +35056,8 @@ impl Workbench {
                 .with_scopes(&self.root_dir, facts),
         );
         self.analysis.reresolve(tree);
+        // An Inspect Code run waiting on its files takes the new settings.
+        self.refresh_run_profile();
         self.local_runner.again();
         self.sync_inspections_file();
     }
@@ -35231,17 +35237,28 @@ impl Workbench {
     /// text rests, and shown when they finish.
     fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
         self.save_spelling_words(tree);
-        // Power Save Mode (S21): none on the fly; Inspect Code's run on.
-        if self.analysis.power_save && self.inspection_docs().is_empty() {
+        // Power Save Mode (S21): none on the fly; Inspect Code's run on,
+        // open files included.
+        if self.analysis.power_save && self.inspect_run.is_none() {
             return;
         }
         let mut docs = self.all_docs();
         // Inspect Code's hidden editors (D-712).
         docs.extend(self.inspection_docs());
         let resolver = self.analysis.resolver.clone();
-        let (done, due) =
-            self.local_runner
-                .step(tree, &docs, &self.root_dir, &resolver, self.waker.as_ref());
+        // An Inspect Code run's files are inspected with its profile too.
+        let run = self
+            .inspect_run
+            .as_ref()
+            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?, r.resolver_id)));
+        let (done, due) = self.local_runner.step(
+            tree,
+            &docs,
+            &self.root_dir,
+            &resolver,
+            run.as_ref().map(|(e, r, id)| (e.as_slice(), r, *id)),
+            self.waker.as_ref(),
+        );
         for (editor, sources) in done {
             for (source, diags) in sources {
                 self.analysis.set_local(tree, editor, source, diags);
@@ -35362,90 +35379,14 @@ impl Workbench {
         }
     }
 
-    /// Plugins' inspections on the active file, and what inspections and
-    /// actions sent back (D-380). Each frame and on wakes: cheap when
+    /// Plugins' annotators, and what actions sent back (D-380); plugins'
+    /// inspections run with the platform's (`apply_inspections`). Each frame and on wakes: cheap when
     /// nothing changed (a version compared).
     fn run_extensions(&mut self, tree: &mut WidgetTree) {
-        if self.extensions.inspections.is_empty()
-            && self.extensions.actions.is_empty()
-            && self.extensions.annotators.is_empty()
-        {
+        if self.extensions.actions.is_empty() && self.extensions.annotators.is_empty() {
             return;
         }
         self.run_annotators(tree);
-        if !self.extensions.inspections.is_empty()
-            && let Some(d) = self.editors.active()
-            && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
-        {
-            let wake = self.waker.clone();
-            let version = e.buffer.version();
-            let due = self.runner.maybe_inspect(
-                &self.extensions,
-                &d.path,
-                version,
-                || e.buffer.text(),
-                move || {
-                    if let Some(w) = &wake {
-                        w.wake();
-                    }
-                },
-            );
-            if let Some(due) = due {
-                // Look again when typing has paused.
-                let r = tree.frame(self.status_left);
-                tree.invalidate_at(r, due);
-            }
-        }
-        let inspected: Vec<_> = self
-            .runner
-            .inspected
-            .lock()
-            .map(|mut v| v.drain(..).collect())
-            .unwrap_or_default();
-        for (path, (version, found)) in inspected {
-            let Some(d) = self.editors.docs.iter().find(|d| d.path == path) else {
-                continue;
-            };
-            let id = d.editor;
-            let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
-                continue;
-            };
-            if e.buffer.version() != version {
-                continue;
-            }
-            let rope = e.buffer.rope().clone();
-            let pos = |byte: usize| {
-                let (line, character) = e
-                    .buffer
-                    .utf16_position(rope.byte_to_char(byte.min(rope.len_bytes())));
-                oxide_lsp::Position { line, character }
-            };
-            let diags: Vec<oxide_lsp::Diagnostic> = found
-                .into_iter()
-                .map(|(source, p)| oxide_lsp::Diagnostic {
-                    range: oxide_lsp::Range {
-                        start: pos(p.bytes.start),
-                        end: pos(p.bytes.end),
-                    },
-                    severity: match p.severity {
-                        extensions::Severity::Error => oxide_lsp::Severity::Error,
-                        extensions::Severity::Warning => oxide_lsp::Severity::Warning,
-                        // Shown as warnings until the editor and the
-                        // Problems view have a weak style (D-380).
-                        extensions::Severity::WeakWarning => oxide_lsp::Severity::Warning,
-                    },
-                    message: p.message,
-                    code: None,
-                    source: Some(source),
-                    data: None,
-                    unnecessary: false,
-                    deprecated: false,
-                    href: None,
-                    related: Vec::new(),
-                })
-                .collect();
-            self.analysis.set_inspected(tree, id, diags);
-        }
         let acted: Vec<_> = self
             .runner
             .acted

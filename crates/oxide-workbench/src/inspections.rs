@@ -327,6 +327,8 @@ pub struct InspectionContribution {
     pub names: Vec<&'static str>,
     /// Its inspections.
     pub catalogue: Option<fn() -> Vec<InspectionDef>>,
+    /// More of them, as data (a plugin's, read from its manifest).
+    pub defs: Vec<InspectionDef>,
     /// A language server's problem's inspection, if it's one of these.
     pub id_of: Option<fn(&Diagnostic) -> Option<String>>,
     /// The language's ways to suppress `id` at a byte offset (an
@@ -717,7 +719,8 @@ impl Resolver {
         let mut defs = HashMap::new();
         let mut order = Vec::new();
         for c in &contributions {
-            for d in c.catalogue.map(|f| f()).unwrap_or_default() {
+            let listed = c.catalogue.map(|f| f()).unwrap_or_default();
+            for d in listed.into_iter().chain(c.defs.iter().cloned()) {
                 if !defs.contains_key(&d.id) {
                     order.push(d.id.clone());
                     defs.insert(d.id.clone(), d);
@@ -1316,6 +1319,64 @@ mod tests {
         // Emptied: gone.
         store.project.edit_scopes("typo", Vec::clear);
         assert!(store.project.entries.is_empty());
+    }
+
+    /// Inspections given as data (a plugin's) join the catalogue as
+    /// those listed by a function do: their level applies, the profile
+    /// turns them off, and `noinspection` suppresses them.
+    #[test]
+    fn inspections_given_as_data_join_the_catalogue() {
+        let mut def = InspectionDef::new("plugin.p.todo", "TODO comment", &["Plugins", "P"]);
+        def.level = Level::WeakWarning;
+        let c = InspectionContribution {
+            extensions: vec!["rs"],
+            defs: vec![def],
+            local: Some(("TODO comment", Arc::new(|_: &LocalRequest| Vec::new()))),
+            ..Default::default()
+        };
+        let p = Path::new("a.rs");
+        let d = Diagnostic {
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position {
+                    line: 1,
+                    character: 0,
+                },
+                end: oxide_lsp::Position {
+                    line: 1,
+                    character: 1,
+                },
+            },
+            severity: Severity::Information,
+            message: "TODO".into(),
+            code: Some("plugin.p.todo".into()),
+            source: Some("TODO comment".into()),
+            data: None,
+            unnecessary: false,
+            deprecated: false,
+            href: None,
+            related: Vec::new(),
+        };
+        let r = Resolver::new(vec![c.clone()], &Store::default());
+        assert!(r.catalogue().iter().any(|d| d.id == "plugin.p.todo"));
+        assert_eq!(r.level(p, &d), Some(Level::WeakWarning));
+        assert!(r.suppressed(
+            p,
+            "// noinspection plugin.p.todo
+x
+",
+            31,
+            "plugin.p.todo"
+        ));
+        let mut store = Store::default();
+        store.project.entries.insert(
+            "plugin.p.todo".into(),
+            Entry {
+                enabled: Some(false),
+                ..Entry::default()
+            },
+        );
+        let r = Resolver::new(vec![c], &store);
+        assert_eq!(r.level(p, &d), None, "turned off in the profile");
     }
 
     #[test]

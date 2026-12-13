@@ -40,6 +40,9 @@ use crate::{Workbench, inspect, workspace_edit};
 
 /// How long a server may take to load before the run goes on without it.
 const SERVER_WAIT: Duration = Duration::from_secs(90);
+/// How long a run waits for OxIDE's own inspections of its files (queued
+/// a few at a time) before reporting without them.
+const LOCAL_WAIT: Duration = Duration::from_secs(600);
 /// How long a server has to start the check a save asks for.
 const CHECK_START: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
 /// How long the servers stay idle before their problems are taken.
@@ -134,6 +137,14 @@ pub(crate) struct InspectRun {
     /// The editors of the files opened (theirs or hidden).
     editors: Vec<(WidgetId, PathBuf)>,
     hidden: Vec<WidgetId>,
+    /// Its profile, when it isn't the window's: OxIDE's own passes run
+    /// with it too in the run's files, so what it turns on is found.
+    pub resolver: Option<std::rc::Rc<Resolver>>,
+    /// Which run and profile `resolver` is: new for each run, and again
+    /// when the settings change while it waits.
+    pub resolver_id: u64,
+    /// Reported before OxIDE's own inspections of every file finished.
+    incomplete: bool,
     host: Option<WidgetId>,
     since: Instant,
     saved_at: Option<Instant>,
@@ -149,6 +160,23 @@ pub(crate) struct InspectRun {
     /// rounds each editor has had (at most [`MAX_ROUNDS`]).
     stale: Option<(WidgetId, Instant)>,
     rounds: std::collections::HashMap<WidgetId, usize>,
+}
+
+/// A new id for a run's profile (never 0, which is no run).
+fn next_run_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl InspectRun {
+    /// The editors of its files, each with whether it's the run's own
+    /// (hidden, opened for it).
+    pub(crate) fn editor_ids(&self) -> Vec<(WidgetId, bool)> {
+        self.editors
+            .iter()
+            .map(|(e, _)| (*e, self.hidden.contains(e)))
+            .collect()
+    }
 }
 
 /// Whether a path is a test's (Inspect Code's "Include test sources" off
@@ -624,6 +652,8 @@ impl Workbench {
             "Inspecting code"
         };
         self.inspect_status = Some(format!("{what}: finding files…"));
+        let resolver = (Store::from_settings(&self.settings).current != req.profile)
+            .then(|| std::rc::Rc::new(self.run_resolver(&req)));
         self.inspect_run = Some(InspectRun {
             req,
             stage: Stage::Collecting,
@@ -632,6 +662,9 @@ impl Workbench {
             files: Vec::new(),
             editors: Vec::new(),
             hidden: Vec::new(),
+            resolver,
+            resolver_id: next_run_id(),
+            incomplete: false,
             host: None,
             since: Instant::now(),
             saved_at: None,
@@ -820,10 +853,16 @@ impl Workbench {
                         .editors
                         .iter()
                         .all(|(e, _)| self.analysis.diagnostics_ready(*e).unwrap_or(true));
-                if !ready && waited < SERVER_WAIT {
+                // Servers get SERVER_WAIT; OxIDE's own inspections are
+                // waited for (each run is bounded: a plugin's by its
+                // deadline), up to LOCAL_WAIT, after which the report says
+                // it's incomplete.
+                let local_waited = !local_done && waited < LOCAL_WAIT;
+                if !ready && (waited < SERVER_WAIT || local_waited) {
                     self.wake_inspection_later(tree);
                     return true;
                 }
+                run.incomplete = !local_done;
                 if run.req.cleanup {
                     run.queue = run.editors.iter().map(|(e, _)| *e).collect();
                     run.stage = Stage::Cleaning;
@@ -843,10 +882,15 @@ impl Workbench {
                     true,
                 );
                 self.inspect_status = None;
-                self.notice = Some(match n {
-                    0 => "Inspection finished: no problems found".into(),
-                    1 => "Inspection finished: 1 problem".into(),
-                    n => format!("Inspection finished: {n} problems"),
+                let found = match n {
+                    0 => "no problems found".to_string(),
+                    1 => "1 problem".to_string(),
+                    n => format!("{n} problems"),
+                };
+                self.notice = Some(if run.incomplete {
+                    format!("Inspection incomplete (some files weren't inspected in time): {found}")
+                } else {
+                    format!("Inspection finished: {found}")
                 });
                 false
             }
@@ -910,6 +954,24 @@ impl Workbench {
             }
         };
         Some(tree.add_child(host, view))
+    }
+
+    /// The settings changed: a run's profile as they have it now, and a new
+    /// id, so its files are inspected again with it.
+    pub(crate) fn refresh_run_profile(&mut self) {
+        let Some(req) = self
+            .inspect_run
+            .as_ref()
+            .filter(|r| r.resolver.is_some())
+            .map(|r| r.req.clone())
+        else {
+            return;
+        };
+        let resolver = std::rc::Rc::new(self.run_resolver(&req));
+        if let Some(run) = &mut self.inspect_run {
+            run.resolver = Some(resolver);
+            run.resolver_id = next_run_id();
+        }
     }
 
     /// The run's profile, for resolving its problems.

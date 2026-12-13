@@ -4869,17 +4869,6 @@ impl Analysis {
         }
     }
 
-    /// Inspections found `found` in the editor's document (D-380): shown
-    /// with its other problems.
-    pub fn set_inspected(
-        &mut self,
-        tree: &mut WidgetTree,
-        id: WidgetId,
-        found: Vec<oxide_lsp::Diagnostic>,
-    ) {
-        self.set_local(tree, id, "inspections", found);
-    }
-
     /// `source` (not a server: inspections, a shader's compiler) found
     /// `found` in the editor's document: shown with its other problems,
     /// replacing what that source found before (D-555).

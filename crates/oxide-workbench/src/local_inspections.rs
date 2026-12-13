@@ -23,13 +23,25 @@ use crate::inspections::{Fix, Found, InspectionContribution, LocalRequest, Resol
 const REST: Duration = Duration::from_millis(250);
 /// Files bigger than this aren't inspected locally.
 const MAX_BYTES: usize = 4 << 20;
+/// Runs at once, over all files: one per file at most, and a newer text
+/// waits for the file's run to finish (then only the latest is run).
+const MAX_WORKERS: usize = 4;
 
-/// A finished run: the editor, the text version and generation it was for,
-/// the file, and what each source found.
+/// What a run was for: the text's version, the generation, the file's own
+/// asks, and the Inspect Code run whose profile was used with the
+/// window's (its id; 0 for none).
+type Key = (u64, u64, u64, u64);
+
+/// An Inspect Code run's editors (each with whether it's the run's own),
+/// its profile, and its id (another run, or the profile changed: another
+/// id).
+pub type RunProfile<'a> = (&'a [(WidgetId, bool)], &'a std::rc::Rc<Resolver>, u64);
+
+/// A finished run: the editor, what it was for, and what each source
+/// found.
 type Done = (
     WidgetId,
-    u64,
-    u64,
+    Key,
     Vec<(&'static str, Vec<Found>)>,
     Vec<(usize, String)>,
 );
@@ -53,9 +65,15 @@ pub struct LocalRunner {
     generation: Arc<AtomicU64>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
-    /// Per editor: the version, generation and its own asks last run,
-    /// and since when it's been waiting to rest.
-    asked: HashMap<WidgetId, (u64, u64, u64)>,
+    /// Per editor: what its last run was started for.
+    asked: HashMap<WidgetId, Key>,
+    /// Per editor: what its last finished run was for.
+    finished: HashMap<WidgetId, Key>,
+    /// Per editor: what a run should be for now (it may be waiting for a
+    /// worker, or to rest).
+    wanted: HashMap<WidgetId, Key>,
+    /// Editors with a run going.
+    busy: std::collections::HashSet<WidgetId>,
     /// Per editor: how many times its passes asked for another look (a
     /// download they waited for came), and when last (D-728).
     again_for: Arc<Mutex<HashMap<WidgetId, (u64, Instant)>>>,
@@ -81,6 +99,9 @@ impl Default for LocalRunner {
             tx,
             rx,
             asked: HashMap::new(),
+            finished: HashMap::new(),
+            wanted: HashMap::new(),
+            busy: Default::default(),
             again_for: Arc::default(),
             resting: HashMap::new(),
             fixes: HashMap::new(),
@@ -148,7 +169,11 @@ impl LocalRunner {
 
     /// Each frame and wake: start runs for open files whose text rested,
     /// and take finished ones. Returns what finished, for the workbench to
-    /// show; `Some(deadline)` when a file is still resting.
+    /// show; `Some(deadline)` when a file is still resting. `run`: an
+    /// Inspect Code run's editors (each with whether it's the run's own,
+    /// hidden, editor) and profile. In the run's own editors only its
+    /// profile counts; in an open one a pass runs when either has it on
+    /// (each shows what's found through its own profile).
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -156,8 +181,11 @@ impl LocalRunner {
         docs: &[(WidgetId, PathBuf)],
         root: &Path,
         resolver: &std::rc::Rc<Resolver>,
+        run: Option<RunProfile<'_>>,
         waker: Option<&oxide_ui::Waker>,
     ) -> (Vec<Shown>, Option<Instant>) {
+        // Finished runs first, so their files can start again.
+        let mut out = self.take_finished(tree, docs, resolver);
         if let (Some(w), Ok(mut slot)) = (waker, self.wake.lock())
             && slot.is_none()
         {
@@ -170,7 +198,7 @@ impl LocalRunner {
             .iter()
             .any(|c| c.local.is_some() || c.hints.is_some())
         {
-            return (Vec::new(), None);
+            return (out, None);
         }
         let now = Instant::now();
         let again_for: HashMap<WidgetId, (u64, Instant)> =
@@ -186,8 +214,22 @@ impl LocalRunner {
             };
             let version = e.buffer.version();
             let (own, own_at) = again_for.get(editor).copied().unwrap_or((0, now));
-            let key = (version, generation, own);
+            // In an Inspect Code run: whether it's the run's own editor,
+            // and the run (its profile cloned only when a run starts).
+            let in_run = run.and_then(|(eds, r, id)| {
+                eds.iter()
+                    .find(|(e, _)| e == editor)
+                    .map(|(_, own)| (*own, r, id))
+            });
+            let run_only = in_run.is_some_and(|(own, ..)| own);
+            let key = (version, generation, own, in_run.map_or(0, |(.., id)| id));
+            self.wanted.insert(*editor, key);
             if self.asked.get(editor) == Some(&key) {
+                continue;
+            }
+            // One run a file at a time, and only so many at once: the
+            // latest text goes when they finish.
+            if self.busy.contains(editor) || self.busy.len() >= MAX_WORKERS {
                 continue;
             }
             // Asked again by its own passes alone: a moment after the last
@@ -195,7 +237,7 @@ impl LocalRunner {
             if self
                 .asked
                 .get(editor)
-                .is_some_and(|a| a.0 == version && a.1 == generation)
+                .is_some_and(|a| (a.0, a.1, a.3) == (key.0, key.1, key.3) && a.2 != key.2)
                 && now < own_at + REST
             {
                 let at = own_at + REST;
@@ -217,21 +259,38 @@ impl LocalRunner {
                 continue;
             }
             if e.buffer.rope().len_bytes() > MAX_BYTES {
+                // Too big: not inspected, which counts as done, and what
+                // was found in its smaller text goes.
                 self.asked.insert(*editor, key);
+                self.finished.insert(*editor, key);
+                self.fixes.remove(editor);
+                if let Some(before) = self.sources.remove(editor) {
+                    out.push((
+                        *editor,
+                        before.into_iter().map(|s| (s, Vec::new())).collect(),
+                    ));
+                }
                 continue;
             }
             self.asked.insert(*editor, key);
+            self.busy.insert(*editor);
             let text = e.buffer.text();
             let tx = self.tx.clone();
             let (editor, path, root) = (*editor, path.clone(), root.to_path_buf());
             let resolver = Resolver::clone(resolver);
+            let run_resolver = in_run.map(|(_, r, _)| Resolver::clone(r));
             let again = self.again_handle_for(editor);
             let waker = waker.cloned();
-            std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("local-inspections".into())
                 .spawn(move || {
-                    // Per scope too (D-724).
-                    let enabled = |id: &str| resolver.enabled_in(id, &path);
+                    // Per scope too (D-724), in either profile.
+                    let enabled = |id: &str| {
+                        let run = run_resolver
+                            .as_ref()
+                            .is_some_and(|r| r.enabled_in(id, &path));
+                        run || !run_only && resolver.enabled_in(id, &path)
+                    };
                     let req = LocalRequest {
                         path: &path,
                         text: &text,
@@ -243,17 +302,20 @@ impl LocalRunner {
                         .iter()
                         .map(|(source, run)| {
                             let mut f = run(&req);
-                            f.retain(|x| resolver.enabled_in(&x.id, &path));
+                            f.retain(|x| enabled(&x.id));
                             (*source, f)
                         })
                         .collect();
                     let hints = hint_passes.iter().flat_map(|h| h(&req)).collect();
-                    let _ = tx.send((editor, version, generation, found, hints));
+                    let _ = tx.send((editor, key, found, hints));
                     if let Some(w) = waker {
                         w.wake();
                     }
                 })
-                .ok();
+                .is_err()
+            {
+                self.busy.remove(&editor);
+            }
         }
         // Closed editors forgotten.
         self.asked.retain(|e, _| docs.iter().any(|(d, _)| d == e));
@@ -262,14 +324,36 @@ impl LocalRunner {
         }
         self.resting.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         self.fixes.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        self.finished
+            .retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        self.wanted.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        (out, due)
+    }
+
+    /// The runs that finished: those for what their editor was last asked
+    /// for, and still its text, to show.
+    fn take_finished(
+        &mut self,
+        tree: &mut WidgetTree,
+        docs: &[(WidgetId, PathBuf)],
+        resolver: &std::rc::Rc<Resolver>,
+    ) -> Vec<Shown> {
         let mut out = Vec::new();
-        while let Ok((editor, version, _, found, hints)) = self.rx.try_recv() {
+        while let Ok((editor, key, found, hints)) = self.rx.try_recv() {
+            self.busy.remove(&editor);
+            // A run for an older ask (another generation: the profile
+            // changed since) isn't shown; the newer one is coming.
+            if self.asked.get(&editor) != Some(&key) {
+                continue;
+            }
+            let version = key.0;
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
                 continue;
             };
             if e.buffer.version() != version {
                 continue;
             }
+            self.finished.insert(editor, key);
             let rope = e.buffer.rope().clone();
             let path = docs
                 .iter()
@@ -337,7 +421,7 @@ impl LocalRunner {
             self.fixes.insert(editor, (version, fixes));
             out.push((editor, by_source));
         }
-        (out, due)
+        out
     }
 
     /// Whether some local pass inspects `path`.
@@ -347,14 +431,20 @@ impl LocalRunner {
             .any(|c| c.local.is_some() && c.applies(path))
     }
 
-    /// Whether `editor`'s last run is for its text as it is now.
+    /// Whether `editor`'s last finished run is the one it wants now: for
+    /// its text as it is, with the profiles it's inspected with now (an
+    /// Inspect Code run's too), and nothing newer going or waiting.
     pub fn current(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
             return true;
         };
-        self.fixes
-            .get(&editor)
-            .is_some_and(|(v, _)| *v == e.buffer.version())
+        let version = e.buffer.version();
+        match (self.finished.get(&editor), self.wanted.get(&editor)) {
+            (Some(done), Some(wanted)) => {
+                done == wanted && done.0 == version && !self.busy.contains(&editor)
+            }
+            _ => false,
+        }
     }
 
     /// The fixes of the local problems at `byte` in `editor`'s text, if
@@ -461,16 +551,178 @@ mod tests {
         };
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until && count("a.txt") < 2 {
-            runner.step(&mut tree, &docs, Path::new("/nowhere"), &resolver, None);
+            runner.step(
+                &mut tree,
+                &docs,
+                Path::new("/nowhere"),
+                &resolver,
+                None,
+                None,
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         // A moment more: nothing else runs.
         let quiet = Instant::now() + REST * 2;
         while Instant::now() < quiet {
-            runner.step(&mut tree, &docs, Path::new("/nowhere"), &resolver, None);
+            runner.step(
+                &mut tree,
+                &docs,
+                Path::new("/nowhere"),
+                &resolver,
+                None,
+                None,
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(count("a.txt"), 2, "three answers, one more run");
         assert_eq!(count("b.txt"), 1, "the other file isn't looked at again");
+    }
+
+    /// An Inspect Code run with another profile inspects an open file
+    /// again at once (it isn't held back as its own passes' ask is), and
+    /// the file counts as done only once that run is in; a file waiting
+    /// for a worker isn't done either.
+    #[test]
+    fn a_run_s_profile_inspects_again_and_is_waited_for() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = runs.clone();
+        let pass: crate::inspections::LocalInspect = Arc::new(move |_: &LocalRequest| {
+            r.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            Vec::new()
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let docs: Vec<(WidgetId, PathBuf)> = (0..MAX_WORKERS + 1)
+            .map(|n| {
+                let p = PathBuf::from(format!("/nowhere/{n}.txt"));
+                let e = tree.add_child(
+                    root,
+                    oxide_editor::EditorView::new("x", Some(p.clone()), Box::new(|_| Vec::new())),
+                );
+                (e, p)
+            })
+            .collect();
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let all_current = |runner: &LocalRunner, tree: &mut WidgetTree| {
+            docs.iter().all(|(e, _)| runner.current(tree, *e))
+        };
+        let settle =
+            |runner: &mut LocalRunner, tree: &mut WidgetTree, run: Option<RunProfile<'_>>| {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    runner.step(tree, &docs, Path::new("/nowhere"), &resolver, run, None);
+                    if docs.iter().all(|(e, _)| runner.current(tree, *e)) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                false
+            };
+        assert!(settle(&mut runner, &mut tree, None));
+        let first = runs.load(Ordering::SeqCst);
+        assert_eq!(first, MAX_WORKERS + 1);
+        // A run with its own profile over all of them: more files than
+        // workers, so one waits; none is done until all ran again.
+        let eds: Vec<(WidgetId, bool)> = docs.iter().map(|(e, _)| (*e, false)).collect();
+        let run_resolver = std::rc::Rc::new(Resolver::default());
+        runner.step(
+            &mut tree,
+            &docs,
+            Path::new("/nowhere"),
+            &resolver,
+            Some((&eds, &run_resolver, 7)),
+            None,
+        );
+        assert!(
+            !all_current(&runner, &mut tree),
+            "the waiting one isn't done"
+        );
+        assert!(settle(
+            &mut runner,
+            &mut tree,
+            Some((&eds, &run_resolver, 7))
+        ));
+        assert_eq!(runs.load(Ordering::SeqCst), 2 * first);
+    }
+
+    /// A file's runs never overlap: texts typed while one runs wait for
+    /// it, and then only the latest is inspected; what's shown is for it.
+    #[test]
+    fn a_file_has_one_run_at_a_time_and_the_latest_text_next() {
+        let going = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (g, m, sn) = (going.clone(), most.clone(), seen.clone());
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            let now = g.fetch_add(1, Ordering::SeqCst) + 1;
+            m.fetch_max(now, Ordering::SeqCst);
+            sn.lock().unwrap().push(req.text.to_string());
+            std::thread::sleep(Duration::from_millis(150));
+            g.fetch_sub(1, Ordering::SeqCst);
+            vec![Found {
+                range: 0..1,
+                id: "t".into(),
+                message: req.text.to_string(),
+                fixes: Vec::new(),
+            }]
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let p = PathBuf::from("/nowhere/a.txt");
+        let e = tree.add_child(
+            root,
+            oxide_editor::EditorView::new("x", Some(p.clone()), Box::new(|_| Vec::new())),
+        );
+        let docs = vec![(e, p)];
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let mut shown = Vec::new();
+        let mut step = |tree: &mut WidgetTree, runner: &mut LocalRunner| {
+            let (done, _) = runner.step(tree, &docs, Path::new("/nowhere"), &resolver, None, None);
+            for (_, sources) in done {
+                for (_, d) in sources {
+                    shown.extend(d.into_iter().map(|d| d.message));
+                }
+            }
+        };
+        // The first look starts at once; then three edits, each resting.
+        step(&mut tree, &mut runner);
+        for c in ["a", "b", "c"] {
+            tree.get_mut_quiet::<oxide_editor::EditorView>(e)
+                .unwrap()
+                .buffer
+                .insert(c);
+            let rest = Instant::now() + REST + Duration::from_millis(10);
+            while Instant::now() < rest {
+                step(&mut tree, &mut runner);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !runner.current(&mut tree, e) {
+            step(&mut tree, &mut runner);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runner.current(&mut tree, e));
+        assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last, "abcx", "the latest text");
+        assert_eq!(shown.last().unwrap(), "abcx");
     }
 }
