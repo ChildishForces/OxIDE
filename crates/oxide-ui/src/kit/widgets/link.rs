@@ -179,13 +179,16 @@ impl Widget for Link {
             Event::MouseUp { .. } => true,
             // Space is unmapped, so it arrives raw. A shortcut with Space
             // that nothing handled (Ctrl+Space with no editor) comes back
-            // raw too, and isn't a press of the link.
+            // raw too, and isn't a press of the link. Held down, it's
+            // followed once (the rest taken, so they go nowhere else).
             Event::KeyDown(k)
                 if self.focusable
                     && matches!(k.logical_key, Key::Named(NamedKey::Space))
                     && cx.modifiers().is_empty() =>
             {
-                self.click(cx);
+                if !k.repeat {
+                    self.click(cx);
+                }
                 true
             }
             Event::FocusGained | Event::FocusLost => {
