@@ -88,6 +88,19 @@ Low gaps placed here by S19 (D-918):
 - [ ] Podman support (Low)
 - [ ] Dev Container CLI (`ijdevc`) (Low)
 
+### Mobile companion for agent sessions
+
+**Goal:** a phone app that lists the agent sessions, shows their transcripts, answers permission cards and questions, and sends prompts, without making OxIDE a way into the user's machine.
+
+**Notes:** **Proposed in [ADR 0026](docs/adr/0026-mobile-companion.md) (D-1797171926); the maintainers choose** how the phone reaches the Mac (direct first, a relay later), the channel (TLS 1.3 with pinned keys, the phone's in the Secure Enclave), what a phone may do (scoped devices, biometrics per approval), and how the app is built and where it lives. Its threat model is the checklist for each item.
+
+- [ ] `oxide-companion-proto`: messages, framing, pairing payload, signed acts, fuzz targets (Medium)
+- [ ] `oxide-companion`: listener, pinned-key TLS, pairing with a compared code, devices in the Keychain, limits, revocation, the audit log (Medium)
+- [ ] The workbench's bridge, read-only first: the devices page, the pairing dialog, the status bar indicator, user docs (Medium)
+- [ ] Acts from the phone, each scoped and signed: answers, prompts, stop, model and modes (Medium)
+- [ ] The iOS app on the shared Rust core (large)
+- [ ] An external security review before release; then Android, and a relay with notifications if chosen (Medium)
+
 ### Settings sync across machines
 
 - [ ] Settings sync across machines (Backup and Sync) (large): nothing exists; it needs a hosted service, so it starts with a decision for the maintainers on where settings would be kept
