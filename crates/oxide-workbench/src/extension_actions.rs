@@ -56,6 +56,9 @@ pub(crate) struct PendingMenu {
     pub(crate) deadline: Instant,
     /// What had the focus when it was asked for.
     pub(crate) focus: Option<oxide_ui::kit::WidgetId>,
+    /// The Project view's selection it was asked for (none for other
+    /// menus).
+    pub(crate) files: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +106,19 @@ fn positions(text: &str, bytes: &[usize]) -> HashMap<usize, oxide_lsp::Position>
         out.insert(b, oxide_lsp::Position { line, character });
     }
     out
+}
+
+/// Whether `rope` holds exactly `text`, compared chunk by chunk.
+fn rope_is(rope: &oxide_syntax::Rope, text: &str) -> bool {
+    if rope.len_bytes() != text.len() {
+        return false;
+    }
+    let mut at = 0;
+    rope.chunks().all(|c| {
+        let same = text.as_bytes()[at..at + c.len()] == *c.as_bytes();
+        at += c.len();
+        same
+    })
 }
 
 /// Whether `edits` lie in `text`, on character boundaries, apart: none
@@ -156,6 +172,15 @@ pub(crate) fn outcome_edit(
         let edits = edits.as_slice();
         if edits.is_empty() {
             continue;
+        }
+        // Changes go by URI: a name that wouldn't come back from one as
+        // itself (not UTF-8) could reach another file.
+        if oxide_lsp::uri_to_path(&oxide_lsp::path_to_uri(path)).as_deref() != Some(path.as_path())
+        {
+            return Err(format!(
+                "OxIDE can't change {} by a plugin: its name isn't UTF-8",
+                name(path)
+            ));
         }
         let Some(text) = given(path) else {
             return Err(format!(
@@ -472,14 +497,16 @@ impl Workbench {
         if tree.focused() != p.focus {
             return false;
         }
-        let (source, versions) = match &p.menu {
-            MenuKind::Editor(_) | MenuKind::Generate(_) => self.editor_event(tree, p.place),
-            MenuKind::Project(path) => {
-                let files = self.project_menu_files(tree, path);
-                self.project_event(tree, &files)
+        match &p.menu {
+            MenuKind::Editor(_) | MenuKind::Generate(_) => {
+                let (source, versions) = self.editor_event(tree, p.place);
+                source.key(&versions) == p.key
             }
-        };
-        source.key(&versions) == p.key
+            // The selection, from the view alone: this runs each frame,
+            // so it reads nothing from disk (a closed file changed while
+            // the menu waits is caught when its action runs).
+            MenuKind::Project(path) => p.files == self.project_menu_files(tree, path),
+        }
     }
 
     /// The main toolbar's buttons for the editor context keyed `key`, as
@@ -545,6 +572,10 @@ impl Workbench {
         }
         self.ask_updates(source, key, &[place]);
         let deadline = Instant::now() + MENU_WAIT;
+        let files = match &menu {
+            MenuKind::Project(path) => self.project_menu_files(tree, path),
+            _ => Vec::new(),
+        };
         self.action_states.pending = Some(PendingMenu {
             menu,
             at,
@@ -552,6 +583,7 @@ impl Workbench {
             place,
             deadline,
             focus: tree.focused(),
+            files,
         });
         let r = tree.frame(self.status_left);
         tree.invalidate_at(r, deadline);
@@ -703,19 +735,20 @@ impl Workbench {
             .as_ref()
             .and(a.event.file.as_ref())
             .map(|f| f.path.clone());
-        let touched: Vec<&PathBuf> = outcome
+        // Each once, however many entries name it.
+        let mut touched: Vec<&PathBuf> = Vec::new();
+        for p in outcome
             .edits
             .iter()
             .filter(|(_, e)| !e.is_empty())
             .map(|(p, _)| p)
             .chain(caret_file.as_ref())
-            .collect();
+        {
+            if !touched.contains(&p) {
+                touched.push(p);
+            }
+        }
         for path in touched {
-            let open = docs
-                .iter()
-                .find(|(_, p)| p == path)
-                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
-                .map(|e| (e.buffer.version(), e.buffer.text()));
             let was = a.versions.iter().find(|(p, _)| p == path).map(|(_, v)| *v);
             // The text it was given for the file.
             let given = a
@@ -725,10 +758,20 @@ impl Workbench {
                 .chain(&a.event.selected)
                 .find(|f| f.path == *path)
                 .and_then(|f| f.text.as_deref());
+            // The version, and the text too (compared in place, not
+            // copied): a file closed and opened again meanwhile starts at
+            // version 0 with what's on disk.
+            let open = docs
+                .iter()
+                .find(|(_, p)| p == path)
+                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                .map(|e| {
+                    let rope = e.buffer.rope();
+                    let text = given.is_some_and(|g| rope_is(&rope, g));
+                    (e.buffer.version(), text)
+                });
             let same = match (open, was) {
-                // The version, and the text too: a file closed and opened
-                // again meanwhile starts at version 0 with what's on disk.
-                (Some((now, text)), Some(then)) => now == then && Some(text.as_str()) == given,
+                (Some((now, text)), Some(then)) => now == then && text,
                 (Some(_), None) => false,
                 (None, Some(_)) => false,
                 (None, None) => oxide_text::read_text(path)
@@ -961,5 +1004,26 @@ mod tests {
         assert_eq!(p(10), (1, 4));
         assert_eq!(p(12), (3, 0));
         assert_eq!(p(13), (3, 1));
+    }
+
+    /// A file whose name isn't UTF-8 can't be changed: changes go by URI,
+    /// and its name wouldn't come back from one as itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_isn_t_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new("/p");
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"a\xff.txt"));
+        let mut a = acted(root, "abc");
+        a.event.file.as_mut().unwrap().path = odd.clone();
+        let o = ActionOutcome {
+            edits: vec![(odd, vec![(0..1, "x".into())])],
+            ..Default::default()
+        };
+        assert!(
+            outcome_edit(&a, &o, root)
+                .unwrap_err()
+                .contains("isn't UTF-8")
+        );
     }
 }

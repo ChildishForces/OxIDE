@@ -47974,7 +47974,20 @@ but your token has only been granted the: ['repo'] scopes."
         let mut registry = ActionRegistry::default();
         let mut menu = Some(MenuBar::standard("OxIDE"));
         wb.install(&mut keymap, &mut registry, &mut menu);
+        // The plugin's action is in Tools from the first install.
+        let in_tools = |menu: &Option<MenuBar>| {
+            menu.as_ref()
+                .and_then(|b| b.menus.iter().find(|m| m.title == "Tools"))
+                .map_or(0, |m| {
+                    m.items
+                        .iter()
+                        .filter(|i| matches!(i, MenuItem::Action(a) if *a == tool))
+                        .count()
+                })
+        };
+        assert_eq!(in_tools(&menu), 1);
         wb.install(&mut keymap, &mut registry, &mut menu);
+        assert_eq!(in_tools(&menu), 1, "once");
         let bar = menu.unwrap();
         let titles: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
         let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
@@ -47989,14 +48002,6 @@ but your token has only been granted the: ['repo'] scopes."
         };
         assert!(has("Tools"));
         assert!(!has("Code"));
-        let tools = &bar.menus[at("Tools")].items;
-        assert_eq!(
-            tools
-                .iter()
-                .filter(|i| matches!(i, MenuItem::Action(a) if *a == tool))
-                .count(),
-            1
-        );
     }
 
     /// A failed test's mark covers the failing call's name (D-629).

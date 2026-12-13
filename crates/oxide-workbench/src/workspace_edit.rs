@@ -112,6 +112,9 @@ type Edits = Vec<(oxide_lsp::Range, String)>;
 #[derive(Default)]
 struct Undo {
     files: Vec<PathBuf>,
+    /// The real paths of `files`: what this change made isn't kept for
+    /// putting back, it's removed.
+    made: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     /// Files changed (their real paths) and how to put each back.
     kept: Vec<(PathBuf, Backup)>,
@@ -125,12 +128,34 @@ enum Backup {
     Bytes(Vec<u8>),
 }
 
-/// A hidden name beside `path` for this run's `what`.
-fn beside(path: &Path, what: &str) -> PathBuf {
+/// A hidden name beside `path` for this run's `what`, the `n`th tried.
+fn beside(path: &Path, what: &str, n: u32) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".oxide-{what}-{}", std::process::id()));
+    name.push(format!(".oxide-{what}-{}-{n}", std::process::id()));
     path.with_file_name(name)
+}
+
+/// Claim a hidden name beside `path` with `make`, which fails with
+/// `AlreadyExists` when something is there: the next is tried, and
+/// nothing there is ever removed or written over.
+fn claim_beside(
+    path: &Path,
+    what: &str,
+    mut make: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    for n in 0..1000 {
+        let p = beside(path, what, n);
+        match make(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name beside it",
+    ))
 }
 
 /// Write `bytes` over the file at `path` whole or not at all: into a new
@@ -145,19 +170,25 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             "it's read-only",
         ));
     }
-    let tmp = beside(path, "tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let write = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+    let mut file = None;
+    let tmp = claim_beside(path, "tmp", |p| {
+        file = Some(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(p)?,
+        );
+        Ok(())
+    })?;
+    let written = (|| -> std::io::Result<()> {
+        let mut f = file.ok_or(std::io::ErrorKind::NotFound)?;
         f.set_permissions(meta.permissions())?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
-    };
-    write().inspect_err(|_| {
+    })();
+    // Only the file it made goes.
+    written.inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -165,13 +196,11 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 impl Undo {
     /// Keep how `target` (a real path) is now, the first time it changes.
     fn keep(&mut self, target: &Path) -> std::io::Result<()> {
-        if self.kept.iter().any(|(p, _)| p == target) {
+        if self.kept.iter().any(|(p, _)| p == target) || self.made.iter().any(|p| p == target) {
             return Ok(());
         }
-        let link = beside(target, "undo");
-        let _ = std::fs::remove_file(&link);
-        let backup = match std::fs::hard_link(target, &link) {
-            Ok(()) => Backup::Link(link),
+        let backup = match claim_beside(target, "undo", |p| std::fs::hard_link(target, p)) {
+            Ok(link) => Backup::Link(link),
             Err(_) => Backup::Bytes(std::fs::read(target)?),
         };
         self.kept.push((target.to_path_buf(), backup));
@@ -426,6 +455,9 @@ fn create(path: &Path, overwrite: bool, edits: &[Edits], undo: &mut Undo) -> Res
         .open(path)
         .map_err(|e| e.to_string())?;
     undo.files.push(path.to_path_buf());
+    if let Ok(real) = path.canonicalize() {
+        undo.made.push(real);
+    }
     f.write_all(&bytes).map_err(|e| e.to_string())
 }
 
@@ -640,6 +672,79 @@ mod tests {
         assert_eq!(read("a.txt"), "Y");
         assert_eq!(read("new.txt"), "MN");
         assert_eq!(names(), ["a.txt", "new.txt", "ro.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Names beside a file that are already taken are left alone: the
+    /// edit uses others. A file this change made, then overwrote, goes
+    /// when it's undone, with the folder made for it.
+    #[test]
+    fn what_is_there_stays_and_what_was_made_goes() {
+        let dir = std::env::temp_dir().join(format!("oxide-wsnames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "old").unwrap();
+        let pid = std::process::id();
+        let taken = [
+            root.join(format!(".a.txt.oxide-undo-{pid}-0")),
+            root.join(format!(".a.txt.oxide-tmp-{pid}-0")),
+        ];
+        for t in &taken {
+            std::fs::write(t, "mine").unwrap();
+        }
+        let uri = |p: &str| oxide_lsp::path_to_uri(&root.join(p));
+        let insert = |p: &str, t: &str| FileChange::Edit {
+            uri: uri(p),
+            version: None,
+            edits: vec![(
+                Range {
+                    start: at(0, 0),
+                    end: at(0, 0),
+                },
+                t.into(),
+            )],
+        };
+        let mut tree = WidgetTree::new();
+        let analysis = Analysis::new(Vec::new());
+        let edit = WorkspaceEdit {
+            changes: vec![insert("a.txt", "X")],
+            ..Default::default()
+        };
+        apply(&mut tree, &analysis, &root, &|_| None, &edit).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "Xold");
+        for t in &taken {
+            assert_eq!(
+                std::fs::read_to_string(t).unwrap(),
+                "mine",
+                "{}",
+                t.display()
+            );
+        }
+        // Made, made again over itself, then a failure: it goes.
+        let ro = root.join("ro.txt");
+        std::fs::write(&ro, "").unwrap();
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro, perms).unwrap();
+        let create = |p: &str, overwrite: bool| FileChange::Create {
+            uri: uri(p),
+            overwrite,
+            ignore_if_exists: false,
+        };
+        let edit = WorkspaceEdit {
+            changes: vec![
+                create("new/n.txt", false),
+                create("new/n.txt", true),
+                insert("ro.txt", "R"),
+            ],
+            ..Default::default()
+        };
+        assert!(apply(&mut tree, &analysis, &root, &|_| None, &edit).is_err());
+        assert!(
+            !root.join("new").exists(),
+            "the file made, and its folder, went"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
