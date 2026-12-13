@@ -197,6 +197,7 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
 - [ ] Workspace edits to closed files bound to the text they were computed for: the writer checks the file's bytes again before replacing it, so a change another program made after the check isn't overwritten (D-1797096544).
 - [ ] Workspace edits that survive a crash mid-apply: a record of the files and folders an edit touched, read at startup to finish or undo it and clear its `.oxide-undo-` links (D-1797100823).
+- [ ] Plugin discovery reading a plugin's manifest and component as one snapshot: a replacement landing between the two reads is still possible, though installs now stage in hidden folders (D-1797094242).
 
 ## Later
 

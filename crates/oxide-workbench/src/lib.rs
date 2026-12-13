@@ -3591,9 +3591,9 @@ pub struct Workbench {
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
-    /// Fix All (editor, inspection) waiting for a big file's suppression
-    /// comments to be found (D-715).
-    fix_all_waiting: Option<(WidgetId, String)>,
+    /// Fix All (editor, inspection, the file's path then) waiting for a
+    /// big file's suppression comments to be found (D-715).
+    fix_all_waiting: Option<(WidgetId, String, PathBuf)>,
 }
 
 fn column(grow: bool) -> Style {
