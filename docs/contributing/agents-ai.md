@@ -204,11 +204,13 @@ The rules for the phone app that controls agent sessions, decided before it's bu
 - **Off by default.** OxIDE listens only after Settings ▸ Tools ▸ Mobile Devices is turned on, only on the interfaces chosen there, and never because of an imported setting or an agent's tool call.
 - **Direct connections only** (the local network or the user's VPN); the protocol is end to end between the devices, so a relay, if one is chosen later, only carries bytes.
 - **TLS 1.3 only, mutual, with P-256 keys pinned at pairing** (rustls, D-766). No passwords or bearer tokens on the network; no HTTP. The Mac's private key is in the system's store (`keyring`, D-887); the phone's are in the Secure Enclave.
+- **No TLS session resumption** on either side: a resumed connection skips the phone's signature and would outlive a revocation (D-1797173010).
 - **Pairing** needs the dialog open: a single-use, two-minute QR secret bound to the connection, then a six-digit code compared on both screens and Approve on the Mac.
 - **Scopes per device** (`watch`, `answer`, `prompt` on; `modes`, `always` off; projects). Every answer, prompt, mode change and Allow Always is signed by a biometric-gated phone key and checked on the Mac as well as the channel. **Never from a phone:** modes that skip permissions, the IDE's tools, the terminal, file access beyond the transcript, run configurations, settings, pairing.
 - **No generic RPC:** a closed set of messages, each mapped by hand to one of the chat tab's actions and applied through the same path; a new act is a reviewed change to the proto crate, its scope and the audit log.
 - **Every act is logged** (`companion-audit.jsonl`, owner-only) and shown in the transcript ("Allowed from …"). Revoking a device closes its connections at once.
 - **The decoder is fuzzed**, and frames are read with explicit limits.
+- **Measured** (`spikes/companion-spike`, D-1797173010): a connection with the phone's key in the Secure Enclave takes about 6 ms on loopback, most of it the enclave's 4.6 ms signature. An unsigned macOS binary can't make an enclave key with an access control; the biometric-gated key needs the signed app.
 
 ## Voice input (`oxide-voice`)
 

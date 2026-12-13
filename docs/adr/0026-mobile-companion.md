@@ -199,4 +199,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 - **The phone's biometric key on every approval** may prove too strict in daily use; measure it with the maintainer before relaxing it.
 - **Sleeping Macs:** a sleeping Mac answers nothing. Keeping it awake while a session works (a power assertion, as `caffeinate`) is useful but drains a laptop; a setting, off by default.
 - **ACP churn:** the projection depends on ADR 0014's session model, not on ACP's wire format, so the phone protocol survives ACP's changes.
-- **Not yet verified:** that rustls's RFC 7250 support and a custom signer work on iOS with a Secure Enclave key (milestone 1's first spike, before building on it); UniFFI's handling of the async parts.
+- **The spike (D-1797173010):** `spikes/companion-spike` connects with rustls's RFC 7250 raw public keys both ways, the phone's signature made by a Secure Enclave key on macOS (median 5.7 ms a connection, 4.6 ms of it the enclave's signature). Two findings:
+  - TLS session resumption must be off, or later connections skip the phone's signature and outlive a revocation.
+  - On macOS, an unsigned binary can't make an enclave key with an access control, so the biometric-gated key is verified in the signed iOS app.
+- **Not yet verified:** the same calls on an iPhone; the biometric-gated key and its prompt; UniFFI's handling of the async parts.
