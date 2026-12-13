@@ -47823,10 +47823,6 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
     }
 
-    /// A language's server requests (D-595) are actions in View after
-    /// Type Info, with their keys, and never among the tool windows.
-    /// A Tools menu between Run and Git, with Save as Live Template, as
-    /// IntelliJ's (D-629); installing twice adds it once.
     /// An Inspect Code run keeps its own profile when the window's
     /// changes: one started with the window's gets its own once the window
     /// switches to another, and none again once it's back.
@@ -47860,6 +47856,10 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(!own(&wb));
     }
 
+    /// A language's server requests (D-595) are actions in View after
+    /// Type Info, with their keys, and never among the tool windows.
+    /// A Tools menu between Run and Git, with Save as Live Template, as
+    /// IntelliJ's (D-629); installing twice adds it once.
     #[test]
     fn tools_menu_sits_between_run_and_git() {
         let (_tree, wb, _dir) = bench();
