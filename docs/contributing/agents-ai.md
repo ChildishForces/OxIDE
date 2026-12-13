@@ -195,6 +195,21 @@ Settings ▸ Tools ▸ AI Agents ▸ **MCP Servers** (D-694) lists Global and Th
 
 Built-in inspections under "AI Agents" (`agent_files.rs`, D-989): **Agent skill format** (SKILL.md front matter `name`/`description`, their limits, the name matching its folder; a fix adds the front matter) and **Broken links in agent instructions** (relative Markdown links to missing files, outside code blocks), plus the normal spelling and grammar checks. The platform lists only `AGENTS.md` and `SKILL.md`; an agent's crate may add its own instruction file names.
 
+## The mobile companion (ADR 0026)
+
+The rules for the phone app that controls agent sessions, decided before it's built (D-1797172190, maintainer). Its threat model in ADR 0026 is the checklist for every change to it.
+
+- **Crates:** `oxide-companion-proto` (the wire messages, framing, the pairing payload and signed acts; no I/O, no `unsafe`; shared with the app through UniFFI), `oxide-companion` (the Mac's side: listener, TLS, pairing, devices, limits, the audit log) and the workbench's `companion.rs` (the bridge to the agents). They're platform crates and name no agent.
+- **The app lives in `apps/`**, iOS first (`apps/ios/`, SwiftUI on the shared Rust core); Android later on the same core.
+- **Off by default.** OxIDE listens only after Settings ▸ Tools ▸ Mobile Devices is turned on, only on the interfaces chosen there, and never because of an imported setting or an agent's tool call.
+- **Direct connections only** (the local network or the user's VPN); the protocol is end to end between the devices, so a relay, if one is chosen later, only carries bytes.
+- **TLS 1.3 only, mutual, with P-256 keys pinned at pairing** (rustls, D-766). No passwords or bearer tokens on the network; no HTTP. The Mac's private key is in the system's store (`keyring`, D-887); the phone's are in the Secure Enclave.
+- **Pairing** needs the dialog open: a single-use, two-minute QR secret bound to the connection, then a six-digit code compared on both screens and Approve on the Mac.
+- **Scopes per device** (`watch`, `answer`, `prompt` on; `modes`, `always` off; projects). Every answer, prompt, mode change and Allow Always is signed by a biometric-gated phone key and checked on the Mac as well as the channel. **Never from a phone:** modes that skip permissions, the IDE's tools, the terminal, file access beyond the transcript, run configurations, settings, pairing.
+- **No generic RPC:** a closed set of messages, each mapped by hand to one of the chat tab's actions and applied through the same path; a new act is a reviewed change to the proto crate, its scope and the audit log.
+- **Every act is logged** (`companion-audit.jsonl`, owner-only) and shown in the transcript ("Allowed from …"). Revoking a device closes its connections at once.
+- **The decoder is fuzzed**, and frames are read with explicit limits.
+
 ## Voice input (`oxide-voice`)
 
 - **Whisper runs locally, with the system's dictation as fallback** (D-932, maintainer). Whisper runs through candle (pure Rust), not whisper.cpp (a C++ dependency); models are downloaded on first use through `oxide-net`. Revisit the engine if candle is too slow on supported machines (D-932, D-939).
