@@ -239,14 +239,46 @@ fn new_install_token() -> String {
 /// Which install the plugin in `dir` is: its install token, else (one
 /// installed before tokens, or by hand) when its manifest was written.
 fn install_identity(dir: &Path) -> Option<String> {
-    if let Ok(t) = std::fs::read_to_string(dir.join(INSTALL_MARK)) {
+    if let Some(t) = read_mark(&dir.join(INSTALL_MARK)) {
         return Some(t);
     }
     let t = std::fs::metadata(dir.join("plugin.toml"))
         .and_then(|m| m.modified())
         .ok()?;
-    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(format!("written {}.{:09}", d.as_secs(), d.subsec_nanos()))
+    // Before 1970 too: the sign is kept, so no two times are the same.
+    Some(match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => format!("written {}.{:09}", d.as_secs(), d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            format!("written -{}.{:09}", d.as_secs(), d.subsec_nanos())
+        }
+    })
+}
+
+/// The longest install marker read: a token is far shorter.
+const MARK_MAX: u64 = 128;
+
+/// The install marker at `file`, if it's a regular file of short UTF-8
+/// text: opened without waiting (a FIFO there can't hold the Plugins
+/// page) and read no further than `MARK_MAX`.
+fn read_mark(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let f = crate::host::regular_file(file).ok()?;
+    let mut bytes = Vec::new();
+    f.take(MARK_MAX + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MARK_MAX {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether `text` is a token `new_install_token` made.
+fn is_install_token(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A folder of its own, hidden from discovery (`what`: why it's there):
@@ -309,8 +341,19 @@ pub fn install_into(
                 m.name
             ));
         }
-        // This install's own token (one the archive brought is replaced):
-        // what Remove checks it's removing.
+        // This install's own token (one the archive brought, from a
+        // plugin folder packed again, is replaced): what Remove checks
+        // it's removing. Any other file of that name is the plugin's own,
+        // and would be overwritten: the name is OxIDE's, so it's refused.
+        let mark = root.join(INSTALL_MARK);
+        if std::fs::symlink_metadata(&mark).is_ok()
+            && !read_mark(&mark).is_some_and(|t| is_install_token(&t))
+        {
+            return Err(format!(
+                "{}: it has a file named {INSTALL_MARK}, a name OxIDE keeps for itself",
+                m.name
+            ));
+        }
         std::fs::write(root.join(INSTALL_MARK), new_install_token()).map_err(|e| e.to_string())?;
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
@@ -456,6 +499,84 @@ mod tests {
         assert_eq!(read_icon(&dir, "big.svg"), None);
         assert_eq!(read_icon(&dir, "missing.svg"), None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The install marker: a token an archive brought (a plugin folder
+    /// packed again) is replaced, a file of the plugin's own by that name
+    /// is refused before it's overwritten, and one that isn't a short
+    /// regular file (a FIFO) isn't waited on.
+    #[test]
+    fn the_install_marker_is_oxide_s() {
+        let base = std::env::temp_dir().join(format!("oxide-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("plugins");
+        let file = base.join("demo.oxideplugin");
+        zip_of(&file, &[("plugin.toml", MANIFEST), (INSTALL_MARK, "1-2-3")]);
+        install_into(&dir, &file, &|_| true).unwrap();
+        let token = read_mark(&dir.join("demo").join(INSTALL_MARK)).unwrap();
+        assert!(is_install_token(&token) && token != "1-2-3");
+        zip_of(
+            &file,
+            &[
+                (
+                    "plugin.toml",
+                    "id = \"demo\"\nname = \"Demo\"\nversion = \"2.0.0\"\ncomponent = \".oxide-install\"\n",
+                ),
+                (INSTALL_MARK, "\0asm the plugin's code"),
+            ],
+        );
+        assert!(
+            install_into(&dir, &file, &|_| true)
+                .unwrap_err()
+                .contains("keeps for itself")
+        );
+        assert_eq!(read_mark(&dir.join("demo").join(INSTALL_MARK)), Some(token));
+        // Too long to be a marker: the manifest's time is used.
+        std::fs::write(dir.join("demo").join(INSTALL_MARK), "9".repeat(200)).unwrap();
+        assert!(
+            install_identity(&dir.join("demo"))
+                .unwrap()
+                .starts_with("written ")
+        );
+        #[cfg(unix)]
+        {
+            let mark = dir.join("demo").join(INSTALL_MARK);
+            std::fs::remove_file(&mark).unwrap();
+            let c = std::ffi::CString::new(mark.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert!(
+                install_identity(&dir.join("demo"))
+                    .unwrap()
+                    .starts_with("written ")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Manifest times before 1970 stay apart: a second either side of it
+    /// isn't the same install.
+    #[test]
+    fn times_before_1970_tell_installs_apart() {
+        let dir = std::env::temp_dir().join(format!("oxide-epoch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.toml"), MANIFEST).unwrap();
+        let at = |t: std::time::SystemTime| {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(dir.join("plugin.toml"))
+                .unwrap();
+            f.set_modified(t).unwrap();
+            install_identity(&dir).unwrap()
+        };
+        let s = std::time::Duration::from_secs;
+        let e = std::time::UNIX_EPOCH;
+        let ids = [at(e - s(2)), at(e - s(1)), at(e + s(1))];
+        assert_eq!(ids[0], "written -2.000000000");
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A plugin file installs (in a top folder or not), replaces an older
