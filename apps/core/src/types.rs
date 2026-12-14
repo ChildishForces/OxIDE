@@ -1,0 +1,570 @@
+//! The protocol's types as Swift sees them: UniFFI records and enums,
+//! each converted by hand to and from `oxide-companion-proto`'s, so the
+//! protocol crate needn't know about bindings. What arrives has been
+//! decoded and checked by the protocol crate (`decode`, `Validate`)
+//! before it's converted; what's sent is checked again when encoded.
+//!
+//! Every text here is untrusted (ADR 0026, T7): the app draws it without
+//! loading anything it names.
+
+use oxide_companion_proto::act as pa;
+use oxide_companion_proto::msg as pm;
+
+/// What a device may do, as the Mac chose at pairing (ADR 0026,
+/// Question 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct Scopes {
+    pub watch: bool,
+    pub answer: bool,
+    pub prompt: bool,
+    pub modes: bool,
+    pub always: bool,
+}
+
+impl From<pm::Scopes> for Scopes {
+    fn from(s: pm::Scopes) -> Self {
+        Self {
+            watch: s.watch,
+            answer: s.answer,
+            prompt: s.prompt,
+            modes: s.modes,
+            always: s.always,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct SessionRef {
+    pub project: String,
+    pub session: String,
+}
+
+impl From<pm::SessionRef> for SessionRef {
+    fn from(s: pm::SessionRef) -> Self {
+        Self {
+            project: s.project,
+            session: s.session,
+        }
+    }
+}
+
+impl From<SessionRef> for pm::SessionRef {
+    fn from(s: SessionRef) -> Self {
+        Self {
+            project: s.project,
+            session: s.session,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SessionState {
+    Idle,
+    Working,
+    Waiting,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SessionSummary {
+    pub id: SessionRef,
+    pub project_name: String,
+    pub agent: String,
+    pub title: String,
+    pub state: SessionState,
+    pub waiting: u32,
+    /// Seconds since the Unix epoch.
+    pub updated: u64,
+}
+
+impl From<pm::SessionSummary> for SessionSummary {
+    fn from(s: pm::SessionSummary) -> Self {
+        Self {
+            id: s.id.into(),
+            project_name: s.project_name,
+            agent: s.agent,
+            title: s.title,
+            state: match s.state {
+                pm::SessionState::Idle => SessionState::Idle,
+                pm::SessionState::Working => SessionState::Working,
+                pm::SessionState::Waiting => SessionState::Waiting,
+                pm::SessionState::Failed => SessionState::Failed,
+            },
+            waiting: s.waiting,
+            updated: s.updated,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Entry {
+    pub id: u64,
+    pub body: EntryBody,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum EntryBody {
+    User {
+        text: String,
+    },
+    Agent {
+        markdown: String,
+    },
+    Thought {
+        text: String,
+    },
+    Tool {
+        title: String,
+        status: ToolStatus,
+        detail: Option<String>,
+    },
+    Diff {
+        path: String,
+        patch: String,
+        truncated: bool,
+    },
+    Permission {
+        request: String,
+        title: String,
+        options: Vec<PermissionChoice>,
+        answered: Option<String>,
+    },
+    Question {
+        request: String,
+        title: String,
+        fields: Vec<Field>,
+        answered: bool,
+    },
+    Plan {
+        steps: Vec<PlanStep>,
+    },
+    Usage {
+        used: u64,
+        size: u64,
+    },
+    Notice {
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolStatus {
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PermissionChoice {
+    pub id: String,
+    pub name: String,
+    pub kind: ChoiceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChoiceKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum FieldKind {
+    Text {
+        multiline: bool,
+    },
+    Choice {
+        options: Vec<String>,
+        multiple: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+impl From<pm::Entry> for Entry {
+    fn from(e: pm::Entry) -> Self {
+        use pm::EntryBody as B;
+        let body = match e.body {
+            B::User { text } => EntryBody::User { text },
+            B::Agent { markdown } => EntryBody::Agent { markdown },
+            B::Thought { text } => EntryBody::Thought { text },
+            B::Tool {
+                title,
+                status,
+                detail,
+            } => EntryBody::Tool {
+                title,
+                status: match status {
+                    pm::ToolStatus::Pending => ToolStatus::Pending,
+                    pm::ToolStatus::Running => ToolStatus::Running,
+                    pm::ToolStatus::Done => ToolStatus::Done,
+                    pm::ToolStatus::Failed => ToolStatus::Failed,
+                },
+                detail,
+            },
+            B::Diff {
+                path,
+                patch,
+                truncated,
+            } => EntryBody::Diff {
+                path,
+                patch,
+                truncated,
+            },
+            B::Permission {
+                request,
+                title,
+                options,
+                answered,
+            } => EntryBody::Permission {
+                request,
+                title,
+                options: options
+                    .into_iter()
+                    .map(|o| PermissionChoice {
+                        id: o.id,
+                        name: o.name,
+                        kind: match o.kind {
+                            pm::ChoiceKind::AllowOnce => ChoiceKind::AllowOnce,
+                            pm::ChoiceKind::AllowAlways => ChoiceKind::AllowAlways,
+                            pm::ChoiceKind::RejectOnce => ChoiceKind::RejectOnce,
+                            pm::ChoiceKind::RejectAlways => ChoiceKind::RejectAlways,
+                        },
+                    })
+                    .collect(),
+                answered,
+            },
+            B::Question {
+                request,
+                title,
+                fields,
+                answered,
+            } => EntryBody::Question {
+                request,
+                title,
+                fields: fields
+                    .into_iter()
+                    .map(|f| Field {
+                        id: f.id,
+                        label: f.label,
+                        kind: match f.kind {
+                            pm::FieldKind::Text { multiline } => FieldKind::Text { multiline },
+                            pm::FieldKind::Choice { options, multiple } => {
+                                FieldKind::Choice { options, multiple }
+                            }
+                        },
+                    })
+                    .collect(),
+                answered,
+            },
+            B::Plan { steps } => EntryBody::Plan {
+                steps: steps
+                    .into_iter()
+                    .map(|s| PlanStep {
+                        text: s.text,
+                        status: match s.status {
+                            pm::StepStatus::Pending => StepStatus::Pending,
+                            pm::StepStatus::InProgress => StepStatus::InProgress,
+                            pm::StepStatus::Done => StepStatus::Done,
+                        },
+                    })
+                    .collect(),
+            },
+            B::Usage { used, size } => EntryBody::Usage { used, size },
+            B::Notice { text } => EntryBody::Notice { text },
+        };
+        Self { id: e.id, body }
+    }
+}
+
+/// Back to the protocol's, for the cache (`encode_transcript`), whose
+/// file is read through the protocol's checks again.
+impl From<Entry> for pm::Entry {
+    fn from(e: Entry) -> Self {
+        use pm::EntryBody as B;
+        let body = match e.body {
+            EntryBody::User { text } => B::User { text },
+            EntryBody::Agent { markdown } => B::Agent { markdown },
+            EntryBody::Thought { text } => B::Thought { text },
+            EntryBody::Tool {
+                title,
+                status,
+                detail,
+            } => B::Tool {
+                title,
+                status: match status {
+                    ToolStatus::Pending => pm::ToolStatus::Pending,
+                    ToolStatus::Running => pm::ToolStatus::Running,
+                    ToolStatus::Done => pm::ToolStatus::Done,
+                    ToolStatus::Failed => pm::ToolStatus::Failed,
+                },
+                detail,
+            },
+            EntryBody::Diff {
+                path,
+                patch,
+                truncated,
+            } => B::Diff {
+                path,
+                patch,
+                truncated,
+            },
+            EntryBody::Permission {
+                request,
+                title,
+                options,
+                answered,
+            } => B::Permission {
+                request,
+                title,
+                options: options
+                    .into_iter()
+                    .map(|o| pm::PermissionChoice {
+                        id: o.id,
+                        name: o.name,
+                        kind: match o.kind {
+                            ChoiceKind::AllowOnce => pm::ChoiceKind::AllowOnce,
+                            ChoiceKind::AllowAlways => pm::ChoiceKind::AllowAlways,
+                            ChoiceKind::RejectOnce => pm::ChoiceKind::RejectOnce,
+                            ChoiceKind::RejectAlways => pm::ChoiceKind::RejectAlways,
+                        },
+                    })
+                    .collect(),
+                answered,
+            },
+            EntryBody::Question {
+                request,
+                title,
+                fields,
+                answered,
+            } => B::Question {
+                request,
+                title,
+                fields: fields
+                    .into_iter()
+                    .map(|f| pm::Field {
+                        id: f.id,
+                        label: f.label,
+                        kind: match f.kind {
+                            FieldKind::Text { multiline } => pm::FieldKind::Text { multiline },
+                            FieldKind::Choice { options, multiple } => {
+                                pm::FieldKind::Choice { options, multiple }
+                            }
+                        },
+                    })
+                    .collect(),
+                answered,
+            },
+            EntryBody::Plan { steps } => B::Plan {
+                steps: steps
+                    .into_iter()
+                    .map(|s| pm::PlanStep {
+                        text: s.text,
+                        status: match s.status {
+                            StepStatus::Pending => pm::StepStatus::Pending,
+                            StepStatus::InProgress => pm::StepStatus::InProgress,
+                            StepStatus::Done => pm::StepStatus::Done,
+                        },
+                    })
+                    .collect(),
+            },
+            EntryBody::Usage { used, size } => B::Usage { used, size },
+            EntryBody::Notice { text } => B::Notice { text },
+        };
+        Self { id: e.id, body }
+    }
+}
+
+/// What the phone asks the Mac to do. Each is signed with the act key,
+/// which asks for the owner's biometrics (ADR 0026, "User presence").
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum ActKind {
+    /// A permission card's option.
+    Answer {
+        request: String,
+        option: String,
+    },
+    AnswerQuestion {
+        request: String,
+        answers: Vec<FieldAnswer>,
+    },
+    /// A question declined.
+    Decline {
+        request: String,
+    },
+    Prompt {
+        text: String,
+    },
+    /// Stop the turn.
+    Stop,
+    SetModel {
+        value: String,
+    },
+    SetMode {
+        mode: String,
+    },
+    NewSession {
+        project: String,
+        agent: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FieldAnswer {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+impl From<ActKind> for pa::ActKind {
+    fn from(k: ActKind) -> Self {
+        match k {
+            ActKind::Answer { request, option } => pa::ActKind::Answer { request, option },
+            ActKind::AnswerQuestion { request, answers } => pa::ActKind::AnswerQuestion {
+                request,
+                answers: answers
+                    .into_iter()
+                    .map(|a| pa::FieldAnswer {
+                        field: a.field,
+                        values: a.values,
+                    })
+                    .collect(),
+            },
+            ActKind::Decline { request } => pa::ActKind::Decline { request },
+            ActKind::Prompt { text } => pa::ActKind::Prompt { text },
+            ActKind::Stop => pa::ActKind::Stop {},
+            ActKind::SetModel { value } => pa::ActKind::SetModel { value },
+            ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },
+            ActKind::NewSession { project, agent } => pa::ActKind::NewSession { project, agent },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Scope {
+    Watch,
+    Answer,
+    Prompt,
+    Modes,
+    Always,
+}
+
+/// Why the Mac didn't do an act.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Refusal {
+    Scope { needed: Scope },
+    NotAllowed,
+    BadSignature,
+    StaleNonce,
+    UnknownSession,
+    UnknownRequest,
+    RateLimited,
+    Failed { message: String },
+}
+
+impl From<pm::Refusal> for Refusal {
+    fn from(r: pm::Refusal) -> Self {
+        match r {
+            pm::Refusal::Scope { needed } => Refusal::Scope {
+                needed: match needed {
+                    pa::Scope::Watch => Scope::Watch,
+                    pa::Scope::Answer => Scope::Answer,
+                    pa::Scope::Prompt => Scope::Prompt,
+                    pa::Scope::Modes => Scope::Modes,
+                    pa::Scope::Always => Scope::Always,
+                },
+            },
+            pm::Refusal::NotAllowed {} => Refusal::NotAllowed,
+            pm::Refusal::BadSignature {} => Refusal::BadSignature,
+            pm::Refusal::StaleNonce {} => Refusal::StaleNonce,
+            pm::Refusal::UnknownSession {} => Refusal::UnknownSession,
+            pm::Refusal::UnknownRequest {} => Refusal::UnknownRequest,
+            pm::Refusal::RateLimited {} => Refusal::RateLimited,
+            pm::Refusal::Failed { message } => Refusal::Failed { message },
+        }
+    }
+}
+
+/// How an act ended.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum ActOutcome {
+    Done,
+    Refused {
+        reason: Refusal,
+    },
+    /// It never reached the Mac: the signature was canceled or failed,
+    /// or the connection closed first.
+    NotSent {
+        message: String,
+    },
+    /// Sent, but the connection closed before the Mac answered: it may or
+    /// may not have been done.
+    Unanswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ByeReason {
+    Revoked,
+    TurnedOff,
+    Quitting,
+    PairingRefused,
+    ProtocolError,
+    Idle,
+}
+
+impl From<pm::ByeReason> for ByeReason {
+    fn from(r: pm::ByeReason) -> Self {
+        match r {
+            pm::ByeReason::Revoked => ByeReason::Revoked,
+            pm::ByeReason::TurnedOff => ByeReason::TurnedOff,
+            pm::ByeReason::Quitting => ByeReason::Quitting,
+            pm::ByeReason::PairingRefused => ByeReason::PairingRefused,
+            pm::ByeReason::ProtocolError => ByeReason::ProtocolError,
+            pm::ByeReason::Idle => ByeReason::Idle,
+        }
+    }
+}
+
+/// Why a session connection ended.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum CloseReason {
+    /// The Mac said why.
+    Bye { reason: ByeReason },
+    /// The Mac revoked this device: the app erases its keys and pin for
+    /// it now. `acknowledged`: `RevocationReceived` was sent.
+    Revoked { acknowledged: bool },
+    /// The connection broke or went quiet.
+    Lost { message: String },
+    /// The app disconnected.
+    Disconnected,
+}
+
+/// A paired Mac, as the app keeps it: its pinned key's fingerprint, its
+/// name, the addresses to try (in order) and the scopes it granted.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PairedMac {
+    /// SHA-256 of the Mac's channel key (32 bytes): the pin.
+    pub fingerprint: Vec<u8>,
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub scopes: Scopes,
+}

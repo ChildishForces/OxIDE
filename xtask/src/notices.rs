@@ -56,13 +56,64 @@ struct Entry {
     path: String,
 }
 
-/// Writes the notices to `out`.
+/// What a notices file covers: the product it's for, the task that
+/// writes it, the `cargo tree` arguments of each section of crates, the
+/// manifests to fetch first, and whether the files bundled under crates/
+/// ship too.
+pub struct Spec {
+    pub product: &'static str,
+    pub by: &'static str,
+    pub sections: &'static [(&'static str, &'static [&'static str])],
+    pub manifests: &'static [Option<&'static str>],
+    pub bundled: bool,
+    /// Licenses' standard texts in the repository, by license id, for
+    /// crates that ship none of their own and whose license no other
+    /// crate's file gives.
+    pub std_files: &'static [(&'static str, &'static str)],
+}
+
+/// The `oxide` binary's.
+pub const OXIDE: Spec = Spec {
+    product: "OxIDE",
+    by: "cargo xtask notices",
+    sections: &[
+        ("Rust crates in the oxide binary", &["-p", "oxide-app"]),
+        (
+            "Rust crates in the HTTP Client's script engine",
+            &["--manifest-path", SCRIPTS],
+        ),
+    ],
+    manifests: &[None, Some(SCRIPTS)],
+    bundled: true,
+    std_files: &[],
+};
+
+/// The iOS companion app's (ADR 0026): the crates its Rust core links.
+pub const COMPANION: Spec = Spec {
+    product: "OxIDE Companion",
+    by: "cargo xtask ios-core",
+    sections: &[(
+        "Rust crates in the app's core",
+        &["-p", "oxide-companion-client"],
+    )],
+    manifests: &[None],
+    bundled: false,
+    // UniFFI's crates ship no license file; its repository's is MPL 2.0's.
+    std_files: &[("MPL-2.0", "apps/core/licenses/MPL-2.0.txt")],
+};
+
+/// Writes the `oxide` binary's notices to `out`.
 pub fn write(root: &Path, out: &Path) -> Result {
+    write_for(root, out, &OXIDE)
+}
+
+/// Writes `spec`'s notices to `out`.
+pub fn write_for(root: &Path, out: &Path, spec: &Spec) -> Result {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")))
         .ok_or("neither CARGO_HOME nor HOME is set")?;
-    for manifest in [None, Some(SCRIPTS)] {
+    for &manifest in spec.manifests {
         let mut c = cargo();
         c.current_dir(root).args(["fetch", "--locked", "--quiet"]);
         if let Some(m) = manifest {
@@ -70,19 +121,15 @@ pub fn write(root: &Path, out: &Path) -> Result {
         }
         run_cmd(&mut c)?;
     }
-    let bundled = bundled(root)?;
-    let mut crates = shipped(
-        root,
-        &cargo_home,
-        "Rust crates in the oxide binary",
-        &["-p", "oxide-app"],
-    )?;
-    crates.extend(shipped(
-        root,
-        &cargo_home,
-        "Rust crates in the HTTP Client's script engine",
-        &["--manifest-path", SCRIPTS],
-    )?);
+    let bundled = if spec.bundled {
+        bundled(root)?
+    } else {
+        Vec::new()
+    };
+    let mut crates = Vec::new();
+    for (section, args) in spec.sections {
+        crates.extend(shipped(root, &cargo_home, section, args)?);
+    }
 
     // The listing (line, text; a heading's text starts with "="), and the
     // texts for each line.
@@ -137,11 +184,13 @@ pub fn write(root: &Path, out: &Path) -> Result {
             }
         }
     }
-    line += 1;
-    listing.push((
-        line,
-        "=Files bundled from other projects (in OxIDE's source tree)".into(),
-    ));
+    if !bundled.is_empty() {
+        line += 1;
+        listing.push((
+            line,
+            "=Files bundled from other projects (in OxIDE's source tree)".into(),
+        ));
+    }
     let mut folder = "";
     for f in &bundled {
         let dir = f.rsplit_once('/').map_or(f.as_str(), |(d, _)| d);
@@ -160,6 +209,9 @@ pub fn write(root: &Path, out: &Path) -> Result {
         if let Some(id) = named_standard(&e.path) {
             std_texts.push((id.into(), e.path.clone()));
         }
+    }
+    for (id, path) in spec.std_files {
+        std_texts.push((id.to_string(), path.to_string()));
     }
     let mut standard: HashMap<&str, &str> = HashMap::new();
     for (id, path) in &std_texts {
@@ -187,7 +239,10 @@ pub fn write(root: &Path, out: &Path) -> Result {
     let missing: Vec<String> = have
         .iter()
         .filter(|(_, n)| **n == 0)
-        .map(|(l, _)| l.to_string())
+        .map(|(l, _)| {
+            let text = listing.iter().find(|(n, _)| n == l).map_or("", |(_, t)| t);
+            format!("{l} ({text})")
+        })
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -214,11 +269,12 @@ pub fn write(root: &Path, out: &Path) -> Result {
         users[n - 1].push_str(&format!("  {who}\n"));
     }
 
-    let mut s = String::from(
-        "OxIDE: third-party notices\n\n\
-         OxIDE is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE).\n\
+    let (product, by) = (spec.product, spec.by);
+    let mut s = format!(
+        "{product}: third-party notices\n\n\
+         {product} is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE).\n\
          It includes the third-party software listed below, under the licenses\n\
-         that follow. Written by `cargo xtask notices`; do not edit by hand.\n\n",
+         that follow. Written by `{by}`; do not edit by hand.\n\n",
     );
     for (line, text) in &listing {
         match text.strip_prefix('=') {

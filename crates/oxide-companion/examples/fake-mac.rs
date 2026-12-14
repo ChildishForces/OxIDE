@@ -1,0 +1,571 @@
+//! A stand-in Mac for developing the phone app (ADR 0026, milestone 5):
+//! the real `Companion` on the addresses given, with a few made-up agent
+//! sessions in place of the workbench's. For development only; the real
+//! Mac side is the workbench's bridge.
+//!
+//! ```sh
+//! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
+//! ```
+//!
+//! It prints the pairing invite (text and a QR code) and, when a phone
+//! asks to pair, the code to compare, then approves (at once with
+//! `--auto-approve`, else when you type `y`). Each act a phone sends is
+//! printed and done, and the made-up transcript changes as the chat tab
+//! would (a card answered, a prompt answered by a canned reply). Type a
+//! command and Return: `p` pairs again, `e` adds an agent message, `w`
+//! toggles the first session between working and waiting, `r` revokes
+//! every device, `f` forgets them, `l` lists them, `q` quits.
+//!
+//! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
+//! the temporary directory), so a phone stays paired across runs; the
+//! devices' file is in the same folder. Neither is the real Mac's.
+
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use oxide_companion::proto::act::ActKind;
+use oxide_companion::proto::msg::{
+    ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep, Scopes, SessionRef,
+    SessionState, SessionSummary, StepStatus, ToolStatus,
+};
+use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
+
+/// The Mac's key in a file: for this example only. The real one is in the
+/// system's store (`KeychainKey`, D-887).
+struct FileKey(PathBuf);
+
+impl MacKeyStore for FileKey {
+    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        match std::fs::read(&self.0) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn save(&self, pkcs8: &[u8]) -> Result<(), String> {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        use std::io::Write;
+        o.open(&self.0)
+            .and_then(|mut f| f.write_all(pkcs8))
+            .map_err(|e| e.to_string())
+    }
+}
+
+enum Input {
+    Wake,
+    Line(String),
+}
+
+struct Session {
+    summary: SessionSummary,
+    entries: Vec<Entry>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn sref(project: &str, session: &str) -> SessionRef {
+    SessionRef {
+        project: project.into(),
+        session: session.into(),
+    }
+}
+
+fn entry(id: u64, body: EntryBody) -> Entry {
+    Entry { id, body }
+}
+
+fn sessions() -> Vec<Session> {
+    let agent = |markdown: &str| EntryBody::Agent {
+        markdown: markdown.into(),
+    };
+    vec![
+        Session {
+            summary: SessionSummary {
+                id: sref("p1", "s1"),
+                project_name: "axum-service".into(),
+                agent: "Agent".into(),
+                title: "Fix the flaky login test".into(),
+                state: SessionState::Waiting,
+                waiting: 1,
+                updated: now() - 60,
+            },
+            entries: vec![
+                entry(
+                    1,
+                    EntryBody::User {
+                        text: "The login test fails about one run in ten. Find out why and fix it."
+                            .into(),
+                    },
+                ),
+                entry(
+                    2,
+                    EntryBody::Thought {
+                        text: "Probably a race between the session store and the handler.".into(),
+                    },
+                ),
+                entry(
+                    3,
+                    EntryBody::Plan {
+                        steps: vec![
+                            PlanStep {
+                                text: "Reproduce the failure".into(),
+                                status: StepStatus::Done,
+                            },
+                            PlanStep {
+                                text: "Find the race".into(),
+                                status: StepStatus::InProgress,
+                            },
+                            PlanStep {
+                                text: "Fix it and run the tests 100 times".into(),
+                                status: StepStatus::Pending,
+                            },
+                        ],
+                    },
+                ),
+                entry(
+                    4,
+                    EntryBody::Tool {
+                        title: "Read tests/login.rs".into(),
+                        status: ToolStatus::Done,
+                        detail: None,
+                    },
+                ),
+                entry(
+                    5,
+                    agent(
+                        "The test **doesn't wait** for the session to be stored before logging in. \
+                         See [the tokio docs](https://docs.rs/tokio/latest/tokio/sync/struct.Notify.html).\n\n\
+                         ```rust\nstore.insert(id, session).await;\nnotify.notify_one();\n```\n\n\
+                         ![a tracking pixel](https://example.com/pixel.png) <b>HTML is shown as text</b>",
+                    ),
+                ),
+                entry(
+                    6,
+                    EntryBody::Diff {
+                        path: "tests/login.rs".into(),
+                        patch: "@@ -12,6 +12,7 @@\n     let app = app().await;\n-    let res = login(&app).await;\n+    store_ready(&app).await;\n+    let res = login(&app).await;\n     assert_eq!(res.status(), 200);\n".into(),
+                        truncated: false,
+                    },
+                ),
+                entry(
+                    7,
+                    EntryBody::Usage {
+                        used: 48_200,
+                        size: 200_000,
+                    },
+                ),
+                entry(
+                    8,
+                    EntryBody::Permission {
+                        request: "perm-1".into(),
+                        title: "Run `cargo test --test login -- --test-threads 1`".into(),
+                        options: vec![
+                            PermissionChoice {
+                                id: "allow".into(),
+                                name: "Allow".into(),
+                                kind: ChoiceKind::AllowOnce,
+                            },
+                            PermissionChoice {
+                                id: "always".into(),
+                                name: "Allow Always".into(),
+                                kind: ChoiceKind::AllowAlways,
+                            },
+                            PermissionChoice {
+                                id: "reject".into(),
+                                name: "Reject".into(),
+                                kind: ChoiceKind::RejectOnce,
+                            },
+                        ],
+                        answered: None,
+                    },
+                ),
+            ],
+        },
+        Session {
+            summary: SessionSummary {
+                id: sref("p1", "s2"),
+                project_name: "axum-service".into(),
+                agent: "Agent".into(),
+                title: "Add rate limiting".into(),
+                state: SessionState::Waiting,
+                waiting: 1,
+                updated: now() - 600,
+            },
+            entries: vec![
+                entry(
+                    1,
+                    EntryBody::User {
+                        text: "Add rate limiting to the API.".into(),
+                    },
+                ),
+                entry(
+                    2,
+                    EntryBody::Question {
+                        request: "q-1".into(),
+                        title: "How should limits apply?".into(),
+                        fields: vec![
+                            Field {
+                                id: "scope".into(),
+                                label: "Limit by".into(),
+                                kind: FieldKind::Choice {
+                                    options: vec![
+                                        "IP address".into(),
+                                        "API key".into(),
+                                        "Both".into(),
+                                    ],
+                                    multiple: false,
+                                },
+                            },
+                            Field {
+                                id: "rate".into(),
+                                label: "Requests per minute".into(),
+                                kind: FieldKind::Text { multiline: false },
+                            },
+                        ],
+                        answered: false,
+                    },
+                ),
+            ],
+        },
+        Session {
+            summary: SessionSummary {
+                id: sref("p2", "s3"),
+                project_name: "oxide-parser".into(),
+                agent: "Other Agent".into(),
+                title: "Refactor the expression parser".into(),
+                state: SessionState::Idle,
+                waiting: 0,
+                updated: now() - 7200,
+            },
+            entries: vec![
+                entry(
+                    1,
+                    EntryBody::User {
+                        text: "Split the Pratt parser out of parse.rs.".into(),
+                    },
+                ),
+                entry(
+                    2,
+                    agent("Done: `pratt.rs` holds the binding powers and `parse_expr`. All 212 tests pass."),
+                ),
+                entry(
+                    3,
+                    EntryBody::Notice {
+                        text: "Turn ended.".into(),
+                    },
+                ),
+            ],
+        },
+    ]
+}
+
+struct Opts {
+    listen: Vec<SocketAddr>,
+    auto: bool,
+    data: PathBuf,
+}
+
+fn opts() -> Result<Opts, String> {
+    let mut o = Opts {
+        listen: Vec::new(),
+        auto: false,
+        data: std::env::temp_dir().join("oxide-fake-mac"),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--listen" => {
+                let v = args.next().ok_or("--listen needs an address")?;
+                o.listen
+                    .push(v.parse().map_err(|_| format!("not an address: {v}"))?);
+            }
+            "--auto-approve" => o.auto = true,
+            "--data" => o.data = args.next().ok_or("--data needs a folder")?.into(),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if o.listen.is_empty() {
+        o.listen.push("127.0.0.1:47800".parse().unwrap());
+    }
+    Ok(o)
+}
+
+fn show_invite(c: &Companion) {
+    match c.start_pairing() {
+        Ok(invite) => {
+            let text = invite.to_text();
+            println!("\nPairing invite (valid two minutes):\n\n{text}\n");
+            if let Ok(code) = qrcode::QrCode::new(text.as_bytes()) {
+                let qr = code
+                    .render::<qrcode::render::unicode::Dense1x2>()
+                    .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                    .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                    .build();
+                println!("{qr}\n");
+            }
+        }
+        Err(e) => println!("can't pair: {e}"),
+    }
+}
+
+fn main() {
+    let o = match opts() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("fake-mac: {e}");
+            std::process::exit(2);
+        }
+    };
+    std::fs::create_dir_all(&o.data).expect("make the data folder");
+    let (tx, rx) = mpsc::channel();
+    let wake = tx.clone();
+    let c = Companion::start(
+        Config {
+            mac_name: "Fake Mac".into(),
+            listen: o.listen.clone(),
+            data_dir: o.data.clone(),
+            limits: Limits {
+                auto_off: None,
+                ..Limits::default()
+            },
+        },
+        &FileKey(o.data.join("fake-mac-key.pk8")),
+        move || {
+            let _ = wake.send(Input::Wake);
+        },
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("fake-mac: {e}");
+        std::process::exit(1);
+    });
+    println!(
+        "Fake Mac listening on {:?}, data in {}",
+        c.local_addrs(),
+        o.data.display()
+    );
+    println!(
+        "Commands: p pair, e add a message, w toggle working, r revoke all, f forget all, l list, q quit"
+    );
+    let stdin_tx = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if stdin_tx.send(Input::Line(line)).is_err() {
+                return;
+            }
+        }
+    });
+
+    let mut sessions = sessions();
+    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+    if c.devices().is_empty() {
+        show_invite(&c);
+    }
+    let mut pending: Option<u64> = None;
+    let mut next_id = 100;
+    for input in rx {
+        match input {
+            Input::Line(line) => match line.trim() {
+                "y" | "Y" if pending.is_some() => {
+                    let p = pending.take().unwrap();
+                    match c.approve_pairing(p, Scopes::DEFAULT, ProjectScope::All) {
+                        Ok(_) => println!("approved"),
+                        Err(e) => println!("couldn't approve: {e}"),
+                    }
+                }
+                "n" | "N" if pending.is_some() => {
+                    c.refuse_pairing(pending.take().unwrap());
+                    println!("refused");
+                }
+                "p" => show_invite(&c),
+                "e" => {
+                    next_id += 1;
+                    let s = &mut sessions[0];
+                    let e = entry(
+                        next_id,
+                        EntryBody::Agent {
+                            markdown: format!("A new message, number {next_id}."),
+                        },
+                    );
+                    s.entries.push(e.clone());
+                    c.put_entry(s.summary.id.clone(), e);
+                    println!("added entry {next_id}");
+                }
+                "w" => {
+                    let s = &mut sessions[0].summary;
+                    s.state = match s.state {
+                        SessionState::Working => SessionState::Waiting,
+                        _ => SessionState::Working,
+                    };
+                    s.updated = now();
+                    println!("session 1 is {:?}", s.state);
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                }
+                "r" => {
+                    for d in c.devices() {
+                        c.revoke(d.id);
+                        println!("revoked {}", d.name);
+                    }
+                }
+                "f" => {
+                    for d in c.devices() {
+                        c.forget(d.id);
+                        println!("forgot {}", d.name);
+                    }
+                }
+                "l" => {
+                    for d in c.devices() {
+                        println!("{}: {:?} {:?}", d.name, d.scopes, d.revocation);
+                    }
+                }
+                "q" => break,
+                "" => {}
+                other => println!("unknown command {other:?}"),
+            },
+            Input::Wake => {
+                for e in c.take_events() {
+                    match e {
+                        Event::PairingRequest {
+                            pairing,
+                            name,
+                            code,
+                        } => {
+                            let code = oxide_companion::proto::pairing::format_code(code);
+                            println!("\n{name} asks to pair. Code: {code}");
+                            if o.auto {
+                                match c.approve_pairing(pairing, Scopes::DEFAULT, ProjectScope::All)
+                                {
+                                    Ok(_) => println!("approved (auto)"),
+                                    Err(e) => println!("couldn't approve: {e}"),
+                                }
+                            } else {
+                                println!("Approve? Type y or n and Return.");
+                                pending = Some(pairing);
+                            }
+                        }
+                        Event::Interest { sessions: open } => {
+                            for s in &sessions {
+                                if open.contains(&s.summary.id) {
+                                    c.set_transcript(s.summary.id.clone(), s.entries.clone());
+                                }
+                            }
+                        }
+                        Event::Act { ticket, act, .. } => {
+                            println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
+                            if let Some(sid) = &act.session
+                                && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)
+                            {
+                                apply(&c, s, &act.kind, &mut next_id);
+                            }
+                            c.act_done(ticket, Ok(()));
+                            c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                        }
+                        other => println!("{other:?}"),
+                    }
+                }
+            }
+        }
+    }
+    c.stop();
+}
+
+/// What the chat tab would do with the act, roughly.
+fn apply(c: &Companion, s: &mut Session, kind: &ActKind, next_id: &mut u64) {
+    let id = s.summary.id.clone();
+    let put = |s: &mut Session, e: Entry| {
+        match s.entries.iter_mut().find(|x| x.id == e.id) {
+            Some(x) => *x = e.clone(),
+            None => s.entries.push(e.clone()),
+        }
+        c.put_entry(id.clone(), e);
+    };
+    *next_id += 1;
+    let notice = entry(
+        *next_id,
+        EntryBody::Notice {
+            text: "Answered from the phone".into(),
+        },
+    );
+    match kind {
+        ActKind::Answer { request, option } => {
+            if let Some(mut e) = s
+                .entries
+                .iter()
+                .find(
+                    |e| matches!(&e.body, EntryBody::Permission { request: r, .. } if r == request),
+                )
+                .cloned()
+            {
+                if let EntryBody::Permission { answered, .. } = &mut e.body {
+                    *answered = Some(option.clone());
+                }
+                put(s, e);
+                put(s, notice);
+                s.summary.waiting = s.summary.waiting.saturating_sub(1);
+                s.summary.state = SessionState::Working;
+            }
+        }
+        ActKind::AnswerQuestion { request, .. } | ActKind::Decline { request } => {
+            if let Some(mut e) = s
+                .entries
+                .iter()
+                .find(|e| matches!(&e.body, EntryBody::Question { request: r, .. } if r == request))
+                .cloned()
+            {
+                if let EntryBody::Question { answered, .. } = &mut e.body {
+                    *answered = true;
+                }
+                put(s, e);
+                put(s, notice);
+                s.summary.waiting = s.summary.waiting.saturating_sub(1);
+                s.summary.state = SessionState::Working;
+            }
+        }
+        ActKind::Prompt { text } => {
+            put(s, entry(*next_id, EntryBody::User { text: text.clone() }));
+            *next_id += 1;
+            put(
+                s,
+                entry(
+                    *next_id,
+                    EntryBody::Agent {
+                        markdown: format!(
+                            "(A canned reply to a prompt of {} characters.)",
+                            text.chars().count()
+                        ),
+                    },
+                ),
+            );
+            s.summary.state = SessionState::Idle;
+        }
+        ActKind::Stop {} => {
+            put(
+                s,
+                entry(
+                    *next_id,
+                    EntryBody::Notice {
+                        text: "Stopped from the phone".into(),
+                    },
+                ),
+            );
+            s.summary.state = SessionState::Idle;
+        }
+        _ => put(s, notice),
+    }
+    s.summary.updated = now();
+}
