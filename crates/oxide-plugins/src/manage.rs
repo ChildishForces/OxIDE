@@ -798,7 +798,7 @@ mod tests {
 
     /// A same-version reinstall landing after Remove's check but before
     /// its move isn't deleted: the moved manifest's time is checked, and
-    /// the install put back (D-1797190433).
+    /// the install put back (D-1797206982).
     #[test]
     fn remove_puts_back_a_reinstall_it_wasn_t_asked_about() {
         let dir = std::env::temp_dir().join(format!("oxide-reinstall-{}", std::process::id()));

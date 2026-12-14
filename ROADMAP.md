@@ -210,7 +210,7 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] A switch to hide TypeScript's suggestion diagnostics (D-1024).
 - [ ] XML: namespace-exact schema matching, `xs:key`/`xs:unique`, `xsi:type`, RELAX NG and Schematron (D-1018); Find by XPath across files, XSLT 2.0 and 3.0 (D-1019).
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
-- [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797190433).
+- [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797206982).
 
 ## Later
 
