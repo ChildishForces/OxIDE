@@ -106,6 +106,19 @@ Low gaps placed here by S19 (D-918):
 - [ ] Publishing from CI: the archive (`cargo xtask app` makes it) uploaded to the host, and the feeds added to and signed (`cargo xtask feed add`, `feed sign`) and uploaded by `macos-dmg.yml`; release candidates notarized and published to EAP (Small; blocked on the host and the key)
 - [ ] Patch updates: CI's per-file binary patches from the last two or three releases, applied to a copy and verified as a full download, falling back to it (Medium)
 
+## Mobile companion
+
+**Goal:** a phone app that lists the agent sessions, shows their transcripts, answers permission cards and questions, and sends prompts, without making OxIDE a way into the user's machine.
+
+**Notes:** decided in [ADR 0026](docs/adr/0026-mobile-companion.md): direct connections first (the local network or the user's VPN; a relay later, if chosen; D-1797172190), TLS 1.3 with pinned P-256 keys (the phone's in the Secure Enclave; D-1797193778), scoped devices with biometrics per approval (D-1797193779), and an iOS app in `apps/ios/` on a shared Rust core (D-1797193780). Its threat model is the checklist for each item. It ships through the App Store on the maintainer's developer account (D-1797172324).
+
+- [ ] `oxide-companion-proto`: messages, framing, pairing payload, signed acts, fuzz targets (Medium)
+- [ ] `oxide-companion`: listener, pinned-key TLS, pairing with a compared code, devices in the Keychain, limits, revocation, the audit log (Medium)
+- [ ] The workbench's bridge, read-only first: the devices page, the pairing dialog, the status bar indicator, user docs (Medium)
+- [ ] Acts from the phone, each scoped and signed: answers, prompts, stop, model, modes, and starting a session in an open project; each agent's crate lists the modes that keep approvals, and a session in any other mode is watch-only from a phone (D-1797201920) (Medium)
+- [ ] The iOS app in `apps/ios/` on the shared Rust core (large)
+- [ ] An external security review before release; then Android, and a relay with notifications if chosen (Medium)
+
 ## Platforms and infrastructure
 
 - [ ] **Windows and Linux builds that run** (D-057). Windows passes `cargo check`; Linux needs fontconfig (approved, D-071) for the text stack. Each port brings its own verification of input methods, accessibility and native menus.
@@ -198,7 +211,7 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] Workspace edits to closed files bound to the text they were computed for: the writer checks the file's bytes again before replacing it, so a change another program made after the check isn't overwritten (D-1797096544).
 - [ ] Workspace edits that survive a crash mid-apply: a record of the files and folders an edit touched, read at startup to finish or undo it and clear its `.oxide-undo-` links (D-1797100823).
 - [ ] Plugin discovery reading a plugin's manifest and component as one snapshot: a replacement landing between the two reads is still possible, though installs now stage in hidden folders (D-1797094242).
-- [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797190433).
+- [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797206982).
 
 ## Later
 
