@@ -1049,17 +1049,23 @@ impl Resolver {
             if !finding.contains(&key) {
                 finding.push(key.clone());
                 let me = self.clone();
-                let _ = std::thread::Builder::new()
+                let k = key.clone();
+                let started = std::thread::Builder::new()
                     .name("suppressions".into())
                     .spawn(move || {
-                        let s = Arc::new(me.suppressor(&key.0, &text, |_| true));
-                        me.keep_suppressor(&key.0, key.1, s);
+                        let s = Arc::new(me.suppressor(&k.0, &text, |_| true));
+                        me.keep_suppressor(&k.0, k.1, s);
                         me.finding
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .retain(|k| *k != key);
+                            .retain(|x| *x != k);
                         later();
                     });
+                // No worker: nothing is finding them, so a later ask can
+                // start one (or find them itself).
+                if started.is_err() {
+                    finding.retain(|x| *x != key);
+                }
             }
             // The last one for the file, its lines maybe moved a little.
             let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
@@ -1108,7 +1114,29 @@ impl Resolver {
         drop(cache);
         // Starts the worker (once for this text).
         self.suppressor_cached(path, rope, wanted, later);
-        None
+        if self.finding_suppressions_of(path, hash) {
+            return None;
+        }
+        // It couldn't start (or already finished): found here, so what
+        // asked doesn't wait for a worker that isn't there.
+        let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, s)) = cache.iter().find(|(p, h, _)| p == path && *h == hash) {
+            return Some(s.clone());
+        }
+        drop(cache);
+        let s = Arc::new(self.suppressor(path, &text, |_| true));
+        self.keep_suppressor(path, hash, s.clone());
+        Some(s)
+    }
+
+    /// Whether a worker is finding the suppressions of `path` with this
+    /// text (its hash).
+    fn finding_suppressions_of(&self, path: &Path, hash: u64) -> bool {
+        self.finding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(p, h)| p == path && *h == hash)
     }
 
     /// Whether a worker is finding `path`'s suppressions.
