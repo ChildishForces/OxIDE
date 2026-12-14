@@ -48,8 +48,9 @@ pub struct PluginInfo {
     pub folder: PathBuf,
     /// Which install it is: the token Install from Disk writes into each
     /// install (else, for one installed otherwise, when its manifest was
-    /// written). With its version and folder, tells this install from one
-    /// put in the same folder since.
+    /// written), with a hash of the manifest text the row was made from.
+    /// With its version and folder, tells this install from one put in the
+    /// same folder since.
     pub installed: Option<String>,
 }
 

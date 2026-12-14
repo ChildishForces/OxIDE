@@ -45,9 +45,10 @@ pub struct Plugin {
     /// component).
     pub by_dependency: bool,
     /// Which install this is (its install token, else its manifest's
-    /// time), read before the manifest: a reinstall between the two reads
-    /// leaves an identity older than what's shown, which Remove refuses,
-    /// rather than a newer one it would take for what the user saw.
+    /// time), with a hash of the manifest text this row was made from:
+    /// a reinstall between reading the token and the manifest gives an
+    /// identity no install has (unless the two manifests are the same
+    /// text), which Remove refuses.
     pub installed: Option<String>,
 }
 
@@ -121,8 +122,9 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             v
         };
         for d in candidates {
-            let installed = manage::install_identity(&d);
-            let manifest = std::fs::read_to_string(d.join("plugin.toml"))
+            let text = std::fs::read_to_string(d.join("plugin.toml"));
+            let installed = manage::install_identity(&d, text.as_deref().unwrap_or_default());
+            let manifest = text
                 .map_err(|e| e.to_string())
                 .and_then(|t| Manifest::parse(&t))
                 .map_err(|e| format!("plugin.toml: {e}"));
