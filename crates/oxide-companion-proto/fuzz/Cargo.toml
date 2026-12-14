@@ -1,0 +1,47 @@
+# Fuzz targets for oxide-companion-proto (ADR 0026): every parser of what
+# a phone or the network can send. Its own workspace (cargo-fuzz needs
+# nightly and libFuzzer); run from here:
+#   cargo +nightly fuzz run decode_to_mac -- -max_total_time=300
+[package]
+name = "oxide-companion-proto-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxide-companion-proto = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "decode_to_mac"
+path = "fuzz_targets/decode_to_mac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_to_phone"
+path = "fuzz_targets/decode_to_phone.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite"
+path = "fuzz_targets/invite.rs"
+test = false
+doc = false
+bench = false
