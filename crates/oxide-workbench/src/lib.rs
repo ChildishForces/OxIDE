@@ -11027,7 +11027,16 @@ impl Workbench {
                             results.items.len(),
                             file.display()
                         );
-                        self.end_batch(0);
+                        // Not everything inspected: told apart from a
+                        // clean run, and from a report that can't be
+                        // written.
+                        match &results.incomplete {
+                            Some(why) => {
+                                eprintln!("oxide inspect: incomplete ({why})");
+                                self.end_batch(1);
+                            }
+                            None => self.end_batch(0),
+                        }
                     }
                     Err(e) => {
                         eprintln!("oxide inspect: can't write {}: {e}", output.display());
@@ -11276,7 +11285,11 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let missing = required_plugins::missing(&req, &m.status());
+        let mut missing = required_plugins::missing(&req, &m.status());
+        // Each checked alone; together they mustn't clash either.
+        if !missing.turn_on.is_empty() && m.would_clash(&missing.turn_on) {
+            required_plugins::clashing(&mut missing);
+        }
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
@@ -31515,6 +31528,11 @@ impl Workbench {
                     .and_then(|v| batch::results_from_json(&self.root_dir, &v));
                 match read {
                     Ok(r) => {
+                        // A report of a run that didn't finish says so, as
+                        // the run did: no problems isn't a clean project.
+                        if let Some(why) = &r.incomplete {
+                            self.notice = Some(format!("These results are incomplete ({why})"));
+                        }
                         self.problems.show_inspection(r);
                         self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
                     }
@@ -33698,7 +33716,7 @@ impl Workbench {
                         let mut was = named.clone();
                         now.sort();
                         was.sort();
-                        if now == was {
+                        if now == was && !m.would_clash(&named) {
                             match m.turn_on(&named) {
                                 Ok(()) => self.reload_asked = true,
                                 Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
@@ -35296,13 +35314,18 @@ impl Workbench {
         let run = self
             .inspect_run
             .as_ref()
-            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?, r.resolver_id)));
+            .map(|r| local_inspections::RunProfile {
+                editors: r.editor_ids(),
+                resolver: r.resolver.as_ref(),
+                id: r.resolver_id,
+                only: r.only_ids.as_ref(),
+            });
         let (done, due) = self.local_runner.step(
             tree,
             &docs,
             &self.root_dir,
             &resolver,
-            run.as_ref().map(|(e, r, id)| (e.as_slice(), r, *id)),
+            run,
             self.waker.as_ref(),
         );
         for (editor, sources) in done {
@@ -47854,6 +47877,39 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
     }
 
+    /// An Inspect Code run keeps its own profile when the window's
+    /// changes: one started with the window's gets its own once the window
+    /// switches to another, and none again once it's back.
+    #[test]
+    fn an_inspect_run_keeps_its_profile_when_the_window_s_changes() {
+        let (mut tree, mut wb, _dir) = bench();
+        let mut store = inspections::Store::from_settings(&wb.settings);
+        store.ide.push(inspections::Profile::named("Other"));
+        store.write(&mut wb.settings);
+        let req = inspect_code::InspectRequest {
+            scope: inspect_code::InspectScope::Project,
+            tests: true,
+            profile: store.current.clone(),
+            only: None,
+            cleanup: false,
+            then_save: None,
+        };
+        wb.start_inspection(&mut tree, req);
+        let id = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver_id;
+        let own = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver.is_some();
+        assert!(!own(&wb));
+        let first = id(&wb);
+        let mut other = store.clone();
+        other.current = "Other".into();
+        other.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(own(&wb), "the run's own profile, not the window's new one");
+        assert_ne!(id(&wb), first);
+        store.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(!own(&wb));
+    }
+
     /// A language's server requests (D-595) are actions in View after
     /// Type Info, with their keys, and never among the tool windows.
     /// A Tools menu between Run and Git, with Save as Live Template, as
@@ -50707,11 +50763,84 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.batch_exit, Some(0));
         let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true);
         let problems = v["problems"].as_array().unwrap();
         assert!(!problems.is_empty());
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
         let back = batch::results_from_json(&dir, &v).unwrap();
         assert_eq!(back.items.len(), problems.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file OxIDE's own inspections apply to but never looked at (too
+    /// big) makes `oxide inspect` incomplete, not clean (D-1797190591).
+    #[test]
+    fn command_line_inspect_counts_files_never_inspected() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(wb.batch_exit, Some(1));
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], false);
+        let why = v["incomplete"].as_str().unwrap();
+        assert!(why.contains("1 file wasn't inspected"), "{why}");
+        let problems = v["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| p["file"] == "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file too big to inspect counts only when a check the run uses
+    /// applies to it: with the inspection off, the run is complete.
+    #[test]
+    fn command_line_inspect_ignores_files_only_off_checks_skip() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        // Every local check that applies to it off: the test's, and the
+        // spelling and grammar checks every text gets.
+        wb.change_profile(&mut tree, |p| {
+            for id in ["shout", "SpellCheckingInspection", "GrazieInspection"] {
+                p.set_enabled(id, Some(false));
+            }
+        });
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(wb.batch_exit, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

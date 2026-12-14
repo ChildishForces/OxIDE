@@ -272,6 +272,10 @@ pub struct LocalRequest<'a> {
     pub enabled: &'a (dyn Fn(&str) -> bool + Sync),
     /// Look again later: what it was waiting for (a download) came.
     pub wake: Arc<dyn Fn() + Send + Sync>,
+    /// A check couldn't be done (the inspection's id, and why: a plugin's
+    /// call failed), so the file isn't counted as clean by a run that
+    /// has that inspection on.
+    pub failed: &'a (dyn Fn(&str, String) + Sync),
 }
 
 /// What a local inspection found: where (bytes), which inspection, what,
@@ -340,6 +344,10 @@ pub struct InspectionContribution {
     pub scopes: Option<ScopesFn>,
     /// A local pass, and the name its problems go by (their source).
     pub local: Option<(&'static str, LocalInspect)>,
+    /// The inspections a pass with no catalogue of its own reports, when
+    /// another contribution of its source declares them (Anchor's `.rs`
+    /// pass: one of `Anchor.toml`'s). Empty: any of its source's.
+    pub reports: Vec<&'static str>,
     /// Hints the files get from the same kind of pass (D-720: a
     /// manifest's versions), run as `local` is.
     pub hints: Option<LocalHints>,

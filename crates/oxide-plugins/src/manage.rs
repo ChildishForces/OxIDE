@@ -71,7 +71,7 @@ impl Manager {
                     }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
-                    installed: install_identity(&p.dir),
+                    installed: p.installed.clone(),
                 }
             })
             .collect()
@@ -147,6 +147,10 @@ impl PluginManager for Manager {
             s.disabled.insert(id.to_string());
         }
         s.save().map_err(|e| e.to_string())
+    }
+
+    fn would_clash(&self, ids: &[String]) -> bool {
+        crate::would_clash(&self.plugins(), &ids.iter().cloned().collect())
     }
 
     fn turn_on(&self, ids: &[String]) -> Result<(), String> {
@@ -234,7 +238,7 @@ fn new_install_token() -> String {
 
 /// Which install the plugin in `dir` is: its install token, else (one
 /// installed before tokens, or by hand) when its manifest was written.
-fn install_identity(dir: &Path) -> Option<String> {
+pub(crate) fn install_identity(dir: &Path) -> Option<String> {
     if let Some(t) = read_mark(&dir.join(INSTALL_MARK)) {
         return Some(t);
     }
@@ -281,7 +285,13 @@ fn is_install_token(text: &str) -> bool {
 /// unique, so nothing another removal left is reused or deleted. The id
 /// is cut short so the name fits a file system's limit.
 fn kept_dir(installed: &Path, id: &str, what: &str) -> PathBuf {
-    let short: String = id.chars().take(64).collect();
+    // Cut by bytes, at a character's edge: 64 four-byte characters
+    // would make a name over a file system's 255 bytes.
+    let mut end = id.len().min(64);
+    while !id.is_char_boundary(end) {
+        end -= 1;
+    }
+    let short = &id[..end];
     installed.join(format!("{STAGING}{short}-{what}-{}", new_install_token()))
 }
 
@@ -427,7 +437,8 @@ fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
 /// The turned-off plugins `p` requires (through chains of them), by id;
 /// `None` when turning plugins on can't make it load: it, or one it
 /// requires, is missing, made for another OxIDE, or broken (its component
-/// too, though it's off and wasn't read).
+/// too, though it's off and wasn't read), or once on, one of them would
+/// make an inspection's or action's full id another plugin makes.
 fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<String>> {
     let mut todo = vec![p.id()];
     let mut seen = std::collections::HashSet::new();
@@ -450,7 +461,12 @@ fn requires_off(plugins: &[crate::Plugin], p: &crate::Plugin) -> Option<Vec<Stri
         }
         todo.extend(q.depends().0.iter().cloned());
     }
-    Some(crate::required_off(plugins, &p.id()))
+    let off = crate::required_off(plugins, &p.id());
+    // Turned on, none of them may clash with another's ids, or one that
+    // loads: discovery would refuse one, so it wouldn't help.
+    let on: std::collections::HashSet<String> =
+        off.iter().cloned().chain(std::iter::once(p.id())).collect();
+    (!crate::would_clash(plugins, &on)).then_some(off)
 }
 
 #[cfg(test)]
@@ -542,6 +558,45 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A plugin whose folder's name is long and in four-byte characters
+    /// (a broken one, whose id is its folder's name) can still be removed:
+    /// the folder it's moved aside to fits a file system's 255 bytes.
+    #[test]
+    fn a_long_id_s_removal_fits_a_name() {
+        let dir = std::env::temp_dir().join(format!("oxide-long-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = "\u{1F600}".repeat(63);
+        assert_eq!(id.len(), 252);
+        let aside = kept_dir(&dir, &id, "removing");
+        assert!(aside.file_name().unwrap().len() <= 255);
+        let plugin = dir.join(&id);
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), "id = [").unwrap();
+        let m = Manager {
+            dir: Some(dir.clone()),
+            ..Manager::default()
+        };
+        m.remove(&id, &|_| true).unwrap();
+        assert!(!plugin.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The identity a row carries is read with its manifest, at discovery,
+    /// not when the page asks later.
+    #[test]
+    fn a_row_s_identity_is_read_with_its_manifest() {
+        let dir = std::env::temp_dir().join(format!("oxide-row-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = dir.join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), MANIFEST).unwrap();
+        std::fs::write(plugin.join(INSTALL_MARK), "1-1-1").unwrap();
+        let found = discover(std::slice::from_ref(&dir), &State::default());
+        std::fs::write(plugin.join(INSTALL_MARK), "2-2-2").unwrap();
+        assert_eq!(found[0].installed.as_deref(), Some("1-1-1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Manifest times before 1970 stay apart: a second either side of it
@@ -712,9 +767,20 @@ mod tests {
         write("coded", "component = \"code.wasm\"\n");
         std::fs::write(base.join("coded/code.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
         write("needs-coded", "depends = [\"coded\"]\n");
+        // Off, and once on, its inspection's full id would be one that
+        // loads already: plugin.x.y.z.
+        let inspecting = |inner: &str| {
+            format!("component = \"code.wasm\"\n[[inspection]]\nid = \"{inner}\"\nname = \"N\"\n")
+        };
+        write("x.y", &inspecting("z"));
+        write("x", &inspecting("y.z"));
+        write("needs-x", "depends = [\"x\"]\n");
+        for id in ["x.y", "x"] {
+            std::fs::write(base.join(id).join("code.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        }
         crate::manifest::set_oxide_version("0.2.5");
         let state = State {
-            disabled: ["base", "broken", "coded"].map(String::from).into(),
+            disabled: ["base", "broken", "coded", "x"].map(String::from).into(),
         };
         let found = discover(std::slice::from_ref(&base), &state);
         let off = |id: &str| requires_off(&found, found.iter().find(|p| p.id() == id).unwrap());
@@ -725,12 +791,14 @@ mod tests {
         assert!(off("needs-broken").is_none(), "its requirement can't load");
         assert!(off("broken").is_none());
         assert_eq!(off("needs-coded").unwrap(), ["coded"]);
+        assert!(off("x").is_none(), "its id would clash with x.y's");
+        assert!(off("needs-x").is_none(), "what it requires would clash");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A same-version reinstall landing after Remove's check but before
     /// its move isn't deleted: the moved manifest's time is checked, and
-    /// the install put back (D-1797190433).
+    /// the install put back (D-1797206982).
     #[test]
     fn remove_puts_back_a_reinstall_it_wasn_t_asked_about() {
         let dir = std::env::temp_dir().join(format!("oxide-reinstall-{}", std::process::id()));

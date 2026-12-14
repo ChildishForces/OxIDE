@@ -17,6 +17,7 @@ fn inspect_with(
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
+        failed: &|_, _| {},
     })
 }
 
@@ -194,6 +195,7 @@ fn a_component_inspects_and_acts() {
         root: std::path::Path::new("/p"),
         enabled: &|id| id != "plugin.text-tools.todo",
         wake: Arc::new(|| {}),
+        failed: &|_, _| {},
     });
     assert!(off.is_empty());
 }
@@ -514,4 +516,81 @@ fn a_special_file_is_no_component_and_is_not_opened() {
         assert!(read.error().unwrap().ends_with("not a regular file"));
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Inspection and action ids may have dots, but two plugins can't make
+/// one full id: plugin "a.b"'s "c" and plugin "a"'s "b.c" are both
+/// `plugin.a.b.c`, so the one found later can't load, saying why.
+#[test]
+fn a_full_id_belongs_to_one_plugin() {
+    let base = std::env::temp_dir().join(format!("oxide-clash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |dir: &str, id: &str, inner: &str| {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("c.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            d.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\ncomponent = \"c.wasm\"\n\
+                 [[inspection]]\nid = \"{inner}\"\nname = \"N\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("1", "a.b", "c");
+    write("2", "a", "b.c");
+    write("3", "z", "b.c");
+    let found = discover(
+        &[base.join("1"), base.join("2"), base.join("3")],
+        &State::default(),
+    );
+    let by = |id: &str| found.iter().find(|p| p.id() == id).unwrap();
+    assert!(by("a.b").active());
+    assert!(!by("a").active());
+    assert!(
+        by("a")
+            .unavailable
+            .as_deref()
+            .is_some_and(|w| w.contains("plugin.a.b.c") && w.contains("a.b")),
+        "{:?}",
+        by("a").unavailable
+    );
+    assert!(by("z").active(), "its own dotted id");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Turning plugins on is checked against what would load then, enabled
+/// dependents waiting on them included: discovering "a.b" (on, needing
+/// "base", off) before "a" (off, needing "a.b"), turning on "a" and "base"
+/// would wake "a.b", whose "c" is `plugin.a.b.c` as "a"'s "b.c" is.
+#[test]
+fn a_clash_counts_dependents_that_would_wake() {
+    let base = std::env::temp_dir().join(format!("oxide-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |dir: &str, id: &str, extra: &str, inner: &str| {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("c.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            d.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\ncomponent = \"c.wasm\"\n{extra}\
+                 [[inspection]]\nid = \"{inner}\"\nname = \"N\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("1", "a.b", "depends = [\"base\"]\n", "c");
+    write("2", "a", "depends = [\"a.b\"]\n", "b.c");
+    write("3", "base", "", "own");
+    let state = State {
+        disabled: ["a".to_string(), "base".to_string()].into_iter().collect(),
+    };
+    let found = discover(&[base.join("1"), base.join("2"), base.join("3")], &state);
+    let on = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+    assert!(would_clash(&found, &on(&["a", "base"])));
+    // Without the dependent's clash, turning "base" on alone is fine.
+    assert!(!would_clash(&found, &on(&["base"])));
+    let _ = std::fs::remove_dir_all(&base);
 }
