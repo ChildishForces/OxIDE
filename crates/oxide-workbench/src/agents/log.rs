@@ -2070,7 +2070,6 @@ impl Log {
                         && let Some(d) = tree.get_mut::<DocPopup>(md)
                     {
                         d.set_markdown(text, None);
-                        tree.set_needs_layout();
                     }
                     next.push(Shown {
                         widget: old.widget,
@@ -2122,7 +2121,6 @@ impl Log {
             }
             self.shown = next;
             self.origins.borrow_mut().retain(|w, _| tree.contains(*w));
-            tree.set_needs_layout();
         }
         self.one_selection(tree, doc);
         // The working line, last while the turn runs.
@@ -2132,7 +2130,6 @@ impl Log {
             (Some((w, _)), _) => {
                 tree.remove(*w);
                 self.working = None;
-                tree.set_needs_layout();
             }
             _ => {}
         }
@@ -2148,7 +2145,6 @@ impl Log {
                 .unwrap_or_else(now_ms);
             let w = tree.add_child(doc, WorkingLine::new(label, since));
             self.working = Some((w, label));
-            tree.set_needs_layout();
         }
     }
 
