@@ -90,6 +90,11 @@ impl Fake {
     }
 
     /// The arguments of each `command` received, oldest first.
+    /// Every request received, in order.
+    pub fn log(&self) -> Vec<(String, Value)> {
+        self.log.lock().unwrap().clone()
+    }
+
     pub fn requests(&self, command: &str) -> Vec<Value> {
         self.log
             .lock()
@@ -724,19 +729,29 @@ fn the_execution_point_is_set_by_goto_or_the_console() {
     poll_until(&mut d, |d| running(d, "B"));
     b.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
     poll_until(&mut d, |d| d.stopped_at().is_some());
-    let traces = b.requests("stackTrace").len();
     d.act(Request::SetExecutionPoint(
         PathBuf::from("/tmp/app/main.rs"),
         4,
     ));
-    poll_until(&mut d, |_| b.requests("stackTrace").len() > traces);
+    // The jump's command, and then the frames again. Waited for in that
+    // order: counting stack traces raced the stop's own (one per thread,
+    // still arriving when `stopped_at` is set).
+    let jumped_then_frames = || {
+        let log = b.log();
+        log.iter()
+            .position(|(c, a)| {
+                c == "evaluate"
+                    && a["expression"] == "jump /tmp/app/main.rs 5"
+                    && a["context"] == "repl"
+            })
+            .is_some_and(|i| log[i + 1..].iter().any(|(c, _)| c == "stackTrace"))
+    };
+    poll_until(&mut d, |_| jumped_then_frames());
     assert!(
-        b.requests("evaluate")
-            .iter()
-            .any(|e| e["expression"] == "jump /tmp/app/main.rs 5" && e["context"] == "repl")
+        jumped_then_frames(),
+        "the jump's command, then the frames again"
     );
     assert!(b.requests("gotoTargets").is_empty());
-    assert!(b.requests("stackTrace").len() > traces, "the frames again");
     // Neither: said so.
     let c = Fake::start(program);
     let mut d = Debug::default();
