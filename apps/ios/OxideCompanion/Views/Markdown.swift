@@ -1,0 +1,158 @@
+// Markdown from the transcript, drawn safely (ADR 0026, T7: the text comes
+// from the agent and whatever it read). Nothing is loaded: an image is
+// shown as its description, HTML as the text it is, and a link only opens
+// after the user has seen its full address and confirmed (`LinkGuard`).
+// Code blocks are monospaced text.
+
+import SwiftUI
+
+struct MarkdownText: View {
+    let markdown: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .code(let code):
+                    CodeText(text: code)
+                case .heading(let text):
+                    Text(Self.inline(text)).font(.headline)
+                case .text(let text):
+                    Text(Self.inline(text))
+                }
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    enum Block: Equatable {
+        case text(String)
+        case heading(String)
+        case code(String)
+    }
+
+    /// Paragraphs, headings and fenced code, in order.
+    static func blocks(_ markdown: String) -> [Block] {
+        var out: [Block] = []
+        var paragraph: [Substring] = []
+        var code: [Substring]? = nil
+        func flush() {
+            let text = paragraph.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { out.append(.text(text)) }
+            paragraph = []
+        }
+        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                if let c = code {
+                    out.append(.code(c.joined(separator: "\n")))
+                    code = nil
+                } else {
+                    flush()
+                    code = []
+                }
+                continue
+            }
+            if code != nil {
+                code!.append(line)
+            } else if trimmed.isEmpty {
+                flush()
+            } else if trimmed.hasPrefix("#") {
+                flush()
+                out.append(.heading(String(trimmed.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces)))
+            } else {
+                paragraph.append(line)
+            }
+        }
+        if let c = code { out.append(.code(c.joined(separator: "\n"))) }
+        flush()
+        return out
+    }
+
+    /// Inline Markdown (emphasis, code, links) with images made into their
+    /// descriptions and links kept only for web and mail addresses.
+    static func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            allowsExtendedAttributes: false,
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible)
+        var a = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var images: [Range<AttributedString.Index>] = []
+        var badLinks: [Range<AttributedString.Index>] = []
+        for run in a.runs {
+            if run.imageURL != nil { images.append(run.range) }
+            if let url = run.link, !LinkGuard.allowed(url) { badLinks.append(run.range) }
+        }
+        for r in badLinks { a[r].link = nil }
+        for r in images.reversed() {
+            let alt = String(a[r].characters)
+            var label = AttributedString("[Image: \(alt.isEmpty ? "no description" : alt)]")
+            label.foregroundColor = .secondary
+            a.replaceSubrange(r, with: label)
+        }
+        return a
+    }
+}
+
+/// Monospaced text that scrolls sideways rather than wrapping.
+struct CodeText: View {
+    let text: String
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Text(text)
+                .font(.system(.footnote, design: .monospaced))
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(8)
+        }
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Links from a transcript open only after the user has seen the whole
+/// address and confirmed.
+@MainActor @Observable
+final class LinkGuard {
+    var pending: URL?
+
+    nonisolated static func allowed(_ url: URL) -> Bool {
+        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    var action: OpenURLAction {
+        OpenURLAction { [weak self] url in
+            if Self.allowed(url) { self?.pending = url }
+            return .handled
+        }
+    }
+}
+
+extension View {
+    /// Asks before opening a link tapped in this view's transcript text.
+    func guardingLinks(_ guardian: LinkGuard) -> some View {
+        modifier(LinkConfirmation(guardian: guardian))
+    }
+}
+
+private struct LinkConfirmation: ViewModifier {
+    @Bindable var guardian: LinkGuard
+    @Environment(\.openURL) private var open
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openURL, guardian.action)
+            .alert(
+                "Open this link?",
+                isPresented: Binding(
+                    get: { guardian.pending != nil },
+                    set: { if !$0 { guardian.pending = nil } }),
+                presenting: guardian.pending
+            ) { url in
+                Button("Open") { open(url) }
+                Button("Copy Address") { UIPasteboard.general.string = url.absoluteString }
+                Button("Cancel", role: .cancel) {}
+            } message: { url in
+                Text("It came from the agent's transcript and goes to:\n\n\(url.absoluteString)")
+            }
+    }
+}

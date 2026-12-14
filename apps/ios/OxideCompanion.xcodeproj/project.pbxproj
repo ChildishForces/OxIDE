@@ -1,0 +1,255 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A1C0DE000000000000000101 /* oxide_companion_client.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000201 /* oxide_companion_client.swift */; };
+		A1C0DE000000000000000103 /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A1C0DE000000000000000201 /* oxide_companion_client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = oxide_companion_client.swift; sourceTree = "<group>"; };
+		A1C0DE000000000000000202 /* OxideCompanionCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = OxideCompanionCore.xcframework; sourceTree = "<group>"; };
+		A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
+		A1C0DE000000000000000204 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		A1C0DE000000000000000205 /* OxideCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OxideCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A1C0DE000000000000000301 /* OxideCompanion */ = {isa = PBXFileSystemSynchronizedRootGroup; path = OxideCompanion; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A1C0DE000000000000000401 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A1C0DE000000000000000501 = {
+			isa = PBXGroup;
+			children = (
+				A1C0DE000000000000000301 /* OxideCompanion */,
+				A1C0DE000000000000000502 /* Generated */,
+				A1C0DE000000000000000503 /* Config */,
+				A1C0DE000000000000000504 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1C0DE000000000000000502 /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				A1C0DE000000000000000201 /* oxide_companion_client.swift */,
+				A1C0DE000000000000000202 /* OxideCompanionCore.xcframework */,
+				A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		A1C0DE000000000000000503 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				A1C0DE000000000000000204 /* Base.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		A1C0DE000000000000000504 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1C0DE000000000000000205 /* OxideCompanion.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1C0DE000000000000000601 /* OxideCompanion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1C0DE000000000000000901 /* Build configuration list for PBXNativeTarget "OxideCompanion" */;
+			buildPhases = (
+				A1C0DE000000000000000701 /* Build the Rust core */,
+				A1C0DE000000000000000702 /* Sources */,
+				A1C0DE000000000000000401 /* Frameworks */,
+				A1C0DE000000000000000703 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1C0DE000000000000000301 /* OxideCompanion */,
+			);
+			name = OxideCompanion;
+			productName = OxideCompanion;
+			productReference = A1C0DE000000000000000205 /* OxideCompanion.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A1C0DE000000000000000801 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = A1C0DE000000000000000902 /* Build configuration list for PBXProject "OxideCompanion" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A1C0DE000000000000000501;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A1C0DE000000000000000504 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A1C0DE000000000000000601 /* OxideCompanion */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1C0DE000000000000000703 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1C0DE000000000000000103 /* THIRD-PARTY-NOTICES.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A1C0DE000000000000000701 /* Build the Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build the Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(PROJECT_DIR)/Generated/oxide_companion_client.swift",
+				"$(PROJECT_DIR)/Generated/THIRD-PARTY-NOTICES.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# The core, its Swift bindings and the notices: `cargo xtask ios-core`\n# (xtask/src/ios.rs), run without Xcode's build settings in the\n# environment, which would point cargo's host builds at the iOS SDK.\nset -e\nFLAGS=\"--platform $PLATFORM_NAME\"\nif [ \"$CONFIGURATION\" = \"Release\" ]; then FLAGS=\"$FLAGS --release\"; fi\ncd \"$PROJECT_DIR/../..\"\nexec env -i HOME=\"$HOME\" PATH=\"$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\"} cargo xtask ios-core $FLAGS\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1C0DE000000000000000702 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1C0DE000000000000000101 /* oxide_companion_client.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A1C0DE000000000000000A01 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0DE000000000000000204 /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A1C0DE000000000000000A02 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0DE000000000000000204 /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A1C0DE000000000000000A03 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0DE000000000000000204 /* Base.xcconfig */;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		A1C0DE000000000000000A04 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0DE000000000000000204 /* Base.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A1C0DE000000000000000901 /* Build configuration list for PBXNativeTarget "OxideCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1C0DE000000000000000A03 /* Debug */,
+				A1C0DE000000000000000A04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1C0DE000000000000000902 /* Build configuration list for PBXProject "OxideCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1C0DE000000000000000A01 /* Debug */,
+				A1C0DE000000000000000A02 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A1C0DE000000000000000801 /* Project object */;
+}

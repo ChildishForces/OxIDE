@@ -1,0 +1,58 @@
+// DEBUG SIMULATOR BUILDS ONLY: launch arguments that drive the app the way
+// a tap would, for screenshots and checks from the command line
+// (`xcrun simctl launch booted dev.oxide.companion -pairInvite "oxide-companion:pair?…"`).
+// Neither a release build nor any device build contains this.
+//
+// - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
+// - `-pairInvite TEXT`: the same, then taps Pair.
+// - `-openFirstSession YES`: opens the first session once the list arrives.
+// - `-answerFirstCard YES`: answers the open session's first permission card
+//   with its first option (signed as a tap's would be, Face ID included).
+
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+
+@MainActor
+enum DebugLaunch {
+    private static var paired = false
+    private static var opened = false
+
+    static func pairIfAsked(_ model: PairingModel, app: AppModel) {
+        let defaults = UserDefaults.standard
+        if let text = defaults.string(forKey: "pairInvite"), !paired {
+            paired = true
+            model.begin(text, app: app)
+        } else if let text = defaults.string(forKey: "pasteInvite"), !paired {
+            paired = true
+            model.pasted = text
+        }
+    }
+
+    private static var answered = false
+
+    /// `-answerFirstCard YES`: taps the first open permission card's first
+    /// option once the transcript is there.
+    static func answerIfAsked(_ app: AppModel, ref: SessionRef) {
+        guard UserDefaults.standard.bool(forKey: "answerFirstCard"), !answered, app.canAct else {
+            return
+        }
+        for entry in app.transcripts[ref] ?? [] {
+            if case .permission(let request, _, let options, nil) = entry.body, let first = options.first {
+                answered = true
+                app.act(
+                    .answer(request: request, option: first.id), session: ref, request: request,
+                    label: first.name)
+                return
+            }
+        }
+    }
+
+    static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
+        guard UserDefaults.standard.bool(forKey: "openFirstSession"), !opened,
+            let first = app.sessions.first
+        else { return }
+        opened = true
+        path = [first.id]
+    }
+}
+#endif

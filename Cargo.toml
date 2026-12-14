@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "spikes/*", "xtask"]
+members = ["crates/*", "spikes/*", "apps/core", "xtask"]
 # Plugins build for wasm32-wasip2 in their own workspaces; fixtures are
 # sample projects for measurements.
 # grammar-wasm-spike: its own workspace (tree-sitter's `wasm` feature, D-373).

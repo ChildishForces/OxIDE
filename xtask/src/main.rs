@@ -3,6 +3,7 @@
 
 mod app;
 mod coverage;
+mod ios;
 mod notices;
 mod pr_title;
 mod update;
@@ -38,6 +39,13 @@ cargo xtask app [--build N] [--no-notarize] [STEP...]
     Environment: OXIDE_SIGN_ID (the signing identity; default the keychain's
     first Developer ID Application), OXIDE_NOTARY_PROFILE (default
     oxide-notary), OXIDE_NOTARY_KEYCHAIN (the keychain holding that profile).
+
+cargo xtask ios-core [--platform iphoneos|iphonesimulator]... [--release]
+    Build the iOS companion app's Rust core (apps/core, ADR 0026) for
+    devices and the simulator (or the platforms given, as the Xcode
+    project's build phase does), as apps/ios/Generated/
+    OxideCompanionCore.xcframework, with its Swift bindings (UniFFI) and
+    the app's THIRD-PARTY-NOTICES.txt beside it.
 
 cargo xtask notices [OUT]
     Write THIRD-PARTY-NOTICES.txt (default target/THIRD-PARTY-NOTICES.txt):
@@ -98,6 +106,7 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "app" => app::run(rest),
         "notices" => notices::run(rest),
+        "ios-core" => ios::run(rest),
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
         "version" => version::print(),

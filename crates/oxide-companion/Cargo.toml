@@ -24,3 +24,7 @@ keyring = { version = "3", default-features = false, features = [
     "async-io",
     "crypto-rust",
 ] }
+
+[dev-dependencies]
+# The fake Mac example's QR code in the terminal (development only).
+qrcode = { version = "0.15", default-features = false, features = ["std"] }

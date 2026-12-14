@@ -1,0 +1,84 @@
+// The paired Macs (choose one, pair another, forget one) and the app's
+// acknowledgments.
+
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var pairing = false
+    @State private var forgetting: StoredMac?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(app.macs) { mac in
+                        Button {
+                            app.select(mac.id)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(mac.name).foregroundStyle(.primary)
+                                    Text(formatFingerprint(fingerprint: mac.fingerprint).prefix(19) + "…")
+                                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text("Last reached \(mac.lastReached.formatted(.relative(presentation: .named)))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if mac.id == app.selected {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .swipeActions {
+                            Button("Forget", role: .destructive) { forgetting = mac }
+                        }
+                    }
+                    Button("Pair Another Mac", systemImage: "plus") { pairing = true }
+                } header: {
+                    Text("Paired Macs")
+                } footer: {
+                    Text("Forgetting a Mac erases this iPhone's keys and saved transcripts for it. Remove the iPhone on the Mac too, in Settings ▸ Tools ▸ Mobile Devices.")
+                }
+                Section("About") {
+                    NavigationLink("Acknowledgments") { Acknowledgments() }
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .sheet(isPresented: $pairing) { PairingView(cancelable: true) }
+            .confirmationDialog(
+                "Forget \(forgetting?.name ?? "this Mac")?",
+                isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+                titleVisibility: .visible, presenting: forgetting
+            ) { mac in
+                Button("Forget", role: .destructive) { app.forget(mac.id) }
+            } message: { _ in
+                Text("This iPhone's keys and saved transcripts for it are erased. To use it again, pair again.")
+            }
+        }
+    }
+}
+
+struct Acknowledgments: View {
+    var body: some View {
+        ScrollView {
+            Text(Self.text)
+                .font(.system(.caption2, design: .monospaced))
+                .textSelection(.enabled)
+                .padding()
+        }
+        .navigationTitle("Acknowledgments")
+    }
+
+    private static var text: String {
+        guard let url = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt"),
+            let text = try? String(contentsOf: url, encoding: .utf8)
+        else { return "The third-party notices are missing from this build." }
+        return text
+    }
+}

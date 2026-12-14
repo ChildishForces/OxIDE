@@ -1,0 +1,441 @@
+// The app's state: the paired Macs, the connection to the chosen one, its
+// sessions and the transcripts the user opened, and acts on their way.
+//
+// The Rust core does the network; this keeps what the UI shows. Callbacks
+// from the core arrive on its threads and are applied here on the main
+// thread, in order (`onMain`). Each connection has a generation, so news
+// from one that has since been replaced is dropped.
+
+import Foundation
+import Observation
+
+enum LinkState: Equatable {
+    case idle
+    case connecting
+    case connected
+    /// Not connected; retrying after `retry` seconds.
+    case offline(String, retry: Int?)
+}
+
+struct PendingAct: Equatable {
+    var session: SessionRef?
+    /// The card or question it answers.
+    var request: String?
+    var label: String
+    /// A prompt's text, given back to the composer if it isn't done.
+    var prompt: String?
+}
+
+struct Message: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var text: String
+}
+
+@MainActor @Observable
+final class AppModel {
+    /// Set once every marked erasure has finished and the caches have
+    /// been checked: nothing is shown or connected before.
+    var ready = false
+    var macs: [StoredMac] = []
+    var selected: String?
+    var link: LinkState = .idle
+    var macName: String?
+    var scopes = Scopes(watch: false, answer: false, prompt: false, modes: false, always: false)
+    var sessions: [SessionSummary] = []
+    /// Opened sessions' transcripts.
+    var transcripts: [SessionRef: [Entry]] = [:]
+    /// Sessions showing cached transcripts, not live ones.
+    var cachedOnly: Set<SessionRef> = []
+    var pending: [UInt64: PendingAct] = [:]
+    var message: Message?
+    /// A short note shown after an act is done.
+    var toast: String?
+    /// Prompts that weren't done, for the composer to show again.
+    var unsent: [SessionRef: String] = [:]
+
+    private var connection: Connection?
+    private var generation = 0
+    private var reconnect: Task<Void, Never>?
+    private var failures = 0
+    private var active = false
+    private var opened: Set<SessionRef> = []
+    private var pages: [SessionRef: [Entry]] = [:]
+    private var cacheWrites: [SessionRef: Task<Void, Never>] = [:]
+
+    var mac: StoredMac? { macs.first { $0.id == selected } }
+
+    // MARK: Start
+
+    /// Finishes any marked erasure, expires old caches, and only then
+    /// lets the app show anything or connect (D-1797200935).
+    func start() async {
+        await Revocation.resumeAll()
+        macs = MacStore.all()
+        for m in macs { TranscriptCache.expire(m) }
+        TranscriptCache.eraseOrphans(keeping: Set(macs.map(\.id)))
+        selected = macs.first?.id
+        ready = true
+    }
+
+    /// The app came to the front (and was unlocked).
+    func activate() {
+        active = true
+        failures = 0
+        connect()
+    }
+
+    /// The app left the front: the connection closes (iOS would suspend
+    /// it anyway); it opens again on return.
+    func deactivate() {
+        active = false
+        reconnect?.cancel()
+        reconnect = nil
+        dropConnection()
+        link = .idle
+    }
+
+    // MARK: Connecting
+
+    func connect() {
+        reconnect?.cancel()
+        reconnect = nil
+        guard active, ready, let mac, connection == nil, link != .connecting else { return }
+        generation += 1
+        let gen = generation
+        link = .connecting
+        let listener = Listener(model: self, generation: gen, mac: mac.id)
+        let paired = mac.paired
+        let (id, name) = (mac.id, mac.name)
+        Task {
+            let result = await Background.run {
+                try Connection.connect(
+                    mac: paired,
+                    channel: Keys.enclaveKey(.channel, pairing: id, macName: name),
+                    act: Keys.enclaveKey(.act, pairing: id, macName: name),
+                    listener: listener)
+            }
+            self.connected(result, generation: gen, mac: id)
+        }
+    }
+
+    private func connected(_ result: Result<Connection, Error>, generation gen: Int, mac id: String) {
+        switch result {
+        case .success(let c):
+            guard gen == generation, active else {
+                c.disconnect()
+                return
+            }
+            connection = c
+            failures = 0
+            link = .connected
+            macName = c.macName()
+            scopes = c.scopes()
+            if var m = macs.first(where: { $0.id == id }) {
+                m.lastReached = .now
+                m.name = c.macName()
+                m.scopes = StoredScopes(c.scopes())
+                try? MacStore.save(m)
+                replace(m)
+            }
+            cachedOnly.removeAll()
+            c.listSessions()
+            for s in opened { c.open(session: s) }
+        case .failure(CompanionError.Revoked(let acknowledged)):
+            revoked(mac: id, acknowledged: acknowledged)
+        case .failure(let e):
+            guard gen == generation else { return }
+            retry(after: e.plainWords)
+        }
+    }
+
+    private func retry(after why: String) {
+        dropConnection()
+        guard active else {
+            link = .offline(why, retry: nil)
+            return
+        }
+        // 1, 2, 4 … 60 seconds.
+        let delay = min(60, 1 << min(failures, 6))
+        failures += 1
+        link = .offline(why, retry: delay)
+        reconnect = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.connect()
+        }
+    }
+
+    private func dropConnection() {
+        generation += 1
+        connection?.disconnect()
+        connection = nil
+        // Their outcomes would come from the connection just dropped.
+        pending = [:]
+    }
+
+    func retryNow() {
+        failures = 0
+        connect()
+    }
+
+    // MARK: From the core
+
+    fileprivate func handle(_ news: News, generation gen: Int) {
+        guard gen == generation else { return }
+        switch news {
+        case .sessions(let list):
+            sessions = list
+        case .changed(let s):
+            if let i = sessions.firstIndex(where: { $0.id == s.id }) {
+                sessions[i] = s
+            } else {
+                sessions.append(s)
+            }
+        case .transcript(let ref, let entries, let first, let last):
+            if first { pages[ref] = [] }
+            pages[ref, default: []].append(contentsOf: entries)
+            if last {
+                transcripts[ref] = pages.removeValue(forKey: ref) ?? []
+                cachedOnly.remove(ref)
+                cache(ref)
+            }
+        case .entry(let ref, let entry):
+            var list = transcripts[ref] ?? []
+            if let i = list.firstIndex(where: { $0.id == entry.id }) {
+                list[i] = entry
+            } else {
+                list.append(entry)
+            }
+            transcripts[ref] = list
+            cache(ref)
+        case .act(let id, let outcome):
+            let act = pending.removeValue(forKey: id)
+            if outcome != .done, let act, let prompt = act.prompt, let session = act.session {
+                unsent[session] = prompt
+            }
+            switch outcome {
+            case .done:
+                toast = "\(act?.label ?? "Done") sent to \(macName ?? "your Mac")."
+            case .refused(let reason):
+                message = Message(title: "Not done", text: reason.plainWords)
+            case .notSent(let why):
+                if why != "Canceled." {
+                    message = Message(title: "Not sent", text: why)
+                }
+            case .unanswered:
+                message = Message(
+                    title: "No answer",
+                    text: "The connection closed before your Mac answered. Check the session to see whether it was done.")
+            }
+        case .closed(let reason):
+            connection = nil
+            switch reason {
+            case .revoked(let acknowledged):
+                revoked(mac: mac?.id ?? "", acknowledged: acknowledged)
+            case .disconnected:
+                link = .idle
+            case .bye(let why):
+                retry(after: why.plainWords)
+            case .lost(let why):
+                retry(after: why)
+            }
+        }
+    }
+
+    /// The Mac revoked this device: the cache is already gone (the core
+    /// asked before acknowledging); now the keys and the pin.
+    private func revoked(mac id: String, acknowledged: Bool) {
+        dropConnection()
+        let name = macs.first { $0.id == id }?.name ?? "Your Mac"
+        Revocation.finish(mac: id, acknowledged: acknowledged)
+        forgetLocally(id)
+        message = Message(
+            title: "Access revoked",
+            text: "\(name) revoked this iPhone's access. Its keys and cached transcripts have been erased from this iPhone. To use it again, pair again.")
+    }
+
+    /// The core is about to acknowledge a revocation: drop what's shown.
+    fileprivate func revoking(generation gen: Int) {
+        guard gen == generation else { return }
+        sessions = []
+        transcripts = [:]
+        opened = []
+    }
+
+    // MARK: Pairing and forgetting
+
+    func paired(_ stored: StoredMac) {
+        // Pairing the same Mac again replaces the old pairing here.
+        for old in macs where old.fingerprint == stored.fingerprint && old.id != stored.id {
+            erase(old.id)
+        }
+        macs = MacStore.all()
+        select(stored.id)
+    }
+
+    func select(_ id: String) {
+        guard id != selected else { return }
+        dropConnection()
+        selected = id
+        resetShown()
+        link = .idle
+        connect()
+    }
+
+    /// Forgets a Mac on this iPhone: its cache, keys and pin. (The Mac
+    /// still lists this iPhone until it's forgotten there too.)
+    func forget(_ id: String) {
+        if id == selected { dropConnection() }
+        erase(id)
+    }
+
+    private func erase(_ id: String) {
+        TranscriptCache.erase(mac: id)
+        Keys.delete(pairing: id)
+        MacStore.delete(id)
+        forgetLocally(id)
+    }
+
+    private func forgetLocally(_ id: String) {
+        macs.removeAll { $0.id == id }
+        if selected == id {
+            selected = macs.first?.id
+            resetShown()
+            link = .idle
+            connect()
+        }
+    }
+
+    private func resetShown() {
+        sessions = []
+        transcripts = [:]
+        cachedOnly = []
+        opened = []
+        pending = [:]
+        macName = nil
+    }
+
+    private func replace(_ m: StoredMac) {
+        if let i = macs.firstIndex(where: { $0.id == m.id }) { macs[i] = m }
+    }
+
+    // MARK: Sessions
+
+    /// The sessions to list: the Mac's, or while it can't be reached, the
+    /// opened ones still cached (after the 30-day check).
+    var listed: [SessionSummary] {
+        if !sessions.isEmpty || link == .connected { return sessions }
+        guard let mac, !TranscriptCache.expire(mac) else { return [] }
+        return TranscriptCache.sessions(mac: mac.id).map {
+            SessionSummary(
+                id: $0.ref, projectName: $0.projectName, agent: $0.agent, title: $0.title,
+                state: .idle, waiting: 0, updated: 0)
+        }
+    }
+
+    func summary(_ ref: SessionRef) -> SessionSummary? {
+        listed.first { $0.id == ref }
+    }
+
+    func open(_ ref: SessionRef) {
+        opened.insert(ref)
+        if transcripts[ref] == nil, let mac, !TranscriptCache.expire(mac),
+            let cached = TranscriptCache.load(mac: mac.id, ref: ref)
+        {
+            transcripts[ref] = cached
+            cachedOnly.insert(ref)
+        }
+        connection?.open(session: ref)
+    }
+
+    func close(_ ref: SessionRef) {
+        opened.remove(ref)
+        connection?.close(session: ref)
+    }
+
+    /// Writes an opened session's transcript to the cache, a moment after
+    /// its last change.
+    private func cache(_ ref: SessionRef) {
+        guard opened.contains(ref), let mac else { return }
+        cacheWrites[ref]?.cancel()
+        let id = mac.id
+        cacheWrites[ref] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, let entries = self.transcripts[ref] else { return }
+            let summary = self.sessions.first { $0.id == ref }
+            DispatchQueue.global(qos: .utility).async {
+                TranscriptCache.store(mac: id, summary: summary, ref: ref, entries: entries)
+            }
+        }
+    }
+
+    // MARK: Acts
+
+    var canAct: Bool { connection != nil && link == .connected }
+
+    /// Sends an act: the core asks the Mac for a nonce, the act key signs
+    /// (Face ID), and the outcome comes back as news.
+    func act(_ kind: ActKind, session: SessionRef?, request: String? = nil, label: String) {
+        guard let connection else {
+            message = Message(title: "Not connected", text: "Your Mac can't be reached right now.")
+            return
+        }
+        let id = connection.act(session: session, kind: kind)
+        var prompt: String?
+        if case .prompt(let text) = kind { prompt = text }
+        pending[id] = PendingAct(session: session, request: request, label: label, prompt: prompt)
+    }
+
+    func isPending(request: String) -> Bool {
+        pending.values.contains { $0.request == request }
+    }
+
+    func isPending(session: SessionRef) -> Bool {
+        pending.values.contains { $0.session == session && $0.request == nil }
+    }
+}
+
+fileprivate enum News {
+    case sessions([SessionSummary])
+    case changed(SessionSummary)
+    case transcript(SessionRef, [Entry], first: Bool, last: Bool)
+    case entry(SessionRef, Entry)
+    case act(UInt64, ActOutcome)
+    case closed(CloseReason)
+}
+
+/// The core's listener for one connection: hands everything to the model
+/// on the main thread, except the revocation's first steps, which happen
+/// here before the core acknowledges.
+private final class Listener: ConnectionListener, @unchecked Sendable {
+    weak var model: AppModel?
+    let generation: Int
+    let mac: String
+
+    init(model: AppModel, generation: Int, mac: String) {
+        self.model = model
+        self.generation = generation
+        self.mac = mac
+    }
+
+    private func tell(_ news: News) {
+        let gen = generation
+        onMain { [weak model] in model?.handle(news, generation: gen) }
+    }
+
+    func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }
+    func sessionChanged(summary: SessionSummary) { tell(.changed(summary)) }
+    func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {
+        tell(.transcript(session, entries, first: first, last: last))
+    }
+    func entry(session: SessionRef, entry: Entry) { tell(.entry(session, entry)) }
+    func actResult(id: UInt64, outcome: ActOutcome) { tell(.act(id, outcome)) }
+    func closed(reason: CloseReason) { tell(.closed(reason)) }
+
+    func revoked() -> Bool {
+        let gen = generation
+        onMain { [weak model] in model?.revoking(generation: gen) }
+        return Revocation.begin(mac: mac)
+    }
+}
