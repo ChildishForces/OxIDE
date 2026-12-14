@@ -1474,8 +1474,8 @@ fn incomplete_note(run: &InspectRun) -> Option<String> {
             ));
         }
     }
-    // Cleanup left a file because its noinspection comments weren't
-    // read in time: said, so the user knows to run it again.
+    // Code Cleanup left a file whose noinspection comments weren't read
+    // in time (D-1797190759).
     if run.suppress_skipped {
         return Some("a file's noinspection comments weren't read in time".into());
     }
