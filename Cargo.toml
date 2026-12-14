@@ -79,6 +79,7 @@ oxide-git = { path = "crates/oxide-git" }
 oxide-dap = { path = "crates/oxide-dap" }
 oxide-index = { path = "crates/oxide-index" }
 oxide-net = { path = "crates/oxide-net" }
+oxide-companion-proto = { path = "crates/oxide-companion-proto" }
 oxide-update = { path = "crates/oxide-update" }
 core-spike = { path = "spikes/core-spike" }
 wgpu = "30"

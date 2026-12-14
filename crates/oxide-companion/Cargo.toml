@@ -1,0 +1,26 @@
+[package]
+name = "oxide-companion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The mobile companion's Mac side: the listener, pinned-key TLS, pairing, the devices, limits, revocation and the audit log (ADR 0026)"
+
+[dependencies]
+oxide-companion-proto.workspace = true
+# The same rustls and provider as the protocol crate (D-766, D-767).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# The Mac's channel key in the system's store (D-887), with the
+# workbench's backends: no C library.
+keyring = { version = "3", default-features = false, features = [
+    "apple-native",
+    "windows-native",
+    "async-secret-service",
+    "async-io",
+    "crypto-rust",
+] }
