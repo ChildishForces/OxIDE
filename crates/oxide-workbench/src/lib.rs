@@ -1248,7 +1248,9 @@ pub(crate) enum CtxAct {
     OpenUrl(String),
     CopyText(String),
     OpenFile(PathBuf),
-    AgentInsert(usize, String),
+    /// Text for a chat's prompt; the chat by its composer, which stays
+    /// the same while chats before it close.
+    AgentInsert(WidgetId, String),
     /// A changed file's diff, or its rollback (confirmed first).
     AgentFileDiff(usize, PathBuf),
     AgentRollback(usize, Option<PathBuf>, usize),
@@ -9674,7 +9676,11 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {}: {e}", p.display()));
                 }
             }
-            CtxAct::AgentInsert(chat, t) => self.agents.insert_text(tree, chat, &t),
+            CtxAct::AgentInsert(composer, t) => {
+                if let Some(chat) = self.agents.chat_of_composer(composer) {
+                    self.agents.insert_text(tree, chat, &t);
+                }
+            }
             CtxAct::AgentMessage(chat, entry, act) => self.agents.message_action(chat, entry, act),
             CtxAct::AgentSend(chat, t) => self.agents.send_text(chat, &t),
             CtxAct::AgentFileDiff(chat, p) => self.agents.review_file(chat, p),
@@ -18018,6 +18024,7 @@ impl Workbench {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -18418,6 +18425,9 @@ impl Workbench {
             }
             agents::Effect::AssetsMenu { chat, at, items } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let Some(composer) = self.agents.composer_of(*chat) else {
+                    return;
+                };
                 let mut acts: Vec<CtxAct> = Vec::new();
                 let mut entries: Vec<MenuEntry> = Vec::new();
                 let mut section = "";
@@ -18434,7 +18444,28 @@ impl Workbench {
                                 .into(),
                         );
                     }
+                    // A monitor: the command it watches, to copy or
+                    // name in a message (nothing to open).
+                    if let agents::AssetTarget::Monitor { id, command } = &item.target {
+                        let mut sub: Vec<MenuEntry> = Vec::new();
+                        acts.push(CtxAct::CopyText(String::new()));
+                        // As it is, not respelled: it's what Copy copies.
+                        let mut shown = MenuRow::new("", acts.len() - 1).enabled(false);
+                        shown.title = command.clone();
+                        sub.push(shown.into());
+                        sub.push(MenuEntry::Separator);
+                        acts.push(CtxAct::CopyText(command.clone()));
+                        sub.push(MenuRow::new("Copy Command", acts.len() - 1).into());
+                        acts.push(CtxAct::AgentInsert(
+                            composer,
+                            format!("the monitor \"{}\" (task {id})", item.label),
+                        ));
+                        sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
+                        entries.push(MenuRow::submenu(&item.label, sub).into());
+                        continue;
+                    }
                     let (open, copy, insert) = match &item.target {
+                        agents::AssetTarget::Monitor { .. } => continue,
                         agents::AssetTarget::Url(u) => (
                             CtxAct::OpenUrl(u.clone()),
                             ("Copy Link", u.clone()),
@@ -18454,7 +18485,7 @@ impl Workbench {
                     sub.push(MenuRow::new("Open", acts.len() - 1).into());
                     acts.push(CtxAct::CopyText(copy.1));
                     sub.push(MenuRow::new(copy.0, acts.len() - 1).into());
-                    acts.push(CtxAct::AgentInsert(*chat, insert));
+                    acts.push(CtxAct::AgentInsert(composer, insert));
                     sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
                     entries.push(MenuRow::submenu(&item.label, sub).into());
                 }
@@ -51602,6 +51633,7 @@ but your token has only been granted the: ['repo'] scopes."
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,

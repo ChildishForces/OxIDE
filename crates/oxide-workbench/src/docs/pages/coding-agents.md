@@ -55,7 +55,7 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 ## The Agent Sessions window
 
-The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Any project's session opens in this window, so you can follow sessions in several projects from one place. A session already open in another OxIDE window is shown there instead, and that window comes to the front.
+The window lists your sessions in every project, newest first: this project's at the top, then each recent project's that has any, under the project's name and folder. A project shows its initials on its color, as the project picker in the title bar does. Each session shows its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Any project's session opens in this window, so you can follow sessions in several projects from one place. A session already open in another OxIDE window is shown there instead, and that window comes to the front.
 
 Under each session are the files it changed, colored by what happened to them (added, modified or deleted), with the lines added and removed. Double-click a file of an open session to see its diff in the session's review; a closed session's file opens in the editor. A session in a worktree lists what git says changed there.
 
@@ -101,6 +101,8 @@ The latest reply has **Copy**, **Quote Reply** and **Fork**. Right-click any mes
 To copy part of a message, select it: drag across the text, double-click a word or triple-click a paragraph, or press {{keys:selectAll}} to select the whole message, then press {{keys:copy}}. The chat holds one selection at a time, so selecting in another message clears the last one. Your selection stays while the agent keeps working.
 
 Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
+
+While the agent watches commands in the background (a monitor, which wakes it when the command prints something), a **Monitors** pill says how many are at work. Its menu lists each by what it watches for, with its command, **Copy Command** and **Add to Message**. A monitor leaves the list when the agent stops it, when it times out, or when the agent stops. Agents report when a monitor starts and when it's stopped, not when its command ends on its own, so one whose command has finished stays listed until it times out.
 
 You can also click a link in a message or a plan. A web address opens in your browser. An address the agent writes out in its text without making it a link works too, if it starts with `http://` or `https://`; addresses in code don't. A link to a file opens it in an editor, at the line the link names (`src/main.rs:12`, `src/main.rs#L12`), and a link to a folder shows the folder in your file manager.
 

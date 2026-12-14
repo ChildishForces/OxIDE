@@ -38,6 +38,7 @@ pub fn agent() -> AgentContribution {
         limits: Some(limits),
         subagents: Some(subagents),
         turn_end: Some(turn_end),
+        tasks: Some(tasks),
         mcp_client: Some(mcp_client()),
         skills: Some(skills),
         api_key_env: Some("ANTHROPIC_API_KEY"),
@@ -69,6 +70,49 @@ pub fn turn_end(u: &oxide_acp::SessionUpdate) -> Option<Option<&'static str>> {
         (meta["_claude/origin"]["kind"].as_str() == Some("task-notification"))
             .then_some("a background task reported back"),
     )
+}
+
+/// Claude Code's monitors (traced through `claude-agent-acp` 0.117.1): a
+/// `Monitor` tool call starts one, its result's `_meta.claudeCode.
+/// toolResponse` giving the task's `taskId`, `timeoutMs` and `persistent`
+/// (no timeout), its input the `description` and `command` (or a
+/// WebSocket's `ws.url`); `TaskStop`
+/// stops a task by `task_id` (its input, or its result's). A monitor whose
+/// command ends on its own isn't reported to a client that isn't AIR's: it
+/// is listed until it times out.
+pub fn tasks(meta: &Value, input: Option<&Value>) -> Option<agents::TaskEvent> {
+    let claude = &meta["claudeCode"];
+    let response = &claude["toolResponse"];
+    match claude["toolName"].as_str()? {
+        "Monitor" => {
+            let id = response["taskId"].as_str()?.to_string();
+            let input = input.unwrap_or(&Value::Null);
+            let text = |k: &str| input[k].as_str().unwrap_or_default().to_string();
+            Some(agents::TaskEvent::Monitor {
+                id,
+                description: text("description"),
+                // A WebSocket source has its address instead.
+                command: input["command"]
+                    .as_str()
+                    .or_else(|| input["ws"]["url"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                timeout_ms: (response["persistent"] != true)
+                    .then(|| response["timeoutMs"].as_u64())
+                    .flatten(),
+            })
+        }
+        "TaskStop" => {
+            let id = response["task_id"]
+                .as_str()
+                .or_else(|| input.and_then(|i| i["task_id"].as_str()))?;
+            // Only once it says it stopped (its result), not as it's asked.
+            response
+                .is_object()
+                .then(|| agents::TaskEvent::Stopped(id.into()))
+        }
+        _ => None,
+    }
 }
 
 /// Claude Code as a client of the IDE's MCP server (D-693): its user
@@ -235,6 +279,68 @@ mod tests {
     }
 
     use super::*;
+
+    /// Monitors as the adapter reports them (0.117.1, traced): started by
+    /// a `Monitor` call's result, with its input; stopped by `TaskStop`'s
+    /// result; a persistent one has no timeout; the calls' other updates
+    /// say nothing.
+    #[test]
+    fn monitors_start_and_stop() {
+        let input = serde_json::json!({
+            "command": "for i in 1 2 3; do sleep 4; echo tick $i; done",
+            "description": "ticks",
+            "timeout_ms": 300000,
+        });
+        let started = serde_json::json!({ "claudeCode": {
+            "toolResponse": { "taskId": "bq3vb651q", "timeoutMs": 300000, "persistent": false },
+            "toolName": "Monitor",
+        }});
+        assert_eq!(
+            tasks(&started, Some(&input)),
+            Some(agents::TaskEvent::Monitor {
+                id: "bq3vb651q".into(),
+                description: "ticks".into(),
+                command: "for i in 1 2 3; do sleep 4; echo tick $i; done".into(),
+                timeout_ms: Some(300_000),
+            })
+        );
+        let persistent = serde_json::json!({ "claudeCode": {
+            "toolResponse": { "taskId": "b1", "timeoutMs": 300000, "persistent": true },
+            "toolName": "Monitor",
+        }});
+        assert!(matches!(
+            tasks(&persistent, None),
+            Some(agents::TaskEvent::Monitor {
+                timeout_ms: None,
+                ..
+            })
+        ));
+        let ws =
+            serde_json::json!({ "description": "deploys", "ws": { "url": "wss://example.com/s" } });
+        assert!(matches!(
+            tasks(&started, Some(&ws)),
+            Some(agents::TaskEvent::Monitor { command, .. }) if command == "wss://example.com/s"
+        ));
+        let asked = serde_json::json!({ "claudeCode": { "toolName": "Monitor" } });
+        assert_eq!(tasks(&asked, Some(&input)), None);
+        let stop_input = serde_json::json!({ "task_id": "bh2p8u211" });
+        let stopping = serde_json::json!({ "claudeCode": { "toolName": "TaskStop" } });
+        assert_eq!(tasks(&stopping, Some(&stop_input)), None);
+        let stopped = serde_json::json!({ "claudeCode": {
+            "toolResponse": {
+                "message": "Successfully stopped task: bh2p8u211 (while true; do sleep 30; echo slow; done)",
+                "task_id": "bh2p8u211",
+                "task_type": "local_bash",
+            },
+            "toolName": "TaskStop",
+        }});
+        assert_eq!(
+            tasks(&stopped, Some(&stop_input)),
+            Some(agents::TaskEvent::Stopped("bh2p8u211".into()))
+        );
+        let other = serde_json::json!({ "claudeCode": { "toolName": "Bash" } });
+        assert_eq!(tasks(&other, None), None);
+    }
 
     /// Subagents as the adapter reports them (0.115, traced; D-1091): a
     /// background launch by its input or its result, a subagent's update
