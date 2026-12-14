@@ -1391,3 +1391,76 @@ mod card_tests {
         ]
     }
 }
+
+// --- A phone's view and answers (ADR 0026) ---------------------------------
+
+impl Question {
+    /// As a phone shows it: the field's id, its label and its kind. A
+    /// choice's options are its labels; "Other" is typed as a value that
+    /// isn't one of them.
+    pub(super) fn remote(&self) -> oxide_companion_proto::msg::Field {
+        use oxide_companion_proto::msg::{Field, FieldKind as Remote};
+        let options = || self.options.iter().map(|o| o.label.clone()).collect();
+        Field {
+            id: self.key.clone(),
+            label: self.text.clone(),
+            kind: match self.kind {
+                Kind::Text { .. } => Remote::Text { multiline: false },
+                Kind::Single => Remote::Choice {
+                    options: options(),
+                    multiple: false,
+                },
+                Kind::Multi => Remote::Choice {
+                    options: options(),
+                    multiple: true,
+                },
+            },
+        }
+    }
+}
+
+/// A phone's answers to a form: its content and the log's line, as the
+/// card would have made them, or why they don't answer it.
+pub(super) fn remote_answer(
+    questions: &[Question],
+    answers: &[oxide_companion_proto::act::FieldAnswer],
+) -> Result<(Map<String, Value>, String), String> {
+    let mut form = Form::new(questions.to_vec());
+    for (qi, q) in questions.iter().enumerate() {
+        let Some(a) = answers.iter().find(|a| a.field == q.key) else {
+            return Err(format!("“{}” isn't answered", q.text));
+        };
+        let p = &mut form.picks[qi];
+        match q.kind {
+            Kind::Text { .. } => {
+                p.text = a.values.first().cloned().unwrap_or_default();
+            }
+            Kind::Single | Kind::Multi => {
+                for v in &a.values {
+                    match q.options.iter().position(|o| o.label == *v) {
+                        Some(r) if !p.picked.contains(&r) => p.picked.push(r),
+                        Some(_) => {}
+                        None if q.other.is_some() && !p.other => {
+                            p.other = true;
+                            p.text = v.clone();
+                        }
+                        None => return Err(format!("“{v}” isn't a choice")),
+                    }
+                }
+                if q.kind == Kind::Single && p.picked.len() + usize::from(p.other) > 1 {
+                    return Err(format!("“{}” takes one answer", q.text));
+                }
+            }
+        }
+        if !form.answered(qi) {
+            return Err(format!("“{}” isn't answered", q.text));
+        }
+    }
+    if answers
+        .iter()
+        .any(|a| !questions.iter().any(|q| q.key == a.field))
+    {
+        return Err("an answer to no question".into());
+    }
+    Ok((form.content(), form.summary()))
+}

@@ -30,6 +30,7 @@ pub fn agent() -> AgentContribution {
             program: "codex",
             resume: &["resume", "--last"],
         }),
+        phone_modes: &["read-only"],
     }
 }
 

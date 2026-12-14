@@ -38,6 +38,8 @@ pub enum Button {
     Errors,
     /// The file's Read-only attribute (S21): toggles it.
     ReadOnly,
+    /// Phones connected to the mobile companion (ADR 0026): the devices.
+    Companion,
 }
 
 #[derive(Clone, Debug, PartialEq)]

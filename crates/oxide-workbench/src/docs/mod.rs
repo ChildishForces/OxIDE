@@ -210,6 +210,7 @@ platform_pages![
     "external-tools",
     "coding-agents",
     "mcp-server",
+    "mobile-devices",
     "settings",
     "appearance",
     "keymap",
