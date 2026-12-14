@@ -344,6 +344,10 @@ pub struct InspectionContribution {
     pub scopes: Option<ScopesFn>,
     /// A local pass, and the name its problems go by (their source).
     pub local: Option<(&'static str, LocalInspect)>,
+    /// The inspections a pass with no catalogue of its own reports, when
+    /// another contribution of its source declares them (Anchor's `.rs`
+    /// pass: one of `Anchor.toml`'s). Empty: any of its source's.
+    pub reports: Vec<&'static str>,
     /// Hints the files get from the same kind of pass (D-720: a
     /// manifest's versions), run as `local` is.
     pub hints: Option<LocalHints>,
