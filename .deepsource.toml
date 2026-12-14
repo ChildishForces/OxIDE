@@ -1,0 +1,63 @@
+# DeepSource's review of pull requests (static analysis and AI review), free
+# for open-source repositories; see docs/contributing/process.md, "Pull
+# requests". This file says what it analyzes and what it skips. Everything
+# else is in DeepSource's dashboard (Settings > Code Review, Quality Gates,
+# Team > Policies): AI review, secrets detection, inline comments, which
+# issues fail its check. It comments; it never approves, and merging still
+# needs a maintainer and the required checks (Main Protection ruleset).
+version = 1
+
+# Generated, built, bundled or binary: not code anyone here wrote.
+exclude_patterns = [
+  # Generated tree-sitter parsers and the headers vendored with them (D-400).
+  "**/grammar/**/parser.c",
+  "**/grammar/**/tree_sitter/**",
+  # Built artifacts kept in the repository, checked by their SOURCES.sha256.
+  "**/dist/**",
+  "**/*.wasm",
+  "**/*.jar",
+  # Data bundled from other projects.
+  "crates/oxide-workbench/src/spell/*.dic",
+  "crates/oxide-workbench/src/spell/*.aff",
+  "crates/oxide-lang-json/schemastore/catalog.json",
+  # Binary fixtures, fonts, images and video.
+  "fixtures/viewers/**",
+  "**/*.png",
+  "**/*.jpg",
+  "**/*.jpeg",
+  "**/*.gif",
+  "**/*.webp",
+  "**/*.mp4",
+  "**/*.mov",
+  "**/*.ttf",
+  "**/*.ttc",
+  "**/*.otf",
+  "**/*.icns",
+  "**/*.bin",
+  "packaging/macos/OxideLogo.icon/**",
+  "Cargo.lock",
+]
+
+test_patterns = [
+  "**/tests/**",
+  "**/*_tests.rs",
+  "**/tests.rs",
+]
+
+[[analyzers]]
+name = "rust"
+
+  [analyzers.meta]
+  # The workspace's rust-version (D-378).
+  msrv = "1.97.0"
+
+[[analyzers]]
+name = "shell"
+
+# Build scripts and the measuring and docs tools (tools/, generate.py, the
+# test reporters).
+[[analyzers]]
+name = "python"
+
+  [analyzers.meta]
+  runtime_version = "3.x.x"

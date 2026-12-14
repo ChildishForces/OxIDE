@@ -36,7 +36,7 @@ If you touched drawing, damage or layout, also run the pixel-exact and layout ch
 
 ## Reviews
 
-Every pull request gets an automatic review from [CodeRabbit](https://coderabbit.ai), an AI reviewer, which checks it against `CLAUDE.md` (its settings are in [`.coderabbit.yaml`](.coderabbit.yaml)). Treat its comments as suggestions: fix what's right, and reply to say why when it isn't. You can talk to it in a comment (`@coderabbitai …`). It never approves: a maintainer reviews and merges every pull request.
+Every pull request gets an automatic review from [DeepSource](https://deepsource.com): static analysis of the Rust, shell and Python code, and an AI review (its settings are in [`.deepsource.toml`](.deepsource.toml) and its dashboard). Treat its comments as suggestions: fix what's right, and reply to say why when it isn't. You can ask it for a review in a comment (`@deepsourcebot`). It never approves: a maintainer reviews and merges every pull request.
 
 ## Licensing of contributions
 
