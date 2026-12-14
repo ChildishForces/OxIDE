@@ -524,17 +524,31 @@ impl LocalRunner {
     }
 
     /// Whether some local pass inspects `path` with an inspection
-    /// `enabled` says is on. A pass's inspections are those its source
-    /// declares: in its own contribution's catalogue, or another's of the
-    /// same source (Anchor's `.rs` pass reports ids `Anchor.toml`'s
-    /// declares). A source that declares none may report any, so it
-    /// counts.
+    /// `enabled` says is on. A pass's inspections are its own
+    /// contribution's (its catalogue and defs), else those it says it
+    /// `reports`, else those its source declares in another contribution
+    /// (Anchor's `.rs` pass reports one of `Anchor.toml`'s ids). A source
+    /// that declares none may report any, so it counts.
     pub fn inspects_with(&self, path: &Path, enabled: impl Fn(&str) -> bool) -> bool {
         self.contributions
             .iter()
             .filter(|c| c.applies(path))
-            .filter_map(|c| c.local.as_ref().map(|(source, _)| *source))
-            .any(|source| {
+            .filter_map(|c| c.local.as_ref().map(|(source, _)| (c, *source)))
+            .any(|(c, source)| {
+                let own: Vec<String> = c
+                    .catalogue
+                    .map(|f| f())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(c.defs.iter().cloned())
+                    .map(|d| d.id)
+                    .collect();
+                if !own.is_empty() {
+                    return own.iter().any(|id| enabled(id));
+                }
+                if !c.reports.is_empty() {
+                    return c.reports.iter().any(|id| enabled(id));
+                }
                 let ids: Vec<String> = self
                     .contributions
                     .iter()
@@ -805,7 +819,10 @@ mod tests {
     #[test]
     fn a_pass_s_inspections_are_its_source_s() {
         fn shared() -> Vec<crate::inspections::InspectionDef> {
-            vec![crate::inspections::InspectionDef::new("x", "X", &["Test"])]
+            vec![
+                crate::inspections::InspectionDef::new("x", "X", &["Test"]),
+                crate::inspections::InspectionDef::new("y", "Y", &["Test"]),
+            ]
         }
         let pass: crate::inspections::LocalInspect = Arc::new(|_: &LocalRequest| Vec::new());
         let runner = LocalRunner {
@@ -823,7 +840,14 @@ mod tests {
                 },
                 InspectionContribution {
                     extensions: vec!["md"],
-                    local: Some(("Undeclared", pass)),
+                    local: Some(("Undeclared", pass.clone())),
+                    ..Default::default()
+                },
+                // Reports only "y" of its source's.
+                InspectionContribution {
+                    extensions: vec!["ts"],
+                    reports: vec!["y"],
+                    local: Some(("Shared", pass)),
                     ..Default::default()
                 },
             ],
@@ -834,6 +858,11 @@ mod tests {
         assert!(!runner.inspects_with(rs, |_| false), "x is off");
         assert!(runner.inspects_with(Path::new("/p/a.md"), |_| false));
         assert!(!runner.inspects_with(Path::new("/p/a.txt"), |_| true));
+        // A pass that says what it reports counts only for those: "x" on
+        // alone (its source's, not its) doesn't make it inspect.
+        let ts = Path::new("/p/a.ts");
+        assert!(!runner.inspects_with(ts, |id| id == "x"));
+        assert!(runner.inspects_with(ts, |id| id == "y"));
     }
 
     /// A run that asks for some inspections only (Code Cleanup's, Run

@@ -71,7 +71,7 @@ impl Manager {
                     }),
                     removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
                     folder: p.dir.clone(),
-                    installed: install_identity(&p.dir),
+                    installed: p.installed.clone(),
                 }
             })
             .collect()
@@ -238,7 +238,7 @@ fn new_install_token() -> String {
 
 /// Which install the plugin in `dir` is: its install token, else (one
 /// installed before tokens, or by hand) when its manifest was written.
-fn install_identity(dir: &Path) -> Option<String> {
+pub(crate) fn install_identity(dir: &Path) -> Option<String> {
     if let Some(t) = read_mark(&dir.join(INSTALL_MARK)) {
         return Some(t);
     }
@@ -285,7 +285,13 @@ fn is_install_token(text: &str) -> bool {
 /// unique, so nothing another removal left is reused or deleted. The id
 /// is cut short so the name fits a file system's limit.
 fn kept_dir(installed: &Path, id: &str, what: &str) -> PathBuf {
-    let short: String = id.chars().take(64).collect();
+    // Cut by bytes, at a character's edge: 64 four-byte characters
+    // would make a name over a file system's 255 bytes.
+    let mut end = id.len().min(64);
+    while !id.is_char_boundary(end) {
+        end -= 1;
+    }
+    let short = &id[..end];
     installed.join(format!("{STAGING}{short}-{what}-{}", new_install_token()))
 }
 
@@ -552,6 +558,45 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A plugin whose folder's name is long and in four-byte characters
+    /// (a broken one, whose id is its folder's name) can still be removed:
+    /// the folder it's moved aside to fits a file system's 255 bytes.
+    #[test]
+    fn a_long_id_s_removal_fits_a_name() {
+        let dir = std::env::temp_dir().join(format!("oxide-long-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = "\u{1F600}".repeat(63);
+        assert_eq!(id.len(), 252);
+        let aside = kept_dir(&dir, &id, "removing");
+        assert!(aside.file_name().unwrap().len() <= 255);
+        let plugin = dir.join(&id);
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), "id = [").unwrap();
+        let m = Manager {
+            dir: Some(dir.clone()),
+            ..Manager::default()
+        };
+        m.remove(&id, &|_| true).unwrap();
+        assert!(!plugin.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The identity a row carries is read with its manifest, at discovery,
+    /// not when the page asks later.
+    #[test]
+    fn a_row_s_identity_is_read_with_its_manifest() {
+        let dir = std::env::temp_dir().join(format!("oxide-row-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = dir.join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), MANIFEST).unwrap();
+        std::fs::write(plugin.join(INSTALL_MARK), "1-1-1").unwrap();
+        let found = discover(std::slice::from_ref(&dir), &State::default());
+        std::fs::write(plugin.join(INSTALL_MARK), "2-2-2").unwrap();
+        assert_eq!(found[0].installed.as_deref(), Some("1-1-1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Manifest times before 1970 stay apart: a second either side of it
