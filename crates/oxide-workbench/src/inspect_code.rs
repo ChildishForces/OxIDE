@@ -182,6 +182,8 @@ pub(crate) struct InspectRun {
     /// Code Cleanup left a file because its suppression comments weren't
     /// found in time.
     suppress_skipped: bool,
+    /// The deadline a frame was asked for, for the suppression wait.
+    suppress_deadline: Option<Instant>,
 }
 
 /// A new id for a run's profile (never 0, which is no run).
@@ -710,6 +712,7 @@ impl Workbench {
             rounds: Default::default(),
             suppress_wait: None,
             suppress_skipped: false,
+            suppress_deadline: None,
         });
         self.wake_inspection_later(tree);
     }
@@ -738,6 +741,16 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// One frame asked for at a Code Cleanup suppression wait's deadline
+    /// (once a wait: timers aren't replaced).
+    fn arm_suppress_deadline(&self, tree: &mut WidgetTree, run: &mut InspectRun, since: Instant) {
+        let at = since + FIX_WAIT;
+        if run.suppress_deadline != Some(at) {
+            run.suppress_deadline = Some(at);
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), at);
+        }
     }
 
     fn wake_inspection_later(&self, tree: &mut WidgetTree) {
@@ -1164,21 +1177,37 @@ impl Workbench {
     /// server's asked for and applied when they come (`cleanup_fixes`).
     fn step_cleanup(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
         // A big file's suppression comments still being found for the
-        // same text: nothing to do again until they're in (not each
-        // frame, D-367); its deadline still counts.
-        if let Some((editor, since, version)) = run.suppress_wait
-            && since.elapsed() < FIX_WAIT
-            && tree
-                .get_mut_quiet::<EditorView>(editor)
-                .is_some_and(|e| e.buffer.version() == version)
-            && run
+        // same text, or (it was edited meanwhile) its own inspections not
+        // yet current for the new text: nothing to do again until they're
+        // in (not each frame, D-367). The worker and the local runner wake
+        // the window when they finish; one timer at the deadline.
+        if let Some((editor, since, version)) = run.suppress_wait {
+            let path = run
                 .editors
                 .iter()
                 .find(|(e, _)| *e == editor)
-                .is_some_and(|(_, p)| self.analysis.resolver.finding_suppressions(p))
-        {
-            self.wake_inspection_later(tree);
-            return true;
+                .map(|(_, p)| p.clone());
+            let same = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.buffer.version() == version);
+            let finding = same
+                && path
+                    .as_ref()
+                    .is_some_and(|p| self.analysis.resolver.finding_suppressions(p));
+            let behind = !same
+                && path.as_ref().is_some_and(|p| self.local_runner.inspects(p))
+                && !self.local_runner.current(tree, editor);
+            if finding || behind {
+                if since.elapsed() < FIX_WAIT {
+                    self.arm_suppress_deadline(tree, run, since);
+                    return true;
+                }
+                // Not in time: the file is left, and the run says so.
+                run.suppress_wait = None;
+                run.incomplete = true;
+                run.suppress_skipped |= finding;
+                run.queue.retain(|e| *e != editor);
+            }
         }
         if let Some((_, since)) = run.waiting {
             if since.elapsed() < FIX_WAIT {
@@ -1283,7 +1312,9 @@ impl Workbench {
                         *r -= 1;
                     }
                     run.queue.push_front(editor);
-                    self.wake_inspection_later(tree);
+                    // The worker wakes the window when they're in; one
+                    // frame at the deadline.
+                    self.arm_suppress_deadline(tree, run, since);
                     return true;
                 }
                 run.suppress_wait = None;

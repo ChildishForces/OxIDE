@@ -19,6 +19,10 @@ use crate::{CtxCommand, Workbench, intentions, language};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SuppressionsPending;
 
+/// The longest a Fix All waits for a big file's suppression comments and
+/// its own inspections of the text (D-1797190759).
+pub(crate) const FIX_ALL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// An inspection command chosen in ⌥⏎.
 #[derive(Clone)]
 pub(crate) enum InspectionCommand {
@@ -308,8 +312,14 @@ impl Workbench {
                 let replaced = self
                     .fix_all_waiting
                     .take()
-                    .is_some_and(|(e, i, _)| e != editor || i != id);
-                self.fix_all_waiting = path.map(|p| (editor, id.to_string(), p));
+                    .is_some_and(|(e, i, ..)| e != editor || i != id);
+                let since = std::time::Instant::now();
+                self.fix_all_waiting = path.map(|p| (editor, id.to_string(), p, since));
+                // A frame at its deadline, should nothing else come.
+                tree.invalidate_at(
+                    oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                    since + FIX_ALL_WAIT,
+                );
                 self.notice = Some(if replaced {
                     "The earlier Fix all was canceled; reading this file's noinspection comments first…"
                         .into()
@@ -429,9 +439,17 @@ impl Workbench {
     /// moved meanwhile: what was found for the old path isn't the new
     /// one's (a fix may depend on where the file is).
     pub(crate) fn fix_all_when_suppressions_in(&mut self, tree: &mut WidgetTree) {
-        let Some((editor, _, asked)) = &self.fix_all_waiting else {
+        let Some((editor, _, asked, since)) = &self.fix_all_waiting else {
             return;
         };
+        // Bounded: with no inspections coming (Power Save Mode), or a
+        // worker that never answers, it's canceled.
+        if since.elapsed() >= FIX_ALL_WAIT {
+            self.fix_all_waiting = None;
+            self.notice =
+                Some("Fix all was canceled: the file's inspections weren't ready in time".into());
+            return;
+        }
         let Some(path) = self.path_of(*editor) else {
             self.fix_all_waiting = None;
             return;
@@ -450,8 +468,16 @@ impl Workbench {
         if self.local_runner.inspects(&path) && !self.local_runner.current(tree, editor) {
             return;
         }
-        if let Some((editor, id, _)) = self.fix_all_waiting.take() {
+        if let Some((editor, id, _, since)) = self.fix_all_waiting.take() {
             self.fix_all(tree, editor, &id);
+            // Waiting again (the text changed): still from when it was
+            // asked, so the deadline holds.
+            if let Some(w) = self.fix_all_waiting.as_mut()
+                && w.0 == editor
+                && w.1 == id
+            {
+                w.3 = since;
+            }
         }
     }
 

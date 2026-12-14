@@ -3593,7 +3593,7 @@ pub struct Workbench {
     notice: Option<String>,
     /// Fix All (editor, inspection, the file's path then) waiting for a
     /// big file's suppression comments to be found (D-715).
-    fix_all_waiting: Option<(WidgetId, String, PathBuf)>,
+    fix_all_waiting: Option<(WidgetId, String, PathBuf, std::time::Instant)>,
 }
 
 fn column(grow: bool) -> Style {
@@ -50633,13 +50633,26 @@ but your token has only been granted the: ['repo'] scopes."
         // A Fix All waiting while the text is edited: its retry waits for
         // the file's own inspections of the new text (none yet isn't none
         // found), so it isn't used up on an empty list.
-        wb.fix_all_waiting = Some((editor, "shout".into(), path.clone()));
+        wb.fix_all_waiting = Some((
+            editor,
+            "shout".into(),
+            path.clone(),
+            std::time::Instant::now(),
+        ));
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         e.buffer.set_caret(0, false);
         e.buffer.insert("alpha\n");
         assert!(!wb.local_runner.current(&mut tree, editor));
         wb.fix_all_when_suppressions_in(&mut tree);
         assert!(wb.fix_all_waiting.is_some(), "still waiting");
+        // Not for ever (Power Save Mode runs no inspections): past its
+        // deadline it's canceled, and says so.
+        if let Some(w) = wb.fix_all_waiting.as_mut() {
+            w.3 = std::time::Instant::now() - inspect::FIX_ALL_WAIT;
+        }
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_none());
+        assert!(wb.notice.as_deref().is_some_and(|n| n.contains("canceled")));
     }
 
     /// D-718: Inspect Code's files are read on the worker and opened in
