@@ -9,6 +9,8 @@
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
+// - `-composerFocus YES`: focuses the composer 3 s after it appears, once
+//   the transcript has arrived (the keyboard comes up).
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -51,6 +53,11 @@ enum DebugLaunch {
     /// `-composerText TEXT`: the composer's text when it first appears.
     static func composerText() -> String? {
         UserDefaults.standard.string(forKey: "composerText")
+    }
+
+    /// `-composerFocus YES`: the composer takes focus when it appears.
+    static func composerFocus() -> Bool {
+        UserDefaults.standard.bool(forKey: "composerFocus")
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
