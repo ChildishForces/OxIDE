@@ -1,0 +1,542 @@
+//! The messages, each way. A closed set: each of the phone's requests maps
+//! to one thing the chat tab does (ADR 0026, "No generic RPC"), and adding
+//! one is a new [`PROTOCOL`](crate::PROTOCOL) version.
+//!
+//! Every message is checked by [`Validate`] after parsing and before
+//! sending: identifiers and names are short and free of control and
+//! bidirectional-override characters (a device's name is shown in the
+//! Mac's pairing prompt, and mustn't be able to disguise itself), texts
+//! and lists are bounded. The limits below are the protocol's.
+
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::act::SignedAct;
+
+/// An identifier (a session's, a request's, an option's) at most, in bytes.
+pub const MAX_ID: usize = 256;
+/// A name shown to the user (a device, a project, an agent) at most, in
+/// characters.
+pub const MAX_NAME: usize = 128;
+/// A title (a session's, a tool call's) at most, in bytes.
+pub const MAX_TITLE: usize = 1024;
+/// A message's or a prompt's text at most, in bytes.
+pub const MAX_TEXT: usize = 256 * 1024;
+/// A diff's patch at most, in bytes (longer ones are cut and marked).
+pub const MAX_PATCH: usize = 512 * 1024;
+/// Items in any one list at most (entries in a page, sessions, options).
+pub const MAX_ITEMS: usize = 4096;
+
+/// Checks a message against the protocol's limits and rules.
+pub trait Validate {
+    fn validate(&self) -> Result<(), Error>;
+}
+
+/// From the phone to the Mac.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToMac {
+    /// First on every connection: the protocol versions the app speaks.
+    Hello {
+        min: u16,
+        max: u16,
+    },
+    /// On a pairing connection, after [`ToPhone::Welcome`]: the phone's
+    /// name, its act key (a P-256 `SubjectPublicKeyInfo` held by the
+    /// enclave behind biometrics), and the proof that it scanned the QR
+    /// code ([`crate::pairing::proof`]).
+    Pair {
+        name: String,
+        #[serde(with = "crate::b64::var")]
+        act_key: Vec<u8>,
+        #[serde(with = "crate::b64::fixed")]
+        proof: [u8; 32],
+    },
+    /// The sessions the device may see, answered with
+    /// [`ToPhone::Sessions`] and kept current with
+    /// [`ToPhone::SessionChanged`].
+    ListSessions {},
+    /// Start following a session: its transcript in pages, then each
+    /// entry as it's added or changes.
+    Open {
+        session: SessionRef,
+    },
+    /// Stop following it.
+    Close {
+        session: SessionRef,
+    },
+    /// A nonce for the next act ([`ToPhone::Nonce`]).
+    NonceRequest {},
+    /// Something to do, signed.
+    Act {
+        act: SignedAct,
+    },
+    Ping {
+        n: u64,
+    },
+    /// The phone has [`ToPhone::Bye`] with [`ByeReason::Revoked`] and is
+    /// erasing this Mac's cache, keys and pin: the only message besides
+    /// `Hello` the Mac reads on a revoked connection (ADR 0026,
+    /// D-1797200935). It proves the notice arrived, not what was erased.
+    RevocationReceived {},
+}
+
+/// From the Mac to the phone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToPhone {
+    /// The answer to [`ToMac::Hello`]: the version chosen, the Mac's name,
+    /// and what this device may do (all off while pairing).
+    Welcome {
+        protocol: u16,
+        mac: String,
+        scopes: Scopes,
+    },
+    /// Pairing approved on the Mac, with the scopes chosen there.
+    Paired {
+        scopes: Scopes,
+    },
+    Sessions {
+        sessions: Vec<SessionSummary>,
+    },
+    SessionChanged {
+        summary: SessionSummary,
+    },
+    /// A page of an opened session's transcript, oldest first; `last` on
+    /// the final page.
+    Transcript {
+        session: SessionRef,
+        entries: Vec<Entry>,
+        last: bool,
+    },
+    /// An entry added to an open session, or one that changed (same `id`).
+    Entry {
+        session: SessionRef,
+        entry: Entry,
+    },
+    /// A nonce for one act, valid for `valid_ms`.
+    Nonce {
+        #[serde(with = "crate::b64::fixed")]
+        nonce: [u8; 16],
+        valid_ms: u32,
+    },
+    ActDone {
+        id: u64,
+    },
+    ActRefused {
+        id: u64,
+        reason: Refusal,
+    },
+    /// The Mac is closing the connection (revoked, turned off, quitting).
+    Bye {
+        reason: ByeReason,
+    },
+    Pong {
+        n: u64,
+    },
+}
+
+/// What a device may do (ADR 0026, Question 3). Which projects it sees is
+/// the Mac's to apply, and isn't sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scopes {
+    pub watch: bool,
+    pub answer: bool,
+    pub prompt: bool,
+    pub modes: bool,
+    pub always: bool,
+}
+
+impl Scopes {
+    /// What a newly paired device gets unless the user changes it.
+    pub const DEFAULT: Scopes = Scopes {
+        watch: true,
+        answer: true,
+        prompt: true,
+        modes: false,
+        always: false,
+    };
+}
+
+/// A session, by the Mac's opaque ids for its project and itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRef {
+    pub project: String,
+    pub session: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSummary {
+    pub id: SessionRef,
+    pub project_name: String,
+    pub agent: String,
+    pub title: String,
+    pub state: SessionState,
+    /// Permission cards and questions waiting for an answer.
+    pub waiting: u32,
+    /// Last change, in seconds since the Unix epoch.
+    pub updated: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Idle,
+    Working,
+    /// Waiting for the user: a card, a question.
+    Waiting,
+    Failed,
+}
+
+/// One entry of a transcript, as the chat tab shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub id: u64,
+    pub body: EntryBody,
+}
+
+/// Texts here are untrusted (they come from the agent and what it read):
+/// the app draws them without loading anything they name (ADR 0026, T7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EntryBody {
+    User {
+        text: String,
+    },
+    Agent {
+        markdown: String,
+    },
+    Thought {
+        text: String,
+    },
+    Tool {
+        title: String,
+        status: ToolStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    Diff {
+        path: String,
+        patch: String,
+        /// The patch was cut to [`MAX_PATCH`].
+        truncated: bool,
+    },
+    Permission {
+        request: String,
+        title: String,
+        options: Vec<PermissionChoice>,
+        /// The option chosen, once answered (here or on the phone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered: Option<String>,
+    },
+    Question {
+        request: String,
+        title: String,
+        fields: Vec<Field>,
+        answered: bool,
+    },
+    Plan {
+        steps: Vec<PlanStep>,
+    },
+    /// Context used and its size, in tokens.
+    Usage {
+        used: u64,
+        size: u64,
+    },
+    /// Something OxIDE says, such as "Allowed from My iPhone".
+    Notice {
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionChoice {
+    pub id: String,
+    pub name: String,
+    pub kind: ChoiceKind,
+}
+
+/// ACP's permission option kinds. `AllowAlways` needs the `always` scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FieldKind {
+    Text {
+        multiline: bool,
+    },
+    Choice {
+        options: Vec<String>,
+        multiple: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+/// Why the Mac didn't do an act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Refusal {
+    /// The device lacks the scope it needs.
+    Scope {
+        needed: crate::act::Scope,
+    },
+    /// Never from a phone, whatever its scopes (a mode that skips
+    /// permissions, for one).
+    NotAllowed {},
+    BadSignature {},
+    /// The nonce is unknown, used or expired: ask for another.
+    StaleNonce {},
+    UnknownSession {},
+    /// The card or question was answered already, or never existed.
+    UnknownRequest {},
+    /// Too many acts too quickly.
+    RateLimited {},
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ByeReason {
+    Revoked,
+    TurnedOff,
+    Quitting,
+    PairingRefused,
+    /// The phone broke the protocol.
+    ProtocolError,
+    Idle,
+}
+
+// --- Checks ---------------------------------------------------------------
+
+fn invalid<T>(what: &str) -> Result<T, Error> {
+    Err(Error::Invalid(what.to_string()))
+}
+
+/// Characters an identifier or a name may not hold: controls, and the
+/// formatting characters that reorder or hide text.
+fn deceptive(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{200B}'..='\u{200F}' // zero-width, LRM, RLM
+            | '\u{202A}'..='\u{202E}' // bidi embeddings and overrides
+            | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
+            | '\u{2066}'..='\u{2069}' // bidi isolates
+            | '\u{FEFF}')
+}
+
+pub(crate) fn check_id(s: &str, what: &str) -> Result<(), Error> {
+    if s.is_empty() || s.len() > MAX_ID || s.chars().any(deceptive) {
+        return invalid(what);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_name(s: &str, what: &str) -> Result<(), Error> {
+    if s.trim().is_empty() || s.chars().count() > MAX_NAME || s.chars().any(deceptive) {
+        return invalid(what);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_text(s: &str, max: usize, what: &str) -> Result<(), Error> {
+    if s.len() > max || s.contains('\0') {
+        return invalid(what);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_len<T>(items: &[T], what: &str) -> Result<(), Error> {
+    if items.len() > MAX_ITEMS {
+        return invalid(what);
+    }
+    Ok(())
+}
+
+impl Validate for SessionRef {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.project, "project id")?;
+        check_id(&self.session, "session id")
+    }
+}
+
+impl Validate for SessionSummary {
+    fn validate(&self) -> Result<(), Error> {
+        self.id.validate()?;
+        check_name(&self.project_name, "project name")?;
+        check_name(&self.agent, "agent name")?;
+        check_text(&self.title, MAX_TITLE, "session title")
+    }
+}
+
+impl Validate for Entry {
+    fn validate(&self) -> Result<(), Error> {
+        match &self.body {
+            EntryBody::User { text } | EntryBody::Thought { text } | EntryBody::Notice { text } => {
+                check_text(text, MAX_TEXT, "text")
+            }
+            EntryBody::Agent { markdown } => check_text(markdown, MAX_TEXT, "text"),
+            EntryBody::Tool { title, detail, .. } => {
+                check_text(title, MAX_TITLE, "tool title")?;
+                if let Some(d) = detail {
+                    check_text(d, MAX_TEXT, "tool detail")?;
+                }
+                Ok(())
+            }
+            EntryBody::Diff { path, patch, .. } => {
+                check_text(path, MAX_TITLE, "diff path")?;
+                check_text(patch, MAX_PATCH, "patch")
+            }
+            EntryBody::Permission {
+                request,
+                title,
+                options,
+                answered,
+            } => {
+                check_id(request, "request id")?;
+                check_text(title, MAX_TITLE, "permission title")?;
+                if options.is_empty() {
+                    return invalid("permission without options");
+                }
+                check_len(options, "options")?;
+                for o in options {
+                    check_id(&o.id, "option id")?;
+                    check_text(&o.name, MAX_TITLE, "option name")?;
+                }
+                if let Some(a) = answered {
+                    check_id(a, "answer")?;
+                }
+                Ok(())
+            }
+            EntryBody::Question {
+                request,
+                title,
+                fields,
+                ..
+            } => {
+                check_id(request, "request id")?;
+                check_text(title, MAX_TITLE, "question title")?;
+                check_len(fields, "fields")?;
+                for f in fields {
+                    check_id(&f.id, "field id")?;
+                    check_text(&f.label, MAX_TITLE, "field label")?;
+                    if let FieldKind::Choice { options, .. } = &f.kind {
+                        check_len(options, "choices")?;
+                        for o in options {
+                            check_text(o, MAX_TITLE, "choice")?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EntryBody::Plan { steps } => {
+                check_len(steps, "plan")?;
+                steps
+                    .iter()
+                    .try_for_each(|s| check_text(&s.text, MAX_TITLE, "plan step"))
+            }
+            EntryBody::Usage { .. } => Ok(()),
+        }
+    }
+}
+
+impl Validate for ToMac {
+    fn validate(&self) -> Result<(), Error> {
+        match self {
+            ToMac::Hello { min, max } => {
+                if min > max || *min == 0 {
+                    return invalid("version range");
+                }
+                Ok(())
+            }
+            ToMac::Pair { name, act_key, .. } => {
+                check_name(name, "device name")?;
+                crate::tls::point_of(act_key).map(|_| ())
+            }
+            ToMac::Open { session } | ToMac::Close { session } => session.validate(),
+            ToMac::Act { act } => act.act.validate(),
+            ToMac::ListSessions {}
+            | ToMac::NonceRequest {}
+            | ToMac::Ping { .. }
+            | ToMac::RevocationReceived {} => Ok(()),
+        }
+    }
+}
+
+impl Validate for ToPhone {
+    fn validate(&self) -> Result<(), Error> {
+        match self {
+            ToPhone::Welcome { mac, .. } => check_name(mac, "Mac's name"),
+            ToPhone::Sessions { sessions } => {
+                check_len(sessions, "sessions")?;
+                sessions.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::SessionChanged { summary } => summary.validate(),
+            ToPhone::Transcript {
+                session, entries, ..
+            } => {
+                session.validate()?;
+                check_len(entries, "entries")?;
+                entries.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::Entry { session, entry } => {
+                session.validate()?;
+                entry.validate()
+            }
+            ToPhone::ActRefused {
+                reason: Refusal::Failed { message },
+                ..
+            } => check_text(message, MAX_TITLE, "refusal message"),
+            ToPhone::Paired { .. }
+            | ToPhone::Nonce { .. }
+            | ToPhone::ActDone { .. }
+            | ToPhone::ActRefused { .. }
+            | ToPhone::Bye { .. }
+            | ToPhone::Pong { .. } => Ok(()),
+        }
+    }
+}

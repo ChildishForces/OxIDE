@@ -5,8 +5,13 @@
 //! - An **inspection** looks at a file's text and returns problems; they
 //!   show as squiggles and in the Problems view, with a language server's.
 //!   The active file is inspected when it opens and after edits pause.
-//! - An **action** runs on the active file (its text and selection) and
-//!   returns edits, applied as one undo step, and a message.
+//! - An **action** (IntelliJ's `AnAction`) is shown in its places (the
+//!   main menu, the editor's and the Project view's context menus,
+//!   Generate, the main toolbar). An `update` step, run off the UI thread
+//!   whenever what it's for changes, decides whether it's enabled, shown
+//!   and what it's called; `run` gets the editor's file and carets or the
+//!   Project view's selection, and returns edits to those files, new
+//!   files, the carets afterwards and a message (D-1797089937).
 //! - An **annotator** looks at a file's text and the leaves of its syntax
 //!   tree it asks for (brackets, say), and returns styled ranges: syntax
 //!   color keys drawn over the grammar's and the server's colors
@@ -23,29 +28,95 @@ use oxide_ui::kit::Action;
 
 use crate::syntax_theme::Highlight;
 
-/// What an action runs on.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActionContext {
-    pub path: PathBuf,
-    pub text: String,
-    /// Bytes.
+/// Where an action is shown or run from (IntelliJ's action places).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActionPlace {
+    /// The main menu, a key, or Find Action.
+    MainMenu,
+    /// The editor's context menu.
+    EditorPopup,
+    /// The Project view's context menu.
+    ProjectViewPopup,
+    /// Code ▸ Generate… (⌘N).
+    Generate,
+    /// The main toolbar.
+    MainToolbar,
+}
+
+/// A caret: where it is, and its selection (empty without one); bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Caret {
+    pub offset: usize,
     pub selection: Range<usize>,
 }
 
-/// What it did: edits (bytes, in the text it was given) and a message.
+/// A file an action is given: its path, and its text if it's a text file
+/// (none for a folder, or a file too big or not text).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenFile {
+    pub path: PathBuf,
+    pub text: Option<String>,
+}
+
+/// What an action is updated or run for (IntelliJ's `AnActionEvent`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionEvent {
+    pub place: ActionPlace,
+    /// The project's folder.
+    pub root: PathBuf,
+    /// The editor's file, if there's an editor.
+    pub file: Option<GivenFile>,
+    /// Its language (the grammar's name; empty without one).
+    pub language: String,
+    /// Its carets, the primary first.
+    pub carets: Vec<Caret>,
+    /// The Project view's selection, in [`ActionPlace::ProjectViewPopup`].
+    pub selected: Vec<GivenFile>,
+}
+
+/// Whether an action is enabled and shown, and its title for now
+/// (IntelliJ's `Presentation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presentation {
+    pub enabled: bool,
+    pub visible: bool,
+    pub title: Option<String>,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            visible: true,
+            title: None,
+        }
+    }
+}
+
+/// Edits to a file: its path, and byte ranges in the text it was given
+/// with their new text.
+pub type FileEdits = (PathBuf, Vec<(Range<usize>, String)>);
+
+/// What it did: edits to the files it was given (bytes, in the text
+/// given), new files, the editor's carets afterwards (in its new text),
+/// and a message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ActionOutcome {
-    pub edits: Vec<(Range<usize>, String)>,
+    pub edits: Vec<FileEdits>,
+    pub created: Vec<(PathBuf, String)>,
+    pub carets: Option<Vec<Caret>>,
     pub message: Option<String>,
 }
 
-pub type ActionFn = Arc<dyn Fn(ActionContext) -> Result<ActionOutcome, String> + Send + Sync>;
+pub type ActionFn = Arc<dyn Fn(&ActionEvent) -> Result<ActionOutcome, String> + Send + Sync>;
+pub type UpdateFn = Arc<dyn Fn(&ActionEvent) -> Result<Presentation, String> + Send + Sync>;
 
-/// Which menu shows an action.
+/// Which menu of the main menu shows an action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPlace {
     Code,
     Edit,
+    Tools,
     None,
 }
 
@@ -55,9 +126,90 @@ pub struct ActionContribution {
     /// As the keymap writes them (`cmd+alt+s`).
     pub keys: Option<String>,
     pub menu: MenuPlace,
+    /// Where else it shows: the context menus, Generate, the toolbar.
+    pub places: Vec<ActionPlace>,
+    /// Its icon (an SVG), for the toolbar and menus.
+    pub icon: Option<oxide_render::Icon>,
     /// The files it applies to (all, if empty).
     pub extensions: Vec<String>,
+    /// Decides whether it's enabled and shown (none: enabled wherever
+    /// it applies).
+    pub update: Option<UpdateFn>,
     pub run: ActionFn,
+}
+
+/// The largest file an action is given the text of (IntelliJ's own
+/// limit for loading a file's text, 2.5 MB, rounded).
+pub const MAX_GIVEN_FILE: u64 = 2 * 1024 * 1024;
+
+/// What an action's event is made from on the UI thread: cheap to make
+/// (a rope is shared), turned into an [`ActionEvent`] on a worker.
+#[derive(Clone)]
+pub struct EventSource {
+    pub place: ActionPlace,
+    pub root: PathBuf,
+    /// The editor's file and text.
+    pub file: Option<(PathBuf, oxide_syntax::Rope)>,
+    pub language: String,
+    pub carets: Vec<Caret>,
+    /// The Project view's selection, with the text of those open in an
+    /// editor (the others are read from the disk).
+    pub selected: Vec<(PathBuf, Option<oxide_syntax::Rope>)>,
+    /// The selected files not open: each one's modification time and
+    /// length when the source was made (a popup opening), so a file
+    /// changed on disk since asks its updates again.
+    pub stamps: Vec<(u64, u64)>,
+}
+
+impl EventSource {
+    /// The event, reading the selected files that aren't open (off the
+    /// UI thread).
+    pub fn event(&self) -> ActionEvent {
+        let read = |p: &Path| {
+            let m = std::fs::metadata(p).ok()?;
+            if !m.is_file() || m.len() > MAX_GIVEN_FILE {
+                return None;
+            }
+            oxide_text::read_text(p).ok().map(|(t, _)| t)
+        };
+        ActionEvent {
+            place: self.place,
+            root: self.root.clone(),
+            file: self.file.as_ref().map(|(p, r)| GivenFile {
+                path: p.clone(),
+                text: Some(r.to_string()),
+            }),
+            language: self.language.clone(),
+            carets: self.carets.clone(),
+            selected: self
+                .selected
+                .iter()
+                .map(|(p, r)| GivenFile {
+                    path: p.clone(),
+                    text: match r {
+                        Some(r) => Some(r.to_string()),
+                        None => read(p),
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    /// What its update depends on, whatever the place: the files, the
+    /// open ones' text versions (from the caller) and the carets.
+    pub fn key(&self, versions: &[(PathBuf, u64)]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.file.as_ref().map(|(p, _)| p).hash(&mut h);
+        self.language.hash(&mut h);
+        self.carets.hash(&mut h);
+        for (p, _) in &self.selected {
+            p.hash(&mut h);
+        }
+        self.stamps.hash(&mut h);
+        versions.hash(&mut h);
+        h.finish()
+    }
 }
 
 /// What an annotator looks at.
@@ -123,8 +275,38 @@ impl ActionContribution {
     }
 }
 
-/// A finished action: the file, its text version, and what came back.
-pub type Acted = (PathBuf, u64, Result<ActionOutcome, String>);
+/// A finished action: the event it ran for, the text versions of the
+/// open files it was given (edits to a file changed since are refused),
+/// and what came back (none: its update had it disabled or hidden).
+pub struct Acted {
+    pub title: String,
+    pub event: ActionEvent,
+    pub versions: Vec<(PathBuf, u64)>,
+    pub outcome: Option<Result<ActionOutcome, String>>,
+}
+
+/// Updates to run for one event: each action's update at a place, and
+/// the key the results are for.
+pub struct UpdateJob {
+    pub key: u64,
+    pub source: EventSource,
+    pub actions: Vec<(Action, ActionPlace, UpdateFn)>,
+    pub wake: Box<dyn Fn() + Send>,
+}
+
+impl UpdateJob {
+    /// Whether it updates every (action, place) `other` does, so running
+    /// it makes `other` needless.
+    fn covers(&self, other: &UpdateJob) -> bool {
+        other
+            .actions
+            .iter()
+            .all(|(a, p, _)| self.actions.iter().any(|(b, q, _)| a == b && p == q))
+    }
+}
+
+/// A finished update: (action, place, key, presentation).
+pub type Updated = (Action, ActionPlace, u64, Presentation);
 
 /// Annotators' styles for a file: what they were made for, and the styled
 /// rows.
@@ -174,6 +356,11 @@ pub struct AnnotateJob {
 pub struct Runner {
     /// A finished action: (path, version, outcome).
     pub acted: Arc<Mutex<Vec<Acted>>>,
+    /// Finished updates.
+    pub updated: Arc<Mutex<Vec<Updated>>>,
+    /// The updates' thread, started on first use: it takes the latest
+    /// job, dropping any it hasn't started.
+    updater: Option<std::sync::mpsc::Sender<UpdateJob>>,
     /// Per editor, the (text version, theme generation) last annotated.
     annotated_for: std::collections::HashMap<oxide_ui::kit::WidgetId, AnnotatedFor>,
     annotating: Arc<Mutex<bool>>,
@@ -323,25 +510,101 @@ impl Runner {
     }
 
     /// Run `action` on `context` (the file at `version`).
+    /// Run `action` for `source` on a worker: its update first (as
+    /// IntelliJ does before performing), then the action if that leaves it
+    /// enabled and shown. `versions` are the open files' text versions.
     pub fn run_action(
         &self,
         action: &ActionContribution,
-        context: ActionContext,
-        version: u64,
+        source: EventSource,
+        versions: Vec<(PathBuf, u64)>,
         wake: impl Fn() + Send + 'static,
     ) {
-        let (run, out) = (action.run.clone(), self.acted.clone());
+        let (run, update, out) = (
+            action.run.clone(),
+            action.update.clone(),
+            self.acted.clone(),
+        );
+        let title = action.title.clone();
         std::thread::Builder::new()
             .name("plugin action".into())
             .spawn(move || {
-                let path = context.path.clone();
-                let r = run(context);
+                let event = source.event();
+                let on = update
+                    .as_ref()
+                    .is_none_or(|u| u(&event).is_ok_and(|p| p.enabled && p.visible));
+                let outcome = on.then(|| run(&event));
                 if let Ok(mut o) = out.lock() {
-                    o.push((path, version, r));
+                    o.push(Acted {
+                        title,
+                        event,
+                        versions,
+                        outcome,
+                    });
                 }
                 wake();
             })
             .ok();
+    }
+
+    /// Run `job`'s updates on the updates' thread. A job not started yet
+    /// is dropped for a newer one that covers all of its (action, place)
+    /// pairs; one for other places (a popup's, the editor's) still runs.
+    pub fn update(&mut self, job: UpdateJob) {
+        let job = match &self.updater {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => return,
+                Err(e) => e.0,
+            },
+            None => job,
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<UpdateJob>();
+        let out = self.updated.clone();
+        let started = std::thread::Builder::new()
+            .name("plugin action updates".into())
+            .spawn(move || {
+                let mut queue: Vec<UpdateJob> = Vec::new();
+                loop {
+                    if queue.is_empty() {
+                        match rx.recv() {
+                            Ok(job) => queue.push(job),
+                            Err(_) => break,
+                        }
+                    }
+                    while let Ok(newer) = rx.try_recv() {
+                        queue.retain(|old| !newer.covers(old));
+                        queue.push(newer);
+                    }
+                    let job = queue.remove(0);
+                    let mut event = job.source.event();
+                    let done: Vec<Updated> = job
+                        .actions
+                        .iter()
+                        .map(|(a, place, u)| {
+                            event.place = *place;
+                            // An update that fails leaves its action
+                            // disabled, not hidden: its title still says
+                            // it's there.
+                            let p = u(&event).unwrap_or_else(|e| {
+                                eprintln!("{}: update: {e}", a.as_str());
+                                Presentation {
+                                    enabled: false,
+                                    ..Presentation::default()
+                                }
+                            });
+                            (a.clone(), *place, job.key, p)
+                        })
+                        .collect();
+                    if let Ok(mut o) = out.lock() {
+                        o.extend(done);
+                    }
+                    (job.wake)();
+                }
+            });
+        if started.is_ok() {
+            let _ = tx.send(job);
+            self.updater = Some(tx);
+        }
     }
 }
 
@@ -674,34 +937,136 @@ mod tests {
         );
     }
 
+    /// An action runs on a worker for its event, after its update; one
+    /// its update turns off doesn't run.
     #[test]
-    fn actions_run_and_report() {
+    fn actions_run_after_their_update() {
         let a = ActionContribution {
             action: Action::new("plugin.test.upper"),
             title: "Upper".into(),
             keys: None,
             menu: MenuPlace::Code,
+            places: vec![ActionPlace::EditorPopup],
+            icon: None,
             extensions: Vec::new(),
-            run: Arc::new(|c| {
+            // Enabled with a selection.
+            update: Some(Arc::new(|e: &ActionEvent| {
+                Ok(Presentation {
+                    enabled: e.carets.iter().any(|c| !c.selection.is_empty()),
+                    ..Presentation::default()
+                })
+            })),
+            run: Arc::new(|e: &ActionEvent| {
+                let f = e.file.as_ref().unwrap();
+                let text = f.text.as_deref().unwrap();
+                let r = e.carets[0].selection.clone();
                 Ok(ActionOutcome {
-                    edits: vec![(c.selection.clone(), c.text[c.selection].to_uppercase())],
-                    message: None,
+                    edits: vec![(f.path.clone(), vec![(r.clone(), text[r].to_uppercase())])],
+                    ..Default::default()
                 })
             }),
         };
+        let source = |sel: Range<usize>| EventSource {
+            place: ActionPlace::EditorPopup,
+            root: "/p".into(),
+            file: Some(("/p/a.txt".into(), oxide_syntax::Rope::from_str("hello"))),
+            language: String::new(),
+            carets: vec![Caret {
+                offset: sel.end,
+                selection: sel,
+            }],
+            selected: Vec::new(),
+            stamps: Vec::new(),
+        };
         let r = Runner::default();
-        r.run_action(
-            &a,
-            ActionContext {
-                path: "/p/a.txt".into(),
-                text: "hello".into(),
-                selection: 0..2,
-            },
-            7,
-            || {},
-        );
+        r.run_action(&a, source(0..2), vec![("/p/a.txt".into(), 7)], || {});
         let got = wait_for(&r.acted);
-        assert_eq!(got[0].1, 7);
-        assert_eq!(got[0].2.as_ref().unwrap().edits, [(0..2, "HE".to_string())]);
+        assert_eq!(got[0].versions, [("/p/a.txt".into(), 7)]);
+        assert_eq!(
+            got[0].event.file.as_ref().unwrap().text.as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            got[0].outcome.as_ref().unwrap().as_ref().unwrap().edits,
+            [("/p/a.txt".into(), vec![(0..2, "HE".to_string())])]
+        );
+        r.run_action(&a, source(1..1), Vec::new(), || {});
+        let got = wait_for(&r.acted);
+        assert!(got[0].outcome.is_none());
+    }
+
+    /// Updates run on their own thread, each at its place, the results
+    /// keyed by the event they were for.
+    #[test]
+    fn updates_come_back_keyed() {
+        let mut r = Runner::default();
+        let update: UpdateFn = Arc::new(|e: &ActionEvent| {
+            Ok(Presentation {
+                title: Some(format!("{:?}", e.place)),
+                ..Presentation::default()
+            })
+        });
+        let source = EventSource {
+            place: ActionPlace::MainMenu,
+            root: "/p".into(),
+            file: None,
+            language: String::new(),
+            carets: Vec::new(),
+            selected: Vec::new(),
+            stamps: Vec::new(),
+        };
+        let a = Action::new("plugin.test.a");
+        r.update(UpdateJob {
+            key: 42,
+            source,
+            actions: vec![
+                (a.clone(), ActionPlace::MainMenu, update.clone()),
+                (a.clone(), ActionPlace::MainToolbar, update),
+            ],
+            wake: Box::new(|| {}),
+        });
+        let mut got = Vec::new();
+        for _ in 0..500 {
+            got.extend(r.updated.lock().unwrap().drain(..));
+            if got.len() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].1, ActionPlace::MainToolbar);
+        assert_eq!(got[1].2, 42);
+        assert_eq!(got[1].3.title.as_deref(), Some("MainToolbar"));
+    }
+
+    /// A queued update is dropped only for a newer one doing all its work:
+    /// the editor's isn't for a popup's.
+    #[test]
+    fn a_newer_update_replaces_only_what_it_covers() {
+        let update: UpdateFn = Arc::new(|_: &ActionEvent| Ok(Presentation::default()));
+        let a = Action::new("plugin.test.a");
+        let job = |places: &[ActionPlace]| UpdateJob {
+            key: 1,
+            source: EventSource {
+                place: ActionPlace::MainMenu,
+                root: "/p".into(),
+                file: None,
+                language: String::new(),
+                carets: Vec::new(),
+                selected: Vec::new(),
+                stamps: Vec::new(),
+            },
+            actions: places
+                .iter()
+                .map(|p| (a.clone(), *p, update.clone()))
+                .collect(),
+            wake: Box::new(|| {}),
+        };
+        let editor = job(&[ActionPlace::MainMenu, ActionPlace::EditorPopup]);
+        let popup = job(&[ActionPlace::ProjectViewPopup]);
+        assert!(!popup.covers(&editor));
+        assert!(!editor.covers(&popup));
+        assert!(editor.covers(&job(&[ActionPlace::EditorPopup])));
+        assert!(editor.covers(&job(&[ActionPlace::MainMenu, ActionPlace::EditorPopup])));
     }
 }

@@ -4,7 +4,8 @@ members = ["crates/*", "spikes/*", "xtask"]
 # Plugins build for wasm32-wasip2 in their own workspaces; fixtures are
 # sample projects for measurements.
 # grammar-wasm-spike: its own workspace (tree-sitter's `wasm` feature, D-373).
-exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike"]
+# oxide-companion-proto/fuzz: its own workspace (cargo-fuzz, nightly).
+exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike", "crates/oxide-companion-proto/fuzz"]
 
 [workspace.package]
 version = "0.2.5"

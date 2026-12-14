@@ -182,10 +182,11 @@ impl PluginManager for Manager {
         // What was moved is the install asked about only if it's that
         // install (its token) and says what its row said: the same id and
         // version, or, its manifest broken, still broken.
-        let moved = crate::Manifest::parse(
-            &std::fs::read_to_string(aside.join("plugin.toml")).unwrap_or_default(),
-        );
-        let same = install_identity(&aside) == info.installed
+        // Its identity is of this manifest's text, read once: the row's
+        // was of the text it showed.
+        let text = std::fs::read_to_string(aside.join("plugin.toml")).unwrap_or_default();
+        let moved = crate::Manifest::parse(&text);
+        let same = install_identity(&aside, &text) == info.installed
             && match moved {
                 Ok(m) => m.id == id && m.version == info.version,
                 Err(_) => info.version.is_empty(),
@@ -236,23 +237,37 @@ fn new_install_token() -> String {
     format!("{}-{nanos}-{n}", std::process::id())
 }
 
-/// Which install the plugin in `dir` is: its install token, else (one
-/// installed before tokens, or by hand) when its manifest was written.
-pub(crate) fn install_identity(dir: &Path) -> Option<String> {
-    if let Some(t) = read_mark(&dir.join(INSTALL_MARK)) {
-        return Some(t);
-    }
-    let t = std::fs::metadata(dir.join("plugin.toml"))
-        .and_then(|m| m.modified())
-        .ok()?;
-    // Before 1970 too: the sign is kept, so no two times are the same.
-    Some(match t.duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => format!("written {}.{:09}", d.as_secs(), d.subsec_nanos()),
-        Err(e) => {
-            let d = e.duration();
-            format!("written -{}.{:09}", d.as_secs(), d.subsec_nanos())
+/// Which install the plugin in `dir` is, with `manifest` the text of its
+/// `plugin.toml` as it was read (empty if it couldn't be): its install
+/// token, else (one installed before tokens, or by hand) when its manifest
+/// was written, and a hash of that text. The token and the text are two
+/// reads, which a reinstall can come between; with the text in the
+/// identity, a row pairing one install's token with another's manifest
+/// matches no install whose manifest differs, so Remove refuses it.
+pub(crate) fn install_identity(dir: &Path, manifest: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let which = match read_mark(&dir.join(INSTALL_MARK)) {
+        Some(t) => t,
+        None => {
+            let t = std::fs::metadata(dir.join("plugin.toml"))
+                .and_then(|m| m.modified())
+                .ok()?;
+            // Before 1970 too: the sign is kept, so no two times are the
+            // same.
+            match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => format!("written {}.{:09}", d.as_secs(), d.subsec_nanos()),
+                Err(e) => {
+                    let d = e.duration();
+                    format!("written -{}.{:09}", d.as_secs(), d.subsec_nanos())
+                }
+            }
         }
-    })
+    };
+    // Compared only within this process (never saved), so std's hasher,
+    // the same in every run of one build, is enough.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    manifest.hash(&mut h);
+    Some(format!("{which} {:016x}", h.finish()))
 }
 
 /// The longest install marker read: a token is far shorter.
@@ -417,9 +432,9 @@ pub(crate) const STAGING: &str = ".installing-";
 /// The most an icon may be: far more than any toolbar-sized SVG needs.
 const ICON_LIMIT: u64 = 256 * 1024;
 
-/// A plugin's icon, `None` (the generic icon) unless it's a file inside the
+/// A plugin's icon or an action's, `None` (the generic icon) unless it's a file inside the
 /// plugin's folder once links are followed, and no bigger than `ICON_LIMIT`.
-fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_icon(dir: &Path, icon: &str) -> Option<Vec<u8>> {
     let folder = dir.canonicalize().ok()?;
     let path = dir.join(icon).canonicalize().ok()?;
     if !path.starts_with(&folder) || !path.metadata().ok()?.is_file() {
@@ -541,7 +556,7 @@ mod tests {
         // Too long to be a marker: the manifest's time is used.
         std::fs::write(dir.join("demo").join(INSTALL_MARK), "9".repeat(200)).unwrap();
         assert!(
-            install_identity(&dir.join("demo"))
+            install_identity(&dir.join("demo"), "")
                 .unwrap()
                 .starts_with("written ")
         );
@@ -552,7 +567,7 @@ mod tests {
             let c = std::ffi::CString::new(mark.to_str().unwrap()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
             assert!(
-                install_identity(&dir.join("demo"))
+                install_identity(&dir.join("demo"), "")
                     .unwrap()
                     .starts_with("written ")
             );
@@ -595,7 +610,39 @@ mod tests {
         std::fs::write(plugin.join(INSTALL_MARK), "1-1-1").unwrap();
         let found = discover(std::slice::from_ref(&dir), &State::default());
         std::fs::write(plugin.join(INSTALL_MARK), "2-2-2").unwrap();
-        assert_eq!(found[0].installed.as_deref(), Some("1-1-1"));
+        assert!(found[0].installed.as_deref().unwrap().starts_with("1-1-1 "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A row that paired one install's token with another install's
+    /// manifest (a reinstall between the two reads; same id and version,
+    /// other text) isn't the install there now: Remove refuses it and
+    /// leaves the plugin.
+    #[test]
+    fn a_row_mixing_two_installs_is_refused() {
+        let dir = std::env::temp_dir().join(format!("oxide-row-mix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = dir.join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.toml"), MANIFEST).unwrap();
+        std::fs::write(plugin.join(INSTALL_MARK), "1-1-1").unwrap();
+        let other = format!("{MANIFEST}description = \"another build\"\n");
+        let row = install_identity(&plugin, &other);
+        assert_ne!(row, install_identity(&plugin, MANIFEST));
+        let m = Manager {
+            dir: Some(dir.clone()),
+            ..Manager::default()
+        };
+        let err = m
+            .remove("demo", &|p: &PluginInfo| p.installed == row)
+            .unwrap_err();
+        assert_eq!(err, oxide_workbench::plugins_page::CHANGED);
+        assert!(plugin.join("plugin.toml").is_file());
+        // The row of what's there is removed.
+        let now = install_identity(&plugin, MANIFEST);
+        m.remove("demo", &|p: &PluginInfo| p.installed == now)
+            .unwrap();
+        assert!(!plugin.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -613,12 +660,12 @@ mod tests {
                 .open(dir.join("plugin.toml"))
                 .unwrap();
             f.set_modified(t).unwrap();
-            install_identity(&dir).unwrap()
+            install_identity(&dir, "").unwrap()
         };
         let s = std::time::Duration::from_secs;
         let e = std::time::UNIX_EPOCH;
         let ids = [at(e - s(2)), at(e - s(1)), at(e + s(1))];
-        assert_eq!(ids[0], "written -2.000000000");
+        assert!(ids[0].starts_with("written -2.000000000 "));
         assert_ne!(ids[0], ids[1]);
         assert_ne!(ids[1], ids[2]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -857,7 +904,7 @@ mod tests {
         let plugins = discover(&[PathBuf::from("../../plugins")], &State::default());
         let by = |id: &str| summary(plugins.iter().find(|p| p.id() == id).unwrap());
         assert_eq!(by("zig"), "Zig language, with zls");
-        assert_eq!(by("text-tools"), "1 inspection · 2 actions");
+        assert_eq!(by("text-tools"), "1 inspection · 4 actions");
         assert_eq!(by("rainbow-brackets"), "1 annotator");
     }
 }

@@ -14,6 +14,15 @@ use oxide_ui::kit::{WidgetId, WidgetTree};
 use crate::inspections::{Fix, FixAction, Level};
 use crate::{CtxCommand, Workbench, intentions, language};
 
+/// A big text's suppression comments are still being found on a worker
+/// (D-715), so its problems can't be fixed in bulk yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SuppressionsPending;
+
+/// The longest a Fix All waits for a big file's suppression comments and
+/// its own inspections of the text (D-1797190759).
+pub(crate) const FIX_ALL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// An inspection command chosen in ⌥⏎.
 #[derive(Clone)]
 pub(crate) enum InspectionCommand {
@@ -286,13 +295,40 @@ impl Workbench {
             return;
         };
         let version = e.buffer.version();
-        if let Some(n) = self.fix_local_all(tree, editor, version, id) {
-            self.notice = Some(match n {
-                0 => "No fixes to apply".to_string(),
-                1 => "Fixed 1 problem".to_string(),
-                n => format!("Fixed {n} problems"),
-            });
-            return;
+        match self.fix_local_all(tree, editor, None, version, id) {
+            Ok(Some(n)) => {
+                self.notice = Some(match n {
+                    0 => "No fixes to apply".to_string(),
+                    1 => "Fixed 1 problem".to_string(),
+                    n => format!("Fixed {n} problems"),
+                });
+                return;
+            }
+            // Asked again when they're in (`fix_all_when_suppressions_in`).
+            Err(SuppressionsPending) => {
+                let path = self.path_of(editor);
+                // One waits at a time: an earlier one is canceled, and
+                // says so.
+                let replaced = self
+                    .fix_all_waiting
+                    .take()
+                    .is_some_and(|(e, i, ..)| e != editor || i != id);
+                let since = std::time::Instant::now();
+                self.fix_all_waiting = path.map(|p| (editor, id.to_string(), p, since));
+                // A frame at its deadline, should nothing else come.
+                tree.invalidate_at(
+                    oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                    since + FIX_ALL_WAIT,
+                );
+                self.notice = Some(if replaced {
+                    "The earlier Fix all was canceled; reading this file's noinspection comments first…"
+                        .into()
+                } else {
+                    "Reading the file's noinspection comments first…".into()
+                });
+                return;
+            }
+            Ok(None) => {}
         }
         let Some(path) = self.path_of(editor) else {
             return;
@@ -313,16 +349,48 @@ impl Workbench {
     /// A local inspection's problems in `editor` all fixed (each one's
     /// first fix that edits, leaving out overlaps), as one edit: how many,
     /// or `None` when it has none there (D-713: Code Cleanup's too).
+    /// `path` is the editor's file when the caller knows it (Code
+    /// Cleanup's hidden editors, which `path_of` doesn't find); else it's
+    /// looked up.
     pub(crate) fn fix_local_all(
         &mut self,
         tree: &mut WidgetTree,
         editor: WidgetId,
+        path: Option<&std::path::Path>,
         version: u64,
         id: &str,
-    ) -> Option<usize> {
-        let local = self.local_runner.all_of(editor, version, id);
+    ) -> Result<Option<usize>, SuppressionsPending> {
+        let mut local = self.local_runner.all_of(editor, version, id);
+        // Not those a `noinspection` comment suppresses: only what the
+        // editor and Problems show is fixed (as `analysis::resolve` drops
+        // them, and a server's Fix all takes only those shown). The
+        // suppressor looks for the comments in the whole text (a marker
+        // may straddle the rope's chunks) and is cached by it.
+        if !local.is_empty()
+            && let Some(path) = path
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.path_of(editor))
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && e.buffer.version() == version
+        {
+            let rope = e.buffer.rope().clone();
+            // A big text's are found on a worker (D-715): until they're
+            // in, nothing is fixed (not by an older text's).
+            let later = self.analysis.resuppress_later(&path);
+            let Some(s) = self
+                .analysis
+                .resolver
+                .suppressor_exact(&path, &rope, |w| w == id, later)
+            else {
+                return Err(SuppressionsPending);
+            };
+            local.retain(|lf| {
+                let line = rope.byte_to_line(lf.range.start.min(rope.len_bytes()));
+                !s.suppressed(line, id)
+            });
+        }
         if local.is_empty() {
-            return None;
+            return Ok(None);
         }
         // Fixes that ask (a typo's word) aren't applied in bulk (D-717).
         if self
@@ -332,7 +400,7 @@ impl Workbench {
             .get(id)
             .is_some_and(|d| !d.batch)
         {
-            return Some(0);
+            return Ok(Some(0));
         }
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         let mut n = 0;
@@ -345,24 +413,71 @@ impl Workbench {
             else {
                 continue;
             };
-            if ed.iter().any(|(r, _)| {
-                edits
-                    .iter()
-                    .any(|(o, _)| r.start < o.end && o.start < r.end)
-            }) {
+            if ed
+                .iter()
+                .any(|(r, _)| edits.iter().any(|(o, _)| clash(r, o)))
+            {
                 continue;
             }
             edits.extend(ed.iter().cloned());
             n += 1;
         }
         if n == 0 {
-            return Some(0);
+            return Ok(Some(0));
         }
         edits.sort_by_key(|(r, _)| r.start);
         if self.apply_byte_edits(tree, editor, version, "Fix all", edits) {
-            Some(n)
+            Ok(Some(n))
         } else {
-            Some(0)
+            Ok(Some(0))
+        }
+    }
+
+    /// A Fix All that waited for a big file's suppression comments (D-715):
+    /// run once the worker finding them is done (it wakes the window), on
+    /// the text as it is then. Given up if the editor closed, or its file
+    /// moved meanwhile: what was found for the old path isn't the new
+    /// one's (a fix may depend on where the file is).
+    pub(crate) fn fix_all_when_suppressions_in(&mut self, tree: &mut WidgetTree) {
+        let Some((editor, _, asked, since)) = &self.fix_all_waiting else {
+            return;
+        };
+        // Bounded: with no inspections coming (Power Save Mode), or a
+        // worker that never answers, it's canceled.
+        if since.elapsed() >= FIX_ALL_WAIT {
+            self.fix_all_waiting = None;
+            self.notice =
+                Some("Fix all was canceled: the file's inspections weren't ready in time".into());
+            return;
+        }
+        let Some(path) = self.path_of(*editor) else {
+            self.fix_all_waiting = None;
+            return;
+        };
+        if path != *asked {
+            self.fix_all_waiting = None;
+            self.notice = Some("The file moved, so Fix all was canceled".into());
+            return;
+        }
+        if self.analysis.resolver.finding_suppressions(&path) {
+            return;
+        }
+        // The text edited meanwhile: its own inspections' results for it
+        // first (none yet isn't none found). Their run wakes the window.
+        let editor = *editor;
+        if self.local_runner.inspects(&path) && !self.local_runner.current(tree, editor) {
+            return;
+        }
+        if let Some((editor, id, _, since)) = self.fix_all_waiting.take() {
+            self.fix_all(tree, editor, &id);
+            // Waiting again (the text changed): still from when it was
+            // asked, so the deadline holds.
+            if let Some(w) = self.fix_all_waiting.as_mut()
+                && w.0 == editor
+                && w.1 == id
+            {
+                w.3 = since;
+            }
         }
     }
 
@@ -454,6 +569,14 @@ pub(crate) fn choose_fixes(
             }
         })
         .collect()
+}
+
+/// Whether two fixes' edits can't be applied together: they overlap, or
+/// start at one place (applied together, an insertion there and a
+/// replacement from there would replace the inserted text). As
+/// [`merge_fixes`] has it for a server's.
+fn clash(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start == b.start || a.start < b.end && b.start < a.end
 }
 
 /// Fix All's choice per problem ([`choose_fixes`]), merged into one edit
@@ -579,6 +702,18 @@ mod tests {
             merge_fixes(&[vec![action("Remove", 1, false)]]).unwrap().1,
             1
         );
+    }
+
+    #[test]
+    fn local_fixes_clash_when_they_overlap_or_share_a_start() {
+        // An insertion at 0 and a replacement of 0..1, from two findings.
+        assert!(clash(&(0..0), &(0..1)));
+        assert!(clash(&(0..1), &(0..0)));
+        assert!(clash(&(2..2), &(2..2)));
+        assert!(clash(&(0..3), &(1..2)));
+        // Touching isn't clashing.
+        assert!(!clash(&(0..1), &(1..2)));
+        assert!(!clash(&(0..1), &(1..1)));
     }
 
     #[test]

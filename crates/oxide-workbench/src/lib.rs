@@ -76,6 +76,7 @@ mod editorconfig;
 mod editors;
 pub mod endpoints_window;
 mod errors_dialog;
+mod extension_actions;
 pub mod extensions;
 mod external_diff;
 mod external_format;
@@ -1129,6 +1130,9 @@ pub(crate) enum CtxAct {
     /// The highlighting level for an editor's file (S19).
     ProblemLevel(WidgetId, oxide_editor::ProblemLevel),
     Action(Action),
+    /// A contributed action from a context menu (D-1797089937): where,
+    /// and the Project view's selection for its menu.
+    ExtensionAction(Action, extensions::ActionPlace, Vec<PathBuf>),
     /// An editor toolbar's choice (D-803): the file, the option, and
     /// the toolbar's item it's for.
     ToolbarChoice(PathBuf, String, usize),
@@ -3554,6 +3558,9 @@ pub struct Workbench {
     /// Plugins' inspections and actions (D-380), and their runner.
     extensions: std::sync::Arc<extensions::Extensions>,
     runner: extensions::Runner,
+    /// Contributed actions' updates, and a context menu waiting for them
+    /// (D-1797089937).
+    action_states: extension_actions::ActionStates,
     /// The keymap before overrides, the actions it can show, the overrides
     /// applied to the window's keymap, and the Keymap page while it shows
     /// (D-162).
@@ -3584,6 +3591,9 @@ pub struct Workbench {
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
+    /// Fix All (editor, inspection, the file's path then) waiting for a
+    /// big file's suppression comments to be found (D-715).
+    fix_all_waiting: Option<(WidgetId, String, PathBuf, std::time::Instant)>,
 }
 
 fn column(grow: bool) -> Style {
@@ -5581,6 +5591,7 @@ impl Workbench {
             sounds: Default::default(),
             extensions: Default::default(),
             runner: Default::default(),
+            action_states: Default::default(),
             keymap_data: None,
             keymap_applied: None,
             keymap_page: None,
@@ -5600,6 +5611,7 @@ impl Workbench {
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
             notice: None,
+            fix_all_waiting: None,
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -6959,10 +6971,11 @@ impl Workbench {
             self.ask_intentions(tree, editor, Ask::Context { asked });
         }
         if let Some((editor, r)) = self.pending_refactor.take() {
-            if self.analysis.code_actions(tree, editor) {
-                self.ask_intentions(tree, editor, Ask::Refactor(r));
-            } else {
-                self.notice = Some("No language server for this file".into());
+            // Generate waits a moment for its contributed actions' updates
+            // for the caret as it is now, as a context menu does
+            // (D-1797089937); then it's asked as below.
+            if r != intentions::Refactoring::Generate || !self.generate_waits(tree, editor) {
+                self.ask_refactor_now(tree, editor, r);
             }
         }
         if let Some(editor) = self.pending_rename.take()
@@ -8322,6 +8335,47 @@ impl Workbench {
     /// with what OxIDE does: New ▸, Copy Path/Reference…, Rename…,
     /// Delete…, Open In ▸.
     fn show_project_menu(&mut self, tree: &mut WidgetTree, path: &Path, at: (f32, f32)) {
+        // Contributed actions' updates first, a moment at most
+        // (D-1797089937).
+        let place = extensions::ActionPlace::ProjectViewPopup;
+        if self
+            .extensions
+            .actions
+            .iter()
+            .any(|a| a.places.contains(&place))
+        {
+            let files = self.project_menu_files(tree, path);
+            let (source, versions) = self.project_event(tree, &files);
+            let menu = extension_actions::MenuKind::Project(path.to_path_buf());
+            if self.menu_waits(tree, menu, place, source, &versions, at) {
+                return;
+            }
+        }
+        self.show_project_menu_now(tree, path, at);
+    }
+
+    /// The files a Project view menu on `path` is for: the tree's
+    /// selection if `path` is in it, else `path` (D-251).
+    fn project_menu_files(&self, tree: &mut WidgetTree, path: &Path) -> Vec<PathBuf> {
+        let selected = self.project_tree_view(tree).map_or_else(Vec::new, |id| {
+            tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
+                .map(|v| v.selected_paths())
+                .unwrap_or_default()
+        });
+        if selected.iter().any(|p| p == path) {
+            selected
+        } else {
+            vec![path.to_path_buf()]
+        }
+    }
+
+    /// The Project view's menu, now.
+    pub(crate) fn show_project_menu_now(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        at: (f32, f32),
+    ) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
         let dir = if path.is_dir() {
             path.to_path_buf()
@@ -8334,16 +8388,7 @@ impl Workbench {
         let scratch_root = self.scratches.dir().is_some_and(|d| d == path);
         let is_root = path == self.root_dir || scratch_root;
         // The tree's selection, if this row is in it (D-251).
-        let selected = self.project_tree_view(tree).map_or_else(Vec::new, |id| {
-            tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
-                .map(|v| v.selected_paths())
-                .unwrap_or_default()
-        });
-        let files = if selected.iter().any(|p| p == path) {
-            selected
-        } else {
-            vec![path.to_path_buf()]
-        };
+        let files = self.project_menu_files(tree, path);
         let one = files.len() == 1;
         let mut acts: Vec<CtxAct> = Vec::new();
         let mut entries: Vec<MenuEntry> = Vec::new();
@@ -8656,6 +8701,12 @@ impl Workbench {
             entries.push(MenuEntry::Separator);
             entries.extend(tools);
         }
+        // Contributed actions on the selection (D-1797089937).
+        let (source, versions) = self.project_event(tree, &files);
+        let key = source.key(&versions);
+        let place = extensions::ActionPlace::ProjectViewPopup;
+        let rows = self.action_rows(place, &source, key, &files);
+        Self::push_action_rows(&mut entries, &mut acts, rows);
         // Mark Directory as ▸ (D-382), for a folder other than the root.
         if path.is_dir() && !is_root && !self.scratches.holds(path) {
             entries.push(MenuEntry::Separator);
@@ -8751,6 +8802,31 @@ impl Workbench {
     /// The editor's menu (D-244), IntelliJ's with what OxIDE does; rows
     /// greyed when their action doesn't apply here.
     fn show_editor_menu(&mut self, tree: &mut WidgetTree, path: &Path, at: (f32, f32)) {
+        // Contributed actions' updates first, a moment at most
+        // (D-1797089937).
+        let place = extensions::ActionPlace::EditorPopup;
+        if self
+            .extensions
+            .actions
+            .iter()
+            .any(|a| a.places.contains(&place))
+        {
+            let (source, versions) = self.editor_event(tree, place);
+            let menu = extension_actions::MenuKind::Editor(path.to_path_buf());
+            if self.menu_waits(tree, menu, place, source, &versions, at) {
+                return;
+            }
+        }
+        self.show_editor_menu_now(tree, path, at);
+    }
+
+    /// The editor's menu, now.
+    pub(crate) fn show_editor_menu_now(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        at: (f32, f32),
+    ) {
         use oxide_ui::kit::actions as a;
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
         let mut acts: Vec<CtxAct> = Vec::new();
@@ -8931,7 +9007,34 @@ impl Workbench {
             entries.push(MenuEntry::Separator);
             entries.extend(tools);
         }
+        // Contributed actions (D-1797089937).
+        let (source, versions) = self.editor_event(tree, extensions::ActionPlace::EditorPopup);
+        let key = source.key(&versions);
+        let rows = self.action_rows(extensions::ActionPlace::EditorPopup, &source, key, &[]);
+        Self::push_action_rows(&mut entries, &mut acts, rows);
         self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// Contributed actions' rows at the end of a context menu, after a
+    /// separator.
+    fn push_action_rows(
+        entries: &mut Vec<oxide_ui::kit::widgets::MenuEntry>,
+        acts: &mut Vec<CtxAct>,
+        rows: Vec<extension_actions::ActionRow>,
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        if rows.is_empty() {
+            return;
+        }
+        entries.push(MenuEntry::Separator);
+        for r in rows {
+            acts.push(r.act);
+            let mut row = MenuRow::new(&r.title, acts.len() - 1).enabled(r.enabled);
+            if let Some(icon) = &r.icon {
+                row = row.icon(icon);
+            }
+            entries.push(row.into());
+        }
     }
 
     /// A table marker clicked in a text editor (D-1092, D-1095), as
@@ -9351,6 +9454,9 @@ impl Workbench {
                 if tree.perform_action(&a).is_none() {
                     self.perform_action_without_cx(tree, &a);
                 }
+            }
+            CtxAct::ExtensionAction(a, place, files) => {
+                self.run_extension_action(tree, &a, place, &files);
             }
             // A language's editor command on a file from the Project
             // view (S22: Share in Playground): opened, then run on it.
@@ -13450,6 +13556,7 @@ impl Workbench {
         if !self.cleanup_fixes(tree) {
             self.finish_fix_all(tree);
         }
+        self.fix_all_when_suppressions_in(tree);
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -13656,6 +13763,18 @@ impl Workbench {
 
     /// Apply a language server's edit across files (D-095).
     fn apply_edit(&mut self, tree: &mut WidgetTree, edit: &oxide_lsp::WorkspaceEdit) {
+        if let Err(msg) = self.try_apply_edit(tree, edit) {
+            self.notice = Some(msg);
+        }
+    }
+
+    /// [`Workbench::apply_edit`], saying why nothing was changed if it
+    /// wasn't.
+    fn try_apply_edit(
+        &mut self,
+        tree: &mut WidgetTree,
+        edit: &oxide_lsp::WorkspaceEdit,
+    ) -> Result<(), String> {
         // All in one other file: open it, change it there, show the change.
         let active = self.editors.active().map(|d| d.path.clone());
         let go_to = workspace_edit::elsewhere(edit, active.as_deref())
@@ -13697,8 +13816,9 @@ impl Workbench {
                     tree.invalidate(f);
                 }
             }
-            Err(msg) => self.notice = Some(msg),
+            Err(msg) => return Err(msg),
         }
+        Ok(())
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -13960,6 +14080,19 @@ impl Workbench {
             .to_string()
     }
 
+    /// Refactor This, Generate and the like, asked of the server and of
+    /// OxIDE's own: without a server, OxIDE's rows still come (a
+    /// language's refactorings, contributed Generate actions).
+    pub(crate) fn ask_refactor_now(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        r: intentions::Refactoring,
+    ) {
+        let asked = self.analysis.code_actions(tree, editor);
+        self.ask_intentions(tree, editor, Ask::Refactor(r, asked));
+    }
+
     /// Languages' abbreviations (S23: Emmet).
     pub fn set_abbreviations(&mut self, list: Vec<language::AbbreviationContribution>) {
         self.abbreviations = list;
@@ -13975,7 +14108,7 @@ impl Workbench {
     /// Unwrap/Remove's choices (D-507), in the same list. It shows once
     /// everything asked has answered.
     fn ask_intentions(&mut self, tree: &mut WidgetTree, editor: WidgetId, what: Ask) {
-        let asked = matches!(what, Ask::Context { asked: true } | Ask::Refactor(_));
+        let asked = matches!(what, Ask::Context { asked: true } | Ask::Refactor(_, true));
         let Some(path) = self.path_of(editor) else {
             return;
         };
@@ -14006,7 +14139,7 @@ impl Workbench {
                 finder.as_ref().and_then(|f| f.unwrap.clone()),
                 "Nothing to unwrap here",
             ),
-            Ask::Refactor(r) => (None, r.empty()),
+            Ask::Refactor(r, _) => (None, r.empty()),
             Ask::Surround => {
                 let templates = finder
                     .as_ref()
@@ -14034,7 +14167,7 @@ impl Workbench {
         }
         // Refactor This: the language's own refactorings that apply here
         // (S25: Extract Include File), before the server's.
-        if matches!(what, Ask::Refactor(intentions::Refactoring::This)) {
+        if matches!(what, Ask::Refactor(intentions::Refactoring::This, _)) {
             for (action, title) in self.commands.refactorings(&path) {
                 let Some(id) = self.commands.find(&action, &path) else {
                     continue;
@@ -14049,6 +14182,28 @@ impl Workbench {
                     tag: self.ctx_commands.len(),
                 });
                 self.ctx_commands.push(CtxCommand::EditorCommand(id));
+            }
+        }
+        // Generate's contributed actions (D-1797089937): those enabled
+        // here, as IntelliJ's Generate popup lists them.
+        if matches!(what, Ask::Refactor(intentions::Refactoring::Generate, _)) {
+            let place = extensions::ActionPlace::Generate;
+            let (source, versions) = self.editor_event(tree, place);
+            let key = source.key(&versions);
+            for r in self.action_rows(place, &source, key, &[]) {
+                let CtxAct::ExtensionAction(action, ..) = r.act else {
+                    continue;
+                };
+                if !r.enabled {
+                    continue;
+                }
+                commands.push(intentions::Command {
+                    title: r.title,
+                    icon: r.icon,
+                    preview: String::new(),
+                    tag: self.ctx_commands.len(),
+                });
+                self.ctx_commands.push(CtxCommand::ExtensionAction(action));
             }
         }
         // The inspections' fixes and options at the caret (D-710).
@@ -14095,7 +14250,9 @@ impl Workbench {
             && problem_commands.problems.is_empty()
         {
             self.notice = Some(match what {
-                Ask::Context { .. } => "No language server for this file".into(),
+                Ask::Context { .. } | Ask::Refactor(_, false) => {
+                    "No language server for this file".into()
+                }
                 _ => empty.into(),
             });
             return;
@@ -14154,7 +14311,7 @@ impl Workbench {
                 .unwrap_or_default(),
             empty,
             only: match what {
-                Ask::Refactor(r) => Some(r),
+                Ask::Refactor(r, _) => Some(r),
                 _ => None,
             },
             wanted: self.wanted_intention.take(),
@@ -16185,6 +16342,13 @@ impl Workbench {
                 run_widget::Click::Stop => {
                     self.perform_action_without_cx(tree, &run::STOP);
                 }
+                // A contributed action's button (D-1797089937).
+                run_widget::Click::Extra(i) => {
+                    if let Some(a) = self.action_states.toolbar.get(i).cloned() {
+                        let place = extensions::ActionPlace::MainToolbar;
+                        self.run_extension_action(tree, &a, place, &[]);
+                    }
+                }
             }
         }
         // A row's inline Run, Debug, Rerun or Stop (D-641), the list kept
@@ -17426,6 +17590,10 @@ impl Workbench {
             }
             Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
             Some(CtxCommand::EditorCommand(id)) => self.run_editor_command(tree, id, None),
+            Some(CtxCommand::ExtensionAction(a)) => {
+                let place = extensions::ActionPlace::Generate;
+                self.run_extension_action(tree, &a, place, &[]);
+            }
             Some(CtxCommand::EditFragment(editor)) => self.edit_fragment(tree, editor),
             Some(CtxCommand::AssignShortcut(title)) => self.assign_intention_shortcut(tree, &title),
             Some(CtxCommand::DisableIntention(key, title)) => {
@@ -23902,27 +24070,6 @@ impl Workbench {
                     .map_or(edit.items.len(), |i| i + 1);
                 edit.items.insert(at, MenuItem::Action(voice::VOICE_INPUT));
             }
-            // Plugins' actions in the Edit or Code menu (D-380).
-            for a in &self.extensions.actions {
-                let title = match a.menu {
-                    extensions::MenuPlace::Edit => "Edit",
-                    extensions::MenuPlace::Code => "Code",
-                    extensions::MenuPlace::None => continue,
-                };
-                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == title)
-                    && !m
-                        .items
-                        .iter()
-                        .any(|i| matches!(i, MenuItem::Action(x) if *x == a.action))
-                {
-                    if !m.items.iter().any(
-                        |i| matches!(i, MenuItem::Action(x) if x.as_str().starts_with("plugin.")),
-                    ) {
-                        m.items.push(MenuItem::Separator);
-                    }
-                    m.items.push(MenuItem::Action(a.action.clone()));
-                }
-            }
             // File › Local History (D-219).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
                 && !file
@@ -23964,6 +24111,29 @@ impl Workbench {
                         ],
                     ),
                 );
+            }
+            // Plugins' actions in the Edit, Code or Tools menu (D-380), after
+            // Tools is made.
+            for a in &self.extensions.actions {
+                let title = match a.menu {
+                    extensions::MenuPlace::Edit => "Edit",
+                    extensions::MenuPlace::Code => "Code",
+                    extensions::MenuPlace::Tools => "Tools",
+                    extensions::MenuPlace::None => continue,
+                };
+                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == title)
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(x) if *x == a.action))
+                {
+                    if !m.items.iter().any(
+                        |i| matches!(i, MenuItem::Action(x) if x.as_str().starts_with("plugin.")),
+                    ) {
+                        m.items.push(MenuItem::Separator);
+                    }
+                    m.items.push(MenuItem::Action(a.action.clone()));
+                }
             }
             if !bar.menus.iter().any(|m| m.title == "Git") {
                 let at = ["Tools", "Run"]
@@ -34983,44 +35153,6 @@ impl Workbench {
         self.inspections_dirty = true;
     }
 
-    /// Run a contributed action on the active file (D-380).
-    fn run_extension_action(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
-        let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) else {
-            return false;
-        };
-        let Some(d) = self.editors.active() else {
-            return true;
-        };
-        if !a.applies_to(&d.path) {
-            return true;
-        }
-        let path = d.path.clone();
-        let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) else {
-            return true;
-        };
-        let rope = e.buffer.rope().clone();
-        let sel = e
-            .buffer
-            .selections()
-            .first()
-            .copied()
-            .unwrap_or(oxide_text::Selection::caret(0));
-        let (a0, b0) = (sel.anchor.min(sel.head), sel.anchor.max(sel.head));
-        let context = extensions::ActionContext {
-            path,
-            text: rope.to_string(),
-            selection: rope.char_to_byte(a0)..rope.char_to_byte(b0),
-        };
-        let version = e.buffer.version();
-        let wake = self.waker.clone();
-        self.runner.run_action(a, context, version, move || {
-            if let Some(w) = &wake {
-                w.wake();
-            }
-        });
-        true
-    }
-
     /// Go to Declaration from a profile's own finder (D-720), on a worker,
     /// for a file it serves; whether one was asked.
     fn ask_definition_source(
@@ -35456,49 +35588,8 @@ impl Workbench {
             return;
         }
         self.run_annotators(tree);
-        let acted: Vec<_> = self
-            .runner
-            .acted
-            .lock()
-            .map(|mut v| v.drain(..).collect())
-            .unwrap_or_default();
-        for (path, version, outcome) in acted {
-            let outcome = match outcome {
-                Ok(o) => o,
-                Err(e) => {
-                    self.notice = Some(format!("The plugin's action failed: {e}"));
-                    continue;
-                }
-            };
-            let editor = self
-                .editors
-                .docs
-                .iter()
-                .find(|d| d.path == path)
-                .map(|d| d.editor);
-            let Some(e) = editor.and_then(|id| tree.get_mut_quiet::<EditorView>(id)) else {
-                continue;
-            };
-            if !outcome.edits.is_empty() {
-                if e.buffer.version() != version {
-                    self.notice =
-                        Some("The file changed while the action ran; nothing was changed".into());
-                    continue;
-                }
-                let rope = e.buffer.rope().clone();
-                let edits: Vec<(std::ops::Range<usize>, String)> = outcome
-                    .edits
-                    .into_iter()
-                    .map(|(r, t)| (rope.byte_to_char(r.start)..rope.byte_to_char(r.end), t))
-                    .collect();
-                for r in e.apply_edits_keeping_caret(edits) {
-                    tree.invalidate(r);
-                }
-            }
-            if let Some(m) = outcome.message {
-                self.notice = Some(m);
-            }
-        }
+        self.run_action_updates(tree);
+        self.apply_acted(tree);
     }
 
     /// New ▸'s kinds of file (D-426), from the languages.
@@ -35704,7 +35795,7 @@ impl Workbench {
             self.open_asked = true;
             return true;
         }
-        if self.run_extension_action(tree, action) {
+        if self.run_extension_action(tree, action, extensions::ActionPlace::MainMenu, &[]) {
             return true;
         }
         // File ▸ New Project…, Clone Repository… (D-376): the welcome
@@ -37469,7 +37560,7 @@ impl WindowDelegate for Workbench {
         }
         // A plugin's action, for the active file (D-380).
         if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
-            return self.editors.active().is_some_and(|d| a.applies_to(&d.path));
+            return self.extension_action_enabled(a);
         }
         (*action == DIFF_JUMP_TO_SOURCE
             && self
@@ -38728,6 +38819,8 @@ enum CtxCommand {
     EditorCommand(editor_commands::CommandId),
     /// Edit Code Fragment (S25) in this editor.
     EditFragment(WidgetId),
+    /// A contributed action from Generate (D-1797089937).
+    ExtensionAction(Action),
 }
 
 /// What a breakpoint's ⌥⏎ row does (S22).
@@ -38956,8 +39049,8 @@ enum Ask {
     },
     Surround,
     Unwrap,
-    /// A refactoring's actions (D-597), the server asked.
-    Refactor(intentions::Refactoring),
+    /// A refactoring's actions (D-597), and whether the server was asked.
+    Refactor(intentions::Refactoring, bool),
 }
 
 /// OxIDE's own intentions found on a worker: (editor, buffer version,
@@ -47745,7 +47838,7 @@ but your token has only been granted the: ['repo'] scopes."
         ];
         let ask = |wb: &mut Workbench, tree: &mut WidgetTree, r: Refactoring| {
             wb.notice = None;
-            wb.ask_intentions(tree, editor, Ask::Refactor(r));
+            wb.ask_intentions(tree, editor, Ask::Refactor(r, true));
             wb.analysis.actions_result = Some((editor, offered.clone()));
             wb.run_intentions(tree);
         };
@@ -47914,14 +48007,46 @@ but your token has only been granted the: ['repo'] scopes."
     /// Type Info, with their keys, and never among the tool windows.
     /// A Tools menu between Run and Git, with Save as Live Template, as
     /// IntelliJ's (D-629); installing twice adds it once.
+    ///
+    /// A plugin's action placed in Tools is there from the first install.
     #[test]
     fn tools_menu_sits_between_run_and_git() {
-        let (_tree, wb, _dir) = bench();
+        let (_tree, mut wb, _dir) = bench();
+        let tool = Action::new("plugin.test.tool");
+        wb.extensions = std::sync::Arc::new(extensions::Extensions {
+            actions: vec![extensions::ActionContribution {
+                action: tool.clone(),
+                title: "Tool".into(),
+                keys: None,
+                menu: extensions::MenuPlace::Tools,
+                places: Vec::new(),
+                icon: None,
+                extensions: Vec::new(),
+                update: None,
+                run: std::sync::Arc::new(|_: &extensions::ActionEvent| {
+                    Ok(extensions::ActionOutcome::default())
+                }),
+            }],
+            ..Default::default()
+        });
         let mut keymap = Keymap::default();
         let mut registry = ActionRegistry::default();
         let mut menu = Some(MenuBar::standard("OxIDE"));
         wb.install(&mut keymap, &mut registry, &mut menu);
+        // The plugin's action is in Tools from the first install.
+        let in_tools = |menu: &Option<MenuBar>| {
+            menu.as_ref()
+                .and_then(|b| b.menus.iter().find(|m| m.title == "Tools"))
+                .map_or(0, |m| {
+                    m.items
+                        .iter()
+                        .filter(|i| matches!(i, MenuItem::Action(a) if *a == tool))
+                        .count()
+                })
+        };
+        assert_eq!(in_tools(&menu), 1);
         wb.install(&mut keymap, &mut registry, &mut menu);
+        assert_eq!(in_tools(&menu), 1, "once");
         let bar = menu.unwrap();
         let titles: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
         let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
@@ -50396,6 +50521,140 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
     }
 
+    /// D-1797190759: Code Cleanup's hidden editors (which `path_of`
+    /// doesn't find) leave what a `noinspection` comment suppresses, and
+    /// Fix all finds a comment whose marker straddles the rope's chunks.
+    #[test]
+    fn cleanup_and_fix_all_leave_suppressed_problems() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "# noinspection shout\nalpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::Project,
+                tests: true,
+                profile: inspections::PROJECT_DEFAULT.into(),
+                only: None,
+                cleanup: true,
+                then_save: None,
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ALPHA\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "# noinspection shout\nalpha\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 1 problem fixed"));
+
+        // A first line long enough that a chunk ends inside its marker
+        // (and enough after it that the chunks aren't rebalanced).
+        let text = (0..4000)
+            .map(|k| {
+                format!(
+                    "#{} noinspection shout\nalpha\n{}",
+                    " ".repeat(k),
+                    "beta\n".repeat(1000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        std::fs::write(dir.join("d.txt"), &text).unwrap();
+        wb.open(&mut tree, &dir.join("d.txt")).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(
+            !e.buffer.rope().chunks().any(|c| c.contains("noinspection")),
+            "the marker isn't split in the editor's text"
+        );
+        assert!(!wb.local_runner.all_of(editor, version, "shout").is_empty());
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), text);
+
+        // A big text's comments are found on a worker (D-715): until
+        // they're in, nothing is fixed, then what they suppress stays.
+        let big = format!("# noinspection shout\nalpha\n{}", "beta\n".repeat(6000));
+        let path = dir.join("e.txt");
+        std::fs::write(&path, &big).unwrap();
+        wb.open(&mut tree, &path).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut done = false;
+        for _ in 0..500 {
+            let before = wb.analysis.resolver.finding_suppressions(&path);
+            let r = wb.fix_local_all(&mut tree, editor, None, version, "shout");
+            let after = wb.analysis.resolver.finding_suppressions(&path);
+            if before && after {
+                assert_eq!(r, Err(inspect::SuppressionsPending));
+            }
+            if let Ok(r) = r {
+                assert_eq!(r, None);
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done, "the worker found them");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), big);
+
+        // A Fix All waiting while the text is edited: its retry waits for
+        // the file's own inspections of the new text (none yet isn't none
+        // found), so it isn't used up on an empty list.
+        wb.fix_all_waiting = Some((
+            editor,
+            "shout".into(),
+            path.clone(),
+            std::time::Instant::now(),
+        ));
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("alpha\n");
+        assert!(!wb.local_runner.current(&mut tree, editor));
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_some(), "still waiting");
+        // Not for ever (Power Save Mode runs no inspections): past its
+        // deadline it's canceled, and says so.
+        if let Some(w) = wb.fix_all_waiting.as_mut() {
+            w.3 = std::time::Instant::now() - inspect::FIX_ALL_WAIT;
+        }
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_none());
+        assert!(wb.notice.as_deref().is_some_and(|n| n.contains("canceled")));
+    }
+
     /// D-718: Inspect Code's files are read on the worker and opened in
     /// hidden editors a few a frame (one in tests), not all in one frame.
     #[test]
@@ -50605,7 +50864,19 @@ but your token has only been granted the: ['repo'] scopes."
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         wait(&mut wb, &mut tree, 0);
+        // Fix all (and Code Cleanup through it) leaves what's suppressed.
+        let version = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .version();
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
         e.buffer.set_caret(1, false);
         wait(&mut wb, &mut tree, 2);

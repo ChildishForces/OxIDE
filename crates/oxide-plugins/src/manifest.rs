@@ -292,6 +292,15 @@ pub struct InspectionDef {
     /// On to start with (default true).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// ⌥⏎ offers "Fix all '…' problems in file", applying each problem's
+    /// first fix (default true). Turn it off when a fix needs a choice.
+    #[serde(default)]
+    pub fix_all: Option<bool>,
+    /// Code Cleanup applies its problems' first fixes (default false).
+    /// Applying them without a choice is what `fix_all` allows, so this
+    /// needs it on.
+    #[serde(default)]
+    pub cleanup: Option<bool>,
     /// The files it looks at (all, if empty).
     #[serde(default)]
     pub extensions: Vec<String>,
@@ -307,12 +316,42 @@ pub struct ActionDef {
     /// Keys, as the keymap writes them (`cmd+alt+s`).
     #[serde(default)]
     pub keys: Option<String>,
-    /// Which menu shows it: `code` (default), `edit` or `none`.
+    /// Which menu shows it: `code` (default), `edit`, `tools` or `none`.
     #[serde(default)]
     pub menu: Option<String>,
+    /// Where else it shows (1.4): `editor-popup`, `project-view-popup`,
+    /// `generate`, `main-toolbar` (which needs an `icon`).
+    #[serde(default)]
+    pub places: Vec<String>,
+    /// Its icon: an SVG in the plugin's folder, 16 px.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Call the component's `update-action` to decide whether it's
+    /// enabled and shown (default false: wherever it applies).
+    #[serde(default)]
+    pub update: bool,
     /// The files it applies to (all, if empty).
     #[serde(default)]
     pub extensions: Vec<String>,
+}
+
+/// The places an action can show in besides its menu.
+pub const ACTION_PLACES: [&str; 4] = [
+    "editor-popup",
+    "project-view-popup",
+    "generate",
+    "main-toolbar",
+];
+
+/// Whether `path` names an SVG file inside the plugin's folder.
+fn svg_inside(path: &str) -> bool {
+    // Checked as text, the same on every platform: no `\\` or `:`, which
+    // Windows would read as a root, a drive or a network share.
+    !(path.is_empty()
+        || path.contains("..")
+        || path.starts_with('/')
+        || path.contains([':', '\\'])
+        || !path.ends_with(".svg"))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -416,11 +455,7 @@ impl Manifest {
             return Err(format!("homepage {h:?}: an http(s) address"));
         }
         if let Some(i) = &self.icon
-            && (i.is_empty()
-                || i.contains("..")
-                || i.starts_with('/')
-                || i.contains([':', '\\'])
-                || !i.ends_with(".svg"))
+            && !svg_inside(i)
         {
             return Err(format!("icon {i:?}: an SVG file in the plugin's folder"));
         }
@@ -472,6 +507,12 @@ impl Manifest {
             if self.inspections[..n].iter().any(|j| j.id == i.id) {
                 return Err(format!("inspection id {:?} is given twice", i.id));
             }
+            if i.cleanup == Some(true) && i.fix_all == Some(false) {
+                return Err(format!(
+                    "inspection {}: cleanup = true applies its fixes without a choice, which fix_all = false says they need",
+                    i.id
+                ));
+            }
             if let Some(l) = &i.level
                 && !["error", "warning", "weak_warning", "information"].contains(&l.as_str())
             {
@@ -508,12 +549,34 @@ impl Manifest {
                 return Err(format!("action id {:?} is given twice", a.id));
             }
             if let Some(m) = &a.menu
-                && !["code", "edit", "none"].contains(&m.as_str())
+                && !["code", "edit", "tools", "none"].contains(&m.as_str())
             {
                 return Err(format!(
-                    "action {}: menu {m:?} isn't code, edit or none",
+                    "action {}: menu {m:?} isn't code, edit, tools or none",
                     a.id
                 ));
+            }
+            if let Some(p) = a
+                .places
+                .iter()
+                .find(|p| !ACTION_PLACES.contains(&p.as_str()))
+            {
+                return Err(format!(
+                    "action {}: place {p:?} isn't one of {}",
+                    a.id,
+                    ACTION_PLACES.join(", ")
+                ));
+            }
+            if let Some(i) = &a.icon
+                && !svg_inside(i)
+            {
+                return Err(format!(
+                    "action {}: icon {i:?}: an SVG file in the plugin's folder",
+                    a.id
+                ));
+            }
+            if a.places.iter().any(|p| p == "main-toolbar") && a.icon.is_none() {
+                return Err(format!("action {}: a toolbar button needs an icon", a.id));
             }
         }
         Ok(())
@@ -684,6 +747,48 @@ settings = { enable_snippets = true }
         assert_eq!(any.incompatible_with(Some("9.9.9")), None);
         // OxIDE's version not given (tools, tests): nothing refused.
         assert_eq!(at_least.incompatible_with(None), None);
+    }
+
+    #[test]
+    fn an_action_names_its_places_and_icon() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\ncomponent = \"x.wasm\"\n[[action]]\nid = \"a\"\ntitle = \"A\"\n";
+        let m = Manifest::parse(&format!(
+            "{base}menu = \"tools\"\nplaces = [\"editor-popup\", \"main-toolbar\"]\nicon = \"i.svg\"\nupdate = true\n"
+        ))
+        .unwrap();
+        let a = &m.actions[0];
+        assert_eq!(a.places, ["editor-popup", "main-toolbar"]);
+        assert!(a.update);
+        let bad = |extra: &str| Manifest::parse(&format!("{base}{extra}")).unwrap_err();
+        assert!(bad("places = [\"sidebar\"]\n").contains("place"));
+        assert!(bad("places = [\"main-toolbar\"]\n").contains("needs an icon"));
+        assert!(bad("icon = \"../i.svg\"\n").contains("icon"));
+        assert!(bad("menu = \"view\"\n").contains("tools"));
+    }
+
+    #[test]
+    fn an_inspection_says_how_its_fixes_apply() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\ncomponent = \"x.wasm\"\n[[inspection]]\nid = \"i\"\nname = \"I\"\n";
+        let m = Manifest::parse(base).unwrap();
+        assert_eq!(
+            (m.inspections[0].fix_all, m.inspections[0].cleanup),
+            (None, None)
+        );
+        let m = Manifest::parse(&format!("{base}fix_all = false\n")).unwrap();
+        assert_eq!(
+            (m.inspections[0].fix_all, m.inspections[0].cleanup),
+            (Some(false), None)
+        );
+        let m = Manifest::parse(&format!("{base}cleanup = true\n")).unwrap();
+        assert_eq!(m.inspections[0].cleanup, Some(true));
+        // Cleanup applies fixes without a choice, which `fix_all = false`
+        // says they need.
+        assert!(
+            Manifest::parse(&format!("{base}fix_all = false\ncleanup = true\n"))
+                .unwrap_err()
+                .contains("cleanup")
+        );
+        assert!(Manifest::parse(&format!("{base}fix_all = \"no\"\n")).is_err());
     }
 
     #[test]

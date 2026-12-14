@@ -2,8 +2,9 @@
 //! selected run configuration (its type's icon, its name, a chevron) opens
 //! the configurations' dropdown; for a configuration with destinations,
 //! where it runs (ADR 0016: My Mac, a simulator) opens their dropdown;
-//! then Run, Debug, and Stop while something runs. The workbench handles
-//! the clicks (`take_clicks`).
+//! then Run, Debug, and Stop while something runs. Contributed actions
+//! placed on the main toolbar come first, as icon buttons (D-1797089937).
+//! The workbench handles the clicks (`take_clicks`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,6 +25,17 @@ pub enum Click {
     Run,
     Debug,
     Stop,
+    /// A contributed action's button, by its index.
+    Extra(usize),
+}
+
+/// A contributed action's button: its icon, its title (the tooltip and
+/// the accessible name), and whether it's enabled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolbarAction {
+    pub icon: Icon,
+    pub title: String,
+    pub enabled: bool,
 }
 
 /// What a run popup's row does.
@@ -75,6 +87,7 @@ fn font() -> f32 {
 /// The parts, left to right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
+    Extra(usize),
     Choose,
     Destination,
     Run,
@@ -103,6 +116,8 @@ pub struct RunWidget {
     destination: Option<String>,
     dest_shaped: Option<((f32, f32), String, ShapedLine)>,
     dest_w: f32,
+    /// Contributed actions' buttons, before the rest.
+    extras: Vec<ToolbarAction>,
     /// Where it was drawn (window px), for tooltips.
     bounds: Rect,
     clicks: Rc<RefCell<Vec<Click>>>,
@@ -122,8 +137,26 @@ impl RunWidget {
             destination: None,
             dest_shaped: None,
             dest_w: 0.0,
+            extras: Vec::new(),
             bounds: Rect::default(),
             clicks,
+        }
+    }
+
+    /// The contributed actions' buttons now.
+    pub fn extras(&self) -> &[ToolbarAction] {
+        &self.extras
+    }
+
+    /// Show these buttons (reach it through `tree.get_mut`: its width
+    /// may change).
+    pub fn set_extras(&mut self, extras: Vec<ToolbarAction>) {
+        self.extras = extras;
+        if self
+            .hover
+            .is_some_and(|p| matches!(p, Part::Extra(i) if i >= self.extras.len()))
+        {
+            self.hover = None;
         }
     }
 
@@ -181,6 +214,7 @@ impl RunWidget {
             .into_iter()
             .map(|(p, r)| {
                 let name = match p {
+                    Part::Extra(i) => self.extras[i].title.clone(),
                     Part::Choose => format!("Run configuration: {}", self.label()),
                     Part::Destination => format!(
                         "Run on: {}",
@@ -197,7 +231,8 @@ impl RunWidget {
     }
 
     fn parts(&self) -> Vec<Part> {
-        let mut v = vec![Part::Choose];
+        let mut v: Vec<Part> = (0..self.extras.len()).map(Part::Extra).collect();
+        v.push(Part::Choose);
         if self.destination.is_some() {
             v.push(Part::Destination);
         }
@@ -234,14 +269,8 @@ impl RunWidget {
     }
 
     fn width(&self) -> f32 {
-        let dest = if self.destination.is_some() {
-            self.dest_w + PART_GAP
-        } else {
-            0.0
-        };
-        self.choose_w
-            + dest
-            + (h() + PART_GAP) * (self.parts().len() - 1 - usize::from(dest > 0.0)) as f32
+        let b = Rect::new(0.0, 0.0, 0.0, h());
+        self.rects(b).last().map_or(0.0, |(_, r)| r.x + r.w)
     }
 }
 
@@ -308,6 +337,7 @@ impl Widget for RunWidget {
         let name = self.name.as_deref().unwrap_or("");
         let part = self.at(self.bounds, pos)?.0;
         Some(match part {
+            Part::Extra(i) => self.extras[i].title.clone(),
             Part::Choose => "Run/Debug Configurations".into(),
             Part::Destination => "Run Destination".into(),
             Part::Run if name.is_empty() => "Run  ⌃R".into(),
@@ -367,10 +397,11 @@ impl Widget for RunWidget {
                 }),
                 _ => None,
             };
+            let disabled = matches!(part, Part::Extra(i) if !self.extras[i].enabled);
             if let Some(c) = fill {
                 let f = Rect::new(r.x + 1.0, r.y, r.w - 2.0, r.h);
                 cx.scene.quad(Quad::fill(f, c.get()).rounded(radius));
-            } else if self.hover == Some(part) {
+            } else if self.hover == Some(part) && !disabled {
                 cx.scene
                     .quad(Quad::fill(r, oxide_ui::theme::ICON_HOVER.get()).rounded(radius));
             }
@@ -380,6 +411,11 @@ impl Widget for RunWidget {
                 (at(r.x + (r.w - size) / 2.0), at(r.y + (r.h - size) / 2.0))
             };
             match part {
+                Part::Extra(i) => {
+                    let o = if disabled { 0.4 } else { 1.0 };
+                    cx.text
+                        .paint_icon(cx.scene, &self.extras[i].icon, icon_at(r), size, o);
+                }
                 Part::Choose => {
                     let mut x = r.x + PAD.0;
                     if let Some(icon) = &self.icon {
@@ -471,7 +507,11 @@ impl Widget for RunWidget {
             }
             Event::MouseDown { pos, .. } => {
                 if let Some((part, r)) = self.at(b, *pos) {
+                    if matches!(part, Part::Extra(i) if !self.extras[i].enabled) {
+                        return true;
+                    }
                     self.clicks.borrow_mut().push(match part {
+                        Part::Extra(i) => Click::Extra(i),
                         Part::Choose => Click::Choose(r),
                         Part::Destination => Click::Destination(r),
                         Part::Run => Click::Run,
