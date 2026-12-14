@@ -2860,6 +2860,7 @@ pub fn platform() -> Vec<SettingDef> {
         // Commit warnings (S24).
         .chain(crate::commit_warnings::settings())
         .chain(crate::gpg::settings())
+        .chain(crate::companion::settings())
         .chain(crate::diff_settings::settings())
         .chain(crate::merge_review::settings())
         .chain(crate::log_options::settings())

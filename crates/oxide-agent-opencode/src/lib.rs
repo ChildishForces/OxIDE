@@ -32,6 +32,7 @@ pub fn agent() -> AgentContribution {
             program: "opencode",
             resume: &["--continue"],
         }),
+        phone_modes: &["plan"],
     }
 }
 

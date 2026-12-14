@@ -18,7 +18,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # companion: the mobile companion's feature branch (D-1797269784),
+    # until it's merged into main.
+    branches: [main, companion]
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 

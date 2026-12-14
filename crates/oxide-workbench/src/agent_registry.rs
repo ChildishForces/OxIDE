@@ -703,6 +703,7 @@ pub fn contribution(i: &Installed) -> crate::agents::AgentContribution {
         skills: None,
         api_key_env: None,
         terminal: None,
+        phone_modes: &[],
     }
 }
 
