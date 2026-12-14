@@ -157,8 +157,6 @@ Low gaps placed here by S19 (D-918):
 
 ### 1. v1's code made first-class, and data mirrored
 
-- [ ] Quick fixes on a plugin's problems: titled edits, offered by ⌥Enter and the Problems view (IntelliJ's `LocalQuickFix`).
-- [ ] Actions as IntelliJ's `AnAction`: an `update` step deciding whether they're enabled, the editor's and Project view's context menus, Generate and toolbars as places, every caret, the language and project root in the context, and edits to several files at once.
 - [ ] Plugin settings: `[[setting]]` in the manifest as `SettingDef`s, shown under Settings ▸ Plugins ▸ the plugin and passed to its calls; a small key-value store per plugin for state.
 - [ ] Data contributions mirrored in the manifest: file types by name and `#!` (`file_types`), New ▸ file kinds and project templates, live templates and postfix templates, typed pairs, dictionary words, documentation pages, a debug adapter (consented like a server), server requests and Optimize Imports' action, Terminal commands.
 - [ ] Coding agents from a plugin: an ACP agent's command line as `[[agent]]`, consented like a server (ADR 0014's agents as data).
@@ -210,6 +208,9 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] A switch to hide TypeScript's suggestion diagnostics (D-1024).
 - [ ] XML: namespace-exact schema matching, `xs:key`/`xs:unique`, `xsi:type`, RELAX NG and Schematron (D-1018); Find by XPath across files, XSLT 2.0 and 3.0 (D-1019).
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
+- [ ] Workspace edits to closed files bound to the text they were computed for: the writer checks the file's bytes again before replacing it, so a change another program made after the check isn't overwritten (D-1797096544).
+- [ ] Workspace edits that survive a crash mid-apply: a record of the files and folders an edit touched, read at startup to finish or undo it and clear its `.oxide-undo-` links (D-1797100823).
+- [ ] Plugin discovery reading a plugin's manifest and component as one snapshot: a replacement landing between the two reads is still possible, though installs now stage in hidden folders (D-1797094242).
 - [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797206982).
 
 ## Later

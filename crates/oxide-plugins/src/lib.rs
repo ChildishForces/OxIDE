@@ -884,42 +884,7 @@ pub fn extensions_cached_in(
             out.inspections.push(inspection(m, i, code.clone()));
         }
         for a in &m.actions {
-            let (code, id) = (code.clone(), a.id.clone());
-            out.actions.push(ActionContribution {
-                action: oxide_ui_action(&format!("plugin.{}.{}", m.id, a.id)),
-                title: a.title.clone(),
-                keys: a.keys.clone(),
-                menu: match a.menu.as_deref() {
-                    Some("edit") => MenuPlace::Edit,
-                    Some("none") => MenuPlace::None,
-                    _ => MenuPlace::Code,
-                },
-                extensions: a.extensions.clone(),
-                run: Arc::new(move |c: ActionContext| {
-                    let len = c.text.len();
-                    let r = code.run_action(
-                        &id,
-                        &host::ActionContext {
-                            path: c.path.to_string_lossy().into_owned(),
-                            text: c.text,
-                            selection_start: c.selection.start as u32,
-                            selection_end: c.selection.end as u32,
-                        },
-                    )?;
-                    let mut edits = Vec::new();
-                    for e in r.edits {
-                        let (a, b) = (e.start as usize, e.end as usize);
-                        if a > b || b > len {
-                            return Err(format!("an edit outside the text ({a}..{b})"));
-                        }
-                        edits.push((a..b, e.text));
-                    }
-                    Ok(ActionOutcome {
-                        edits,
-                        message: r.message,
-                    })
-                }),
-            });
+            out.actions.push(action(p, m, a, code.clone()));
         }
         for a in &m.annotators {
             let (code, id) = (code.clone(), a.id.clone());
@@ -986,7 +951,7 @@ fn inspection(
     i: &manifest::InspectionDef,
     code: Arc<host::Code>,
 ) -> oxide_workbench::inspections::InspectionContribution {
-    use oxide_workbench::inspections::{Found, InspectionDef, Level};
+    use oxide_workbench::inspections::{Fix, FixAction, Found, InspectionDef, Level};
     let full = format!("plugin.{}.{}", m.id, i.id);
     let source = full.clone();
     let mut def = InspectionDef::new(full.clone(), i.name.clone(), &["Plugins", &m.name]);
@@ -998,27 +963,54 @@ fn inspection(
         _ => Level::Warning,
     };
     def.enabled = i.enabled.unwrap_or(true);
-    // No fixes yet: nothing for Fix All.
-    def.batch = false;
+    def.batch = i.fix_all.unwrap_or(true);
+    def.cleanup = i.cleanup.unwrap_or(false);
     let id = i.id.clone();
     let pass: oxide_workbench::inspections::LocalInspect = Arc::new(move |req| {
         if !(req.enabled)(&full) {
             return Vec::new();
         }
-        match code.inspect(&id, req.path, req.text) {
+        let text = req.text;
+        // A byte range inside the text, on character boundaries.
+        let range = |start: u32, end: u32| {
+            let (a, b) = (start as usize, end as usize);
+            (a <= b && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b))
+                .then_some(a..b)
+        };
+        let context = host::InspectContext {
+            path: req.path.to_string_lossy().into_owned(),
+            text: text.to_string(),
+        };
+        match code.inspect_file(&id, &context) {
             Ok(found) => found
                 .into_iter()
-                .filter_map(|p| {
-                    let (a, b) = (p.start as usize, p.end as usize);
-                    (a <= b
-                        && b <= req.text.len()
-                        && req.text.is_char_boundary(a)
-                        && req.text.is_char_boundary(b))
-                    .then(|| Found {
-                        range: a..b,
+                .filter_map(|f| {
+                    let fixes = f
+                        .fixes
+                        .into_iter()
+                        .filter_map(|fix| {
+                            // A fix with an edit outside the text is dropped
+                            // whole, never applied in part.
+                            // So is one whose edits overlap or share a
+                            // start (`edits_apart`).
+                            let mut edits = fix
+                                .edits
+                                .into_iter()
+                                .map(|e| Some((range(e.start, e.end)?, e.text)))
+                                .collect::<Option<Vec<_>>>()?;
+                            edits.sort_by_key(|(r, _)| (r.start, r.end));
+                            let apart = edits_apart(&edits);
+                            (apart && !fix.title.is_empty() && !edits.is_empty()).then(|| Fix {
+                                title: fix.title,
+                                action: FixAction::Edits(edits),
+                            })
+                        })
+                        .collect();
+                    Some(Found {
+                        range: range(f.start, f.end)?,
                         id: full.clone(),
-                        message: p.message,
-                        fixes: Vec::new(),
+                        message: f.message,
+                        fixes,
                     })
                 })
                 .collect(),
@@ -1040,9 +1032,149 @@ fn inspection(
     }
 }
 
+/// A plugin's action (D-380; places, update and multi-file outcomes
+/// through the world `actions`, D-1797089937).
+fn action(
+    p: &Plugin,
+    m: &Manifest,
+    a: &manifest::ActionDef,
+    code: Arc<host::Code>,
+) -> oxide_workbench::extensions::ActionContribution {
+    use oxide_workbench::extensions::*;
+    let place = |p: &str| match p {
+        "editor-popup" => Some(ActionPlace::EditorPopup),
+        "project-view-popup" => Some(ActionPlace::ProjectViewPopup),
+        "generate" => Some(ActionPlace::Generate),
+        "main-toolbar" => Some(ActionPlace::MainToolbar),
+        _ => None,
+    };
+    // Read as the Plugins page reads a plugin's icon: inside its folder
+    // once links are followed, a file, and icon-sized.
+    let icon = a.icon.as_ref().and_then(|rel| {
+        let svg = manage::read_icon(&p.dir, rel)?;
+        oxide_render::Icon::from_svg(&svg)
+    });
+    let update: Option<UpdateFn> = a.update.then(|| {
+        let (code, id) = (code.clone(), a.id.clone());
+        Arc::new(move |e: &ActionEvent| {
+            let p = code.update_action(&id, &wit_event(e))?;
+            Ok(Presentation {
+                enabled: p.enabled,
+                visible: p.visible,
+                title: p.title.filter(|t| !t.trim().is_empty()),
+            })
+        }) as UpdateFn
+    });
+    let id = a.id.clone();
+    ActionContribution {
+        action: oxide_ui_action(&format!("plugin.{}.{}", m.id, a.id)),
+        title: a.title.clone(),
+        keys: a.keys.clone(),
+        menu: match a.menu.as_deref() {
+            Some("edit") => MenuPlace::Edit,
+            Some("tools") => MenuPlace::Tools,
+            Some("none") => MenuPlace::None,
+            _ => MenuPlace::Code,
+        },
+        places: a.places.iter().filter_map(|p| place(p)).collect(),
+        icon,
+        extensions: a.extensions.clone(),
+        update,
+        run: Arc::new(move |e: &ActionEvent| {
+            let r = code.perform_action(&id, &wit_event(e))?;
+            let path = |p: &str| edited_path(e, p);
+            let caret = |c: &host::Caret| Caret {
+                offset: c.offset as usize,
+                selection: c.start as usize..c.end as usize,
+            };
+            Ok(ActionOutcome {
+                edits: r
+                    .edits
+                    .into_iter()
+                    .map(|f| {
+                        let edits = f
+                            .edits
+                            .into_iter()
+                            .map(|e| (e.start as usize..e.end as usize, e.text))
+                            .collect();
+                        (path(&f.path), edits)
+                    })
+                    .collect(),
+                created: r
+                    .created
+                    .into_iter()
+                    .map(|f| (PathBuf::from(f.path), f.text))
+                    .collect(),
+                carets: r.carets.map(|v| v.iter().map(caret).collect()),
+                message: r.message,
+            })
+        }),
+    }
+}
+
+/// The file an action's edit names: a file it was given, named as it was
+/// given (the interface's paths are strings, so a name that isn't UTF-8
+/// reached it changed, and would come back as another file), else `p`
+/// from the project's folder.
+fn edited_path(e: &oxide_workbench::extensions::ActionEvent, p: &str) -> PathBuf {
+    let mut given = e
+        .file
+        .iter()
+        .chain(&e.selected)
+        .filter(|g| g.path.to_string_lossy() == p);
+    match (given.next(), given.next()) {
+        (Some(g), None) => g.path.clone(),
+        _ => {
+            let p = PathBuf::from(p);
+            if p.is_absolute() { p } else { e.root.join(p) }
+        }
+    }
+}
+
+/// An action's event as the interface has it.
+fn wit_event(e: &oxide_workbench::extensions::ActionEvent) -> host::ActionEvent {
+    use oxide_workbench::extensions::ActionPlace;
+    let file = |f: &oxide_workbench::extensions::GivenFile| host::GivenFile {
+        path: f.path.to_string_lossy().into_owned(),
+        text: f.text.clone(),
+    };
+    host::ActionEvent {
+        place: match e.place {
+            ActionPlace::MainMenu => host::ActionPlace::MainMenu,
+            ActionPlace::EditorPopup => host::ActionPlace::EditorPopup,
+            ActionPlace::ProjectViewPopup => host::ActionPlace::ProjectViewPopup,
+            ActionPlace::Generate => host::ActionPlace::Generate,
+            ActionPlace::MainToolbar => host::ActionPlace::MainToolbar,
+        },
+        root: e.root.to_string_lossy().into_owned(),
+        file: e.file.as_ref().map(file),
+        language: e.language.clone(),
+        carets: e
+            .carets
+            .iter()
+            .map(|c| host::Caret {
+                offset: c.offset as u32,
+                start: c.selection.start as u32,
+                end: c.selection.end as u32,
+            })
+            .collect(),
+        selected: e.selected.iter().map(file).collect(),
+    }
+}
+
 /// An action for a plugin's id.
 fn oxide_ui_action(id: &str) -> oxide_ui::kit::Action {
     oxide_ui::kit::Action(std::borrow::Cow::Owned(id.to_string()))
+}
+
+/// Whether a fix's edits, sorted by start, can be applied together as
+/// the WIT says (each in the original text's coordinates): none overlaps
+/// the next, and no two start at one place, since an insertion there
+/// before a replacement would be applied to the inserted text instead.
+fn edits_apart(edits: &[(std::ops::Range<usize>, String)]) -> bool {
+    edits
+        .windows(2)
+        .all(|w| w[0].0.end <= w[1].0.start && w[0].0.start < w[1].0.start)
 }
 
 /// The plugins' languages as the app's language list takes them.

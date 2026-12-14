@@ -413,11 +413,10 @@ impl Workbench {
             else {
                 continue;
             };
-            if ed.iter().any(|(r, _)| {
-                edits
-                    .iter()
-                    .any(|(o, _)| r.start < o.end && o.start < r.end)
-            }) {
+            if ed
+                .iter()
+                .any(|(r, _)| edits.iter().any(|(o, _)| clash(r, o)))
+            {
                 continue;
             }
             edits.extend(ed.iter().cloned());
@@ -572,6 +571,14 @@ pub(crate) fn choose_fixes(
         .collect()
 }
 
+/// Whether two fixes' edits can't be applied together: they overlap, or
+/// start at one place (applied together, an insertion there and a
+/// replacement from there would replace the inserted text). As
+/// [`merge_fixes`] has it for a server's.
+fn clash(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start == b.start || a.start < b.end && b.start < a.end
+}
+
 /// Fix All's choice per problem ([`choose_fixes`]), merged into one edit
 /// (and how many problems it fixes), leaving out those that overlap and
 /// those without their edit.
@@ -695,6 +702,18 @@ mod tests {
             merge_fixes(&[vec![action("Remove", 1, false)]]).unwrap().1,
             1
         );
+    }
+
+    #[test]
+    fn local_fixes_clash_when_they_overlap_or_share_a_start() {
+        // An insertion at 0 and a replacement of 0..1, from two findings.
+        assert!(clash(&(0..0), &(0..1)));
+        assert!(clash(&(0..1), &(0..0)));
+        assert!(clash(&(2..2), &(2..2)));
+        assert!(clash(&(0..3), &(1..2)));
+        // Touching isn't clashing.
+        assert!(!clash(&(0..1), &(1..2)));
+        assert!(!clash(&(0..1), &(1..1)));
     }
 
     #[test]

@@ -10,15 +10,48 @@ fn inspect_with(
     c: &oxide_workbench::inspections::InspectionContribution,
     text: &str,
 ) -> Vec<oxide_workbench::inspections::Found> {
+    inspect_in(c, "/p/a.rs", text)
+}
+
+/// `inspect_with` for a file at `path`.
+fn inspect_in(
+    c: &oxide_workbench::inspections::InspectionContribution,
+    path: &str,
+    text: &str,
+) -> Vec<oxide_workbench::inspections::Found> {
     let (_, pass) = c.local.as_ref().expect("a local pass");
     pass(&oxide_workbench::inspections::LocalRequest {
-        path: std::path::Path::new("/p/a.rs"),
+        path: std::path::Path::new(path),
         text,
         root: std::path::Path::new("/p"),
         enabled: &|_| true,
         wake: Arc::new(|| {}),
         failed: &|_, _| {},
     })
+}
+
+/// An action event for an editor on `path` with `text` and one caret
+/// selecting `sel`.
+fn editor_event(
+    path: &str,
+    text: &str,
+    sel: std::ops::Range<usize>,
+) -> oxide_workbench::extensions::ActionEvent {
+    use oxide_workbench::extensions::*;
+    ActionEvent {
+        place: ActionPlace::MainMenu,
+        root: "/p".into(),
+        file: Some(GivenFile {
+            path: path.into(),
+            text: Some(text.into()),
+        }),
+        language: String::new(),
+        carets: vec![Caret {
+            offset: sel.end,
+            selection: sel,
+        }],
+        selected: Vec::new(),
+    }
 }
 
 /// The example plugins in the repository (`plugins/`).
@@ -134,7 +167,7 @@ fn a_component_inspects_and_acts() {
     use oxide_workbench::extensions::*;
     let ext = text_tools();
     assert_eq!(ext.inspections.len(), 1);
-    assert_eq!(ext.actions.len(), 2);
+    assert_eq!(ext.actions.len(), 4);
     assert_eq!(
         ext.actions[0].action.as_str(),
         "plugin.text-tools.sort-lines"
@@ -156,26 +189,73 @@ fn a_component_inspects_and_acts() {
     assert_eq!(found.len(), 2);
     assert_eq!(&text[found[0].range.clone()], "TODO: tidy up");
     assert_eq!(found[0].id, "plugin.text-tools.todo");
+    // Its quick fixes (the world `inspector`, 1.3): a comment that is
+    // its whole line is removed with it; one after code has no fix (where
+    // it starts can't be told without the language), though it's found.
+    let edits = |f: &oxide_workbench::inspections::Found| {
+        assert_eq!(f.fixes.len(), 1);
+        assert_eq!(f.fixes[0].title, "Remove the comment");
+        match &f.fixes[0].action {
+            oxide_workbench::inspections::FixAction::Edits(e) => e.clone(),
+            _ => panic!("edits"),
+        }
+    };
+    assert_eq!(edits(&found[0]), [(12..33, String::new())]);
+    assert_eq!(&text[12..33], "    // TODO: tidy up\n");
+    assert!(found[1].fixes.is_empty());
+    let tricky = "i--; // TODO later\nlet s = \"http://x\"; // TODO later\nlet x = 1; /* TODO explain */ use_value(x);\n#include  // TODO later\n--count; // TODO later\n; x = 1 ; TODO\n";
+    let found = inspect_with(&ext.inspections[0], tricky);
+    assert_eq!(found.len(), 6);
+    assert!(found.iter().all(|f| f.fixes.is_empty()));
+    // A block comment alone on its line, closed there: removed; one that
+    // goes on to the next line: kept.
+    let blocks = "/* TODO a */\n/* TODO b\n */\n<!-- TODO c -->\n";
+    let found = inspect_with(&ext.inspections[0], blocks);
+    assert_eq!(found.len(), 3);
+    assert_eq!(edits(&found[0]), [(0..13, String::new())]);
+    assert!(found[1].fixes.is_empty());
+    // Only the file type's own markers are comments: `<!--` isn't Rust's.
+    assert!(found[2].fixes.is_empty());
+    let html = "<!-- TODO c -->\n";
+    let found = inspect_in(&ext.inspections[0], "/p/a.html", html);
+    assert_eq!(edits(&found[0]), [(0..16, String::new())]);
+    // Markdown's `#` is a heading, not a comment; Python's is one; a
+    // type it doesn't know gets no fix.
+    let heading = "# TODO: intro\n";
+    let found = inspect_in(&ext.inspections[0], "/p/README.md", heading);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
+    let found = inspect_in(&ext.inspections[0], "/p/a.py", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/Makefile", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    // GraphQL's comments are `#` too, `//` isn't one.
+    let found = inspect_in(&ext.inspections[0], "/p/schema.graphql", heading);
+    assert_eq!(edits(&found[0]), [(0..14, String::new())]);
+    let found = inspect_in(&ext.inspections[0], "/p/q.gql", "// TODO x\n");
+    assert!(found.is_empty() || found[0].fixes.is_empty());
+    let found = inspect_in(&ext.inspections[0], "/p/notes.txt", "// TODO x\n");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fixes.is_empty());
+    // Fix All, not Code Cleanup, unless the manifest says otherwise.
+    assert!(def.batch);
+    assert!(!def.cleanup);
     let t = std::time::Instant::now();
     inspect_with(&ext.inspections[0], text);
     eprintln!("a later inspection: {:?}", t.elapsed());
 
     let sort = &ext.actions[0];
-    let out = (sort.run)(ActionContext {
-        path: "/p/list.txt".into(),
-        text: "c\nb\na\nz\n".into(),
-        selection: 0..5,
-    })
-    .unwrap();
-    assert_eq!(out.edits, [(0..6, "a\nb\nc\n".to_string())]);
+    let out = (sort.run)(&editor_event("/p/list.txt", "c\nb\na\nz\n", 0..5)).unwrap();
+    assert_eq!(
+        out.edits,
+        [("/p/list.txt".into(), vec![(0..6, "a\nb\nc\n".to_string())])]
+    );
     let dedupe = &ext.actions[1];
-    let out = (dedupe.run)(ActionContext {
-        path: "/p/list.txt".into(),
-        text: "a\nb\na\n".into(),
-        selection: 0..0,
-    })
-    .unwrap();
-    assert_eq!(out.edits, [(0..6, "a\nb\n".to_string())]);
+    let out = (dedupe.run)(&editor_event("/p/list.txt", "a\nb\na\n", 0..0)).unwrap();
+    assert_eq!(
+        out.edits,
+        [("/p/list.txt".into(), vec![(0..6, "a\nb\n".to_string())])]
+    );
     assert_eq!(out.message.as_deref(), Some("Removed 1 duplicate line"));
 
     // A runaway call: interrupted at its deadline (2 s), then the plugin
@@ -288,7 +368,7 @@ fn a_language_pack_gives_intentions() {
 
 /// The Rainbow Brackets component through the world `annotator` (1.1,
 /// D-1797046249): its manifest reads, its colors are named for it, and
-/// pairs get their depth's key; a 1.0 component (Text Tools) still links.
+/// pairs get their depth's key; a component without the world is an error.
 #[test]
 fn an_annotator_colors_brackets_by_depth() {
     use oxide_workbench::extensions::*;
@@ -352,11 +432,177 @@ fn an_annotator_colors_brackets_by_depth() {
         tokens: Vec::new(),
     };
     assert!(code.annotate("x", &ctx).is_err());
-    // Its 1.0 world still links against the 1.1 host.
     assert!(
         code.inspect("todo", std::path::Path::new("/p/a.rs"), "// TODO")
             .is_ok()
     );
+}
+
+/// Text Tools' actions through the world `actions` (1.4): places and
+/// icons from the manifest, an update step deciding whether Trim Trailing
+/// Whitespace is enabled and what it's called, edits to several files,
+/// every caret, and the carets afterwards.
+#[test]
+fn actions_update_and_act_on_carets_and_files() {
+    use oxide_workbench::extensions::*;
+    let ext = text_tools();
+    let by = |id: &str| {
+        ext.actions
+            .iter()
+            .find(|a| a.action.as_str() == format!("plugin.text-tools.{id}"))
+            .unwrap()
+    };
+    let (sort, trim, lorem) = (
+        by("sort-lines"),
+        by("trim-trailing-whitespace"),
+        by("lorem-ipsum"),
+    );
+    assert_eq!(sort.places, [ActionPlace::EditorPopup]);
+    assert!(sort.update.is_none());
+    assert_eq!(
+        trim.places,
+        [
+            ActionPlace::EditorPopup,
+            ActionPlace::ProjectViewPopup,
+            ActionPlace::MainToolbar
+        ]
+    );
+    assert!(trim.icon.is_some());
+    assert_eq!(trim.menu, MenuPlace::Tools);
+    assert_eq!(lorem.places, [ActionPlace::Generate]);
+
+    // Update: enabled only with whitespace to trim.
+    let update = trim.update.as_ref().unwrap();
+    let clean = editor_event("/p/a.txt", "a\nb\n", 0..0);
+    assert!(!update(&clean).unwrap().enabled);
+    let dirty = editor_event("/p/a.txt", "a  \nb\t\n", 0..0);
+    assert!(update(&dirty).unwrap().enabled);
+    let out = (trim.run)(&dirty).unwrap();
+    assert_eq!(
+        out.edits,
+        [(
+            "/p/a.txt".into(),
+            vec![(1..3, String::new()), (5..6, String::new())]
+        )]
+    );
+    assert_eq!(out.message.as_deref(), Some("Trimmed 2 lines"));
+
+    // From the Project view: the selected text files, a folder left out,
+    // the title saying how many.
+    let mut project = clean.clone();
+    project.place = ActionPlace::ProjectViewPopup;
+    project.file = None;
+    project.selected = vec![
+        GivenFile {
+            path: "/p/x.txt".into(),
+            text: Some("x \n".into()),
+        },
+        GivenFile {
+            path: "/p/y.txt".into(),
+            text: Some("y\t\n".into()),
+        },
+        GivenFile {
+            path: "/p/dir".into(),
+            text: None,
+        },
+    ];
+    let p = update(&project).unwrap();
+    assert!(p.enabled && p.visible);
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Trim Trailing Whitespace in 2 Files")
+    );
+    let out = (trim.run)(&project).unwrap();
+    assert_eq!(out.edits.len(), 2);
+    assert_eq!(out.message.as_deref(), Some("Trimmed 2 lines in 2 files"));
+    // Nothing to trim it's given: hidden.
+    project.selected.clear();
+    assert!(!update(&project).unwrap().visible);
+
+    // Every caret: two carets in separate blocks, each sorted.
+    let mut two = editor_event("/p/a.txt", "b\na\n\nd\nc\n", 0..3);
+    two.carets.push(Caret {
+        offset: 9,
+        selection: 5..9,
+    });
+    let out = (sort.run)(&two).unwrap();
+    assert_eq!(
+        out.edits[0].1,
+        [(0..4, "a\nb\n".to_string()), (5..9, "c\nd\n".to_string())]
+    );
+
+    // Generate's Lorem Ipsum at both carets, the carets after each.
+    let mut carets = editor_event("/p/a.txt", "x\ny\n", 0..0);
+    carets.carets.push(Caret {
+        offset: 2,
+        selection: 2..2,
+    });
+    let out = (lorem.run)(&carets).unwrap();
+    assert_eq!(out.edits[0].1.len(), 2);
+    let n = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.".len();
+    let after: Vec<usize> = out.carets.unwrap().iter().map(|c| c.offset).collect();
+    assert_eq!(after, [n, 2 + 2 * n]);
+    // The primary caret after a secondary one stays first.
+    let mut later = editor_event("/p/a.txt", "x\ny\n", 2..2);
+    later.carets.push(Caret {
+        offset: 0,
+        selection: 0..0,
+    });
+    let after: Vec<usize> = (lorem.run)(&later)
+        .unwrap()
+        .carets
+        .unwrap()
+        .iter()
+        .map(|c| c.offset)
+        .collect();
+    assert_eq!(after, [2 + 2 * n, n]);
+}
+
+/// A component built against 1.0 (Text Tools before it took the world
+/// `inspector`) still links against this host, and its inspections run
+/// through `inspect`: problems without fixes.
+#[test]
+fn a_1_0_component_still_inspects() {
+    let bytes =
+        host::ComponentBytes::read(std::path::Path::new("tests/fixtures/text_tools_1_0.wasm"));
+    let code = host::Code::new("text-tools", bytes, None);
+    let context = host::InspectContext {
+        path: "/p/a.rs".into(),
+        text: "x // TODO later\n".into(),
+    };
+    let found = code.inspect_file("todo", &context).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].start, found[0].end), (5, 15));
+    assert!(found[0].fixes.is_empty());
+    // And again, the world's absence remembered.
+    assert_eq!(code.inspect_file("todo", &context).unwrap().len(), 1);
+    // Its actions run through `run-action` on the editor's file and first
+    // caret, enabled wherever they apply.
+    assert!(!code.has_actions());
+    let event = host::ActionEvent {
+        place: host::ActionPlace::MainMenu,
+        root: "/p".into(),
+        file: Some(host::GivenFile {
+            path: "/p/l.txt".into(),
+            text: Some("b\na\n".into()),
+        }),
+        language: String::new(),
+        carets: vec![host::Caret {
+            offset: 0,
+            start: 0,
+            end: 0,
+        }],
+        selected: Vec::new(),
+    };
+    assert!(code.update_action("sort-lines", &event).unwrap().enabled);
+    let out = code.perform_action("sort-lines", &event).unwrap();
+    assert_eq!(out.edits[0].path, "/p/l.txt");
+    assert_eq!(out.edits[0].edits[0].text, "a\nb\n");
+    let none = host::ActionEvent {
+        file: None,
+        ..event
+    };
+    assert!(code.perform_action("sort-lines", &none).is_err());
 }
 
 /// A component runs as it was when its plugin was found: replacing the
@@ -516,6 +762,39 @@ fn a_special_file_is_no_component_and_is_not_opened() {
         assert!(read.error().unwrap().ends_with("not a regular file"));
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A fix's edits apply together only if none overlaps the next and no two
+/// share a start (an insertion before a replacement there).
+#[test]
+fn a_fix_s_edits_are_apart() {
+    let e = |a: usize, b: usize| (a..b, String::from("x"));
+    assert!(edits_apart(&[e(0, 1), e(1, 2)]));
+    assert!(edits_apart(&[e(0, 0), e(1, 1)]));
+    assert!(!edits_apart(&[e(0, 2), e(1, 3)]), "overlap");
+    assert!(
+        !edits_apart(&[e(0, 0), e(0, 1)]),
+        "an insertion at a replacement's start"
+    );
+    assert!(
+        !edits_apart(&[e(3, 3), e(3, 3)]),
+        "two insertions at one place"
+    );
+}
+
+/// An action's edit names a file it was given as it was given, though
+/// the interface had the name as a string (a name that isn't UTF-8 came
+/// to it changed); another name is taken from the project's folder.
+#[cfg(unix)]
+#[test]
+fn an_edit_names_the_file_it_was_given() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/p/a\xff.txt"));
+    let mut e = editor_event("/p/b.txt", "", 0..0);
+    e.file.as_mut().unwrap().path = odd.clone();
+    assert_eq!(edited_path(&e, &odd.to_string_lossy()), odd);
+    assert_eq!(edited_path(&e, "c.txt"), PathBuf::from("/p/c.txt"));
+    assert_eq!(edited_path(&e, "/q/d.txt"), PathBuf::from("/q/d.txt"));
 }
 
 /// Inspection and action ids may have dots, but two plugins can't make
