@@ -46,6 +46,7 @@ pub fn agent() -> AgentContribution {
             program: "claude",
             resume: &["--continue"],
         }),
+        phone_modes: &["default", "plan"],
     }
 }
 

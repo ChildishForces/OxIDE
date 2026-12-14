@@ -1,0 +1,1477 @@
+//! The mobile companion's bridge (ADR 0026, milestones 3 and 4): turns
+//! `oxide-companion` on and off as Settings ▸ Tools ▸ Mobile Devices
+//! says, gives it every window's agent sessions and the transcripts a
+//! phone has open, hands each phone's act to the window whose session it
+//! is (`Agents::remote_act`, the chat tab's own paths), and shows pairing,
+//! the devices, the status bar's indicator and the notices.
+//!
+//! One companion serves every project window (it listens on one port);
+//! each window registers, publishes its sessions, and takes the acts for
+//! them. The companion's own threads never wait on a window: they only
+//! wake them (through `WAKERS`, a lock of its own, so a window holding
+//! `BRIDGE` while it calls the companion can't deadlock with a companion
+//! thread waking it).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use oxide_companion::proto::act::{Act, ActKind};
+use oxide_companion::proto::msg::{
+    Entry, MAX_NAME, MAX_TITLE, Refusal, Scopes, SessionRef, SessionSummary,
+};
+use oxide_companion::proto::pairing::format_code;
+use oxide_companion::{
+    Companion, Config, Device, DeviceId, Event, KeychainKey, Limits, PairingClosed, ProjectScope,
+    RevocationState,
+};
+use oxide_render::{Frame, Surface};
+use oxide_ui::kit::taffy::{Dimension, Size, Style};
+use oxide_ui::kit::widgets::{Button, ButtonSize, Dialog, Label, Panel, Toggle};
+use oxide_ui::kit::{AccessCx, Action, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+use crate::Workbench;
+use crate::mcp_pages::{column, row};
+use crate::settings::SettingDef;
+
+/// Settings ▸ Tools ▸ Mobile Devices.
+pub const PAGE: &str = "Tools/Mobile Devices";
+pub const ENABLED_KEY: &str = "companion.enabled";
+/// The addresses to listen on, comma-separated; empty: this Mac's
+/// address on its local network.
+pub const ADDRESSES_KEY: &str = "companion.addresses";
+pub const PORT_KEY: &str = "companion.port";
+/// `24h`, `8h`, `1h` or `never`.
+pub const AUTO_OFF_KEY: &str = "companion.auto_off";
+pub const DEFAULT_PORT: u16 = 47_800;
+
+/// Pair a Device… (the dialog with the QR code).
+pub const PAIR: Action = Action::new("ide.companionPair");
+/// Manage Devices… (the paired devices, their scopes, revoking).
+pub const DEVICES: Action = Action::new("ide.companionDevices");
+
+pub fn settings() -> Vec<SettingDef> {
+    vec![
+        SettingDef {
+            help: "Lets the OxIDE app on your phone list your agent sessions, show their transcripts, answer their questions and permission requests, and send prompts, over your local network or VPN. Only phones you pair here can connect; each approval on the phone needs Face ID or Touch ID.",
+            ..SettingDef::bool(ENABLED_KEY, "Allow paired phones to connect", PAGE, false)
+        },
+        SettingDef {
+            help: "The addresses OxIDE listens on, comma-separated (a VPN's address, say). Empty: this Mac's address on its local network.",
+            ..SettingDef::text(ADDRESSES_KEY, "Listen on", PAGE, "")
+        },
+        SettingDef::int(PORT_KEY, "Port", PAGE, DEFAULT_PORT as i64, 1024, 65535),
+        SettingDef {
+            help: "Stop listening when no phone has connected for this long.",
+            ..SettingDef::choice(
+                AUTO_OFF_KEY,
+                "Turn off after",
+                PAGE,
+                &[
+                    ("1h", "1 hour without a phone"),
+                    ("8h", "8 hours without a phone"),
+                    ("24h", "24 hours without a phone"),
+                    ("never", "Never"),
+                ],
+                "24h",
+            )
+        },
+        SettingDef::button("companion.pair", "Pair a Device…", PAGE, PAIR),
+        SettingDef::button("companion.devices", "Manage Devices…", PAGE, DEVICES),
+    ]
+}
+
+/// What the settings ask for: listening (where, how long) or not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Want {
+    /// Empty: the local network's address, found when starting.
+    pub addrs: Vec<IpAddr>,
+    pub port: u16,
+    pub auto_off: Option<Duration>,
+}
+
+impl Want {
+    /// From the settings' values; `Err` names an address that isn't one.
+    pub fn parse(addresses: &str, port: i64, auto_off: &str) -> Result<Self, String> {
+        let addrs = addresses
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(|a| {
+                a.parse::<IpAddr>()
+                    .map_err(|_| format!("“{a}” isn't an IP address"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(a) = addrs.iter().find(|a| a.is_unspecified()) {
+            return Err(format!("{a} isn't one address: name the interface's"));
+        }
+        let hours = |h: u64| Some(Duration::from_secs(h * 3600));
+        Ok(Self {
+            addrs,
+            port: port.clamp(1024, 65535) as u16,
+            auto_off: match auto_off {
+                "never" => None,
+                "1h" => hours(1),
+                "8h" => hours(8),
+                _ => hours(24),
+            },
+        })
+    }
+}
+
+/// Where the pairing window stands, for the dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pairing {
+    /// Showing the QR code (its text).
+    Showing(String),
+    /// A phone proved it scanned it: compare the code and approve.
+    Asking {
+        pairing: u64,
+        name: String,
+        code: u32,
+    },
+    Closed(PairingClosed),
+}
+
+struct Win {
+    key: u64,
+    /// Its project's id, for new sessions.
+    project: String,
+    sessions: Vec<SessionSummary>,
+}
+
+/// An act for a window: its ticket, the device's name and scopes.
+#[derive(Clone, Debug)]
+pub struct ActIn {
+    pub ticket: u64,
+    pub device: String,
+    pub scopes: Scopes,
+    pub act: Act,
+}
+
+#[derive(Default)]
+struct Bridge {
+    companion: Option<Arc<Companion>>,
+    /// What was last asked for (`None`: off), and whether a start or stop
+    /// is under way on a worker.
+    want: Option<Want>,
+    busy: bool,
+    error: Option<String>,
+    /// Auto-off stopped it: not started again until the settings change.
+    turned_off: bool,
+    windows: Vec<Win>,
+    /// What the companion was last given.
+    published: Vec<SessionSummary>,
+    interest: Vec<SessionRef>,
+    acts: Vec<ActIn>,
+    notices: Vec<String>,
+    pairing: Option<Pairing>,
+    connected: HashMap<DeviceId, usize>,
+    devices: Vec<Device>,
+}
+
+static BRIDGE: LazyLock<Mutex<Bridge>> = LazyLock::new(Mutex::default);
+type Wake = Arc<dyn Fn() + Send + Sync>;
+/// A scope's switch in the dialogs: its flag in [`Scopes`].
+type ScopeField = fn(&mut Scopes) -> &mut bool;
+/// Forget's confirmation: its overlay, its choice, the device.
+type Confirm = (WidgetId, Rc<Cell<Option<usize>>>, DeviceId);
+
+static WAKERS: LazyLock<Mutex<Vec<(u64, Wake)>>> = LazyLock::new(Mutex::default);
+static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Bumped whenever what the dialogs and the status bar show changes.
+static VERSION: AtomicU64 = AtomicU64::new(0);
+/// A companion is running (checked each frame without a lock).
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn bridge() -> MutexGuard<'static, Bridge> {
+    BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wake_all() {
+    let wakers: Vec<_> = WAKERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, w)| w.clone())
+        .collect();
+    for w in wakers {
+        w();
+    }
+}
+
+fn changed() {
+    VERSION.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn version() -> u64 {
+    VERSION.load(Ordering::SeqCst)
+}
+
+/// A project's id as phones see it: stable for its folder, and naming
+/// nothing in it.
+pub fn project_id(root: &Path) -> String {
+    crate::state::project_key(root)
+}
+
+/// A project window's place in the bridge: dropped with the window.
+pub struct Registration(u64);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        WAKERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(k, _)| *k != self.0);
+        let mut b = bridge();
+        b.windows.retain(|w| w.key != self.0);
+        republish(&mut b);
+    }
+}
+
+pub fn register(root: &Path, wake: Wake) -> Registration {
+    let key = NEXT.fetch_add(1, Ordering::SeqCst);
+    WAKERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((key, wake));
+    bridge().windows.push(Win {
+        key,
+        project: project_id(root),
+        sessions: Vec::new(),
+    });
+    Registration(key)
+}
+
+/// Every window's sessions to the companion, if they changed.
+fn republish(b: &mut Bridge) {
+    let all: Vec<SessionSummary> = b
+        .windows
+        .iter()
+        .flat_map(|w| w.sessions.iter().cloned())
+        .collect();
+    if all != b.published {
+        if let Some(c) = &b.companion {
+            c.set_sessions(all.clone());
+        }
+        b.published = all;
+    }
+}
+
+/// The companion's events, sorted: acts to their windows, the rest to
+/// the dialogs, the status bar and the notices.
+fn pump(b: &mut Bridge) {
+    let Some(c) = b.companion.clone() else {
+        return;
+    };
+    let events = c.take_events();
+    if events.is_empty() {
+        return;
+    }
+    let name = |b: &Bridge, d: &DeviceId| {
+        b.devices
+            .iter()
+            .find(|x| x.id == *d)
+            .map_or_else(|| "A phone".to_string(), |x| x.name.clone())
+    };
+    let mut devices_changed = false;
+    for e in events {
+        match e {
+            Event::Act {
+                ticket,
+                device,
+                scopes,
+                act,
+            } => {
+                let device = name(b, &device);
+                b.acts.push(ActIn {
+                    ticket,
+                    device,
+                    scopes,
+                    act,
+                });
+            }
+            Event::Interest { sessions } => b.interest = sessions,
+            Event::PairingRequest {
+                pairing,
+                name,
+                code,
+            } => {
+                b.pairing = Some(Pairing::Asking {
+                    pairing,
+                    name,
+                    code,
+                })
+            }
+            Event::PairingClosed { why } => b.pairing = Some(Pairing::Closed(why)),
+            Event::Paired { .. } | Event::DevicesChanged => devices_changed = true,
+            Event::Connected {
+                device,
+                address,
+                new_address,
+            } => {
+                *b.connected.entry(device).or_default() += 1;
+                devices_changed = true;
+                if new_address {
+                    b.devices = c.devices();
+                    let n = name(b, &device);
+                    b.notices.push(format!(
+                        "{n} connected to OxIDE from {address}, an address it hasn't used before."
+                    ));
+                }
+            }
+            Event::Disconnected { device } => {
+                b.connected.remove(&device);
+            }
+            Event::TurnedOff { .. } => {
+                b.turned_off = true;
+                b.notices.push(
+                    "OxIDE stopped listening for phones: none connected for a while. Turn it on again in Settings ▸ Tools ▸ Mobile Devices.".into(),
+                );
+                let old = b.companion.take();
+                RUNNING.store(false, Ordering::SeqCst);
+                b.connected.clear();
+                stop_later(old);
+            }
+            Event::Problem { message } => b.notices.push(message),
+        }
+    }
+    if devices_changed {
+        b.devices = b
+            .companion
+            .as_ref()
+            .map(|c| c.devices())
+            .unwrap_or_default();
+    }
+    changed();
+    wake_all();
+}
+
+/// Drops a companion on a worker: stopping joins its threads.
+fn stop_later(c: Option<Arc<Companion>>) {
+    if let Some(c) = c {
+        let _ = std::thread::Builder::new()
+            .name("companion-stop".into())
+            .spawn(move || drop(c));
+    }
+}
+
+/// Starts, restarts or stops the companion as `want` says, on a worker.
+pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
+    let mut b = bridge();
+    if b.want == want && (b.companion.is_some() || b.busy || b.turned_off || b.error.is_some()) {
+        return;
+    }
+    if b.want == want && want.is_none() {
+        return;
+    }
+    b.want = want;
+    b.turned_off = false;
+    b.error = None;
+    if b.busy {
+        // The worker under way looks again when it's done.
+        return;
+    }
+    b.busy = true;
+    drop(b);
+    changed();
+    let _ = std::thread::Builder::new()
+        .name("companion-start".into())
+        .spawn(move || {
+            loop {
+                let (target, old) = {
+                    let mut b = bridge();
+                    RUNNING.store(false, Ordering::SeqCst);
+                    b.connected.clear();
+                    (b.want.clone(), b.companion.take())
+                };
+                drop(old);
+                let started = target.clone().map(|w| start(&w, mac_name.clone()));
+                let mut b = bridge();
+                if b.want != target {
+                    drop(b);
+                    continue;
+                }
+                b.busy = false;
+                match started {
+                    Some(Ok(c)) => {
+                        let c = Arc::new(c);
+                        c.set_sessions(b.published.clone());
+                        b.devices = c.devices();
+                        b.companion = Some(c);
+                        RUNNING.store(true, Ordering::SeqCst);
+                    }
+                    Some(Err(e)) => b.error = Some(e),
+                    None => {}
+                }
+                drop(b);
+                changed();
+                wake_all();
+                return;
+            }
+        });
+}
+
+fn start(want: &Want, mac_name: Option<String>) -> Result<Companion, String> {
+    let addrs = if want.addrs.is_empty() {
+        vec![platform::local_address().ok_or(
+            "this Mac has no address on a network: connect to one, or name an address in Settings ▸ Tools ▸ Mobile Devices",
+        )?]
+    } else {
+        want.addrs.clone()
+    };
+    let data_dir = crate::state::data_dir().ok_or("there's no data folder")?;
+    let name = mac_name.unwrap_or_else(platform::computer_name);
+    Companion::start(
+        Config {
+            mac_name: name_for_phones(&name),
+            listen: addrs
+                .into_iter()
+                .map(|a| SocketAddr::new(a, want.port))
+                .collect(),
+            data_dir,
+            limits: Limits {
+                auto_off: want.auto_off,
+                ..Limits::default()
+            },
+        },
+        &KeychainKey::new(),
+        wake_all,
+    )
+}
+
+/// A name a phone accepts: no control characters, at most
+/// [`MAX_NAME`] characters, never empty.
+fn name_for_phones(s: &str) -> String {
+    let clean: String = s
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
+        .take(MAX_NAME)
+        .collect();
+    if clean.trim().is_empty() {
+        "OxIDE".into()
+    } else {
+        clean
+    }
+}
+
+/// What the Settings page and the status bar say of it.
+pub fn state_text() -> String {
+    let b = bridge();
+    if let Some(e) = &b.error {
+        return format!("Not listening: {e}");
+    }
+    if b.busy {
+        return "Starting…".into();
+    }
+    if b.turned_off {
+        return "Turned off: no phone connected for a while.".into();
+    }
+    match &b.companion {
+        Some(c) => format!(
+            "Listening on {}",
+            c.local_addrs()
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => "Off".into(),
+    }
+}
+
+/// How many phones are connected now.
+pub fn connected() -> usize {
+    if !RUNNING.load(Ordering::SeqCst) {
+        return 0;
+    }
+    bridge().connected.len()
+}
+
+pub fn running() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+fn companion() -> Option<Arc<Companion>> {
+    bridge().companion.clone()
+}
+
+// --- A window's part --------------------------------------------------------
+
+/// A window's link to the bridge: its registration, and what it last
+/// sent of each transcript a phone has open.
+#[derive(Default)]
+pub struct Link {
+    reg: Option<Registration>,
+    sent: Vec<SessionSummary>,
+    /// Per open session: the log's version sent, the entries, when.
+    transcripts: HashMap<SessionRef, (u64, Vec<Entry>, Instant)>,
+    /// A wake asked for, for a transcript held back by the rate.
+    wake_due: Option<Instant>,
+    /// The pairing dialog and the devices' dialog, when this window shows
+    /// them.
+    pairing: Option<PairDialog>,
+    devices: Option<DevicesDialog>,
+}
+
+/// A transcript is sent again at most this often while it changes (a
+/// reply streaming in changes it every frame).
+const TRANSCRIPT_EVERY: Duration = Duration::from_millis(200);
+
+fn summary(s: &crate::agents::RemoteSession) -> SessionSummary {
+    let project_name = s
+        .home
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| s.home.display().to_string());
+    SessionSummary {
+        id: SessionRef {
+            project: project_id(&s.home),
+            session: s.id.clone(),
+        },
+        project_name: name_for_phones(&project_name),
+        agent: name_for_phones(&s.agent),
+        title: s.title.chars().take(MAX_TITLE / 4).collect(),
+        state: s.state,
+        waiting: s.waiting,
+        updated: s.updated,
+    }
+}
+
+impl Workbench {
+    /// The companion turned on or off as the settings say. Only a window
+    /// that keeps its state runs it (not a headless snapshot's).
+    pub(crate) fn apply_companion_settings(&mut self) {
+        if !self.persist || self.waker.is_none() {
+            return;
+        }
+        let want = if self.settings.bool(ENABLED_KEY) {
+            match Want::parse(
+                &self.settings.text(ADDRESSES_KEY),
+                self.settings.int(PORT_KEY),
+                &self.settings.text(AUTO_OFF_KEY),
+            ) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    self.notice = Some(format!("Mobile Devices: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        ensure(want, None);
+    }
+
+    /// Each frame and wake: the sessions published, open transcripts
+    /// sent, phones' acts applied, the dialogs kept current. Nothing when
+    /// no companion runs (one atomic load).
+    pub(crate) fn run_companion(&mut self, tree: &mut WidgetTree) {
+        if self.companion.reg.is_none()
+            && self.persist
+            && let Some(w) = &self.waker
+        {
+            let w = w.clone();
+            self.companion.reg = Some(register(&self.root_dir, Arc::new(move || w.wake())));
+        }
+        self.run_pair_dialog(tree);
+        self.run_devices_dialog(tree);
+        if !running() {
+            if !self.companion.sent.is_empty() || !self.companion.transcripts.is_empty() {
+                self.companion.sent.clear();
+                self.companion.transcripts.clear();
+            }
+            return;
+        }
+        let Some(key) = self.companion.reg.as_ref().map(|r| r.0) else {
+            return;
+        };
+        let remote = self.agents.remote_sessions();
+        let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
+        let (acts, interest, notices, companion) = {
+            let mut b = bridge();
+            pump(&mut b);
+            if sessions != self.companion.sent
+                && let Some(w) = b.windows.iter_mut().find(|w| w.key == key)
+            {
+                w.sessions = sessions.clone();
+                republish(&mut b);
+            }
+            let own = project_id(&self.root_dir);
+            let (mine, others): (Vec<ActIn>, Vec<ActIn>) = std::mem::take(&mut b.acts)
+                .into_iter()
+                .partition(|a| for_window(a, &sessions, &own));
+            // An act no window takes (its session closed meanwhile) is
+            // refused rather than left waiting.
+            let (others, orphans): (Vec<ActIn>, Vec<ActIn>) = others.into_iter().partition(|a| {
+                b.windows
+                    .iter()
+                    .any(|w| w.key != key && for_window(a, &w.sessions, &w.project))
+            });
+            b.acts = others;
+            if let Some(c) = &b.companion {
+                for a in orphans {
+                    c.act_done(a.ticket, Err(Refusal::UnknownSession {}));
+                }
+            }
+            (
+                mine,
+                b.interest.clone(),
+                std::mem::take(&mut b.notices),
+                b.companion.clone(),
+            )
+        };
+        self.companion.sent = sessions;
+        for n in notices {
+            self.notice = Some(n);
+        }
+        let Some(companion) = companion else {
+            return;
+        };
+        for a in acts {
+            let result = self.apply_remote_act(tree, &a);
+            companion.act_done(a.ticket, result);
+        }
+        self.send_transcripts(&companion, &remote, &interest);
+    }
+
+    fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Result<(), Refusal> {
+        match (&a.act.session, &a.act.kind) {
+            (None, ActKind::NewSession { agent, .. }) => {
+                if !a.scopes.prompt {
+                    return Err(Refusal::Scope {
+                        needed: oxide_companion::proto::act::Scope::Prompt,
+                    });
+                }
+                let i = self.agents.index_of(agent).ok_or(Refusal::Failed {
+                    message: "OxIDE doesn't have that agent.".into(),
+                })?;
+                for e in self.agents.new_session(tree, Some(i)) {
+                    self.agent_effect(tree, e);
+                }
+                Ok(())
+            }
+            (Some(s), kind) => self
+                .agents
+                .remote_act(&s.session, kind, &a.scopes, &a.device),
+            (None, _) => Err(Refusal::UnknownSession {}),
+        }
+    }
+
+    /// The transcripts a phone has open, of this window's sessions: whole
+    /// the first time (or when entries went), else the entries that
+    /// changed, at most every [`TRANSCRIPT_EVERY`] while they change.
+    fn send_transcripts(
+        &mut self,
+        companion: &Companion,
+        remote: &[crate::agents::RemoteSession],
+        interest: &[SessionRef],
+    ) {
+        let now = Instant::now();
+        let link = &mut self.companion;
+        link.transcripts.retain(|s, _| interest.contains(s));
+        let mut later: Option<Instant> = None;
+        for s in remote {
+            let r = SessionRef {
+                project: project_id(&s.home),
+                session: s.id.clone(),
+            };
+            if !interest.contains(&r) {
+                continue;
+            }
+            let prev = link.transcripts.get(&r);
+            if prev.is_some_and(|(v, _, _)| *v == s.version) {
+                continue;
+            }
+            if let Some((_, _, at)) = prev
+                && now.duration_since(*at) < TRANSCRIPT_EVERY
+            {
+                let due = *at + TRANSCRIPT_EVERY;
+                later = Some(later.map_or(due, |l| l.min(due)));
+                continue;
+            }
+            let Some(entries) = self.agents.remote_transcript(&s.id) else {
+                continue;
+            };
+            match link.transcripts.get(&r) {
+                Some((_, old, _)) if old.len() <= entries.len() => {
+                    for (k, e) in entries.iter().enumerate() {
+                        if old.get(k) != Some(e) {
+                            companion.put_entry(r.clone(), e.clone());
+                        }
+                    }
+                }
+                _ => companion.set_transcript(r.clone(), entries.clone()),
+            }
+            link.transcripts.insert(r, (s.version, entries, now));
+        }
+        // Held back: a wake when it's due (one at a time).
+        if let Some(due) = later
+            && link.wake_due.is_none_or(|d| d <= now)
+            && let Some(w) = self.waker.clone()
+        {
+            link.wake_due = Some(due);
+            let wait = due.saturating_duration_since(now);
+            let _ = std::thread::Builder::new()
+                .name("companion-later".into())
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    w.wake();
+                });
+        }
+    }
+
+    /// The status bar's phone indicator: shown while a phone is connected.
+    pub(crate) fn companion_status(&mut self) -> Option<String> {
+        let n = connected();
+        (n > 0).then(|| {
+            if n == 1 {
+                "Phone connected".into()
+            } else {
+                format!("{n} phones connected")
+            }
+        })
+    }
+
+    /// The status bar's indicator clicked: the devices.
+    pub(crate) fn companion_status_clicked(&mut self, tree: &mut WidgetTree) {
+        self.show_devices_dialog(tree);
+    }
+
+    // --- Pairing ------------------------------------------------------------
+
+    /// Pair a Device…: the QR code, then the phone's code to compare and
+    /// its scopes.
+    pub(crate) fn show_pair_dialog(&mut self, tree: &mut WidgetTree) {
+        if self.companion.pairing.is_some() {
+            return;
+        }
+        let Some(c) = companion() else {
+            let (overlay, choice) = Dialog::show(
+                tree,
+                "Pair a Device",
+                &[&format!(
+                    "Turn on “Allow paired phones to connect” in Settings ▸ Tools ▸ Mobile Devices first. {}",
+                    state_text()
+                )],
+                &["OK"],
+                0,
+                0,
+            );
+            self.companion.pairing = Some(PairDialog::Info { overlay, choice });
+            return;
+        };
+        let invite = match c.start_pairing() {
+            Ok(i) => i,
+            Err(e) => {
+                self.notice = Some(format!("Can't pair a device: {e}"));
+                return;
+            }
+        };
+        let text = invite.to_text();
+        bridge().pairing = Some(Pairing::Showing(text.clone()));
+        let qr = text.clone();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Pair a Device",
+            &[
+                "Scan this code with the OxIDE app on your phone. It's good for two minutes and one phone.",
+            ],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                tree.add_child(body, QrCode::new(&qr));
+            })),
+            &["Copy Code", "Cancel"],
+            1,
+            1,
+        );
+        self.companion.pairing = Some(PairDialog::Showing {
+            overlay,
+            choice,
+            text,
+        });
+    }
+
+    fn run_pair_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.companion.pairing.take() else {
+            return;
+        };
+        let state = bridge().pairing.clone();
+        self.companion.pairing = match d {
+            PairDialog::Info { overlay, choice } => {
+                if choice.get().is_some() || !tree.is_overlay(overlay) {
+                    tree.close_overlay(overlay);
+                    None
+                } else {
+                    Some(PairDialog::Info { overlay, choice })
+                }
+            }
+            PairDialog::Showing {
+                overlay,
+                choice,
+                text,
+            } => match (choice.get(), state) {
+                (Some(0), _) => {
+                    oxide_ui::clipboard::set(&text);
+                    choice.set(None);
+                    Some(PairDialog::Showing {
+                        overlay,
+                        choice,
+                        text,
+                    })
+                }
+                (Some(_), _) => {
+                    tree.close_overlay(overlay);
+                    self.end_pairing();
+                    None
+                }
+                _ if !tree.is_overlay(overlay) => {
+                    self.end_pairing();
+                    None
+                }
+                (
+                    None,
+                    Some(Pairing::Asking {
+                        pairing,
+                        name,
+                        code,
+                    }),
+                ) => {
+                    tree.close_overlay(overlay);
+                    Some(PairDialog::ask(tree, pairing, &name, code))
+                }
+                (None, Some(Pairing::Closed(why))) => {
+                    tree.close_overlay(overlay);
+                    bridge().pairing = None;
+                    self.notice = Some(closed_text(why).into());
+                    None
+                }
+                (None, _) => Some(PairDialog::Showing {
+                    overlay,
+                    choice,
+                    text,
+                }),
+            },
+            PairDialog::Asking {
+                overlay,
+                choice,
+                pairing,
+                scopes,
+                name,
+            } => {
+                let gone = matches!(state, Some(Pairing::Closed(_)));
+                match choice.get() {
+                    Some(0) if !gone => {
+                        tree.close_overlay(overlay);
+                        bridge().pairing = None;
+                        let s = *scopes.borrow();
+                        match companion().map(|c| c.approve_pairing(pairing, s, ProjectScope::All))
+                        {
+                            Some(Ok(_)) => {
+                                self.notice = Some(format!("{name} is paired with OxIDE."))
+                            }
+                            Some(Err(e)) => self.notice = Some(format!("Not paired: {e}")),
+                            None => {}
+                        }
+                        None
+                    }
+                    Some(_) => {
+                        tree.close_overlay(overlay);
+                        self.end_pairing_refused(pairing);
+                        None
+                    }
+                    None if !tree.is_overlay(overlay) => {
+                        self.end_pairing_refused(pairing);
+                        None
+                    }
+                    None if gone => {
+                        tree.close_overlay(overlay);
+                        if let Some(Pairing::Closed(why)) = bridge().pairing.take() {
+                            self.notice = Some(closed_text(why).into());
+                        }
+                        None
+                    }
+                    None => Some(PairDialog::Asking {
+                        overlay,
+                        choice,
+                        pairing,
+                        scopes,
+                        name,
+                    }),
+                }
+            }
+        };
+    }
+
+    fn end_pairing(&mut self) {
+        bridge().pairing = None;
+        if let Some(c) = companion() {
+            c.cancel_pairing();
+        }
+    }
+
+    fn end_pairing_refused(&mut self, pairing: u64) {
+        bridge().pairing = None;
+        if let Some(c) = companion() {
+            c.refuse_pairing(pairing);
+        }
+    }
+
+    // --- Devices ------------------------------------------------------------
+
+    pub(crate) fn show_devices_dialog(&mut self, tree: &mut WidgetTree) {
+        if self.companion.devices.is_some() {
+            return;
+        }
+        let body: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let b = body.clone();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Mobile Devices",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, parent: WidgetId| {
+                b.set(Some(tree.add_child(parent, Panel::new(column(12.0)))));
+            })),
+            &["Open Audit Log", "Close"],
+            1,
+            1,
+        );
+        self.companion.devices = Some(DevicesDialog {
+            overlay,
+            choice,
+            body,
+            reqs: Rc::default(),
+            shown: None,
+            confirm: None,
+        });
+    }
+
+    fn run_devices_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(mut d) = self.companion.devices.take() else {
+            return;
+        };
+        if !tree.is_overlay(d.overlay) {
+            if let Some((o, _, _)) = d.confirm.take() {
+                tree.close_overlay(o);
+            }
+            return;
+        }
+        match d.choice.get() {
+            Some(0) => {
+                d.choice.set(None);
+                if let Some(c) = companion() {
+                    let path = c.audit_path();
+                    if path.exists() {
+                        self.open_and_focus(tree, &path, None);
+                    } else {
+                        self.notice =
+                            Some("No phone has acted yet: the audit log is empty.".into());
+                    }
+                }
+            }
+            Some(_) => {
+                tree.close_overlay(d.overlay);
+                return;
+            }
+            None => {}
+        }
+        // A forgetting being confirmed.
+        if let Some((o, choice, id)) = d.confirm.take() {
+            match choice.get() {
+                Some(0) => {
+                    tree.close_overlay(o);
+                    if let Some(c) = companion() {
+                        c.forget(id);
+                    }
+                }
+                Some(_) => tree.close_overlay(o),
+                None if tree.is_overlay(o) => d.confirm = Some((o, choice, id)),
+                None => {}
+            }
+        }
+        let reqs: Vec<DeviceReq> = d.reqs.borrow_mut().drain(..).collect();
+        let c = companion();
+        for r in reqs {
+            let Some(c) = &c else { continue };
+            match r {
+                DeviceReq::Scopes(id, scopes) => {
+                    let projects = c
+                        .devices()
+                        .into_iter()
+                        .find(|x| x.id == id)
+                        .map(|x| x.projects)
+                        .unwrap_or_default();
+                    c.set_scopes(id, scopes, projects);
+                }
+                DeviceReq::Revoke(id) => c.revoke(id),
+                DeviceReq::Forget(id) => {
+                    let pending = c
+                        .devices()
+                        .into_iter()
+                        .find(|x| x.id == id)
+                        .is_some_and(|x| {
+                            matches!(
+                                x.revocation.map(|r| r.state),
+                                None | Some(
+                                    RevocationState::Pending | RevocationState::Sent { .. }
+                                )
+                            )
+                        });
+                    if pending {
+                        let (o, choice) = Dialog::show(
+                            tree,
+                            "Forget This Device?",
+                            &[
+                                "The phone hasn't confirmed it got the revocation. Once it's forgotten, OxIDE can't tell the phone to erase what it keeps of your sessions: only the app's own 30-day expiry will.",
+                            ],
+                            &["Forget", "Cancel"],
+                            1,
+                            1,
+                        );
+                        d.confirm = Some((o, choice, id));
+                    } else {
+                        c.forget(id);
+                    }
+                }
+            }
+        }
+        let key = (version(), running());
+        if d.shown != Some(key)
+            && let Some(body) = d.body.get()
+        {
+            d.shown = Some(key);
+            let devices = c
+                .as_ref()
+                .map(|c| c.devices())
+                .unwrap_or_else(|| bridge().devices.clone());
+            let connected: Vec<DeviceId> = bridge().connected.keys().copied().collect();
+            build_devices(tree, body, &devices, &connected, &d.reqs, c.is_none());
+        }
+        self.companion.devices = Some(d);
+    }
+}
+
+/// Whether act `a` is for the window with these sessions and project.
+fn for_window(a: &ActIn, sessions: &[SessionSummary], project: &str) -> bool {
+    match (&a.act.session, &a.act.kind) {
+        (Some(s), _) => sessions.iter().any(|x| x.id == *s),
+        (None, ActKind::NewSession { project: p, .. }) => p == project,
+        _ => false,
+    }
+}
+
+fn closed_text(why: PairingClosed) -> &'static str {
+    match why {
+        PairingClosed::Expired => "The pairing code expired: pair again to show a new one.",
+        PairingClosed::TooManyAttempts => {
+            "Pairing stopped after three wrong attempts: pair again to show a new code."
+        }
+        PairingClosed::PhoneLeft => "The phone left before it was paired.",
+    }
+}
+
+pub(crate) enum PairDialog {
+    /// Not listening: why.
+    Info {
+        overlay: WidgetId,
+        choice: Rc<Cell<Option<usize>>>,
+    },
+    Showing {
+        overlay: WidgetId,
+        choice: Rc<Cell<Option<usize>>>,
+        text: String,
+    },
+    Asking {
+        overlay: WidgetId,
+        choice: Rc<Cell<Option<usize>>>,
+        pairing: u64,
+        scopes: Rc<RefCell<Scopes>>,
+        name: String,
+    },
+}
+
+impl PairDialog {
+    /// "Pair My iPhone?": the code to compare, and what it may do.
+    fn ask(tree: &mut WidgetTree, pairing: u64, name: &str, code: u32) -> Self {
+        let scopes = Rc::new(RefCell::new(Scopes::DEFAULT));
+        let s = scopes.clone();
+        let code_text = format_code(code);
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            &format!("Pair “{name}”?"),
+            &[
+                "Check that your phone shows the same code. If it doesn't, someone else scanned the code: don't pair.",
+            ],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let col = tree.add_child(body, Panel::new(column(8.0)));
+                tree.add_child(col, Label::new(&code_text).size(28.0).bold());
+                tree.add_child(
+                    col,
+                    Label::new("What this phone may do:").color(theme::UI_TEXT_SECONDARY),
+                );
+                let toggles: [(&str, ScopeField); 5] = [
+                    ("See sessions and their transcripts", |s| &mut s.watch),
+                    ("Answer questions and permission requests", |s| {
+                        &mut s.answer
+                    }),
+                    (
+                        "Send prompts, stop, choose the model, start sessions",
+                        |s| &mut s.prompt,
+                    ),
+                    ("Switch modes (never to one that skips approvals)", |s| {
+                        &mut s.modes
+                    }),
+                    ("Answer “Allow Always”", |s| &mut s.always),
+                ];
+                for (title, field) in toggles {
+                    let on = *field(&mut s.borrow_mut());
+                    let s = s.clone();
+                    tree.add_child(
+                        col,
+                        Toggle::new(title, on)
+                            .on_change(move |_, v| *field(&mut s.borrow_mut()) = v),
+                    );
+                }
+            })),
+            &["Pair", "Don't Pair"],
+            // Enter doesn't pair: comparing the code is the point.
+            1,
+            1,
+        );
+        PairDialog::Asking {
+            overlay,
+            choice,
+            pairing,
+            scopes,
+            name: name.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum DeviceReq {
+    Scopes(DeviceId, Scopes),
+    Revoke(DeviceId),
+    Forget(DeviceId),
+}
+
+pub(crate) struct DevicesDialog {
+    overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    body: Rc<Cell<Option<WidgetId>>>,
+    reqs: Rc<RefCell<Vec<DeviceReq>>>,
+    shown: Option<(u64, bool)>,
+    confirm: Option<Confirm>,
+}
+
+/// When `t` (seconds since the epoch) was, roughly.
+fn ago(t: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let s = now.saturating_sub(t);
+    match s {
+        0..60 => "moments ago".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+/// A device's state in words: never "wiped" (D-1797200935).
+pub fn device_state(d: &Device, connected: bool) -> String {
+    match d.revocation.map(|r| r.state) {
+        Some(RevocationState::Pending) => {
+            "Revocation pending: the phone hasn't connected since".into()
+        }
+        Some(RevocationState::Sent { at }) => format!("Revocation sent {}", ago(at)),
+        Some(RevocationState::Received { at }) => {
+            format!("Revocation received by the phone {}", ago(at))
+        }
+        None if connected => "Connected".into(),
+        None => match d.last_seen {
+            Some(t) => format!("Last connected {}", ago(t)),
+            None => "Not connected yet".into(),
+        },
+    }
+}
+
+fn build_devices(
+    tree: &mut WidgetTree,
+    body: WidgetId,
+    devices: &[Device],
+    connected: &[DeviceId],
+    reqs: &Rc<RefCell<Vec<DeviceReq>>>,
+    off: bool,
+) {
+    for c in tree.children(body).to_vec() {
+        tree.remove(c);
+    }
+    tree.add_child(
+        body,
+        Label::new(state_text()).color(theme::UI_TEXT_SECONDARY),
+    );
+    if off {
+        tree.add_child(
+            body,
+            Label::new("Turn on Mobile Devices in Settings to manage the paired phones.")
+                .color(theme::UI_TEXT_SECONDARY),
+        );
+        return;
+    }
+    if devices.is_empty() {
+        tree.add_child(
+            body,
+            Label::new("No phone is paired. Use Pair a Device… to add one."),
+        );
+    }
+    for d in devices {
+        let card = tree.add_child(body, Panel::new(column(6.0)));
+        let line = tree.add_child(card, Panel::new(row(10.0)));
+        tree.add_child(
+            line,
+            Label::new(&d.name).bold().with_style(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        );
+        let id = d.id;
+        if !d.is_revoked() {
+            let r = reqs.clone();
+            tree.add_child(
+                line,
+                Button::new("Revoke")
+                    .size(ButtonSize::Compact)
+                    .outlined()
+                    .on_click(move |_| r.borrow_mut().push(DeviceReq::Revoke(id))),
+            );
+        }
+        let r = reqs.clone();
+        tree.add_child(
+            line,
+            Button::new("Forget")
+                .size(ButtonSize::Compact)
+                .outlined()
+                .on_click(move |_| r.borrow_mut().push(DeviceReq::Forget(id))),
+        );
+        tree.add_child(
+            card,
+            Label::new(device_state(d, connected.contains(&d.id))).color(theme::UI_TEXT_SECONDARY),
+        );
+        if d.is_revoked() {
+            continue;
+        }
+        let toggles: [(&str, ScopeField); 5] = [
+            ("Watch", |s| &mut s.watch),
+            ("Answer", |s| &mut s.answer),
+            ("Prompt", |s| &mut s.prompt),
+            ("Modes", |s| &mut s.modes),
+            ("Allow Always", |s| &mut s.always),
+        ];
+        let line = tree.add_child(card, Panel::new(row(12.0)));
+        for (title, field) in toggles {
+            let mut s = d.scopes;
+            let on = *field(&mut s);
+            let r = reqs.clone();
+            tree.add_child(
+                line,
+                Toggle::new(title, on).on_change(move |_, v| {
+                    let mut s = s;
+                    *field(&mut s) = v;
+                    r.borrow_mut().push(DeviceReq::Scopes(id, s));
+                }),
+            );
+        }
+    }
+}
+
+// --- The QR code -------------------------------------------------------------
+
+/// A QR code drawn from its modules: dark on white whatever the theme
+/// (a scanner needs that contrast), with its quiet zone.
+pub struct QrCode {
+    surface: Surface,
+    frame: Option<Frame>,
+    text: String,
+}
+
+/// The code's size on screen, in logical px.
+const QR_SIZE: f32 = 240.0;
+
+impl QrCode {
+    pub fn new(text: &str) -> Self {
+        Self {
+            surface: Surface::new(),
+            frame: qr_frame(text),
+            text: text.to_string(),
+        }
+    }
+}
+
+/// The code as pixels: each module 8 px, four modules of quiet zone.
+pub fn qr_frame(text: &str) -> Option<Frame> {
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
+    let n = code.width();
+    let colors = code.to_colors();
+    let (quiet, scale) = (4usize, 8usize);
+    let side = (n + 2 * quiet) * scale;
+    let mut px = vec![255u8; side * side * 4];
+    for y in 0..n {
+        for x in 0..n {
+            if colors[y * n + x] == qrcode::Color::Dark {
+                for dy in 0..scale {
+                    let row = ((y + quiet) * scale + dy) * side;
+                    for dx in 0..scale {
+                        let i = (row + (x + quiet) * scale + dx) * 4;
+                        px[i..i + 3].copy_from_slice(&[0, 0, 0]);
+                    }
+                }
+            }
+        }
+    }
+    Some(Frame {
+        width: side as u32,
+        height: side as u32,
+        pixels: px.into(),
+        dirty: None,
+    })
+}
+
+impl Widget for QrCode {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            align_self: Some(oxide_ui::kit::taffy::AlignItems::CENTER),
+            size: Size {
+                width: Dimension::length(QR_SIZE),
+                height: Dimension::length(QR_SIZE),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        (QR_SIZE, QR_SIZE)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        if let Some(f) = self.frame.take() {
+            self.surface.set_frame(f);
+        }
+        cx.scene.surface(self.surface.id(), cx.bounds(), 1.0, 4.0);
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Image);
+        cx.node
+            .set_label("Pairing code: scan it with the OxIDE app on your phone");
+        cx.node.set_value(self.text.clone());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+mod platform {
+    use std::net::{IpAddr, UdpSocket};
+
+    /// This Mac's address on its local network: the one a packet to the
+    /// internet would leave from (no packet is sent).
+    pub fn local_address() -> Option<IpAddr> {
+        let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        let ip = s.local_addr().ok()?.ip();
+        (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+    }
+
+    /// The computer's name, as phones show it ("Chris's MacBook Pro").
+    /// On a worker: it may run a command.
+    pub fn computer_name() -> String {
+        #[cfg(target_os = "macos")]
+        if let Ok(o) = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            && o.status.success()
+        {
+            let name = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(n) = std::fs::read_to_string("/etc/hostname") {
+            let n = n.trim();
+            if !n.is_empty() {
+                return n.to_string();
+            }
+        }
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "OxIDE".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_read_as_what_to_listen_on() {
+        let w = Want::parse("", 47800, "24h").unwrap();
+        assert!(w.addrs.is_empty());
+        assert_eq!(w.auto_off, Some(Duration::from_secs(24 * 3600)));
+        let w = Want::parse("100.64.0.1, fd7a::1", 0, "never").unwrap();
+        assert_eq!(w.addrs.len(), 2);
+        assert_eq!(w.port, 1024);
+        assert_eq!(w.auto_off, None);
+        assert!(Want::parse("not an address", 47800, "1h").is_err());
+        assert!(Want::parse("0.0.0.0", 47800, "1h").is_err());
+    }
+
+    #[test]
+    fn a_qr_code_is_dark_modules_on_white_with_a_quiet_zone() {
+        let f = qr_frame("oxide-companion:pair?v=1").unwrap();
+        assert_eq!(f.width, f.height);
+        // The corner (quiet zone) is white; the finder pattern's first
+        // module, just inside it, is dark.
+        assert_eq!(&f.pixels[..4], &[255, 255, 255, 255]);
+        let side = f.width as usize;
+        let at = ((4 * 8) * side + 4 * 8) * 4;
+        assert_eq!(&f.pixels[at..at + 4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn names_shown_on_phones_hold_no_control_or_bidi_characters() {
+        assert_eq!(name_for_phones("Mac\u{202E}kooB"), "MackooB");
+        assert_eq!(name_for_phones(" \n"), "OxIDE");
+        assert_eq!(name_for_phones(&"x".repeat(500)).chars().count(), MAX_NAME);
+    }
+
+    #[test]
+    fn a_device_state_never_says_wiped() {
+        let mut d = Device {
+            id: DeviceId([1; 32]),
+            name: "Phone".into(),
+            act_key: vec![],
+            scopes: Scopes::DEFAULT,
+            projects: ProjectScope::All,
+            paired: 0,
+            last_seen: None,
+            addresses: vec![],
+            revocation: None,
+        };
+        assert_eq!(device_state(&d, true), "Connected");
+        for state in [
+            RevocationState::Pending,
+            RevocationState::Sent { at: 0 },
+            RevocationState::Received { at: 0 },
+        ] {
+            d.revocation = Some(oxide_companion::Revocation { revoked: 0, state });
+            let s = device_state(&d, false);
+            assert!(s.starts_with("Revocation"), "{s}");
+            assert!(!s.to_lowercase().contains("wipe"), "{s}");
+        }
+    }
+}

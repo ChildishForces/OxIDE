@@ -50,6 +50,7 @@ mod commit_checks;
 mod commit_message;
 mod commit_view;
 mod commit_warnings;
+mod companion;
 mod completion;
 pub mod components;
 pub mod components_page;
@@ -1576,6 +1577,7 @@ const STATUS_WIDGETS: &[(&str, &str)] = &[
     ("file_choices", "File's Language Choices"),
     ("power_save", "Power Save Mode"),
     ("errors", "IDE Internal Errors"),
+    ("companion", "Connected Phones"),
 ];
 
 /// The indent a Code Style ▸ Indents by language entry gives `path`
@@ -2387,6 +2389,8 @@ pub struct Workbench {
     remote_clients: RefCell<std::collections::HashMap<u64, String>>,
     /// What the MCP server's settings were last applied as.
     mcp_applied: Option<(bool, u16)>,
+    /// The mobile companion's link (ADR 0026).
+    companion: companion::Link,
     /// What the agents' open-files list was last made for: the active
     /// file and every tab's.
     open_files_for: (Option<PathBuf>, Vec<PathBuf>),
@@ -4150,6 +4154,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (diff_settings::SETTINGS_POPUP, "Diff Settings"),
         (diff_settings::FOCUS_OPPOSITE, "Focus Opposite Pane"),
         (gpg::CONFIGURE, "Configure GPG Key…"),
+        (companion::PAIR, "Pair a Device…"),
+        (companion::DEVICES, "Manage Mobile Devices…"),
         (github_share::SHARE, "Share Project on GitHub…"),
         (github_gist::GIST, "Create Gist…"),
         (gitlab_ui::SHARE, "Share Project on GitLab…"),
@@ -5024,6 +5030,7 @@ impl Workbench {
             remote_replies: RefCell::default(),
             remote_clients: RefCell::default(),
             mcp_applied: None,
+            companion: companion::Link::default(),
             project_widget,
             project_clicked,
             project_popup: None,
@@ -18197,6 +18204,7 @@ impl Workbench {
             skills: None,
             api_key_env: None,
             terminal: None,
+            phone_modes: &[],
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -18333,6 +18341,7 @@ impl Workbench {
         // API keys for agents set to sign in with one (S21).
         self.apply_agent_keys();
         self.apply_mcp_settings();
+        self.apply_companion_settings();
     }
 
     /// The agents' requests (ADR 0014): their tabs, files, reviews and
@@ -23630,6 +23639,7 @@ impl Workbench {
             language::wake_on_diagrams(w.clone());
             self.waker = Some(w);
             self.apply_mcp_settings();
+            self.apply_companion_settings();
             self.start_index();
         }
         if self.waker.is_some() {
@@ -24627,6 +24637,14 @@ impl Workbench {
         }
         if *action == diff_settings::FOCUS_OPPOSITE {
             return Some(self.diff_focus_opposite(tree));
+        }
+        if *action == companion::PAIR {
+            self.show_pair_dialog(tree);
+            return Some(true);
+        }
+        if *action == companion::DEVICES {
+            self.show_devices_dialog(tree);
+            return Some(true);
         }
         if *action == gpg::CONFIGURE {
             self.configure_gpg_key();
@@ -26687,6 +26705,10 @@ impl Workbench {
                 self.perform_action_without_cx(tree, &TOGGLE_READ_ONLY);
                 continue;
             }
+            if b == Button::Companion {
+                self.companion_status_clicked(tree);
+                continue;
+            }
             if b == Button::Errors {
                 if self.errors_dialog.is_none() {
                     self.errors_dialog =
@@ -26696,7 +26718,11 @@ impl Workbench {
             }
             let Some(f) = format else { continue };
             match b {
-                Button::Choice(_) | Button::FileChoice(_) | Button::Errors | Button::ReadOnly => {}
+                Button::Choice(_)
+                | Button::FileChoice(_)
+                | Button::Errors
+                | Button::ReadOnly
+                | Button::Companion => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -34966,6 +34992,12 @@ impl Workbench {
                 Button::Errors,
             ));
         }
+        // Phones connected to the mobile companion (ADR 0026).
+        if shown("companion")
+            && let Some(text) = self.companion_status()
+        {
+            segments.push(Segment::button(text, Button::Companion));
+        }
         // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
             .get_mut_quiet::<status::Segments>(self.status_right)
@@ -38235,6 +38267,7 @@ impl WindowDelegate for Workbench {
         }
         self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
+        self.run_companion(tree);
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
         for (path, at) in gotos {
             self.jump(tree, &path, Some(at));
@@ -38703,6 +38736,8 @@ impl WindowDelegate for Workbench {
         }
         self.run_tasks(tree, None);
         step.done("wake: run_tasks");
+        self.run_companion(tree);
+        step.done("wake: run_companion");
         // Something held in Safe Mode asks to trust the project (D-750).
         self.run_safe_mode(tree);
         self.run_terminal(tree);
@@ -51909,6 +51944,7 @@ but your token has only been granted the: ['repo'] scopes."
             skills: None,
             api_key_env: None,
             terminal: None,
+            phone_modes: &[],
         }]);
         tree.set_focus(None);
         for e in wb.agents.new_session(&mut tree, Some(0)) {
