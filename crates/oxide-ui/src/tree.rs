@@ -51,6 +51,10 @@ const ICON_X: f32 = 18.0;
 const SPINNER: f32 = 14.0;
 /// A row's state dot on its icon's corner, and the ring round it.
 const DOT: f32 = 7.0;
+/// A tile's corner radius and its letters' size (`NodeTile`): the title
+/// bar's project tile, at the icon's size.
+const TILE_RADIUS: f32 = 4.0;
+const TILE_FONT: f32 = 7.5;
 const DOT_RING: f32 = 1.5;
 const LABEL_X: f32 = ICON_X + ICON + 6.0;
 /// What a checkable tree's box adds before the icon (D-436).
@@ -339,6 +343,17 @@ pub struct NodeState {
     /// What the state is, in words: the icon's tooltip and the row's
     /// accessible description ("" for none).
     pub text: String,
+}
+
+/// A tile in a row's icon's place (`TreeView::set_node_tiles`): a few
+/// letters on a colour, as the title bar's and the welcome screen's
+/// project tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeTile {
+    /// What it says (a project's initials).
+    pub text: String,
+    /// Its colour; the letters are in `PROJECT_ICON_TEXT`.
+    pub fill: theme::Paint,
 }
 
 #[derive(Clone)]
@@ -1132,6 +1147,10 @@ pub struct TreeView {
     /// place while it works, the state's words as its tooltip and
     /// accessible description. Spinners turn from `spin_epoch`.
     node_states: Vec<Option<NodeState>>,
+    /// A tile per node, in place of its icon (a project's initials).
+    node_tiles: Vec<Option<NodeTile>>,
+    /// Tiles' letters shaped at `label_scale`, by their text.
+    tile_lines: HashMap<String, ShapedLine>,
     spin_epoch: std::time::Instant,
     /// The icon of mounted folders' top rows (S12: Scratches and
     /// Consoles).
@@ -1365,6 +1384,8 @@ impl TreeView {
             clear_on_up: false,
             node_icons: Vec::new(),
             node_states: Vec::new(),
+            node_tiles: Vec::new(),
+            tile_lines: HashMap::new(),
             spin_epoch: std::time::Instant::now(),
             mount_icon: None,
             icon_for: None,
@@ -1826,6 +1847,17 @@ impl TreeView {
             return false;
         }
         self.node_states = states;
+        true
+    }
+
+    /// A tile for each node (by id), drawn in place of its icon: a
+    /// project's initials on its colour, as the title bar shows it. Says
+    /// whether they changed (repaint if so).
+    pub fn set_node_tiles(&mut self, tiles: Vec<Option<NodeTile>>) -> bool {
+        if tiles == self.node_tiles {
+            return false;
+        }
+        self.node_tiles = tiles;
         true
     }
 
@@ -2907,6 +2939,7 @@ impl Widget for TreeView {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.labels.clear();
+        self.tile_lines.clear();
         // Tints are resolved colours: asked again in the new theme.
         self.tints.clear();
         // The UI font may have changed with it (D-591).
@@ -2941,6 +2974,7 @@ impl Widget for TreeView {
         }
         if self.label_scale != cx.scale {
             self.labels.clear();
+            self.tile_lines.clear();
             self.label_scale = cx.scale;
         }
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
@@ -3031,6 +3065,9 @@ impl Widget for TreeView {
         let query = self.search.as_ref().map(|s| s.text.clone());
         // Rows' state dots (D-1039): where, the ring's colour and theirs.
         let mut dots: Vec<((f32, f32), oxide_render::Color, oxide_render::Color)> = Vec::new();
+        // Rows' tiles: where, and which (by node). Over the rows' own
+        // drawing (their selection), on the dots' layer.
+        let mut tiles: Vec<(Rect, u32)> = Vec::new();
         for row in first..(first + count).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
@@ -3074,9 +3111,17 @@ impl Widget for TreeView {
                         self.spin_epoch,
                     );
                 } else {
-                    let icon = self.icon(id, node);
-                    cx.text
-                        .paint_icon(cx.scene, &icon, (x + icon_x, iy), ICON, 1.0);
+                    if self
+                        .node_tiles
+                        .get(id as usize)
+                        .is_some_and(Option::is_some)
+                    {
+                        tiles.push((Rect::new(x + icon_x, iy, ICON, ICON), id));
+                    } else {
+                        let icon = self.icon(id, node);
+                        cx.text
+                            .paint_icon(cx.scene, &icon, (x + icon_x, iy), ICON, 1.0);
+                    }
                     if let Some(dot) = self.node_state(id).and_then(|s| s.dot.as_ref()) {
                         // Ringed in the row's background, to stand off the
                         // icon under it; over the icon, so drawn after the
@@ -3316,8 +3361,26 @@ impl Widget for TreeView {
                 }
             }
         }
-        if !dots.is_empty() {
+        if !dots.is_empty() || !tiles.is_empty() {
             cx.scene.push_layer();
+            for (r, id) in tiles {
+                let Some(Some(tile)) = self.node_tiles.get(id as usize) else {
+                    continue;
+                };
+                cx.scene
+                    .quad(Quad::fill(r, tile.fill.get()).rounded(TILE_RADIUS));
+                let line = self.tile_lines.entry(tile.text.clone()).or_insert_with(|| {
+                    let mut bold = self.style.clone();
+                    bold.size = TILE_FONT;
+                    bold.weight = 700.0;
+                    cx.text
+                        .shape_line(&tile.text, &[], theme::PROJECT_ICON_TEXT.get(), &bold, s)
+                });
+                let (w, h) = (line.width / s, line.height / s);
+                let lx = ((r.x + (r.w - w) / 2.0) * s).round() / s;
+                let ly = ((r.y + (r.h - h) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, line, (lx, ly));
+            }
             for ((dx, dy), ring, color) in dots {
                 let r = DOT / 2.0 + DOT_RING;
                 cx.scene.quad(

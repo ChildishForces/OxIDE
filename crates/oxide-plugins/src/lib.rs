@@ -15,7 +15,7 @@ pub mod host;
 pub mod manage;
 pub mod manifest;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -44,6 +44,11 @@ pub struct Plugin {
     /// those on may help, unlike its own failure (another OxIDE's, its
     /// component).
     pub by_dependency: bool,
+    /// Which install this is (its install token, else its manifest's
+    /// time), read before the manifest: a reinstall between the two reads
+    /// leaves an identity older than what's shown, which Remove refuses,
+    /// rather than a newer one it would take for what the user saw.
+    pub installed: Option<String>,
 }
 
 impl Plugin {
@@ -116,6 +121,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             v
         };
         for d in candidates {
+            let installed = manage::install_identity(&d);
             let manifest = std::fs::read_to_string(d.join("plugin.toml"))
                 .map_err(|e| e.to_string())
                 .and_then(|t| Manifest::parse(&t))
@@ -127,6 +133,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
                 enabled: true,
                 unavailable: None,
                 by_dependency: false,
+                installed,
             };
             let id = p.id();
             if found.iter().any(|f| f.id() == id) {
@@ -158,6 +165,7 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
             }
         }
     }
+    clashing_ids(&mut found);
     let mut found = with_dependencies(found);
     // Those that turned out not to load keep no code.
     for p in &mut found {
@@ -166,6 +174,69 @@ pub fn discover(dirs: &[PathBuf], state: &State) -> Vec<Plugin> {
         }
     }
     found
+}
+
+/// Plugins that would make an inspection's or action's full id
+/// (`plugin.<plugin>.<id>`) another plugin made first (plugin "a.b"'s "c"
+/// and plugin "a"'s "b.c"): the later one can't load, saying which, so
+/// profiles, `noinspection` comments and keys keep meaning one thing.
+fn clashing_ids(found: &mut [Plugin]) {
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for p in found.iter_mut() {
+        if !p.active() {
+            continue;
+        }
+        let Ok(m) = &p.manifest else { continue };
+        let ids = full_ids(m);
+        if let Some((id, other)) = ids
+            .iter()
+            .find_map(|id| taken.get(id).map(|o| (id.clone(), o.clone())))
+        {
+            p.unavailable = Some(format!("its id {id} is also {other}'s"));
+            continue;
+        }
+        for id in ids {
+            taken.insert(id, m.name.clone());
+        }
+    }
+}
+
+/// The full ids (`plugin.<plugin>.<id>`) of a plugin's inspections and
+/// actions.
+fn full_ids(m: &Manifest) -> Vec<String> {
+    m.inspections
+        .iter()
+        .map(|i| &i.id)
+        .chain(m.actions.iter().map(|a| &a.id))
+        .map(|id| format!("plugin.{}.{id}", m.id))
+        .collect()
+}
+
+/// Whether turning on the plugins `on` would make a full id that another
+/// of them, or a plugin that would load then, also makes: then one of the
+/// two can't load ([`clashing_ids`]), whichever is found first, so turning
+/// them on can't be what makes them all load. Those that would load are
+/// discovery's candidates as projected: on (or in `on`), and stopped by
+/// nothing but a plugin they require (which turning these on may fix),
+/// so an enabled dependent waiting on one of `on` counts too; one still
+/// waiting on another counts as well, erring towards not offering.
+pub(crate) fn would_clash(plugins: &[Plugin], on: &HashSet<String>) -> bool {
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for p in plugins {
+        let Ok(m) = &p.manifest else { continue };
+        let candidate =
+            (p.enabled || on.contains(&m.id)) && (p.unavailable.is_none() || p.by_dependency);
+        if !candidate {
+            continue;
+        }
+        for id in full_ids(m) {
+            if taken.get(&id).is_some_and(|other| *other != m.id) {
+                return true;
+            }
+            taken.insert(id, m.id.clone());
+        }
+    }
+    false
 }
 
 /// `found` with dependencies settled (IntelliJ's `<depends>`): a plugin
@@ -215,6 +286,10 @@ fn with_dependencies(mut found: Vec<Plugin>) -> Vec<Plugin> {
     // dependencies first; a cycle is one component, whose members keep
     // the order they were found in.
     let ids: Vec<String> = found.iter().map(Plugin::id).collect();
+    // Every installed plugin's edges, whether it loads or not: the order
+    // then depends on what's installed, not on what's on, so turning a
+    // plugin off (or one failing to load) can't change which of the
+    // others is first to give a key.
     let edges: Vec<Vec<usize>> = found
         .iter()
         .map(|p| {
@@ -949,6 +1024,7 @@ fn inspection(
                 .collect(),
             Err(e) => {
                 eprintln!("inspection {full}: {e}");
+                (req.failed)(&full, format!("{full}: {e}"));
                 Vec::new()
             }
         }

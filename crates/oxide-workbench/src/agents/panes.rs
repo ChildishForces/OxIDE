@@ -12,7 +12,8 @@
 //!   "2%"), the account's limits the agent reports ("5h", a bar, "46%"),
 //!   the session's cost if given, and the time the agent has worked.
 //! - **The pills** above the composer: "2 References", "1 Artifact", each
-//!   opening a menu of what the session pointed at.
+//!   opening a menu of what the session pointed at, and "1 Monitor", the
+//!   commands the agent watches in the background.
 
 use oxide_render::Quad;
 use oxide_ui::kit::widgets::{SplitOptions, set_pane_visible};
@@ -841,12 +842,13 @@ pub(super) fn meters(
 
 // ── Pills ────────────────────────────────────────────────────────────
 
-/// "2 References" and "1 Artifact" pills (each opening its menu), rebuilt
-/// into `row`; hidden with none.
+/// "2 References", "1 Artifact" and "1 Monitor" pills (each opening its
+/// menu), rebuilt into `row`; hidden with none.
 pub(super) fn sync_pills(
     tree: &mut WidgetTree,
     row: WidgetId,
     assets: &[Asset],
+    monitors: usize,
     clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) {
     for w in tree.children(row).to_vec() {
@@ -854,20 +856,27 @@ pub(super) fn sync_pills(
     }
     let refs = assets.iter().filter(|a| a.is_reference()).count();
     let arts = assets.len() - refs;
-    for (refs_pill, n, one, many, icon) in [
+    for (click, n, one, many, icon) in [
         (
-            true,
+            ChatClick::Assets(true),
             refs,
             "1 Reference",
             "References",
             oxide_ui::icons::bookmark(),
         ),
         (
-            false,
+            ChatClick::Assets(false),
             arts,
             "1 Artifact",
             "Artifacts",
             oxide_ui::icons::archive(),
+        ),
+        (
+            ChatClick::Monitors,
+            monitors,
+            "1 Monitor",
+            "Monitors",
+            oxide_ui::icons::general_show(),
         ),
     ] {
         if n == 0 {
@@ -882,12 +891,32 @@ pub(super) fn sync_pills(
         tree.add_child(
             row,
             Pill::new(icon.clone(), title, move || {
-                c.borrow_mut().push(ChatClick::Assets(refs_pill))
+                c.borrow_mut().push(click.clone())
             }),
         );
     }
-    tree.set_hidden(row, refs + arts == 0);
+    tree.set_hidden(row, refs + arts + monitors == 0);
     tree.set_needs_layout();
+}
+
+/// The Monitors menu's rows: each monitor by what it watches for (its
+/// command when it says nothing), oldest first.
+pub(super) fn monitor_items(monitors: &[Monitor]) -> Vec<AssetItem> {
+    monitors
+        .iter()
+        .map(|m| AssetItem {
+            section: "Monitors".into(),
+            label: if m.description.trim().is_empty() {
+                m.command.clone()
+            } else {
+                m.description.clone()
+            },
+            target: AssetTarget::Monitor {
+                id: m.id.clone(),
+                command: m.command.clone(),
+            },
+        })
+        .collect()
 }
 
 /// The menu's rows for the references or the artifacts: sections ("Issues",
@@ -940,7 +969,7 @@ pub(super) fn asset_items(
 /// Artifacts ▾"), as Air's (D-288): at rest only a faint 1 px outline and
 /// muted text; hovered, filled, its outline lighter and its text bright.
 /// The icon and ▾ stay as they are.
-struct Pill {
+pub(super) struct Pill {
     icon: Icon,
     title: String,
     on_click: Box<dyn FnMut()>,
@@ -958,6 +987,11 @@ const PILL_PAD: f32 = 8.0;
 const PILL_GAP: f32 = 6.0;
 
 impl Pill {
+    #[cfg(test)]
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
     fn new(icon: Icon, title: String, f: impl FnMut() + 'static) -> Self {
         Self {
             icon,

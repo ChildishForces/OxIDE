@@ -1248,7 +1248,9 @@ pub(crate) enum CtxAct {
     OpenUrl(String),
     CopyText(String),
     OpenFile(PathBuf),
-    AgentInsert(usize, String),
+    /// Text for a chat's prompt; the chat by its composer, which stays
+    /// the same while chats before it close.
+    AgentInsert(WidgetId, String),
     /// A changed file's diff, or its rollback (confirmed first).
     AgentFileDiff(usize, PathBuf),
     AgentRollback(usize, Option<PathBuf>, usize),
@@ -9678,7 +9680,11 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {}: {e}", p.display()));
                 }
             }
-            CtxAct::AgentInsert(chat, t) => self.agents.insert_text(tree, chat, &t),
+            CtxAct::AgentInsert(composer, t) => {
+                if let Some(chat) = self.agents.chat_of_composer(composer) {
+                    self.agents.insert_text(tree, chat, &t);
+                }
+            }
             CtxAct::AgentMessage(chat, entry, act) => self.agents.message_action(chat, entry, act),
             CtxAct::AgentSend(chat, t) => self.agents.send_text(chat, &t),
             CtxAct::AgentFileDiff(chat, p) => self.agents.review_file(chat, p),
@@ -11025,7 +11031,16 @@ impl Workbench {
                             results.items.len(),
                             file.display()
                         );
-                        self.end_batch(0);
+                        // Not everything inspected: told apart from a
+                        // clean run, and from a report that can't be
+                        // written.
+                        match &results.incomplete {
+                            Some(why) => {
+                                eprintln!("oxide inspect: incomplete ({why})");
+                                self.end_batch(1);
+                            }
+                            None => self.end_batch(0),
+                        }
                     }
                     Err(e) => {
                         eprintln!("oxide inspect: can't write {}: {e}", output.display());
@@ -11274,11 +11289,15 @@ impl Workbench {
         if req.is_empty() {
             return;
         }
-        let missing = required_plugins::missing(&req, &m.status());
+        let mut missing = required_plugins::missing(&req, &m.status());
+        // Each checked alone; together they mustn't clash either.
+        if !missing.turn_on.is_empty() && m.would_clash(&missing.turn_on) {
+            required_plugins::clashing(&mut missing);
+        }
         let Some(text) = required_plugins::notice(&missing) else {
             return;
         };
-        self.required_off = missing.off.iter().map(|(id, _)| id.clone()).collect();
+        self.required_off = missing.turn_on.clone();
         let actions = if missing.off.is_empty() {
             vec!["Open Plugins".to_string()]
         } else {
@@ -18010,6 +18029,7 @@ impl Workbench {
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
@@ -18410,6 +18430,9 @@ impl Workbench {
             }
             agents::Effect::AssetsMenu { chat, at, items } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let Some(composer) = self.agents.composer_of(*chat) else {
+                    return;
+                };
                 let mut acts: Vec<CtxAct> = Vec::new();
                 let mut entries: Vec<MenuEntry> = Vec::new();
                 let mut section = "";
@@ -18426,7 +18449,28 @@ impl Workbench {
                                 .into(),
                         );
                     }
+                    // A monitor: the command it watches, to copy or
+                    // name in a message (nothing to open).
+                    if let agents::AssetTarget::Monitor { id, command } = &item.target {
+                        let mut sub: Vec<MenuEntry> = Vec::new();
+                        acts.push(CtxAct::CopyText(String::new()));
+                        // As it is, not respelled: it's what Copy copies.
+                        let mut shown = MenuRow::new("", acts.len() - 1).enabled(false);
+                        shown.title = command.clone();
+                        sub.push(shown.into());
+                        sub.push(MenuEntry::Separator);
+                        acts.push(CtxAct::CopyText(command.clone()));
+                        sub.push(MenuRow::new("Copy Command", acts.len() - 1).into());
+                        acts.push(CtxAct::AgentInsert(
+                            composer,
+                            format!("the monitor \"{}\" (task {id})", item.label),
+                        ));
+                        sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
+                        entries.push(MenuRow::submenu(&item.label, sub).into());
+                        continue;
+                    }
                     let (open, copy, insert) = match &item.target {
+                        agents::AssetTarget::Monitor { .. } => continue,
                         agents::AssetTarget::Url(u) => (
                             CtxAct::OpenUrl(u.clone()),
                             ("Copy Link", u.clone()),
@@ -18446,7 +18490,7 @@ impl Workbench {
                     sub.push(MenuRow::new("Open", acts.len() - 1).into());
                     acts.push(CtxAct::CopyText(copy.1));
                     sub.push(MenuRow::new(copy.0, acts.len() - 1).into());
-                    acts.push(CtxAct::AgentInsert(*chat, insert));
+                    acts.push(CtxAct::AgentInsert(composer, insert));
                     sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
                     entries.push(MenuRow::submenu(&item.label, sub).into());
                 }
@@ -31489,6 +31533,11 @@ impl Workbench {
                     .and_then(|v| batch::results_from_json(&self.root_dir, &v));
                 match read {
                     Ok(r) => {
+                        // A report of a run that didn't finish says so, as
+                        // the run did: no problems isn't a clean project.
+                        if let Some(why) = &r.incomplete {
+                            self.notice = Some(format!("These results are incomplete ({why})"));
+                        }
                         self.problems.show_inspection(r);
                         self.show_tool_window(tree, &Action::new("toolwindow.problems"), true);
                     }
@@ -33662,14 +33711,29 @@ impl Workbench {
             // or the Plugins page.
             if key == "required_plugins" {
                 if link == 0 && !self.required_off.is_empty() {
+                    // Exactly what the notice named, and only if that's
+                    // still what's needed: plugins installed, removed or
+                    // switched since would make it another set.
+                    let named = std::mem::take(&mut self.required_off);
                     if let Some(m) = &self.plugin_manager {
-                        for id in std::mem::take(&mut self.required_off) {
-                            if let Err(e) = m.set_enabled(&id, true) {
-                                self.notice = Some(format!("Can't turn on {id}: {e}"));
+                        let req = required_plugins::required(&self.root_dir);
+                        let mut now = required_plugins::missing(&req, &m.status()).turn_on;
+                        let mut was = named.clone();
+                        now.sort();
+                        was.sort();
+                        if now == was && !m.would_clash(&named) {
+                            match m.turn_on(&named) {
+                                Ok(()) => self.reload_asked = true,
+                                Err(e) => self.notice = Some(format!("Can't turn them on: {e}")),
                             }
+                            continue;
                         }
+                        self.notice = Some(
+                            "The project's plugins changed since; nothing was turned on".into(),
+                        );
                     }
-                    self.reload_asked = true;
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    self.settings_dialog.select_page(tree, "Plugins");
                 } else {
                     self.settings_dialog.show(tree, &self.settings, true);
                     self.settings_dialog.select_page(tree, "Plugins");
@@ -35255,13 +35319,18 @@ impl Workbench {
         let run = self
             .inspect_run
             .as_ref()
-            .and_then(|r| Some((r.editor_ids(), r.resolver.clone()?, r.resolver_id)));
+            .map(|r| local_inspections::RunProfile {
+                editors: r.editor_ids(),
+                resolver: r.resolver.as_ref(),
+                id: r.resolver_id,
+                only: r.only_ids.as_ref(),
+            });
         let (done, due) = self.local_runner.step(
             tree,
             &docs,
             &self.root_dir,
             &resolver,
-            run.as_ref().map(|(e, r, id)| (e.as_slice(), r, *id)),
+            run,
             self.waker.as_ref(),
         );
         for (editor, sources) in done {
@@ -47813,6 +47882,39 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
     }
 
+    /// An Inspect Code run keeps its own profile when the window's
+    /// changes: one started with the window's gets its own once the window
+    /// switches to another, and none again once it's back.
+    #[test]
+    fn an_inspect_run_keeps_its_profile_when_the_window_s_changes() {
+        let (mut tree, mut wb, _dir) = bench();
+        let mut store = inspections::Store::from_settings(&wb.settings);
+        store.ide.push(inspections::Profile::named("Other"));
+        store.write(&mut wb.settings);
+        let req = inspect_code::InspectRequest {
+            scope: inspect_code::InspectScope::Project,
+            tests: true,
+            profile: store.current.clone(),
+            only: None,
+            cleanup: false,
+            then_save: None,
+        };
+        wb.start_inspection(&mut tree, req);
+        let id = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver_id;
+        let own = |wb: &Workbench| wb.inspect_run.as_ref().unwrap().resolver.is_some();
+        assert!(!own(&wb));
+        let first = id(&wb);
+        let mut other = store.clone();
+        other.current = "Other".into();
+        other.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(own(&wb), "the run's own profile, not the window's new one");
+        assert_ne!(id(&wb), first);
+        store.write(&mut wb.settings);
+        wb.refresh_run_profile();
+        assert!(!own(&wb));
+    }
+
     /// A language's server requests (D-595) are actions in View after
     /// Type Info, with their keys, and never among the tool windows.
     /// A Tools menu between Run and Git, with Save as Live Template, as
@@ -50812,11 +50914,84 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.batch_exit, Some(0));
         let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true);
         let problems = v["problems"].as_array().unwrap();
         assert!(!problems.is_empty());
         assert!(problems.iter().any(|p| p["file"] == "a.txt"));
         let back = batch::results_from_json(&dir, &v).unwrap();
         assert_eq!(back.items.len(), problems.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file OxIDE's own inspections apply to but never looked at (too
+    /// big) makes `oxide inspect` incomplete, not clean (D-1797190591).
+    #[test]
+    fn command_line_inspect_counts_files_never_inspected() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(wb.batch_exit, Some(1));
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], false);
+        let why = v["incomplete"].as_str().unwrap();
+        assert!(why.contains("1 file wasn't inspected"), "{why}");
+        let problems = v["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| p["file"] == "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file too big to inspect counts only when a check the run uses
+    /// applies to it: with the inspection off, the run is complete.
+    #[test]
+    fn command_line_inspect_ignores_files_only_off_checks_skip() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("big.txt"), "alpha\n".repeat(800_000)).unwrap();
+        wb.apply_inspections(&mut tree);
+        // Every local check that applies to it off: the test's, and the
+        // spelling and grammar checks every text gets.
+        wb.change_profile(&mut tree, |p| {
+            for id in ["shout", "SpellCheckingInspection", "GrazieInspection"] {
+                p.set_enabled(id, Some(false));
+            }
+        });
+        let out = dir.join("out");
+        wb.open_request(oxide_ui::OpenRequest {
+            command: vec!["inspect".into(), out.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            wb.run_cli_commands(&mut tree);
+            wb.run_batch(&mut tree);
+            wb.run_local_inspections(&mut tree);
+            wb.run_inspection(&mut tree);
+            if wb.batch_exit.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(out.join("inspections.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(wb.batch_exit, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -51609,6 +51784,7 @@ but your token has only been granted the: ['repo'] scopes."
             limits: None,
             subagents: None,
             turn_end: None,
+            tasks: None,
             mcp_client: None,
             skills: None,
             api_key_env: None,
