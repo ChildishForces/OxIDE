@@ -1,0 +1,377 @@
+//! Sessions, transcripts and acts: what a paired phone sees and may do.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use oxide_companion::proto::act::{self, Act, ActKind, Scope};
+use oxide_companion::proto::msg::{Entry, EntryBody, Refusal, Scopes, SessionRef, ToMac, ToPhone};
+use oxide_companion::{Event, Limits, ProjectScope};
+
+fn answer(request: &str, option: &str) -> ActKind {
+    ActKind::Answer {
+        request: request.into(),
+        option: option.into(),
+    }
+}
+
+/// A phone that has opened session p/s, whose transcript holds a card.
+fn watching(mac: &Mac, scopes: Scopes) -> (Phone, SessionRef) {
+    mac.c.set_sessions(vec![summary("p", "s", "Work")]);
+    let mut p = pair(mac, scopes, ProjectScope::All);
+    let s = session("p", "s");
+    p.send(&ToMac::Open { session: s.clone() }).unwrap();
+    mac.expect("interest", |e| match e {
+        Event::Interest { sessions } if sessions.contains(&s) => Some(()),
+        _ => None,
+    });
+    mac.c.set_transcript(s.clone(), vec![permission(1, "r1")]);
+    p.recv_until(|m| matches!(m, ToPhone::Transcript { last: true, .. }).then_some(()));
+    (p, s)
+}
+
+fn act_event(mac: &Mac) -> (u64, Act) {
+    mac.expect("act", |e| match e {
+        Event::Act { ticket, act, .. } => Some((*ticket, act.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_signed_act_reaches_the_workbench_and_its_outcome_the_phone() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let sent = p.act(1, Some(s.clone()), answer("r1", "once"));
+    let (ticket, got) = act_event(&mac);
+    assert_eq!(got, sent);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+
+    p.act(2, Some(s), ActKind::Stop {});
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Err(Refusal::NotAllowed {}));
+    assert_eq!(p.act_result(2), Err(Refusal::NotAllowed {}));
+}
+
+#[test]
+fn an_act_outside_the_devices_scopes_is_refused() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(
+        &mac,
+        Scopes {
+            prompt: false,
+            ..Scopes::DEFAULT
+        },
+    );
+    p.act(
+        1,
+        Some(s.clone()),
+        ActKind::Prompt {
+            text: "rm -rf".into(),
+        },
+    );
+    assert_eq!(
+        p.act_result(1),
+        Err(Refusal::Scope {
+            needed: Scope::Prompt
+        })
+    );
+    p.act(
+        2,
+        Some(s.clone()),
+        ActKind::SetMode {
+            mode: "plan".into(),
+        },
+    );
+    assert_eq!(
+        p.act_result(2),
+        Err(Refusal::Scope {
+            needed: Scope::Modes
+        })
+    );
+    // Allow Always needs its own scope; the Mac knows the option's kind.
+    p.act(3, Some(s), answer("r1", "always"));
+    assert_eq!(
+        p.act_result(3),
+        Err(Refusal::Scope {
+            needed: Scope::Always
+        })
+    );
+    assert!(!mac.sees(Duration::from_millis(100), |e| matches!(
+        e,
+        Event::Act { .. }
+    )));
+}
+
+#[test]
+fn a_nonce_serves_one_act() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let a = p.act(1, Some(s), answer("r1", "once"));
+    act_event(&mac);
+    // The same act, signed again, with the used nonce.
+    let again = Act { id: 2, ..a };
+    let signed = act::sign(&*p.act, again, &p.mac, &p.device_id().0).unwrap();
+    p.send(&ToMac::Act { act: signed }).unwrap();
+    assert_eq!(p.act_result(2), Err(Refusal::StaleNonce {}));
+    // And one the Mac never gave.
+    let forged = Act {
+        id: 3,
+        nonce: [9; 16],
+        session: Some(session("p", "s")),
+        kind: ActKind::Stop {},
+    };
+    let signed = act::sign(&*p.act, forged, &p.mac, &p.device_id().0).unwrap();
+    p.send(&ToMac::Act { act: signed }).unwrap();
+    assert_eq!(p.act_result(3), Err(Refusal::StaleNonce {}));
+}
+
+#[test]
+fn an_expired_nonce_is_refused() {
+    let mac = Mac::start(Limits {
+        nonce_valid: Duration::from_millis(100),
+        ..quick()
+    });
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let nonce = p.nonce();
+    std::thread::sleep(Duration::from_millis(200));
+    let a = Act {
+        id: 1,
+        nonce,
+        session: Some(s),
+        kind: ActKind::Stop {},
+    };
+    let signed = act::sign(&*p.act, a, &p.mac, &p.device_id().0).unwrap();
+    p.send(&ToMac::Act { act: signed }).unwrap();
+    assert_eq!(p.act_result(1), Err(Refusal::StaleNonce {}));
+}
+
+#[test]
+fn an_act_not_signed_by_the_devices_act_key_is_refused() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let nonce = p.nonce();
+    let a = Act {
+        id: 1,
+        nonce,
+        session: Some(s),
+        kind: answer("r1", "once"),
+    };
+    // The channel key, say: it doesn't need the owner's face.
+    let signed = act::sign(&*p.channel, a, &p.mac, &p.device_id().0).unwrap();
+    p.send(&ToMac::Act { act: signed }).unwrap();
+    assert_eq!(p.act_result(1), Err(Refusal::BadSignature {}));
+    // Or signed for another Mac.
+    let nonce = p.nonce();
+    let a = Act {
+        id: 2,
+        nonce,
+        session: Some(session("p", "s")),
+        kind: answer("r1", "once"),
+    };
+    let signed = act::sign(&*p.act, a, &[1; 32], &p.device_id().0).unwrap();
+    p.send(&ToMac::Act { act: signed }).unwrap();
+    assert_eq!(p.act_result(2), Err(Refusal::BadSignature {}));
+}
+
+#[test]
+fn a_device_sees_only_its_projects() {
+    let mac = Mac::start(quick());
+    mac.c.set_sessions(vec![
+        summary("mine", "a", "Mine"),
+        summary("theirs", "b", "Theirs"),
+    ]);
+    let mut p = pair(
+        &mac,
+        Scopes::DEFAULT,
+        ProjectScope::Only(vec!["mine".into()]),
+    );
+    p.send(&ToMac::ListSessions {}).unwrap();
+    let ToPhone::Sessions { sessions } = p.recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        vec![session("mine", "a")]
+    );
+    // Opening the other's transcript gives an empty page, and no interest.
+    p.send(&ToMac::Open {
+        session: session("theirs", "b"),
+    })
+    .unwrap();
+    assert_eq!(
+        p.recv().unwrap(),
+        ToPhone::Transcript {
+            session: session("theirs", "b"),
+            entries: vec![],
+            last: true
+        }
+    );
+    // Nor may it act there.
+    p.act(1, Some(session("theirs", "b")), ActKind::Stop {});
+    assert_eq!(p.act_result(1), Err(Refusal::UnknownSession {}));
+    p.act(
+        2,
+        None,
+        ActKind::NewSession {
+            project: "theirs".into(),
+            agent: "agent".into(),
+        },
+    );
+    assert_eq!(p.act_result(2), Err(Refusal::UnknownSession {}));
+}
+
+#[test]
+fn without_watch_a_device_sees_no_sessions() {
+    let mac = Mac::start(quick());
+    mac.c.set_sessions(vec![summary("p", "s", "Work")]);
+    let mut p = pair(
+        &mac,
+        Scopes {
+            watch: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(p.recv().unwrap(), ToPhone::Sessions { sessions: vec![] });
+}
+
+#[test]
+fn the_sessions_and_an_open_transcript_stay_current() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    p.send(&ToMac::ListSessions {}).unwrap();
+    p.recv_until(|m| matches!(m, ToPhone::Sessions { .. }).then_some(()));
+    // A changed summary.
+    mac.c.set_sessions(vec![summary("p", "s", "Renamed")]);
+    let changed = p.recv_until(|m| match m {
+        ToPhone::SessionChanged { summary } => Some(summary.title.clone()),
+        _ => None,
+    });
+    assert_eq!(changed, "Renamed");
+    // A new session: the whole list again.
+    mac.c
+        .set_sessions(vec![summary("p", "s", "Renamed"), summary("p", "t", "New")]);
+    let n = p.recv_until(|m| match m {
+        ToPhone::Sessions { sessions } => Some(sessions.len()),
+        _ => None,
+    });
+    assert_eq!(n, 2);
+    // A new entry, then the card answered on the Mac.
+    let e = Entry {
+        id: 2,
+        body: EntryBody::Agent {
+            markdown: "Done.".into(),
+        },
+    };
+    mac.c.put_entry(s.clone(), e.clone());
+    assert_eq!(
+        p.recv_until(|m| match m {
+            ToPhone::Entry { entry, .. } => Some(entry.clone()),
+            _ => None,
+        }),
+        e
+    );
+    // Closing it ends the interest.
+    p.send(&ToMac::Close { session: s }).unwrap();
+    mac.expect("no interest", |e| match e {
+        Event::Interest { sessions } if sessions.is_empty() => Some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn a_large_transcript_arrives_in_pages() {
+    let mac = Mac::start(quick());
+    mac.c.set_sessions(vec![summary("p", "s", "Work")]);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
+    let s = session("p", "s");
+    p.send(&ToMac::Open { session: s.clone() }).unwrap();
+    mac.expect("interest", |e| {
+        matches!(e, Event::Interest { .. }).then_some(())
+    });
+    let entries: Vec<Entry> = (0..20)
+        .map(|i| Entry {
+            id: i,
+            body: EntryBody::Agent {
+                markdown: "y".repeat(200 * 1024),
+            },
+        })
+        .collect();
+    mac.c.set_transcript(s, entries);
+    let mut pages = 0;
+    let mut ids = Vec::new();
+    loop {
+        let ToPhone::Transcript { entries, last, .. } = p.recv().unwrap() else {
+            continue;
+        };
+        pages += 1;
+        ids.extend(entries.iter().map(|e| e.id));
+        if last {
+            break;
+        }
+    }
+    assert!(pages > 1);
+    assert_eq!(ids, (0..20).collect::<Vec<_>>());
+}
+
+#[test]
+fn acts_past_the_rate_are_refused() {
+    let mac = Mac::start(Limits {
+        acts_burst: 2,
+        acts_per_sec: 0.01,
+        ..quick()
+    });
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    for id in 1..=2 {
+        p.act(id, Some(s.clone()), ActKind::Stop {});
+        let (ticket, _) = act_event(&mac);
+        mac.c.act_done(ticket, Ok(()));
+        assert_eq!(p.act_result(id), Ok(()));
+    }
+    p.act(3, Some(s), ActKind::Stop {});
+    assert_eq!(p.act_result(3), Err(Refusal::RateLimited {}));
+}
+
+#[test]
+fn the_audit_log_records_acts_without_what_was_typed() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, all_scopes());
+    p.act(
+        1,
+        Some(s.clone()),
+        ActKind::Prompt {
+            text: "my secret plan".into(),
+        },
+    );
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    p.act(2, Some(s), answer("r1", "always"));
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Ok(()));
+    p.act_result(2).unwrap();
+    // Written by the background thread.
+    let path = mac.c.audit_path();
+    let end = std::time::Instant::now() + WAIT;
+    let log = loop {
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        if log.matches("\"done\"").count() >= 2 || std::time::Instant::now() > end {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(log.contains("\"kind\":\"prompt\""), "{log}");
+    assert!(log.contains("\"bytes\":14"), "{log}");
+    assert!(log.contains("\"value\":\"always\""), "{log}");
+    assert!(!log.contains("secret plan"), "{log}");
+    assert!(log.contains("\"event\":\"pairing\""), "{log}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}

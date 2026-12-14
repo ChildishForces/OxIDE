@@ -7586,6 +7586,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-companion"
+version = "0.2.5"
+dependencies = [
+ "base64 0.22.1",
+ "keyring",
+ "oxide-companion-proto",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxide-companion-proto"
 version = "0.2.5"
 dependencies = [
