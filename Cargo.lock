@@ -1600,6 +1600,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "companion-spike"
+version = "0.2.5"
+dependencies = [
+ "core-foundation 0.10.1",
+ "ring",
+ "rustls",
+ "security-framework 3.7.0",
+ "security-framework-sys",
+]
+
+[[package]]
 name = "comrak"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
