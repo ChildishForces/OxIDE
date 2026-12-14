@@ -50509,6 +50509,17 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(done, "the worker found them");
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), big);
+
+        // A Fix All waiting while the text is edited: its retry waits for
+        // the file's own inspections of the new text (none yet isn't none
+        // found), so it isn't used up on an empty list.
+        wb.fix_all_waiting = Some((editor, "shout".into(), path.clone()));
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("alpha\n");
+        assert!(!wb.local_runner.current(&mut tree, editor));
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_some(), "still waiting");
     }
 
     /// D-718: Inspect Code's files are read on the worker and opened in

@@ -178,7 +178,10 @@ pub(crate) struct InspectRun {
     rounds: std::collections::HashMap<WidgetId, usize>,
     /// The editor whose big text's suppression comments a worker is
     /// finding before its fixes (D-715), and since when.
-    suppress_wait: Option<(WidgetId, Instant)>,
+    suppress_wait: Option<(WidgetId, Instant, u64)>,
+    /// Code Cleanup left a file because its suppression comments weren't
+    /// found in time.
+    suppress_skipped: bool,
 }
 
 /// A new id for a run's profile (never 0, which is no run).
@@ -706,6 +709,7 @@ impl Workbench {
             stale: None,
             rounds: Default::default(),
             suppress_wait: None,
+            suppress_skipped: false,
         });
         self.wake_inspection_later(tree);
     }
@@ -1159,6 +1163,23 @@ impl Workbench {
     /// Code Cleanup, a file at a time: OxIDE's own fixes at once, the
     /// server's asked for and applied when they come (`cleanup_fixes`).
     fn step_cleanup(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
+        // A big file's suppression comments still being found for the
+        // same text: nothing to do again until they're in (not each
+        // frame, D-367); its deadline still counts.
+        if let Some((editor, since, version)) = run.suppress_wait
+            && since.elapsed() < FIX_WAIT
+            && tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.buffer.version() == version)
+            && run
+                .editors
+                .iter()
+                .find(|(e, _)| *e == editor)
+                .is_some_and(|(_, p)| self.analysis.resolver.finding_suppressions(p))
+        {
+            self.wake_inspection_later(tree);
+            return true;
+        }
         if let Some((_, since)) = run.waiting {
             if since.elapsed() < FIX_WAIT {
                 self.wake_inspection_later(tree);
@@ -1253,11 +1274,11 @@ impl Workbench {
                 // as long as a server's fixes get; then it's left, and the
                 // run says it's incomplete.
                 let since = match run.suppress_wait {
-                    Some((e, t)) if e == editor => t,
+                    Some((e, t, _)) if e == editor => t,
                     _ => Instant::now(),
                 };
                 if since.elapsed() < FIX_WAIT {
-                    run.suppress_wait = Some((editor, since));
+                    run.suppress_wait = Some((editor, since, version));
                     if let Some(r) = run.rounds.get_mut(&editor) {
                         *r -= 1;
                     }
@@ -1267,6 +1288,7 @@ impl Workbench {
                 }
                 run.suppress_wait = None;
                 run.incomplete = true;
+                run.suppress_skipped = true;
                 continue;
             }
             run.suppress_wait = None;
@@ -1420,6 +1442,11 @@ fn incomplete_note(run: &InspectRun) -> Option<String> {
                 "{n} files weren't inspected (too many files, unreadable or too big)"
             ));
         }
+    }
+    // Cleanup left a file because its noinspection comments weren't
+    // read in time: said, so the user knows to run it again.
+    if run.suppress_skipped {
+        return Some("a file's noinspection comments weren't read in time".into());
     }
     run.incomplete
         .then(|| "some files weren't inspected in time".to_string())

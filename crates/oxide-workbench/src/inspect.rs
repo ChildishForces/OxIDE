@@ -303,8 +303,19 @@ impl Workbench {
             // Asked again when they're in (`fix_all_when_suppressions_in`).
             Err(SuppressionsPending) => {
                 let path = self.path_of(editor);
+                // One waits at a time: an earlier one is canceled, and
+                // says so.
+                let replaced = self
+                    .fix_all_waiting
+                    .take()
+                    .is_some_and(|(e, i, _)| e != editor || i != id);
                 self.fix_all_waiting = path.map(|p| (editor, id.to_string(), p));
-                self.notice = Some("Reading the file's noinspection comments first…".into());
+                self.notice = Some(if replaced {
+                    "The earlier Fix all was canceled; reading this file's noinspection comments first…"
+                        .into()
+                } else {
+                    "Reading the file's noinspection comments first…".into()
+                });
                 return;
             }
             Ok(None) => {}
@@ -431,6 +442,12 @@ impl Workbench {
             return;
         }
         if self.analysis.resolver.finding_suppressions(&path) {
+            return;
+        }
+        // The text edited meanwhile: its own inspections' results for it
+        // first (none yet isn't none found). Their run wakes the window.
+        let editor = *editor;
+        if self.local_runner.inspects(&path) && !self.local_runner.current(tree, editor) {
             return;
         }
         if let Some((editor, id, _)) = self.fix_all_waiting.take() {
