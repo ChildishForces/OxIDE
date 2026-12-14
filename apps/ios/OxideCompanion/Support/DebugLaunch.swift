@@ -1,6 +1,6 @@
 // DEBUG SIMULATOR BUILDS ONLY: launch arguments that drive the app the way
 // a tap would, for screenshots and checks from the command line
-// (`xcrun simctl launch booted dev.oxide.companion -pairInvite "oxide-companion:pair?…"`).
+// (`xcrun simctl launch booted com.childishforces.oxide.dev -pairInvite "oxide-companion:pair?…"`).
 // Neither a release build nor any device build contains this.
 //
 // - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.

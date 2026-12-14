@@ -8,8 +8,8 @@
 // The simulator needs none.
 
 PRODUCT_NAME = OxideCompanion
-// A placeholder the maintainers may change before the App Store.
-PRODUCT_BUNDLE_IDENTIFIER = dev.oxide.companion
+// The maintainer's choice (D-1797266561).
+PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide.dev
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 

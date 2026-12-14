@@ -34,7 +34,7 @@ enum KeyFailure: Error, LocalizedError {
 
 /// Where a key lives in the Keychain: its application tag.
 private func tag(_ role: KeyRole, pairing: String) -> Data {
-    Data("dev.oxide.companion.\(role.rawValue).\(pairing)".utf8)
+    Data("com.childishforces.oxide.dev.\(role.rawValue).\(pairing)".utf8)
 }
 
 enum Keys {
