@@ -8,6 +8,7 @@
 // - `-openFirstSession YES`: opens the first session once the list arrives.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
+// - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -45,6 +46,11 @@ enum DebugLaunch {
                 return
             }
         }
+    }
+
+    /// `-composerText TEXT`: the composer's text when it first appears.
+    static func composerText() -> String? {
+        UserDefaults.standard.string(forKey: "composerText")
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
