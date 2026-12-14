@@ -1,81 +1,28 @@
 // A session's transcript as the chat tab shows it: messages, thoughts,
 // tool calls, diffs, the plan, usage and notices, with permission cards
 // and questions to answer, and the composer floating below in Liquid
-// Glass, as Messages' does: the transcript scrolls under it, fading out
-// at the bottom edge (D-1797272482). The transcript keeps its bottom
-// edge where it was when the keyboard comes and goes, so it moves with
-// the keyboard; a tap on it that no control takes dismisses the keyboard.
+// Glass, as Messages' does. The list is UIKit's (`ChatViewController`),
+// its rows SwiftUI (D-1797272482).
 
 import SwiftUI
-import UIKit
 
 struct TranscriptView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var links = LinkGuard()
-    /// The composer's field has focus: the keyboard is up.
-    @FocusState private var composing: Bool
-    /// Where the transcript is scrolled; it opens at the bottom.
-    @State private var position = ScrollPosition(edge: .bottom)
-    /// The scroll view under the transcript, and how far the keyboard
-    /// lifts it; kept outside SwiftUI's state, so they don't redraw.
-    @State private var keyboard = KeyboardFollower()
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if app.cachedOnly.contains(ref) {
-                    Label("Saved copy. Your Mac can't be reached right now.", systemImage: "clock")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if entries.isEmpty {
-                    Text(app.link == .connected ? "Loading…" : "Nothing saved for this session.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(entries, id: \.id) { entry in
-                    EntryView(entry: entry, session: ref)
-                        .id(entry.id)
-                }
-            }
-            .padding()
-            .background(ScrollViewFinder { keyboard.scrollView = $0 })
-        }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
-        .scrollDismissesKeyboard(.interactively)
-        // When the keyboard comes or goes, the transcript keeps its distance
-        // from its bottom, so it moves in lockstep with the keyboard, as
-        // Messages' does (`KeyboardFollower`). Neither SwiftUI's anchors nor
-        // following the scroll geometry do: the keyboard changes the scroll
-        // view's insets, which a bottom anchor ignores, and the geometry
-        // changes a frame or two after the keyboard has started.
-        .onScrollGeometryChange(for: [CGFloat].self) { geometry in
-            [geometry.contentOffset.y, geometry.contentSize.height, geometry.contentInsets.bottom]
-        } action: { _, _ in
-            keyboard.track()
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
-        ) { note in
-            keyboard.follow(note)
-        }
-        // A tap no control takes (buttons, links and cards take theirs
-        // first) dismisses the keyboard.
-        .contentShape(.rect)
-        .onTapGesture { composing = false }
-        .onChange(of: entries.last?.id) { _, last in
-            if last != nil { withAnimation { position.scrollTo(edge: .bottom) } }
-            #if DEBUG && targetEnvironment(simulator)
-            DebugLaunch.answerIfAsked(app, ref: ref)
-            #endif
-        }
-        // A bar rather than an inset: the transcript scrolls under the
-        // composer, and its bottom edge gets the scroll edge effect.
-        .safeAreaBar(edge: .bottom) {
-            ComposerView(ref: ref, focused: $composing)
-        }
+        ChatView(
+            session: ref, notices: notices(entries), entries: entries, app: app,
+            openURL: links.action
+        )
+        // The list lays itself out under the bars, the home indicator and
+        // the keyboard, from its own safe area.
+        .ignoresSafeArea()
+        #if DEBUG && targetEnvironment(simulator)
+        .onChange(of: entries.last?.id) { DebugLaunch.answerIfAsked(app, ref: ref) }
+        #endif
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
@@ -83,95 +30,15 @@ struct TranscriptView: View {
         .onDisappear { app.close(ref) }
         .overlay(alignment: .top) { Toast() }
     }
-}
 
-/// Moves the transcript's scroll view with the keyboard: when the keyboard
-/// lifts the composer, the offset changes by as much, in a UIKit animation
-/// with the keyboard's own duration and curve begun from its notification,
-/// so Core Animation runs the two together. (A SwiftUI spring doesn't match
-/// the keyboard's curve.)
-@MainActor
-private final class KeyboardFollower {
-    weak var scrollView: UIScrollView?
-    /// How far the keyboard lifts the composer now.
-    private var lift: CGFloat = 0
-    /// How far the transcript is scrolled up from its bottom, and the bottom
-    /// inset then: what the keyboard keeps when it comes or goes.
-    private var fromBottom: CGFloat = 0
-    private var inset: CGFloat = 0
-
-    /// Notes where the transcript is, after any scroll or layout.
-    func track() {
-        guard let scroll = scrollView else { return }
-        inset = scroll.adjustedContentInset.bottom
-        fromBottom = Self.bottom(scroll, inset: inset) - scroll.contentOffset.y
-    }
-
-    func follow(_ note: Notification) {
-        guard let info = note.userInfo,
-            let end = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-            let screen = note.object as? UIScreen,
-            let scroll = scrollView
-        else { return }
-        let duration = info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
-        let curve = info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
-        // The keyboard covers the screen from its top down; the composer sits
-        // above the bottom safe area, so it rises by the rest.
-        let covered = max(0, screen.bounds.maxY - end.minY)
-        let lift = max(0, covered - (scroll.window?.safeAreaInsets.bottom ?? 0))
-        let change = lift - self.lift
-        self.lift = lift
-        guard change != 0 else { return }
-        // SwiftUI has usually changed the inset by the time this is called;
-        // if not, it will.
-        let before = inset
-        var after = scroll.adjustedContentInset.bottom
-        if abs(after - before) < 0.5 { after = before + change }
-        let lowest = -scroll.adjustedContentInset.top
-        let to = Self.clamp(Self.bottom(scroll, inset: after) - fromBottom, lowest, Self.bottom(scroll, inset: after))
-        inset = after
-        // SwiftUI moves the offset itself when it must (when the transcript
-        // is at its bottom, or the smaller inset leaves it past the end), in
-        // the keyboard's animation, before this is called. UIKit adds
-        // animations of a scroll view's bounds together, so animating it
-        // again would move the transcript twice: move only what it didn't.
-        let now = scroll.contentOffset.y
-        guard abs(now - to) >= 0.5 else { return }
-        UIView.animate(
-            withDuration: duration, delay: 0,
-            options: [UIView.AnimationOptions(rawValue: curve << 16)]
-        ) {
-            scroll.contentOffset.y = to
+    /// The rows above the entries.
+    private func notices(_ entries: [Entry]) -> [ChatRow] {
+        var rows: [ChatRow] = []
+        if app.cachedOnly.contains(ref) { rows.append(.cached) }
+        if entries.isEmpty {
+            rows.append(.placeholder(app.link == .connected ? "Loading…" : "Nothing saved for this session."))
         }
-    }
-
-    /// The offset that shows the transcript's bottom with that bottom inset.
-    private static func bottom(_ scroll: UIScrollView, inset: CGFloat) -> CGFloat {
-        scroll.contentSize.height + inset - scroll.bounds.height
-    }
-
-    private static func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
-        min(max(value, low), max(low, high))
-    }
-}
-
-/// Finds the `UIScrollView` a SwiftUI `ScrollView` is drawn by, from a view
-/// inside its content.
-private struct ScrollViewFinder: UIViewRepresentable {
-    let found: (UIScrollView) -> Void
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {
-        DispatchQueue.main.async {
-            var parent = view.superview
-            while let current = parent, !(current is UIScrollView) { parent = current.superview }
-            if let scroll = parent as? UIScrollView { found(scroll) }
-        }
+        return rows
     }
 }
 
@@ -202,9 +69,8 @@ struct Toast: View {
 struct ComposerView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
-    /// The transcript's focus state, so a tap on it can dismiss the keyboard.
-    var focused: FocusState<Bool>.Binding
     @State private var text = ""
+    @FocusState private var focused: Bool
     @Namespace private var glass
 
     var body: some View {
@@ -236,7 +102,7 @@ struct ComposerView: View {
                     HStack(alignment: .bottom, spacing: 4) {
                         TextField("Message the agent", text: $text, axis: .vertical)
                             .lineLimit(1...6)
-                            .focused(focused)
+                            .focused($focused)
                             .padding(.leading, 16)
                             .padding(.trailing, hasText ? 0 : 16)
                             .padding(.vertical, 11)
@@ -271,7 +137,7 @@ struct ComposerView: View {
             if DebugLaunch.composerFocus() {
                 Task {
                     try? await Task.sleep(for: .seconds(3))
-                    focused.wrappedValue = true
+                    focused = true
                 }
             }
         }
@@ -287,6 +153,6 @@ struct ComposerView: View {
         let prompt = text
         app.act(.prompt(text: prompt), session: ref, label: "Prompt")
         text = ""
-        focused.wrappedValue = false
+        focused = false
     }
 }
