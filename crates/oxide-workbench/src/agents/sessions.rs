@@ -96,24 +96,32 @@ pub(super) fn touched_of_edits<'a>(
 /// file once (its counts added up), in the worktree at `top`.
 pub(super) fn touched_of_git(g: &oxide_git::worktree::Changes, top: &Path) -> Vec<Touched> {
     let mut out: Vec<Touched> = Vec::new();
+    // Each file's place in `out`: a long-lived worktree's commits list
+    // tens of thousands of changes (searching `out` for each took seconds
+    // on the UI thread).
+    let mut at: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
     let all = g
         .uncommitted
         .iter()
         .chain(g.commits.iter().flat_map(|c| &c.files));
     for f in all {
         let path = top.join(&f.path);
-        match out.iter_mut().find(|t| t.path == path) {
-            Some(t) => {
+        match at.get(&path) {
+            Some(&k) => {
+                let t = &mut out[k];
                 t.added += f.added;
                 t.removed += f.removed;
             }
-            None => out.push(Touched {
-                path,
-                added: f.added,
-                removed: f.removed,
-                created: f.status == 'A',
-                deleted: f.status == 'D',
-            }),
+            None => {
+                at.insert(path.clone(), out.len());
+                out.push(Touched {
+                    path,
+                    added: f.added,
+                    removed: f.removed,
+                    created: f.status == 'A',
+                    deleted: f.status == 'D',
+                });
+            }
         }
     }
     out
@@ -127,13 +135,16 @@ pub(super) fn merge(
     now: Vec<Touched>,
     dropped: &std::collections::HashSet<PathBuf>,
 ) -> Vec<Touched> {
+    let now_at: std::collections::HashMap<&Path, &Touched> =
+        now.iter().rev().map(|n| (n.path.as_path(), n)).collect();
     let mut out: Vec<Touched> = saved
         .iter()
         .filter(|s| !dropped.contains(&s.path))
-        .map(|s| now.iter().find(|n| n.path == s.path).unwrap_or(s).clone())
+        .map(|s| (*now_at.get(s.path.as_path()).unwrap_or(&s)).clone())
         .collect();
+    let mut seen: std::collections::HashSet<PathBuf> = out.iter().map(|o| o.path.clone()).collect();
     for n in now {
-        if !out.iter().any(|o| o.path == n.path) {
+        if seen.insert(n.path.clone()) {
             out.push(n);
         }
     }

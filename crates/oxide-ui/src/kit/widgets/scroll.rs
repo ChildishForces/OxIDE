@@ -321,17 +321,22 @@ impl ScrollView {
         if dy != 0.0 {
             self.bars.wake_v();
         }
-        for r in self.bar_rects() {
-            cx.set_needs_display_in(r);
-        }
+        // The bars' column, then what else stays put, each clear of the
+        // column: damage that overlaps merges, and a full-width band
+        // meeting the full-height column would make the whole viewport
+        // one rect, repainting everything the blit just moved.
+        let [column, row] = self.bar_rects();
+        cx.set_needs_display_in(column);
+        let beside = |r: Rect| Rect::new(r.x, r.y, (column.x - r.x).max(0.0), r.h);
+        cx.set_needs_display_in(beside(row));
         if self.top_hairline && dy != 0.0 {
-            cx.set_needs_display_in(self.hairline_rect());
+            cx.set_needs_display_in(beside(self.hairline_rect()));
         }
         if let Some(f) = self.fade_rect() {
-            cx.set_needs_display_in(f);
+            cx.set_needs_display_in(beside(f));
         }
         if let Some(p) = self.pinned_rect() {
-            cx.set_needs_display_in(p);
+            cx.set_needs_display_in(beside(p));
         }
         cx.accessibility_changed();
     }
@@ -747,6 +752,33 @@ mod tests {
         ScrollView::scroll_to_y(&mut tree, scroll, 1e6);
         let s = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
         assert_eq!(s.offset().1, s.max_offset().1);
+    }
+
+    /// A scroll repaints what it exposes and the bars, never the whole
+    /// view: the bars' row and a fading foot stop at the bars' column, so
+    /// their damage doesn't merge with it into the viewport.
+    #[test]
+    fn a_scroll_repaints_only_strips() {
+        let (mut tree, scroll, _, _) = fixture();
+        if let Some(v) = tree.get_mut_quiet::<ScrollView>(scroll) {
+            v.bottom_fade = Some((24.0, crate::theme::PANEL.into(), 1.0));
+        }
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.invalidate_all();
+        tree.paint(&mut scene, &mut text);
+        ScrollView::scroll_to_y(&mut tree, scroll, 1.0);
+        scene.clear(1.0);
+        let rects = tree
+            .paint(&mut scene, &mut text)
+            .expect("a partial repaint");
+        let view = tree.frame(scroll);
+        let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+        assert!(
+            area < view.w * view.h / 4.0,
+            "repainted {area} px² of {}: {rects:?}",
+            view.w * view.h
+        );
     }
 
     #[test]
