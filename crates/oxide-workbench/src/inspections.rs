@@ -1057,17 +1057,23 @@ impl Resolver {
             if !finding.contains(&key) {
                 finding.push(key.clone());
                 let me = self.clone();
-                let _ = std::thread::Builder::new()
+                let k = key.clone();
+                let started = std::thread::Builder::new()
                     .name("suppressions".into())
                     .spawn(move || {
-                        let s = Arc::new(me.suppressor(&key.0, &text, |_| true));
-                        me.keep_suppressor(&key.0, key.1, s);
+                        let s = Arc::new(me.suppressor(&k.0, &text, |_| true));
+                        me.keep_suppressor(&k.0, k.1, s);
                         me.finding
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .retain(|k| *k != key);
+                            .retain(|x| *x != k);
                         later();
                     });
+                // No worker: nothing is finding them, so a later ask can
+                // start one (or find them itself).
+                if started.is_err() {
+                    finding.retain(|x| *x != key);
+                }
             }
             // The last one for the file, its lines maybe moved a little.
             let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
@@ -1082,6 +1088,74 @@ impl Resolver {
         s
     }
 
+    /// [`Self::suppressor_cached`], but only one found for this very text:
+    /// for what changes the text (Fix All, Code Cleanup), which mustn't go
+    /// by an older text's. A big text's are found on a worker, started
+    /// here with `later`: `None` until they're in.
+    pub fn suppressor_exact(
+        &self,
+        path: &Path,
+        rope: &ropey::Rope,
+        wanted: impl Fn(&str) -> bool + Copy,
+        later: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<Arc<Suppressor>> {
+        if rope.len_lines() <= BIG_TEXT || later.is_none() {
+            return Some(self.suppressor_cached(path, rope, wanted, None));
+        }
+        let text = rope.to_string();
+        let relevant = text.lines().any(|l| {
+            noinspection_names(l).is_some_and(|n| n.iter().any(|w| w == "ALL" || wanted(w)))
+        });
+        if !relevant {
+            return Some(Arc::default());
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            h.finish()
+        };
+        let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, s)) = cache.iter().find(|(p, h, _)| p == path && *h == hash) {
+            return Some(s.clone());
+        }
+        drop(cache);
+        // Starts the worker (once for this text).
+        self.suppressor_cached(path, rope, wanted, later);
+        if self.finding_suppressions_of(path, hash) {
+            return None;
+        }
+        // It couldn't start (or already finished): found here, so what
+        // asked doesn't wait for a worker that isn't there.
+        let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, s)) = cache.iter().find(|(p, h, _)| p == path && *h == hash) {
+            return Some(s.clone());
+        }
+        drop(cache);
+        let s = Arc::new(self.suppressor(path, &text, |_| true));
+        self.keep_suppressor(path, hash, s.clone());
+        Some(s)
+    }
+
+    /// Whether a worker is finding the suppressions of `path` with this
+    /// text (its hash).
+    fn finding_suppressions_of(&self, path: &Path, hash: u64) -> bool {
+        self.finding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(p, h)| p == path && *h == hash)
+    }
+
+    /// Whether a worker is finding `path`'s suppressions.
+    pub fn finding_suppressions(&self, path: &Path) -> bool {
+        self.finding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(p, _)| p == path)
+    }
+
     fn keep_suppressor(&self, path: &Path, hash: u64, s: Arc<Suppressor>) {
         let mut cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|(p, ..)| p != path);
@@ -1090,6 +1164,33 @@ impl Resolver {
         }
         cache.push((path.to_path_buf(), hash, s));
     }
+}
+
+/// Whether `rope` has `needle` (ASCII) anywhere, across its chunks' seams
+/// too: a chunk ends where the storage does, not where words do. No copy
+/// of the text is made.
+pub fn rope_contains(rope: &ropey::Rope, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let keep = n.len() - 1;
+    let mut tail: Vec<u8> = Vec::with_capacity(keep * 2);
+    for c in rope.chunks() {
+        if c.contains(needle) {
+            return true;
+        }
+        let b = c.as_bytes();
+        let mut seam = tail.clone();
+        seam.extend_from_slice(&b[..b.len().min(keep)]);
+        if seam.windows(n.len()).any(|w| w == n) {
+            return true;
+        }
+        tail.extend_from_slice(&b[b.len().saturating_sub(keep)..]);
+        let drop = tail.len().saturating_sub(keep);
+        tail.drain(..drop);
+    }
+    false
 }
 
 /// The ids a `noinspection` comment on a line names, if it has one.
@@ -1153,6 +1254,44 @@ pub fn line_start(text: &str, line: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A marker is found wherever the rope's chunks split it, and only
+    /// where it is (the review's probe: 970 spaces put the seam inside).
+    #[test]
+    fn rope_contains_finds_a_marker_across_chunks() {
+        for spaces in [0, 969, 970, 971, 1500, 3000] {
+            let text = format!(
+                "// {}noinspection ALL{}\n// TODO\n",
+                " ".repeat(spaces),
+                " ".repeat(4096)
+            );
+            let rope = ropey::Rope::from_str(&text);
+            assert!(rope_contains(&rope, "noinspection"), "{spaces}");
+            assert!(!rope_contains(&rope, "noinspections"), "{spaces}");
+        }
+        let split = (0..4000)
+            .map(|k| {
+                format!(
+                    "// {}noinspection ALL\n{}",
+                    " ".repeat(k),
+                    "x\n".repeat(2000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        assert!(rope_contains(
+            &ropey::Rope::from_str(&split),
+            "noinspection"
+        ));
+        assert!(!rope_contains(
+            &ropey::Rope::from_str("noinspectio"),
+            "noinspection"
+        ));
+    }
 
     fn diag(code: &str, severity: Severity) -> Diagnostic {
         Diagnostic {

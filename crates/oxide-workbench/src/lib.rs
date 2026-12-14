@@ -3584,6 +3584,9 @@ pub struct Workbench {
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
+    /// Fix All (editor, inspection, the file's path then) waiting for a
+    /// big file's suppression comments to be found (D-715).
+    fix_all_waiting: Option<(WidgetId, String, PathBuf, std::time::Instant)>,
 }
 
 fn column(grow: bool) -> Style {
@@ -5600,6 +5603,7 @@ impl Workbench {
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
             notice: None,
+            fix_all_waiting: None,
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -13450,6 +13454,7 @@ impl Workbench {
         if !self.cleanup_fixes(tree) {
             self.finish_fix_all(tree);
         }
+        self.fix_all_when_suppressions_in(tree);
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -50396,6 +50401,140 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
     }
 
+    /// D-1797190759: Code Cleanup's hidden editors (which `path_of`
+    /// doesn't find) leave what a `noinspection` comment suppresses, and
+    /// Fix all finds a comment whose marker straddles the rope's chunks.
+    #[test]
+    fn cleanup_and_fix_all_leave_suppressed_problems() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "# noinspection shout\nalpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::Project,
+                tests: true,
+                profile: inspections::PROJECT_DEFAULT.into(),
+                only: None,
+                cleanup: true,
+                then_save: None,
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ALPHA\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "# noinspection shout\nalpha\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 1 problem fixed"));
+
+        // A first line long enough that a chunk ends inside its marker
+        // (and enough after it that the chunks aren't rebalanced).
+        let text = (0..4000)
+            .map(|k| {
+                format!(
+                    "#{} noinspection shout\nalpha\n{}",
+                    " ".repeat(k),
+                    "beta\n".repeat(1000)
+                )
+            })
+            .find(|t| {
+                !ropey::Rope::from_str(t)
+                    .chunks()
+                    .any(|c| c.contains("noinspection"))
+            })
+            .expect("a split marker");
+        std::fs::write(dir.join("d.txt"), &text).unwrap();
+        wb.open(&mut tree, &dir.join("d.txt")).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(
+            !e.buffer.rope().chunks().any(|c| c.contains("noinspection")),
+            "the marker isn't split in the editor's text"
+        );
+        assert!(!wb.local_runner.all_of(editor, version, "shout").is_empty());
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), text);
+
+        // A big text's comments are found on a worker (D-715): until
+        // they're in, nothing is fixed, then what they suppress stays.
+        let big = format!("# noinspection shout\nalpha\n{}", "beta\n".repeat(6000));
+        let path = dir.join("e.txt");
+        std::fs::write(&path, &big).unwrap();
+        wb.open(&mut tree, &path).unwrap();
+        let editor = wb.editors.docs.last().unwrap().editor;
+        let version = loop {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            let version = e.buffer.version();
+            if wb.local_runner.fixes.get(&editor).map(|f| f.0) == Some(version) {
+                break version;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut done = false;
+        for _ in 0..500 {
+            let before = wb.analysis.resolver.finding_suppressions(&path);
+            let r = wb.fix_local_all(&mut tree, editor, None, version, "shout");
+            let after = wb.analysis.resolver.finding_suppressions(&path);
+            if before && after {
+                assert_eq!(r, Err(inspect::SuppressionsPending));
+            }
+            if let Ok(r) = r {
+                assert_eq!(r, None);
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done, "the worker found them");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), big);
+
+        // A Fix All waiting while the text is edited: its retry waits for
+        // the file's own inspections of the new text (none yet isn't none
+        // found), so it isn't used up on an empty list.
+        wb.fix_all_waiting = Some((
+            editor,
+            "shout".into(),
+            path.clone(),
+            std::time::Instant::now(),
+        ));
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("alpha\n");
+        assert!(!wb.local_runner.current(&mut tree, editor));
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_some(), "still waiting");
+        // Not for ever (Power Save Mode runs no inspections): past its
+        // deadline it's canceled, and says so.
+        if let Some(w) = wb.fix_all_waiting.as_mut() {
+            w.3 = std::time::Instant::now() - inspect::FIX_ALL_WAIT;
+        }
+        wb.fix_all_when_suppressions_in(&mut tree);
+        assert!(wb.fix_all_waiting.is_none());
+        assert!(wb.notice.as_deref().is_some_and(|n| n.contains("canceled")));
+    }
+
     /// D-718: Inspect Code's files are read on the worker and opened in
     /// hidden editors a few a frame (one in tests), not all in one frame.
     #[test]
@@ -50605,7 +50744,19 @@ but your token has only been granted the: ['repo'] scopes."
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         wait(&mut wb, &mut tree, 0);
+        // Fix all (and Code Cleanup through it) leaves what's suppressed.
+        let version = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .version();
+        assert_eq!(
+            wb.fix_local_all(&mut tree, editor, None, version, "shout")
+                .unwrap(),
+            None
+        );
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
         e.buffer.undo();
         e.buffer.set_caret(1, false);
         wait(&mut wb, &mut tree, 2);

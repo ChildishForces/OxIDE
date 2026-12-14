@@ -746,10 +746,9 @@ pub fn resolve(
 ) -> (Vec<oxide_lsp::Diagnostic>, Vec<EditorDiagnostic>) {
     // Suppression comments are looked for only when the file has one,
     // and the language's scopes for them all found with one parse
-    // (D-715), not one a problem.
-    let suppressor = rope
-        .chunks()
-        .any(|c| c.contains("noinspection"))
+    // (D-715), not one a problem. A marker split across the rope's chunks
+    // counts, as it does for Fix All's check.
+    let suppressor = crate::inspections::rope_contains(rope, "noinspection")
         .then(|| {
             let ids: std::collections::HashSet<String> =
                 all.iter().filter_map(|d| resolver.id_of(path, d)).collect();
@@ -2059,7 +2058,10 @@ impl Analysis {
 
     /// What a big file's suppressions found on a worker call (D-715): the
     /// file's problems shown again on the next frame.
-    fn resuppress_later(&self, path: &Path) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+    pub(crate) fn resuppress_later(
+        &self,
+        path: &Path,
+    ) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         let waker = self.waker.clone();
         let list = self.resuppressed.clone();
         let path = path.to_path_buf();

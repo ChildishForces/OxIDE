@@ -176,6 +176,14 @@ pub(crate) struct InspectRun {
     /// rounds each editor has had (at most [`MAX_ROUNDS`]).
     stale: Option<(WidgetId, Instant)>,
     rounds: std::collections::HashMap<WidgetId, usize>,
+    /// The editor whose big text's suppression comments a worker is
+    /// finding before its fixes (D-715), and since when.
+    suppress_wait: Option<(WidgetId, Instant, u64)>,
+    /// Code Cleanup left a file because its suppression comments weren't
+    /// found in time.
+    suppress_skipped: bool,
+    /// The deadline a frame was asked for, for the suppression wait.
+    suppress_deadline: Option<Instant>,
 }
 
 /// A new id for a run's profile (never 0, which is no run).
@@ -702,6 +710,9 @@ impl Workbench {
             fixed: 0,
             stale: None,
             rounds: Default::default(),
+            suppress_wait: None,
+            suppress_skipped: false,
+            suppress_deadline: None,
         });
         self.wake_inspection_later(tree);
     }
@@ -730,6 +741,16 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// One frame asked for at a Code Cleanup suppression wait's deadline
+    /// (once a wait: timers aren't replaced).
+    fn arm_suppress_deadline(&self, tree: &mut WidgetTree, run: &mut InspectRun, since: Instant) {
+        let at = since + FIX_WAIT;
+        if run.suppress_deadline != Some(at) {
+            run.suppress_deadline = Some(at);
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), at);
+        }
     }
 
     fn wake_inspection_later(&self, tree: &mut WidgetTree) {
@@ -1155,6 +1176,39 @@ impl Workbench {
     /// Code Cleanup, a file at a time: OxIDE's own fixes at once, the
     /// server's asked for and applied when they come (`cleanup_fixes`).
     fn step_cleanup(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
+        // A big file's suppression comments still being found for the
+        // same text, or (it was edited meanwhile) its own inspections not
+        // yet current for the new text: nothing to do again until they're
+        // in (not each frame, D-367). The worker and the local runner wake
+        // the window when they finish; one timer at the deadline.
+        if let Some((editor, since, version)) = run.suppress_wait {
+            let path = run
+                .editors
+                .iter()
+                .find(|(e, _)| *e == editor)
+                .map(|(_, p)| p.clone());
+            let same = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.buffer.version() == version);
+            let finding = same
+                && path
+                    .as_ref()
+                    .is_some_and(|p| self.analysis.resolver.finding_suppressions(p));
+            let behind = !same
+                && path.as_ref().is_some_and(|p| self.local_runner.inspects(p))
+                && !self.local_runner.current(tree, editor);
+            if finding || behind {
+                if since.elapsed() < FIX_WAIT {
+                    self.arm_suppress_deadline(tree, run, since);
+                    return true;
+                }
+                // Not in time: the file is left, and the run says so.
+                run.suppress_wait = None;
+                run.incomplete = true;
+                run.suppress_skipped |= finding;
+                run.queue.retain(|e| *e != editor);
+            }
+        }
         if let Some((_, since)) = run.waiting {
             if since.elapsed() < FIX_WAIT {
                 self.wake_inspection_later(tree);
@@ -1226,17 +1280,49 @@ impl Workbench {
                 .collect();
             ids.dedup();
             let mut local_fixed = false;
+            let mut pending = false;
             for id in &ids {
                 // Only a fix that changed the text counts (`Some(0)`: none
                 // applied, D-719).
-                if let Some(n) = self.fix_local_all(tree, editor, version, id)
-                    && n > 0
-                {
-                    run.fixed += n;
-                    local_fixed = true;
-                    break;
+                match self.fix_local_all(tree, editor, Some(&path), version, id) {
+                    Ok(Some(n)) if n > 0 => {
+                        run.fixed += n;
+                        local_fixed = true;
+                        break;
+                    }
+                    Err(crate::inspect::SuppressionsPending) => {
+                        pending = true;
+                        break;
+                    }
+                    Ok(_) => {}
                 }
             }
+            if pending {
+                // A big text's suppression comments are being found: this
+                // file again once they're in (not a round of its own), for
+                // as long as a server's fixes get; then it's left, and the
+                // run says it's incomplete.
+                let since = match run.suppress_wait {
+                    Some((e, t, _)) if e == editor => t,
+                    _ => Instant::now(),
+                };
+                if since.elapsed() < FIX_WAIT {
+                    run.suppress_wait = Some((editor, since, version));
+                    if let Some(r) = run.rounds.get_mut(&editor) {
+                        *r -= 1;
+                    }
+                    run.queue.push_front(editor);
+                    // The worker wakes the window when they're in; one
+                    // frame at the deadline.
+                    self.arm_suppress_deadline(tree, run, since);
+                    return true;
+                }
+                run.suppress_wait = None;
+                run.incomplete = true;
+                run.suppress_skipped = true;
+                continue;
+            }
+            run.suppress_wait = None;
             if local_fixed {
                 // Its text changed: the server's fixes once its problems
                 // are for the new text.
@@ -1387,6 +1473,11 @@ fn incomplete_note(run: &InspectRun) -> Option<String> {
                 "{n} files weren't inspected (too many files, unreadable or too big)"
             ));
         }
+    }
+    // Code Cleanup left a file whose noinspection comments weren't read
+    // in time (D-1797190759).
+    if run.suppress_skipped {
+        return Some("a file's noinspection comments weren't read in time".into());
     }
     run.incomplete
         .then(|| "some files weren't inspected in time".to_string())
