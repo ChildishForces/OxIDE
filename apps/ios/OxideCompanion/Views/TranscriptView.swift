@@ -1,6 +1,8 @@
 // A session's transcript as the chat tab shows it: messages, thoughts,
 // tool calls, diffs, the plan, usage and notices, with permission cards
-// and questions to answer, and the composer below.
+// and questions to answer, and the composer floating below in Liquid
+// Glass, as Messages' does. The list is UIKit's (`ChatViewController`),
+// its rows SwiftUI (D-1797272482).
 
 import SwiftUI
 
@@ -11,43 +13,32 @@ struct TranscriptView: View {
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
-        ScrollViewReader { scroller in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if app.cachedOnly.contains(ref) {
-                        Label("Saved copy. Your Mac can't be reached right now.", systemImage: "clock")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if entries.isEmpty {
-                        Text(app.link == .connected ? "Loading…" : "Nothing saved for this session.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(entries, id: \.id) { entry in
-                        EntryView(entry: entry, session: ref)
-                            .id(entry.id)
-                    }
-                }
-                .padding()
-            }
-            .onChange(of: entries.last?.id) { _, last in
-                if let last { withAnimation { scroller.scrollTo(last, anchor: .bottom) } }
-                #if DEBUG && targetEnvironment(simulator)
-                DebugLaunch.answerIfAsked(app, ref: ref)
-                #endif
-            }
-            .onAppear {
-                if let last = entries.last?.id { scroller.scrollTo(last, anchor: .bottom) }
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            ComposerView(ref: ref)
-        }
+        ChatView(
+            session: ref, notices: notices(entries), entries: entries, app: app,
+            openURL: links.action
+        )
+        // The list lays itself out under the bars, the home indicator and
+        // the keyboard, from its own safe area.
+        .ignoresSafeArea()
+        #if DEBUG && targetEnvironment(simulator)
+        .onChange(of: entries.last?.id) { DebugLaunch.answerIfAsked(app, ref: ref) }
+        #endif
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { app.open(ref) }
         .onDisappear { app.close(ref) }
         .overlay(alignment: .top) { Toast() }
+    }
+
+    /// The rows above the entries.
+    private func notices(_ entries: [Entry]) -> [ChatRow] {
+        var rows: [ChatRow] = []
+        if app.cachedOnly.contains(ref) { rows.append(.cached) }
+        if entries.isEmpty {
+            rows.append(.placeholder(app.link == .connected ? "Loading…" : "Nothing saved for this session."))
+        }
+        return rows
     }
 }
 
@@ -71,56 +62,97 @@ struct Toast: View {
     }
 }
 
+/// The prompt field and its buttons, floating over the transcript in Liquid
+/// Glass with no bar behind them: a capsule holding the field and, once
+/// there's text, the send button; beside it a round Stop button while the
+/// agent is working.
 struct ComposerView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var text = ""
     @FocusState private var focused: Bool
+    @Namespace private var glass
 
     var body: some View {
         let working = app.summary(ref)?.state == .working
-        let allowed = app.scopes.prompt
-        VStack(spacing: 0) {
-            Divider()
-            if !allowed {
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        GlassEffectContainer(spacing: 8) {
+            if !app.scopes.prompt {
                 Text("This iPhone may answer but not send prompts.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(10)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .glassEffect(.regular, in: .capsule)
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Message the agent", text: $text, axis: .vertical)
-                        .lineLimit(1...6)
-                        .focused($focused)
-                        .padding(8)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                     if working {
                         Button {
                             app.act(.stop, session: ref, label: "Stop")
                         } label: {
-                            Image(systemName: "stop.circle.fill").font(.title)
+                            Image(systemName: "stop.fill")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 44, height: 44)
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .glassEffectID("stop", in: glass)
                         .accessibilityLabel("Stop")
                         .disabled(!app.canAct || app.isPending(session: ref))
                     }
-                    Button {
-                        let prompt = text
-                        app.act(.prompt(text: prompt), session: ref, label: "Prompt")
-                        text = ""
-                        focused = false
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title)
+                    HStack(alignment: .bottom, spacing: 4) {
+                        TextField("Message the agent", text: $text, axis: .vertical)
+                            .lineLimit(1...6)
+                            .focused($focused)
+                            .padding(.leading, 16)
+                            .padding(.trailing, hasText ? 0 : 16)
+                            .padding(.vertical, 11)
+                        if hasText {
+                            Button(action: send) {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 32))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(6)
+                            .accessibilityLabel("Send")
+                            .disabled(!app.canAct)
+                            .opacity(app.canAct ? 1 : 0.4)
+                            .transition(.scale.combined(with: .opacity))
+                        }
                     }
-                    .accessibilityLabel("Send")
-                    .disabled(
-                        !app.canAct || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .frame(minHeight: 44)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+                    .glassEffectID("field", in: glass)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
             }
         }
-        .background(.bar)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .animation(.smooth(duration: 0.25), value: hasText)
+        .animation(.smooth(duration: 0.25), value: working)
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear {
+            if text.isEmpty, let debug = DebugLaunch.composerText() { text = debug }
+            if DebugLaunch.composerFocus() {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    focused = true
+                }
+            }
+        }
+        #endif
         .onChange(of: app.unsent[ref]) { _, prompt in
             // A prompt that wasn't done comes back to be sent again.
             if let prompt, text.isEmpty { text = prompt }
             app.unsent[ref] = nil
         }
+    }
+
+    private func send() {
+        let prompt = text
+        app.act(.prompt(text: prompt), session: ref, label: "Prompt")
+        text = ""
+        focused = false
     }
 }

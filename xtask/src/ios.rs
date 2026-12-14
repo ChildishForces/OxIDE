@@ -16,7 +16,7 @@ const MODULE: &str = "oxide_companion_client";
 const FRAMEWORK: &str = "OxideCompanionCore.xcframework";
 /// The app's deployment target (`IPHONEOS_DEPLOYMENT_TARGET` in the
 /// Xcode project); the C in the core's dependencies is built for it too.
-const DEPLOYMENT_TARGET: &str = "18.0";
+const DEPLOYMENT_TARGET: &str = "26.0";
 /// The Rust targets, by Xcode's platform name.
 const TARGETS: [(&str, &str); 2] = [
     ("iphoneos", "aarch64-apple-ios"),

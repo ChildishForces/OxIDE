@@ -102,7 +102,7 @@ struct CodeText: View {
         ScrollView(.horizontal) {
             Text(text)
                 .font(.system(.footnote, design: .monospaced))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize()
                 .padding(8)
         }
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
