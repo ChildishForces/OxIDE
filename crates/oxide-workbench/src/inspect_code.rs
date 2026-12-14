@@ -153,6 +153,10 @@ pub(crate) struct InspectRun {
     pub resolver_id: u64,
     /// Reported before OxIDE's own inspections of every file finished.
     incomplete: bool,
+    /// Reported before every language server had answered for its files
+    /// (`SERVER_WAIT`, or `FIX_WAIT` after a cleanup's fix): what they'd
+    /// still have found isn't in it.
+    servers_late: bool,
     /// The frame at `LOCAL_WAIT`'s deadline was asked for (once a run).
     local_deadline: bool,
     /// Files OxIDE's own inspections never looked at: past the hidden
@@ -689,6 +693,7 @@ impl Workbench {
             resolver,
             resolver_id: next_run_id(),
             incomplete: false,
+            servers_late: false,
             local_deadline: false,
             skipped: 0,
             failed: None,
@@ -905,6 +910,7 @@ impl Workbench {
                     return true;
                 }
                 run.incomplete = !local_done;
+                run.servers_late = !servers_ready;
                 run.skipped = self.skipped_files(run);
                 run.failed = self.run_failures(run);
                 if run.req.cleanup {
@@ -1183,6 +1189,10 @@ impl Workbench {
             if local && !self.local_runner.current(tree, editor) {
                 run.incomplete = true;
             }
+            // Nor did its server answer for it.
+            if !self.analysis.diagnostics_ready(editor).unwrap_or(true) {
+                run.servers_late = true;
+            }
             run.stale = None;
         }
         let resolver = self.run_resolver(&run.req);
@@ -1374,12 +1384,29 @@ pub struct InspectionResults {
 }
 
 /// Why a run's report is incomplete, if it is: checks that failed, files
-/// OxIDE's own inspections never looked at, or didn't finish in time.
+/// OxIDE's own inspections never looked at, or didn't finish in time, or
+/// language servers that hadn't answered.
 fn incomplete_note(run: &InspectRun) -> Option<String> {
-    if let Some(f) = &run.failed {
+    incomplete_reason(
+        run.failed.as_ref(),
+        run.skipped,
+        run.incomplete,
+        run.servers_late,
+    )
+}
+
+/// [`incomplete_note`]'s reason, from what the run recorded: the first
+/// that applies, in that order.
+fn incomplete_reason(
+    failed: Option<&(usize, String)>,
+    skipped: usize,
+    local_late: bool,
+    servers_late: bool,
+) -> Option<String> {
+    if let Some(f) = failed {
         return Some(failed_note(f));
     }
-    match run.skipped {
+    match skipped {
         0 => {}
         1 => return Some("1 file wasn't inspected (too many files, unreadable or too big)".into()),
         n => {
@@ -1388,8 +1415,10 @@ fn incomplete_note(run: &InspectRun) -> Option<String> {
             ));
         }
     }
-    run.incomplete
-        .then(|| "some files weren't inspected in time".to_string())
+    if local_late {
+        return Some("some files weren't inspected in time".into());
+    }
+    servers_late.then(|| "language servers didn't finish in time".to_string())
 }
 
 /// What a run says of files whose checks failed: how many, and the
@@ -1407,6 +1436,27 @@ fn failed_note((n, why): &(usize, String)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run whose language servers hadn't answered when the wait ran out
+    /// isn't reported complete, even when OxIDE's own checks all finished.
+    #[test]
+    fn late_servers_make_a_report_incomplete() {
+        assert_eq!(incomplete_reason(None, 0, false, false), None);
+        assert_eq!(
+            incomplete_reason(None, 0, false, true).as_deref(),
+            Some("language servers didn't finish in time")
+        );
+        // A more specific reason comes first.
+        assert_eq!(
+            incomplete_reason(None, 0, true, true).as_deref(),
+            Some("some files weren't inspected in time")
+        );
+        assert!(
+            incomplete_reason(None, 2, false, true)
+                .unwrap()
+                .starts_with("2 files weren't inspected")
+        );
+    }
 
     #[test]
     fn tests_are_told_by_folder_and_name() {
