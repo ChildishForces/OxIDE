@@ -117,6 +117,9 @@ pub(crate) struct State {
     sessions: Vec<SessionSummary>,
     transcripts: HashMap<SessionRef, Arc<Vec<Entry>>>,
     interest: Vec<SessionRef>,
+    /// Sessions open on a phone whose transcript was asked for again
+    /// ([`Event::TranscriptWanted`]), until it's given.
+    wanted: HashSet<SessionRef>,
     tickets: HashMap<u64, Ticket>,
     throttle: Throttle,
     acts: HashMap<DeviceId, Bucket>,
@@ -247,6 +250,7 @@ impl Hub {
                 sessions: Vec::new(),
                 transcripts: HashMap::new(),
                 interest: Vec::new(),
+                wanted: HashSet::new(),
                 tickets: HashMap::new(),
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
@@ -828,12 +832,21 @@ impl Hub {
 
     // --- The projection ----------------------------------------------------
 
+    /// Asks the workbench for a session's whole transcript, once until
+    /// it's given, if a phone has it open.
+    fn want(&self, st: &mut State, session: SessionRef) {
+        if st.interest.contains(&session) && st.wanted.insert(session.clone()) {
+            self.emit(Event::TranscriptWanted { session });
+        }
+    }
+
     fn interest_changed(&self, st: &mut State) {
         let set: HashSet<&SessionRef> = st.conns.values().flat_map(|c| c.open.keys()).collect();
         let mut list: Vec<SessionRef> = set.into_iter().cloned().collect();
         list.sort_by(|a, b| (&a.project, &a.session).cmp(&(&b.project, &b.session)));
         if list != st.interest {
             st.transcripts.retain(|s, _| list.contains(s));
+            st.wanted.retain(|s| list.contains(s));
             st.interest = list.clone();
             self.emit(Event::Interest { sessions: list });
         }
@@ -889,6 +902,7 @@ impl Hub {
             return;
         }
         let entries = Arc::new(entries);
+        st.wanted.remove(&session);
         st.transcripts.insert(session.clone(), entries.clone());
         for c in st.conns.values_mut() {
             if let Some(sent) = c.open.get_mut(&session) {
@@ -901,6 +915,10 @@ impl Hub {
     pub(crate) fn put_entry(&self, session: SessionRef, entry: Entry) {
         let mut st = lock(&self.state);
         let Some(t) = st.transcripts.get_mut(&session) else {
+            // Let go while the phone closed and opened it again: the
+            // workbench gives it whole, else this and every entry after it
+            // would be lost.
+            self.want(&mut st, session);
             return;
         };
         let list = Arc::make_mut(t);
@@ -965,6 +983,9 @@ impl Hub {
                 }
                 c.open.insert(session.clone(), held.is_some());
                 self.interest_changed(&mut st);
+                if held.is_none() {
+                    self.want(&mut st, session.clone());
+                }
                 Ok(held
                     .map(|entries| vec![Out::Pages(session, entries)])
                     .unwrap_or_default())

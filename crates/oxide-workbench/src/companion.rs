@@ -169,6 +169,9 @@ struct Bridge {
     /// What the companion was last given.
     published: Vec<SessionSummary>,
     interest: Vec<SessionRef>,
+    /// Transcripts the companion asked for whole again, until a window
+    /// whose session it is takes the ask.
+    wanted: Vec<SessionRef>,
     acts: Vec<ActIn>,
     notices: Vec<String>,
     pairing: Option<Pairing>,
@@ -298,6 +301,11 @@ fn pump(b: &mut Bridge) {
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
+            Event::TranscriptWanted { session } => {
+                if !b.wanted.contains(&session) {
+                    b.wanted.push(session);
+                }
+            }
             Event::PairingRequest {
                 pairing,
                 name,
@@ -594,7 +602,7 @@ impl Workbench {
         };
         let remote = self.agents.remote_sessions();
         let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
-        let (acts, interest, notices, companion) = {
+        let (acts, interest, wanted, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
             if sessions != self.companion.sent
@@ -620,9 +628,19 @@ impl Workbench {
                     c.act_done(a.ticket, Err(Refusal::UnknownSession {}));
                 }
             }
+            // Whole transcripts asked for again, of this window's sessions.
+            let (wanted, rest): (Vec<SessionRef>, Vec<SessionRef>) = std::mem::take(&mut b.wanted)
+                .into_iter()
+                .partition(|s| sessions.iter().any(|x| x.id == *s));
+            // (An ask for a session no window has any more is dropped.)
+            b.wanted = rest
+                .into_iter()
+                .filter(|s| b.published.iter().any(|x| x.id == *s))
+                .collect();
             (
                 mine,
                 b.interest.clone(),
+                wanted,
                 std::mem::take(&mut b.notices),
                 b.companion.clone(),
             )
@@ -637,6 +655,10 @@ impl Workbench {
         for a in acts {
             let result = self.apply_remote_act(tree, &a);
             companion.act_done(a.ticket, result);
+        }
+        // Given whole on this pass, as if never sent.
+        for s in &wanted {
+            self.companion.transcripts.remove(s);
         }
         self.send_transcripts(&companion, &remote, &interest);
     }
