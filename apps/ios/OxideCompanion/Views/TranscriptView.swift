@@ -73,6 +73,8 @@ struct ComposerView: View {
     @State private var text = ""
     @FocusState private var focused: Bool
     @Namespace private var glass
+    /// The send button's box, and the capsule's height on one line.
+    private static let button: CGFloat = 44
 
     var body: some View {
         let working = app.summary(ref)?.state == .working
@@ -98,33 +100,37 @@ struct ComposerView: View {
                         .accessibilityLabel("Stop")
                         .disabled(!app.canAct || app.isPending(session: ref))
                     }
-                    HStack(alignment: .bottom, spacing: 4) {
-                        TextField("Describe a task", text: $text, axis: .vertical)
-                            .font(Oxide.body)
-                            .lineLimit(1...6)
-                            .focused($focused)
-                            .padding(.leading, 16)
-                            .padding(.trailing, hasText ? 0 : 16)
-                            .padding(.vertical, 11)
-                        if hasText {
-                            Button(action: send) {
-                                Image("arrowUp")
-                                    .renderingMode(.template)
-                                    .resizable()
-                                    .frame(width: 18, height: 18)
-                                    .foregroundStyle(Oxide.buttonDefaultText)
-                                    .frame(width: 32, height: 32)
-                                    .background(Oxide.checked, in: Circle())
+                    // Only the field sizes the capsule: the send button
+                    // floats over its trailing end, in room the field keeps
+                    // for it, so it never changes the composer's height.
+                    TextField("Describe a task", text: $text, axis: .vertical)
+                        .font(Oxide.body)
+                        .lineLimit(1...6)
+                        .focused($focused)
+                        .padding(.leading, 16)
+                        .padding(.trailing, hasText ? Self.button : 16)
+                        .padding(.vertical, 11)
+                        .frame(minHeight: Self.button)
+                        .overlay(alignment: .bottomTrailing) {
+                            if hasText {
+                                Button(action: send) {
+                                    Image("arrowUp")
+                                        .renderingMode(.template)
+                                        .resizable()
+                                        .frame(width: 18, height: 18)
+                                        .foregroundStyle(Oxide.buttonDefaultText)
+                                        .frame(width: 32, height: 32)
+                                        .background(Oxide.checked, in: Circle())
+                                        .frame(width: Self.button, height: Self.button)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Send")
+                                .disabled(!app.canAct)
+                                .opacity(app.canAct ? 1 : 0.4)
+                                .transition(.scale.combined(with: .opacity))
                             }
-                            .buttonStyle(.plain)
-                            .padding(6)
-                            .accessibilityLabel("Send")
-                            .disabled(!app.canAct)
-                            .opacity(app.canAct ? 1 : 0.4)
-                            .transition(.scale.combined(with: .opacity))
                         }
-                    }
-                    .frame(minHeight: 44)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
                     .glassEffectID("field", in: glass)
                 }
