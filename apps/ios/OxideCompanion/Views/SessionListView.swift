@@ -52,6 +52,10 @@ struct SessionListView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            // Nothing here takes text: a keyboard left up by a session's
+            // composer, as a swipe back reveals the list under it, mustn't
+            // shrink the list and show the window's black below it.
+            .ignoresSafeArea(.keyboard)
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)

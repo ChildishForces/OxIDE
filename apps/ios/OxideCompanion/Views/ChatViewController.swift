@@ -254,6 +254,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// Animation runs it with the keyboard and the composer (on the keyboard
     /// layout guide), in lockstep.
     @objc private func keyboardWillChange(_ note: Notification) {
+        // While the navigation stack moves (a swipe back, which may still be
+        // canceled), the keyboard moves sideways with this screen rather
+        // than down, though UIKit reports where it would end if the screen
+        // left. Following that would shift the transcript under a composer
+        // the keyboard still holds up; if the screen does leave, it's gone.
+        guard transitionCoordinator == nil else { return }
         guard let info = note.userInfo,
             let end = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
             let screen = (note.object as? UIScreen) ?? view.window?.screen
