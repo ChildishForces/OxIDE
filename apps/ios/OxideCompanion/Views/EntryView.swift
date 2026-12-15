@@ -1,34 +1,50 @@
-// One transcript entry. Every text in it is untrusted (ADR 0026, T7): it's
-// drawn as text, Markdown without anything loaded, and nothing in it acts
-// by itself: only the user's tap on a card's button, confirmed by Face ID,
-// sends anything.
+// One transcript entry, drawn as OxIDE's chat tab draws it (D-1797297111;
+// `crates/oxide-workbench/src/agents/log.rs`): your messages in a bubble
+// at the right under "You", the agent's replies as plain Markdown under its
+// name, thoughts and tool calls as folded lines that open, diffs on the
+// code background, and cards for permissions, questions and the plan.
+//
+// Every text in it is untrusted (ADR 0026, T7): it's drawn as text,
+// Markdown without anything loaded, and nothing in it acts by itself: only
+// the user's tap on a card's button sends anything.
 
 import SwiftUI
 
 struct EntryView: View {
     let entry: Entry
     let session: SessionRef
+    /// Who speaks from this entry on ("You", the agent's name), when it
+    /// starts their part of the turn.
+    var actor: String? = nil
 
     var body: some View {
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+            if let actor {
+                Text(actor)
+                    .font(Oxide.smallBold)
+                    .foregroundStyle(Oxide.text)
+                    .padding(.top, 6)
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    private var isUser: Bool {
+        if case .user = entry.body { true } else { false }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch entry.body {
         case .user(let text):
-            HStack {
-                Spacer(minLength: 40)
-                Text(text)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
-            }
+            UserBubble(text: text)
         case .agent(let markdown):
             MarkdownText(markdown: markdown)
         case .thought(let text):
-            DisclosureGroup {
-                Text(text).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-            } label: {
-                Label("Thinking", systemImage: "brain").font(.footnote).foregroundStyle(.secondary)
-            }
+            ThoughtLine(text: text)
         case .tool(let title, let status, let detail):
-            ToolView(title: title, status: status, detail: detail)
+            ToolLine(title: title, status: status, detail: detail)
         case .diff(let path, let patch, let truncated):
             DiffView(path: path, patch: patch, truncated: truncated)
         case .permission(let request, let title, let options, let answered):
@@ -40,130 +56,353 @@ struct EntryView: View {
                 session: session, request: request, title: title, fields: fields,
                 answered: answered)
         case .plan(let steps):
-            PlanView(steps: steps)
+            PlanCard(steps: steps)
         case .usage(let used, let size):
-            UsageView(used: used, size: size)
+            UsageLine(used: used, size: size)
         case .notice(let text):
-            Text(text)
-                .font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .multilineTextAlignment(.center)
+            Note(text: text)
         }
     }
 }
 
-struct ToolView: View {
+/// Your message: Markdown in a bubble at the right, only as wide as its
+/// text (`user_bubble`: `ui.fill_subtle`, radius 6, no border).
+struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 56)
+            MarkdownText(markdown: text)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Oxide.fillSubtle, in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+}
+
+/// A grey note in the transcript: "Answered “Allow” from My iPhone",
+/// "Stopped from …", what the Mac says.
+struct Note: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Oxide.small)
+            .foregroundStyle(Oxide.textGrey)
+            .textSelection(.enabled)
+    }
+}
+
+// MARK: Folded lines
+
+/// A line that opens (`FoldLine`): a chevron, the kind's icon, the text,
+/// and the status at the right; opened, its body indented behind a rule.
+struct FoldLine<Label: View, Content: View>: View {
+    let icon: String?
+    let status: String?
+    let opens: Bool
+    var running = false
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let content: () -> Content
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if opens { withAnimation(.snappy(duration: 0.2)) { open.toggle() } }
+            } label: {
+                HStack(spacing: 8) {
+                    OxideIcon(open ? "chevronDown" : "chevronRight", size: 14)
+                        .opacity(opens ? 0.8 : 0)
+                    if let icon { OxideIcon(icon) }
+                    label()
+                        .font(Oxide.small)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .shimmering(running)
+                    Spacer(minLength: 4)
+                    if let status { OxideIcon(status) }
+                }
+                .frame(minHeight: 30)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!opens)
+            if open {
+                HStack(alignment: .top, spacing: 11) {
+                    Rectangle().fill(Oxide.fill).frame(width: 1)
+                    content()
+                }
+                .padding(.leading, 10)
+                .transition(.opacity)
+            }
+        }
+    }
+}
+
+/// A thought: its first line, muted, folded; opened, all of it.
+struct ThoughtLine: View {
+    let text: String
+
+    var body: some View {
+        let first = text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)
+        FoldLine(icon: nil, status: nil, opens: !text.isEmpty) {
+            Text(first ?? "Thinking").foregroundStyle(Oxide.textMuted)
+        } content: {
+            MarkdownText(markdown: text, colour: Oxide.textMuted)
+        }
+    }
+}
+
+/// A tool call: its kind's icon, its title, and a check or a cross when it
+/// ends; it shimmers while it runs. Opened, what it printed.
+struct ToolLine: View {
     let title: String
     let status: ToolStatus
     let detail: String?
 
     var body: some View {
-        let label = Label {
-            Text(title).font(.callout).lineLimit(3)
-        } icon: {
-            switch status {
-            case .pending: Image(systemName: "circle").foregroundStyle(.secondary)
-            case .running: ProgressView().controlSize(.small)
-            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-            case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-            }
+        let opens = !(detail ?? "").isEmpty
+        FoldLine(
+            icon: Self.icon(title), status: Self.status(status), opens: opens,
+            running: status == .running
+        ) {
+            Text(title).foregroundStyle(Oxide.textLabel)
+        } content: {
+            CodeText(text: detail ?? "")
         }
-        if let detail, !detail.isEmpty {
-            DisclosureGroup {
-                CodeText(text: detail)
-            } label: {
-                label
-            }
-        } else {
-            label
+    }
+
+    /// The desktop picks the icon by the call's kind (`kind_icon`), which
+    /// the protocol doesn't carry yet; until it does, the title's first word
+    /// stands in for it.
+    static func icon(_ title: String) -> String {
+        let word = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        switch word {
+        case "read", "view", "cat", "list", "ls": return "docRead"
+        case "edit", "edited", "write", "wrote", "create", "created", "delete", "deleted", "move", "moved",
+            "update", "updated", "multiedit":
+            return "docEdit"
+        case "search", "grep", "find", "glob": return "generalSearch"
+        case "run", "ran", "bash", "execute", "terminal", "$": return "shell"
+        case "fetch", "webfetch", "websearch", "open": return "inlineBrowse"
+        default: return title.hasPrefix("`") ? "shell" : "config"
+        }
+    }
+
+    static func status(_ status: ToolStatus) -> String? {
+        switch status {
+        case .done: "testPassed"
+        case .failed: "testError"
+        case .pending, .running: nil
         }
     }
 }
 
+extension View {
+    /// The desktop's working shimmer: a lighter band sweeping across the
+    /// text while `on`.
+    func shimmering(_ on: Bool) -> some View {
+        modifier(Shimmer(on: on))
+    }
+}
+
+private struct Shimmer: ViewModifier {
+    let on: Bool
+    @State private var phase: CGFloat = -1
+
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .overlay {
+                    GeometryReader { g in
+                        LinearGradient(
+                            colors: [.clear, Oxide.shimmerGlow, .clear], startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: max(g.size.width * 0.4, 40))
+                        .offset(x: phase * g.size.width * 1.4)
+                    }
+                    .mask(content)
+                    .allowsHitTesting(false)
+                }
+                .onAppear {
+                    phase = -0.4
+                    withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: Diffs
+
+/// A file's changes (`DiffView`): its name with the lines added and removed,
+/// then the patch on the code background, 14 lines until opened.
 struct DiffView: View {
     let path: String
     let patch: String
     let truncated: Bool
+    @State private var all = false
+    @State private var viewport: CGFloat = 0
+    /// Lines shown folded, as the desktop's.
+    private static let folded = 14
     /// Lines drawn at most, so a huge patch can't stall the phone.
     private static let maxLines = 2000
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(path, systemImage: "doc.text").font(.footnote.weight(.medium))
-            let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.hasPrefix("+++") && !$0.hasPrefix("---") }
+        let added = lines.count { $0.hasPrefix("+") }
+        let removed = lines.count { $0.hasPrefix("-") }
+        let limit = all ? Self.maxLines : Self.folded
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text((path as NSString).lastPathComponent).foregroundStyle(Oxide.textGrey)
+                if added > 0 { Text("+\(added)").foregroundStyle(Oxide.added) }
+                if removed > 0 { Text("−\(removed)").foregroundStyle(Oxide.removed) }
+            }
+            .font(Oxide.small)
+            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.prefix(Self.maxLines).enumerated()), id: \.offset) { _, line in
+                    // Makes the column at least as wide as the view, so each
+                    // line's tint runs to the edge.
+                    Color.clear.frame(width: viewport, height: 0)
+                    ForEach(Array(lines.prefix(limit).enumerated()), id: \.offset) { _, line in
                         Text(line.isEmpty ? " " : String(line))
-                            .font(.system(.caption, design: .monospaced))
+                            .font(Oxide.mono(12.5))
+                            .foregroundStyle(Self.text(line))
                             .fixedSize()
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 19)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Self.tint(line))
+                            .background(Self.fill(line))
                     }
                 }
-                .padding(6)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.bottom, 8)
             }
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+            .scrollIndicators(.hidden)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
+            if lines.count > limit {
+                Button {
+                    all = true
+                } label: {
+                    Text("… \(lines.count - limit) more lines")
+                        .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
+                        .padding(.horizontal, 10).padding(.bottom, 8)
+                }
+                .buttonStyle(.plain)
+            }
             if truncated || lines.count > Self.maxLines {
                 Text("The diff is longer than shown here; see it on your Mac.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
+                    .padding(.horizontal, 10).padding(.bottom, 8)
             }
         }
+        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private static func tint(_ line: Substring) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return .green.opacity(0.18) }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return .red.opacity(0.18) }
-        if line.hasPrefix("@@") { return .blue.opacity(0.12) }
+    private static func fill(_ line: Substring) -> Color {
+        if line.hasPrefix("+") { return Oxide.diffAdded }
+        if line.hasPrefix("-") { return Oxide.diffRemoved }
         return .clear
+    }
+
+    private static func text(_ line: Substring) -> Color {
+        if line.hasPrefix("+") { return Oxide.diffAddedText }
+        if line.hasPrefix("-") { return Oxide.diffRemovedText }
+        if line.hasPrefix("@@") { return Oxide.textSubtle }
+        return Oxide.code
     }
 }
 
-struct PlanView: View {
+// MARK: Plan and usage
+
+/// The agent's plan as a to-do list (`plan_card`): a card with "Plan" and a
+/// line per step, each with its status.
+struct PlanCard: View {
     let steps: [PlanStep]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Plan", systemImage: "list.bullet").font(.footnote.weight(.semibold))
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Plan").font(Oxide.bodyBold).foregroundStyle(Oxide.text)
             ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                Label {
-                    Text(step.text).strikethrough(step.status == .done, color: .secondary)
-                } icon: {
-                    switch step.status {
-                    case .pending: Image(systemName: "circle").foregroundStyle(.secondary)
-                    case .inProgress: Image(systemName: "circle.lefthalf.filled").foregroundStyle(.blue)
-                    case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    }
+                HStack(alignment: .top, spacing: 8) {
+                    OxideIcon(step.status == .done ? "testPassed" : "testNotRunYet")
+                        .padding(.top, 2)
+                    Text(step.text)
+                        .font(step.status == .inProgress ? Oxide.font(16, .medium) : Oxide.body)
+                        .foregroundStyle(step.status == .pending ? Oxide.textMuted : Oxide.text)
                 }
-                .font(.callout)
             }
         }
-        .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.borderStrong))
     }
 }
 
-struct UsageView: View {
+/// How much of the context the session uses, as the desktop's meter.
+struct UsageLine: View {
     let used: UInt64
     let size: UInt64
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Context: \(Self.tokens(used)) of \(Self.tokens(size)) tokens")
-                .font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Text("Context \(Self.tokens(used))/\(Self.tokens(size))")
+                .font(Oxide.caption).foregroundStyle(Oxide.textSubtle)
             if size > 0 {
-                ProgressView(value: min(Double(used) / Double(size), 1))
+                Capsule().fill(Oxide.fill)
+                    .frame(width: 60, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Oxide.textSecondary)
+                            .frame(width: 60 * min(Double(used) / Double(size), 1), height: 4)
+                    }
             }
         }
     }
 
     static func tokens(_ n: UInt64) -> String {
-        n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)"
+        switch n {
+        case 1_000_000...: String(format: "%gM", (Double(n) / 100_000).rounded() / 10)
+        case 1000...: "\(n / 1000)k"
+        default: "\(n)"
+        }
     }
 }
 
-/// A permission card: the agent asks to run something. Each option is a
-/// button; Allow Always only shows when this iPhone may use it.
+// MARK: Buttons
+
+/// The desktop's buttons: a plain one (`button.background` with its border)
+/// or the default one, filled blue.
+struct OxideButtonStyle: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Oxide.smallMedium)
+            .lineLimit(1)
+            .foregroundStyle(primary ? Oxide.buttonDefaultText : Oxide.buttonText)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(primary ? Oxide.buttonDefault : Oxide.buttonBackground, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                if !primary { RoundedRectangle(cornerRadius: 6).stroke(Oxide.buttonBorder) }
+            }
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .contentShape(.rect)
+    }
+}
+
+// MARK: Cards
+
+/// A permission request (`permission_card`): "Allow …?" in bold on a card
+/// edged in the accent, a button per option, Allow the default. Answered,
+/// it becomes a note. Allow Always only shows when this iPhone may use it.
 struct PermissionCard: View {
     let session: SessionRef
     let request: String
@@ -173,55 +412,55 @@ struct PermissionCard: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Permission", systemImage: "hand.raised.fill")
-                .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
-            Text(title).font(.callout).textSelection(.enabled)
-            if let answered {
-                let name = options.first { $0.id == answered }?.name ?? answered
-                Label("Answered: \(name)", systemImage: "checkmark")
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else if app.isPending(request: request) {
-                HStack {
-                    ProgressView()
-                    Text("Sending…").foregroundStyle(.secondary)
-                }
-            } else if !app.scopes.answer {
-                Text("This iPhone isn't allowed to answer.").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ForEach(shown, id: \.id) { option in
-                    Button {
-                        app.act(
-                            .answer(request: request, option: option.id), session: session,
-                            request: request, label: option.name)
-                    } label: {
-                        Text(option.name).frame(maxWidth: .infinity)
+        if let answered {
+            let name = options.first { $0.id == answered }?.name ?? answered
+            Note(text: "\(name): \(title)")
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Allow \(title)?")
+                    .font(Oxide.bodyBold)
+                    .foregroundStyle(Oxide.text)
+                    .textSelection(.enabled)
+                if app.isPending(request: request) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(Self.tint(option.kind))
+                } else if !app.scopes.answer {
+                    Note(text: "This iPhone isn't allowed to answer.")
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { buttons }
+                        VStack(alignment: .leading, spacing: 8) { buttons }
+                    }
                     .disabled(!app.canAct)
                 }
             }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.accent))
         }
-        .padding(12)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.orange.opacity(0.4)))
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        ForEach(shown, id: \.id) { option in
+            Button(option.name) {
+                app.act(
+                    .answer(request: request, option: option.id), session: session,
+                    request: request, label: option.name)
+            }
+            .buttonStyle(OxideButtonStyle(primary: option.kind == .allowOnce))
+        }
     }
 
     private var shown: [PermissionChoice] {
         options.filter { $0.kind != .allowAlways || app.scopes.always }
     }
-
-    private static func tint(_ kind: ChoiceKind) -> Color {
-        switch kind {
-        case .allowOnce, .allowAlways: .accentColor
-        case .rejectOnce, .rejectAlways: .red
-        }
-    }
 }
 
-/// A question form: text fields and choices, sent as one answer, or
-/// declined.
+/// A question form (`question.rs`): its title, each field, the choices on
+/// the subtle fill with the accent's marks; Skip or Submit.
 struct QuestionCard: View {
     let session: SessionRef
     let request: String
@@ -233,50 +472,51 @@ struct QuestionCard: View {
     @State private var choices: [String: Set<String>] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Question", systemImage: "questionmark.bubble.fill")
-                .font(.footnote.weight(.semibold)).foregroundStyle(.purple)
-            Text(title).font(.callout).textSelection(.enabled)
-            if answered {
-                Label("Answered", systemImage: "checkmark").font(.footnote).foregroundStyle(.secondary)
-            } else if app.isPending(request: request) {
-                HStack {
-                    ProgressView()
-                    Text("Sending…").foregroundStyle(.secondary)
-                }
-            } else if !app.scopes.answer {
-                Text("This iPhone isn't allowed to answer.").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ForEach(fields, id: \.id) { field in
-                    fieldView(field)
-                }
-                HStack {
-                    Button("Decline", role: .destructive) {
-                        app.act(
-                            .decline(request: request), session: session, request: request,
-                            label: "Decline")
+        if answered {
+            Note(text: "Answered: \(title)")
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(Oxide.bodyBold).foregroundStyle(Oxide.text).textSelection(.enabled)
+                if app.isPending(request: request) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
-                    .buttonStyle(.bordered)
-                    Spacer()
-                    Button("Send Answer") {
-                        app.act(
-                            .answerQuestion(request: request, answers: answers), session: session,
-                            request: request, label: "Answer")
+                } else if !app.scopes.answer {
+                    Note(text: "This iPhone isn't allowed to answer.")
+                } else {
+                    ForEach(fields, id: \.id) { field in
+                        fieldView(field)
                     }
-                    .buttonStyle(.borderedProminent)
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Skip") {
+                            app.act(
+                                .decline(request: request), session: session, request: request,
+                                label: "Skip")
+                        }
+                        .buttonStyle(OxideButtonStyle())
+                        Button("Submit") {
+                            app.act(
+                                .answerQuestion(request: request, answers: answers), session: session,
+                                request: request, label: "Answer")
+                        }
+                        .buttonStyle(OxideButtonStyle(primary: true))
+                    }
+                    .disabled(!app.canAct)
                 }
-                .disabled(!app.canAct)
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Oxide.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.borderStrong))
         }
-        .padding(12)
-        .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.purple.opacity(0.4)))
     }
 
     @ViewBuilder
     private func fieldView(_ field: Field) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(field.label).font(.footnote.weight(.medium))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(field.label).font(Oxide.smallMedium).foregroundStyle(Oxide.textLabel)
             switch field.kind {
             case .text(let multiline):
                 TextField(
@@ -284,7 +524,10 @@ struct QuestionCard: View {
                     axis: multiline ? .vertical : .horizontal
                 )
                 .lineLimit(multiline ? 3...8 : 1...1)
-                .textFieldStyle(.roundedBorder)
+                .font(Oxide.body)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Oxide.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Oxide.border))
             case .choice(let options, let multiple):
                 ForEach(options, id: \.self) { option in
                     let on = choices[field.id, default: []].contains(option)
@@ -297,11 +540,20 @@ struct QuestionCard: View {
                         }
                         choices[field.id] = set
                     } label: {
-                        Label(
-                            option,
-                            systemImage: multiple
-                                ? (on ? "checkmark.square.fill" : "square")
-                                : (on ? "largecircle.fill.circle" : "circle"))
+                        HStack(spacing: 10) {
+                            Image(
+                                systemName: multiple
+                                    ? (on ? "checkmark.square.fill" : "square")
+                                    : (on ? "largecircle.fill.circle" : "circle")
+                            )
+                            .foregroundStyle(on ? Oxide.accent : Oxide.textSecondary)
+                            Text(option).foregroundStyle(Oxide.text)
+                            Spacer(minLength: 0)
+                        }
+                        .font(Oxide.body)
+                        .padding(.horizontal, 10).padding(.vertical, 9)
+                        .background(Oxide.fillSubtle, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                 }

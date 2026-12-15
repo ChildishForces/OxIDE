@@ -21,7 +21,7 @@ struct PairingView: View {
                 case .connecting:
                     VStack(spacing: 16) {
                         ProgressView()
-                        Text("Connecting to your Mac…").foregroundStyle(.secondary)
+                        Text("Connecting to your Mac…").foregroundStyle(Oxide.textSecondary)
                         Button("Cancel") { model.cancel() }
                     }
                 case .code(let code, let mac):
@@ -29,8 +29,8 @@ struct PairingView: View {
                 case .done:
                     VStack(spacing: 12) {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 48)).foregroundStyle(.green)
-                        Text("Paired").font(.title2.bold())
+                            .font(.system(size: 48)).foregroundStyle(Oxide.success)
+                        Text("Paired").font(Oxide.font(22, .bold, relativeTo: .title2))
                     }
                     .task {
                         try? await Task.sleep(for: .seconds(1))
@@ -61,32 +61,32 @@ struct PairingView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("On your Mac, open OxIDE's Settings ▸ Tools ▸ Mobile Devices, turn it on, and click Pair a Device. Then scan the code it shows.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Oxide.textSecondary)
                 if case .failed(let why) = model.step {
                     Label(why, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Oxide.error)
                 }
                 CameraArea { text in model.begin(text, app: app) }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Or paste the code").font(.headline)
+                    Text("Or paste the code").font(Oxide.bodyBold)
                     Text("Copy the pairing code's text from your Mac and paste it here.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
                     HStack {
                         Group {
                             if captured.isCaptured {
                                 Text("Hidden while the screen is recorded")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Oxide.textSecondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             } else {
                                 TextField("oxide-companion:pair?…", text: $model.pasted, axis: .vertical)
                                     .lineLimit(1...4)
-                                    .font(.system(.footnote, design: .monospaced))
+                                    .font(Oxide.mono())
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
                         }
                         .padding(8)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 8))
                         PasteButton(payloadType: String.self) { strings in
                             if let s = strings.first { model.pasted = s }
                         }
@@ -109,14 +109,14 @@ struct PairingView: View {
         VStack(spacing: 20) {
             Spacer()
             Text("Compare this code with the one on \(mac)")
-                .font(.headline)
+                .font(Oxide.bodyBold)
                 .multilineTextAlignment(.center)
             Text(captured.isCaptured ? "••• •••" : code)
-                .font(.system(size: 48, weight: .semibold, design: .monospaced))
+                .font(.custom("Menlo-Bold", size: 44, relativeTo: .largeTitle))
                 .accessibilityLabel(code.map(String.init).joined(separator: " "))
             Text("If they match, click Approve on your Mac. If they don't, click Refuse there: someone else may be trying to pair.")
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Oxide.textSecondary)
             ProgressView()
             Spacer()
             Button("Cancel", role: .cancel) { model.cancel() }

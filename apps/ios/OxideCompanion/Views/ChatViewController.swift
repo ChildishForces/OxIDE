@@ -45,6 +45,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private var composer: UIHostingController<AnyView>!
     /// The entries shown, by id, as the rows were last configured.
     private var entries: [UInt64: Entry] = [:]
+    /// The entries that start someone's part of a turn, with who: "You",
+    /// or the agent's name (the desktop's actor labels).
+    private var actors: [UInt64: String] = [:]
     /// The list is at its bottom, and stays there as it grows. Only the
     /// user's scrolling changes it.
     private var pinned = true
@@ -65,7 +68,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = UIColor(named: "background")
 
         list.backgroundColor = .clear
         list.alwaysBounceVertical = true
@@ -88,7 +91,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
 
         // The composer floats over the list's bottom edge, on the keyboard.
-        composer = UIHostingController(rootView: AnyView(ComposerView(ref: session).environment(app)))
+        composer = UIHostingController(rootView: AnyView(ComposerView(ref: session).environment(app).oxideStyle()))
         composer.view.backgroundColor = .clear
         composer.sizingOptions = .intrinsicContentSize
         composer.safeAreaRegions = []
@@ -142,12 +145,27 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         var next: [UInt64: Entry] = [:]
         var rows = notices
         var changed: [ChatRow] = []
+        var nextActors: [UInt64: String] = [:]
+        let agent = app.summary(session)?.agent ?? "Agent"
+        var speaking: String? = nil
         for entry in all where next[entry.id] == nil {
             next[entry.id] = entry
             rows.append(.entry(entry.id))
-            if let old = entries[entry.id], old != entry { changed.append(.entry(entry.id)) }
+            switch entry.body {
+            case .notice, .usage:
+                break
+            case .user:
+                nextActors[entry.id] = "You"
+                speaking = "You"
+            default:
+                if speaking != agent { nextActors[entry.id] = agent }
+                speaking = agent
+            }
+            let moved = nextActors[entry.id] != actors[entry.id]
+            if let old = entries[entry.id], old != entry || moved { changed.append(.entry(entry.id)) }
         }
         entries = next
+        actors = nextActors
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
@@ -162,14 +180,18 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         Group {
             switch row {
             case .cached:
-                Label("Saved copy. Your Mac can't be reached right now.", systemImage: "clock")
-                    .font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    OxideIcon("queued")
+                    Note(text: "Saved copy. Your Mac can't be reached right now.")
+                }
             case .placeholder(let text):
-                Text(text).foregroundStyle(.secondary)
+                Note(text: text)
             case .entry(let id):
-                if let entry = entries[id] { EntryView(entry: entry, session: session) }
+                if let entry = entries[id] { EntryView(entry: entry, session: session, actor: actors[id]) }
             }
         }
+        // UIKit-hosted rows don't inherit SwiftUI's environment.
+        .oxideStyle()
         .frame(maxWidth: .infinity, alignment: .leading)
         // A row is as tall as its content wants: a cell's first proposal is
         // the layout's estimate, which would cut text short.
@@ -186,7 +208,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(80))
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 14
+        section.interGroupSpacing = 12
         section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
         return UICollectionViewCompositionalLayout(section: section)
     }
@@ -200,6 +222,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
 
     /// Keeps the list at its bottom while it's pinned there.
     private func keepBottom() {
+        #if DEBUG && targetEnvironment(simulator)
+        if DebugLaunch.chatTop() {
+            list.contentOffset.y = -list.adjustedContentInset.top
+            return
+        }
+        #endif
         guard pinned, list.bounds.height > 0, abs(list.contentOffset.y - bottom) > 0.5 else { return }
         list.contentOffset.y = bottom
     }
@@ -226,6 +254,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// Animation runs it with the keyboard and the composer (on the keyboard
     /// layout guide), in lockstep.
     @objc private func keyboardWillChange(_ note: Notification) {
+        // While the navigation stack moves (a swipe back, which may still be
+        // canceled), the keyboard moves sideways with this screen rather
+        // than down, though UIKit reports where it would end if the screen
+        // left. Following that would shift the transcript under a composer
+        // the keyboard still holds up; if the screen does leave, it's gone.
+        guard transitionCoordinator == nil else { return }
         guard let info = note.userInfo,
             let end = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
             let screen = (note.object as? UIScreen) ?? view.window?.screen

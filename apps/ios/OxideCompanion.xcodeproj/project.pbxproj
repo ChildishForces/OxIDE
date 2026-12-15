@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		A1C0DE000000000000000101 /* oxide_companion_client.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000201 /* oxide_companion_client.swift */; };
 		A1C0DE000000000000000103 /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */; };
+		A1C0DE000000000000000104 /* Desktop.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000206 /* Desktop.xcassets */; };
+		A1C0DE000000000000000105 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000207 /* Fonts */; };
+		A1C0DE000000000000000106 /* OxideLogo.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000208 /* OxideLogo.icon */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,6 +19,9 @@
 		A1C0DE000000000000000202 /* OxideCompanionCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = OxideCompanionCore.xcframework; sourceTree = "<group>"; };
 		A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
 		A1C0DE000000000000000204 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		A1C0DE000000000000000206 /* Desktop.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Desktop.xcassets; sourceTree = "<group>"; };
+		A1C0DE000000000000000207 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = "<group>"; };
+		A1C0DE000000000000000208 /* OxideLogo.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = OxideLogo.icon; path = ../../packaging/macos/OxideLogo.icon; sourceTree = SOURCE_ROOT; };
 		A1C0DE000000000000000205 /* OxideCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OxideCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -38,6 +44,7 @@
 			isa = PBXGroup;
 			children = (
 				A1C0DE000000000000000301 /* OxideCompanion */,
+				A1C0DE000000000000000208 /* OxideLogo.icon */,
 				A1C0DE000000000000000502 /* Generated */,
 				A1C0DE000000000000000503 /* Config */,
 				A1C0DE000000000000000504 /* Products */,
@@ -50,6 +57,8 @@
 				A1C0DE000000000000000201 /* oxide_companion_client.swift */,
 				A1C0DE000000000000000202 /* OxideCompanionCore.xcframework */,
 				A1C0DE000000000000000203 /* THIRD-PARTY-NOTICES.txt */,
+				A1C0DE000000000000000206 /* Desktop.xcassets */,
+				A1C0DE000000000000000207 /* Fonts */,
 			);
 			path = Generated;
 			sourceTree = "<group>";
@@ -129,6 +138,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1C0DE000000000000000103 /* THIRD-PARTY-NOTICES.txt in Resources */,
+				A1C0DE000000000000000104 /* Desktop.xcassets in Resources */,
+				A1C0DE000000000000000105 /* Fonts in Resources */,
+				A1C0DE000000000000000106 /* OxideLogo.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -151,10 +163,12 @@
 			outputPaths = (
 				"$(PROJECT_DIR)/Generated/oxide_companion_client.swift",
 				"$(PROJECT_DIR)/Generated/THIRD-PARTY-NOTICES.txt",
+				"$(PROJECT_DIR)/Generated/Desktop.xcassets",
+				"$(PROJECT_DIR)/Generated/Fonts",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# The core, its Swift bindings and the notices: `cargo xtask ios-core`\n# (xtask/src/ios.rs), run without Xcode's build settings in the\n# environment, which would point cargo's host builds at the iOS SDK.\nset -e\nFLAGS=\"--platform $PLATFORM_NAME\"\nif [ \"$CONFIGURATION\" = \"Release\" ]; then FLAGS=\"$FLAGS --release\"; fi\ncd \"$PROJECT_DIR/../..\"\nexec env -i HOME=\"$HOME\" PATH=\"$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\"} cargo xtask ios-core $FLAGS\n";
+			shellScript = "# The core, its Swift bindings, the desktop's icons and fonts, and the notices: `cargo xtask ios-core`\n# (xtask/src/ios.rs), run without Xcode's build settings in the\n# environment, which would point cargo's host builds at the iOS SDK.\nset -e\nFLAGS=\"--platform $PLATFORM_NAME\"\nif [ \"$CONFIGURATION\" = \"Release\" ]; then FLAGS=\"$FLAGS --release\"; fi\ncd \"$PROJECT_DIR/../..\"\nexec env -i HOME=\"$HOME\" PATH=\"$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\"} cargo xtask ios-core $FLAGS\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
