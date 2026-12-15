@@ -510,7 +510,7 @@ impl Component for Row {
                 let t = (info.0)(self.draft.0.borrow().root());
                 let help = (!d.help.is_empty()).then(|| {
                     let h = d.help.to_string();
-                    embed(move || Help { text: h.clone() })
+                    embed(move || Help::new(h.clone()))
                 });
                 return oxide_ui::vstack![
                     oxide_ui::hstack![
@@ -569,7 +569,7 @@ impl Component for Row {
                 let a = action.clone();
                 let help = (!d.help.is_empty()).then(|| {
                     let h = d.help.to_string();
-                    embed(move || Help { text: h.clone() })
+                    embed(move || Help::new(h.clone()))
                 });
                 return oxide_ui::vstack![
                     oxide_ui::hstack![
@@ -605,7 +605,7 @@ impl Component for Row {
         }
         let help = (!d.help.is_empty()).then(|| {
             let t = d.help.to_string();
-            embed(move || Help { text: t.clone() })
+            embed(move || Help::new(t.clone()))
         });
         let row: AnyView = match &d.kind {
             // A checkbox and its label; the help under the label.
@@ -818,23 +818,52 @@ impl Component for Page {
 /// A setting's help: 12 px, muted, wrapped to the room it has.
 struct Help {
     text: String,
+    /// Shaped once (D-268), for its scale and color: layout measures it
+    /// several times a pass, and a window being resized lays out every
+    /// frame.
+    block: Option<(f32, Color, oxide_render::TextBlock)>,
+    /// Its last wrap, by width.
+    wrapped: Option<(f32, oxide_render::ShapedLine)>,
 }
 
 impl Help {
+    fn new(text: String) -> Self {
+        Self {
+            text,
+            block: None,
+            wrapped: None,
+        }
+    }
+
     fn shaped(
-        &self,
+        &mut self,
         text: &mut oxide_render::TextSystem,
         scale: f32,
         w: f32,
-    ) -> oxide_render::ShapedLine {
-        text.shape_block(
-            &self.text,
-            &[] as &[(Range<usize>, SpanStyle)],
-            SUBTLE.get(),
-            &ui_style(12.0),
-            scale,
-            w.max(40.0),
-        )
+    ) -> &oxide_render::ShapedLine {
+        let color = SUBTLE.get();
+        let w = w.max(40.0);
+        if self
+            .block
+            .as_ref()
+            .is_none_or(|(s, c, _)| *s != scale || *c != color)
+        {
+            let block = text.prepare_block(
+                &self.text,
+                &[] as &[(Range<usize>, SpanStyle)],
+                color,
+                &ui_style(12.0),
+                scale,
+            );
+            self.block = Some((scale, color, block));
+            self.wrapped = None;
+        }
+        if self.wrapped.as_ref().is_none_or(|(at, _)| *at != w)
+            && let Some((_, _, block)) = &mut self.block
+        {
+            self.wrapped = Some((w, text.wrap_block(block, w)));
+        }
+        &self.wrapped.as_ref().expect("just wrapped").1
     }
 }
 
@@ -866,8 +895,10 @@ impl Widget for Help {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        let l = self.shaped(cx.text, cx.scale, b.w);
-        cx.text.paint_line(cx.scene, &l, (b.x, b.y));
+        self.shaped(cx.text, cx.scale, b.w);
+        if let Some((_, l)) = &self.wrapped {
+            cx.text.paint_line(cx.scene, l, (b.x, b.y));
+        }
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -3106,6 +3137,33 @@ mod tests {
         let win = dlg.window().unwrap();
         main.close_window(win);
         assert_eq!(dlg.poll(&mut main).0, Some(Outcome::Cancel));
+    }
+
+    /// A help line is shaped once and wraps as shaping it afresh would,
+    /// at each width and back (a window being resized lays it out every
+    /// frame).
+    #[test]
+    fn help_wraps_as_shaped_afresh() {
+        let mut text = oxide_render::TextSystem::new();
+        let words = "Where the breadcrumbs show: in the status bar or under the title bar. View ▸ Navigation Bar too; ⌥Home jumps to it.";
+        let mut h = Help::new(words.into());
+        for w in [520.0, 200.0, 90.0, 520.0] {
+            let got = h.shaped(&mut text, 2.0, w).clone();
+            let fresh = text.shape_block(
+                words,
+                &[] as &[(Range<usize>, SpanStyle)],
+                SUBTLE.get(),
+                &ui_style(12.0),
+                2.0,
+                w,
+            );
+            assert_eq!(
+                (got.width, got.height),
+                (fresh.width, fresh.height),
+                "at {w}"
+            );
+        }
+        assert!(h.shaped(&mut text, 2.0, 90.0).height > h.shaped(&mut text, 2.0, 520.0).height);
     }
 
     /// The window's per-frame sync touches nothing when nothing changed

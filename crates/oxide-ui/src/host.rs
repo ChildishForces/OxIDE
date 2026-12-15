@@ -681,6 +681,9 @@ struct Secondary {
     scratch: Option<wgpu::Texture>,
     /// The back buffer holds a frame not yet on screen.
     present_pending: bool,
+    /// Being resized: frames present in Core Animation's transaction until
+    /// then (D-048, as the main window's).
+    resizing_until: Option<Instant>,
     /// Timed redraw it asked for.
     redraw_at: Option<Instant>,
     /// The size its system shadow was last worked out for (from its
@@ -2210,6 +2213,7 @@ impl Host {
             backbuffer_valid: false,
             scratch: None,
             present_pending: false,
+            resizing_until: None,
             redraw_at: None,
             shadow_size: (0, 0),
             corner: None,
@@ -2418,7 +2422,18 @@ impl Host {
                 w.config.height = size.height.max(1);
                 w.surface.configure(&gfx.gpu.device, &w.config);
                 w.backbuffer_valid = false;
-                w.window.request_redraw();
+                // Live resize (D-048): the new size and the frame drawn
+                // for it shown together, or AppKit shows the old frame in
+                // the new size first and the content jumps.
+                if w.resizing_until.is_none() {
+                    crate::platform::set_presents_with_transaction(&w.surface, true);
+                }
+                w.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
+                top.view.window_event(id, &mut top.cx, &event);
+                // Drawn now, not at RedrawRequested: by then AppKit has
+                // already shown the resized window with the old frame.
+                self.frame_window(t, i);
+                return;
             }
             WindowEvent::RedrawRequested => {
                 self.frame_window(t, i);
@@ -2830,6 +2845,15 @@ impl Host {
             // Timed redraws (caret blink): sleep until due, then draw
             // once. Secondary windows' too (ADR 0013).
             for w in &mut top.windows {
+                // Out of live-resize mode once resize events stop.
+                if let Some(until) = w.resizing_until {
+                    if now >= until {
+                        w.resizing_until = None;
+                        crate::platform::set_presents_with_transaction(&w.surface, false);
+                    } else {
+                        at(until);
+                    }
+                }
                 if w.redraw_at.is_some_and(|t| now >= t) {
                     w.redraw_at = None;
                     w.window.request_redraw();

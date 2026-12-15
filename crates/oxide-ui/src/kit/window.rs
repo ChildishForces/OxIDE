@@ -1649,17 +1649,28 @@ impl<D: WindowDelegate> KitWindow<D> {
         // over `<px>` (a live resize's steps; the Resized event follows).
         let handled = if let Some(px) = action.as_str().strip_prefix("resize:") {
             let range: f32 = px.parse().unwrap_or(300.0);
-            let (base, off, dir) = *b.resize.get_or_insert((cx.size.0, 0.0, 1.0));
+            // The window `scroll:` goes to: a dialog's when one is open.
+            let target = self
+                .key_window()
+                .or_else(|| self.tree.windows.last().map(|w| w.id))
+                .and_then(|id| self.tree.window(id))
+                .and_then(|w| Some((w.native.clone()?, (w.frame.w, w.frame.h))));
+            let size = target.as_ref().map_or(cx.size, |t| t.1);
+            let (base, off, dir) = *b.resize.get_or_insert((size.0, 0.0, 1.0));
             let (off, dir) = match off + dir {
                 o if o > range => (range - 1.0, -1.0),
                 o if o < 0.0 => (1.0, 1.0),
                 o => (o, dir),
             };
             b.resize = Some((base, off, dir));
-            let _ = cx.window.request_inner_size(winit::dpi::LogicalSize::new(
+            let to = winit::dpi::LogicalSize::new(
                 crate::zoom::to_os(base - off),
-                crate::zoom::to_os(cx.size.1),
-            ));
+                crate::zoom::to_os(size.1),
+            );
+            let _ = match &target {
+                Some((w, _)) => w.request_inner_size(to),
+                None => cx.window.request_inner_size(to),
+            };
             true
         } else {
             match action.as_str().strip_prefix("scroll:") {
