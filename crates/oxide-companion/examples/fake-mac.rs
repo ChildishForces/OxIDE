@@ -359,7 +359,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, e add a message, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, e add a message, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -405,6 +405,28 @@ fn main() {
                     s.entries.push(e.clone());
                     c.put_entry(s.summary.id.clone(), e);
                     println!("added entry {next_id}");
+                }
+                // A long transcript of tall rows (for the chat's scrolling).
+                "b" => {
+                    let s = &mut sessions[0];
+                    for k in 0..30 {
+                        next_id += 1;
+                        let body = if k % 2 == 0 {
+                            EntryBody::Agent {
+                                markdown: format!(
+                                    "Row {next_id}: a longer reply, with **bold** text and a block of code.\n\n```rust\nfn main() {{\n    let n = {k};\n    println!(\"{{n}}\");\n}}\n```\n\nAnd a paragraph after it that wraps over a few lines on a phone's screen."
+                                ),
+                            }
+                        } else {
+                            EntryBody::User {
+                                text: format!("Message {next_id}: carry on with the next step."),
+                            }
+                        };
+                        let e = entry(next_id, body);
+                        s.entries.push(e.clone());
+                        c.put_entry(s.summary.id.clone(), e);
+                    }
+                    println!("added 30 rows, to {next_id}");
                 }
                 "w" => {
                     let s = &mut sessions[0].summary;

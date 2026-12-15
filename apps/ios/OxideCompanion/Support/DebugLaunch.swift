@@ -6,6 +6,7 @@
 // - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
 // - `-pairInvite TEXT`: the same, then taps Pair.
 // - `-openFirstSession YES`: opens the first session once the list arrives.
+// - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
@@ -65,6 +66,12 @@ enum DebugLaunch {
     /// `-composerFocus YES`: the composer takes focus when it appears.
     static func composerFocus() -> Bool {
         UserDefaults.standard.bool(forKey: "composerFocus")
+    }
+
+    /// `-openFirstSessionAfter SECS`: waits that long first (to watch the
+    /// push from the list once Face ID is done).
+    static func openFirstDelay() -> Double {
+        UserDefaults.standard.double(forKey: "openFirstSessionAfter")
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
