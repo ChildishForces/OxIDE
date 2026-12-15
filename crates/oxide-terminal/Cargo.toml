@@ -19,3 +19,9 @@ arboard.workspace = true
 [target.'cfg(unix)'.dependencies]
 # tcgetpgrp: is a command running in the foreground (a tab's spinner)?
 libc = "0.2"
+
+[dev-dependencies]
+# The partial-redraw verifier (examples/verify-partial.rs).
+wgpu.workspace = true
+pollster.workspace = true
+png.workspace = true
