@@ -1665,8 +1665,22 @@ impl<D: WindowDelegate> KitWindow<D> {
             match action.as_str().strip_prefix("scroll:") {
                 Some(px) => {
                     let dy = px.parse().unwrap_or(10.0);
-                    let at = (cx.size.0 / 2.0, cx.size.1 / 2.0);
-                    self.tree.scroll(at, 0.0, dy, true)
+                    // In the window with the keys (a dialog's, say), else
+                    // the newest one open (the app launched from a shell
+                    // may not have the keys), else the main one.
+                    let key = self
+                        .key_window()
+                        .or_else(|| self.tree.windows.last().map(|w| w.id));
+                    match key.and_then(|id| self.tree.window_mut(id)) {
+                        Some(w) => {
+                            let at = (w.frame.w / 2.0, w.frame.h / 2.0);
+                            w.tree.scroll(at, 0.0, dy, true)
+                        }
+                        None => {
+                            let at = (cx.size.0 / 2.0, cx.size.1 / 2.0);
+                            self.tree.scroll(at, 0.0, dy, true)
+                        }
+                    }
                 }
                 None => self.perform_action(cx, &action),
             }

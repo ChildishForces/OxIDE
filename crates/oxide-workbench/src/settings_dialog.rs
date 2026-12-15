@@ -2449,15 +2449,25 @@ impl SettingsDialog {
                 .cloned()
                 .collect()
         });
-        let mut shown = None;
-        if let Some(v) = tree.get_mut::<PageTree>(o.tree_view) {
-            v.selected = rows.iter().position(|r| r.path == o.current);
+        // Touched only when something it shows changed: `get_mut`
+        // repaints the whole tree and lays the window out again, which on
+        // every frame doubled each scroll's frames.
+        let selected = rows.iter().position(|r| r.path == o.current);
+        let stale = tree
+            .get_mut_quiet::<PageTree>(o.tree_view)
+            .is_some_and(|v| {
+                v.selected != selected
+                    || v.rows != rows
+                    || dirty.as_ref().is_some_and(|d| *d != v.dirty)
+            });
+        if stale && let Some(v) = tree.get_mut::<PageTree>(o.tree_view) {
+            v.selected = selected;
             v.rows = rows;
             if let Some(d) = dirty {
                 v.dirty = d;
             }
-            shown = v.selected;
         }
+        let shown = selected;
         if stepped && let Some(i) = shown {
             let f = tree.frame(o.tree_view);
             let h = tree_row_h();
@@ -3096,6 +3106,67 @@ mod tests {
         let win = dlg.window().unwrap();
         main.close_window(win);
         assert_eq!(dlg.poll(&mut main).0, Some(Outcome::Cancel));
+    }
+
+    /// The window's per-frame sync touches nothing when nothing changed
+    /// (it ran on every frame and repainted the whole tree, so each scroll
+    /// drew the window twice), and a scroll then repaints only strips.
+    #[test]
+    fn an_idle_poll_leaves_the_window_clean() {
+        use oxide_ui::kit::widgets::ScrollView;
+        let mut main = WidgetTree::new();
+        let root = main.add(Panel::new(Style::default()));
+        main.set_root(root);
+        let mut d = defs();
+        for i in 0..60 {
+            let key: &'static str = Box::leak(format!("long.k{i}").into_boxed_str());
+            let title: &'static str = Box::leak(format!("Setting number {i}").into_boxed_str());
+            d.push(SettingDef::text(key, title, "Tools/Long", "value"));
+        }
+        let settings = Settings::new(d);
+        let mut dlg = SettingsDialog::default();
+        dlg.show(&mut main, &settings, true);
+        let win = dlg.window().unwrap();
+        dlg.select_page(&mut main, "Tools/Long");
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        let frame = |dlg: &mut SettingsDialog,
+                     main: &mut WidgetTree,
+                     text: &mut oxide_render::TextSystem| {
+            dlg.poll(main);
+            let t = main.window_tree(win).unwrap();
+            view::flush(t);
+            t.layout((980.0, 720.0), 1.0, text);
+        };
+        for _ in 0..3 {
+            frame(&mut dlg, &mut main, &mut text);
+            main.window_tree(win).unwrap().paint(&mut scene, &mut text);
+        }
+        for _ in 0..3 {
+            dlg.poll(&mut main);
+            assert!(!main.window_tree(win).unwrap().has_damage());
+        }
+        // A scroll of the page: a blit and a strip, the sidebar untouched.
+        let t = main.window_tree(win).unwrap();
+        let mut sv = dlg.open.as_ref().unwrap().doc;
+        while t.get_mut_quiet::<ScrollView>(sv).is_none() {
+            sv = t.parent(sv).expect("the page's scroll view");
+        }
+        let view = t.frame(sv);
+        ScrollView::scroll_to_y(t, sv, 3.0);
+        frame(&mut dlg, &mut main, &mut text);
+        scene.clear(1.0);
+        let rects = main
+            .window_tree(win)
+            .unwrap()
+            .paint(&mut scene, &mut text)
+            .expect("a partial repaint");
+        let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+        assert!(
+            area < view.w * view.h / 10.0,
+            "repainted {area} px² of {}: {rects:?}",
+            view.w * view.h
+        );
     }
 
     /// The Trusted Locations page (D-782): found by the search, its list

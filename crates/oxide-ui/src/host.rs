@@ -677,6 +677,10 @@ struct Secondary {
     adapter: accesskit_winit::Adapter,
     backbuffer: Option<(wgpu::Texture, wgpu::TextureView)>,
     backbuffer_valid: bool,
+    /// What a scroll's blit copies through (a titled window's).
+    scratch: Option<wgpu::Texture>,
+    /// The back buffer holds a frame not yet on screen.
+    present_pending: bool,
     /// Timed redraw it asked for.
     redraw_at: Option<Instant>,
     /// The size its system shadow was last worked out for (from its
@@ -2204,6 +2208,8 @@ impl Host {
             adapter,
             backbuffer: None,
             backbuffer_valid: false,
+            scratch: None,
+            present_pending: false,
             redraw_at: None,
             shadow_size: (0, 0),
             corner: None,
@@ -2213,8 +2219,9 @@ impl Host {
         });
     }
 
-    /// Draw secondary window `i` of top-level window `t`: whole each time
-    /// (see above), into its back buffer, then to the screen.
+    /// Draw secondary window `i` of top-level window `t` into its back
+    /// buffer, then to the screen: a titled window only what changed, its
+    /// scrolls blitted, as the main window; any other whole each time.
     fn frame_window(&mut self, t: usize, i: usize) {
         let (Some(top), Some(gfx)) = (self.tops.get_mut(t), self.gfx.as_mut()) else {
             return;
@@ -2228,23 +2235,39 @@ impl Host {
             .is_none_or(|(t, _)| (t.width(), t.height()) != size)
         {
             w.backbuffer = Some(gfx.renderer.create_target(&gfx.gpu, size));
+            w.scratch = w
+                .titled
+                .then(|| gfx.renderer.create_target(&gfx.gpu, size).0);
             w.backbuffer_valid = false;
+            w.present_pending = false;
         }
         w.scene.clear(scale);
-        // Always whole: partial repaints would blend over its see-through
-        // shadow and darken it (and the window is small).
+        // A borderless window (a popup, an overlay) always whole: partial
+        // repaints would blend over its see-through shadow and darken it.
+        // A titled one is opaque (its root fills it), so only its damage,
+        // like the main window: a big one (Settings) drawn whole on each
+        // step of a scroll ran at half the display's rate.
+        let full = !w.titled || !w.backbuffer_valid;
         let mut pcx = PaintCx {
             scene: &mut w.scene,
             text: &mut gfx.text,
             size: (size.0 as f32 / scale, size.1 as f32 / scale),
             scale,
             redraw_at: None,
-            full: true,
+            full,
             damage: None,
             blits: Vec::new(),
         };
+        let painting = Instant::now();
         top.view.window_paint(w.id, &mut pcx, cx);
         w.redraw_at = pcx.redraw_at;
+        let blits = std::mem::take(&mut pcx.blits);
+        let damage = if full { None } else { pcx.damage.take() };
+        trace(format_args!(
+            "window frame: damage {:?}, paint {:.2} ms",
+            damage.as_ref().map(Vec::len),
+            painting.elapsed().as_secs_f64() * 1000.0
+        ));
         // A borderless window takes its shape from its body's corners
         // (D-443): macOS's outline and shadow from its alpha alone are
         // stair-stepped.
@@ -2258,20 +2281,73 @@ impl Host {
         let Some((target, back)) = &w.backbuffer else {
             return;
         };
-        let stats = gfx.renderer.render_region(
-            &gfx.gpu,
-            &w.scene,
-            &mut gfx.text,
-            back,
-            Some(target),
-            size,
-            Some(Color::rgba(0.0, 0.0, 0.0, 0.0)),
-            None,
-        );
-        if stats.needs_redraw {
-            w.window.request_redraw();
+        let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
+            rects
+                .iter()
+                .map(|r| {
+                    let x0 = (r.x * scale).floor().max(0.0) as u32;
+                    let y0 = (r.y * scale).floor().max(0.0) as u32;
+                    let x1 = ((r.x + r.w) * scale).ceil().max(0.0) as u32;
+                    let y1 = ((r.y + r.h) * scale).ceil().max(0.0) as u32;
+                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+                })
+                .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+                .collect()
+        });
+        // scrollRect:by: moves first, then the damage on top.
+        if damage.is_some()
+            && let Some(scratch) = &w.scratch
+        {
+            for b in &blits {
+                let r = b.rect;
+                let x0 = (r.x * scale).round().max(0.0) as u32;
+                let y0 = (r.y * scale).round().max(0.0) as u32;
+                let x1 = ((r.x + r.w) * scale).round().max(0.0) as u32;
+                let y1 = ((r.y + r.h) * scale).round().max(0.0) as u32;
+                gfx.renderer.blit(
+                    &gfx.gpu,
+                    target,
+                    scratch,
+                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)],
+                    (b.dx * scale).round() as i32,
+                    (b.dy * scale).round() as i32,
+                );
+            }
         }
-        w.backbuffer_valid = true;
+        if scissors.as_ref().is_none_or(|v| !v.is_empty()) {
+            let stats = gfx.renderer.render_region(
+                &gfx.gpu,
+                &w.scene,
+                &mut gfx.text,
+                back,
+                Some(target),
+                size,
+                damage.is_none().then_some(Color::rgba(0.0, 0.0, 0.0, 0.0)),
+                scissors.as_deref(),
+            );
+            w.backbuffer_valid = true;
+            w.present_pending = true;
+            if stats.needs_redraw {
+                w.window.request_redraw();
+                // An atlas filled up: glyphs left out of a partial frame
+                // would stay missing (D-1083), so all of it again, with
+                // the reset atlas, before it's shown.
+                if damage.is_some() {
+                    w.backbuffer_valid = false;
+                    w.present_pending = false;
+                    return;
+                }
+            }
+        }
+        // Nothing changed and nothing waiting: no present.
+        if !w.present_pending {
+            if cx.a11y_dirty
+                && let Some(update) = top.view.window_accessibility(w.id)
+            {
+                w.adapter.update_if_active(|| update);
+            }
+            return;
+        }
         let texture = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2314,6 +2390,8 @@ impl Host {
         gfx.gpu.queue.submit([encoder.finish()]);
         w.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
+        w.present_pending = false;
+        trace(format_args!("window present"));
         // A popup's shape (rounded corners) is in its pixels: the system
         // shadow follows once told, when the size changes.
         if !w.titled && w.shadow_size != size {
