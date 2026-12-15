@@ -6460,11 +6460,10 @@ impl PanelTree {
             self.spans.push(None);
         }
         let n = self.nodes.len() as u32;
-        let depth = if parent == 0 {
-            0
-        } else {
-            self.nodes[parent as usize].depth + 1
-        };
+        // One below its parent's, the hidden root's (0) included: the
+        // list draws each row a level shallower with the root hidden, so
+        // projects are at 1 and their sessions, at 2, are indented.
+        let depth = self.nodes[parent as usize].depth + 1;
         self.nodes[parent as usize].children.push(n);
         self.nodes[parent as usize].is_dir = true;
         self.nodes.push(Node {
@@ -9146,6 +9145,23 @@ mod tests {
         let mut tab = Log::default();
         log.subagent_log("b", &mut tab).unwrap();
         assert!(!tab.entries.iter().any(|e| matches!(e, Entry::Agent { .. })));
+    }
+
+    /// Agent Sessions' rows are indented by what they're under: a
+    /// project's sessions one level in from it, their subagents one more.
+    /// The list hides its root and draws each row a level shallower, so
+    /// the root's children are at depth 1, as in a `FileTree`.
+    #[test]
+    fn sessions_are_indented_under_their_project() {
+        let mut b = PanelTree::default();
+        let p = b.project("here", "Opened as project", PanelRow::Project(None));
+        let s = b.node(p, "Session", None, PanelRow::Session("s".into()));
+        let sub = b.node(s, "Subagent", None, PanelRow::Root);
+        let depths: Vec<u16> = [p, s, sub]
+            .iter()
+            .map(|&n| b.nodes[n as usize].depth)
+            .collect();
+        assert_eq!(depths, [1, 2, 3]);
     }
 
     /// Agent Sessions as Air's (D-1077): each session's files under it,
