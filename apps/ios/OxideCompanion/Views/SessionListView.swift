@@ -36,7 +36,7 @@ struct SessionListView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Oxide.shell)
+            .background { Oxide.shell.ignoresSafeArea() }
             .navigationTitle(app.macName ?? app.mac?.name ?? "OxIDE")
             .navigationDestination(for: SessionRef.self) { ref in
                 TranscriptView(ref: ref)

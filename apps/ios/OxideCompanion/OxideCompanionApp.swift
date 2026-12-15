@@ -61,11 +61,18 @@ struct RootView: View {
             } else if app.macs.isEmpty {
                 PairingView()
             } else {
+                // The sessions and their transcripts lay out the keyboard
+                // themselves (the chat's composer rides it in UIKit), so
+                // nothing here resizes for it: a swipe back from a chat
+                // with the keyboard up would otherwise show the list
+                // growing from above the keyboard to the screen's bottom.
                 SessionListView()
+                    .ignoresSafeArea(.keyboard)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Oxide.background)
+        // Behind everything, to the screen's edges whatever the keyboard.
+        .background { Oxide.background.ignoresSafeArea() }
         .alert(
             app.message?.title ?? "",
             isPresented: Binding(
