@@ -31,6 +31,7 @@ pub fn agent() -> AgentContribution {
             resume: &[],
         }),
         phone_modes: &["default"],
+        phone_modes_ask_less: &[],
     }
 }
 

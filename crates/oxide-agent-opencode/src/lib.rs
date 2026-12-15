@@ -33,6 +33,7 @@ pub fn agent() -> AgentContribution {
             resume: &["--continue"],
         }),
         phone_modes: &["plan"],
+        phone_modes_ask_less: &[],
     }
 }
 

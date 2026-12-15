@@ -107,6 +107,13 @@ pub struct AgentContribution {
     /// session that reports none, counts as skipping permissions: the
     /// phone only watches it. Empty: phones only watch this agent.
     pub phone_modes: &'static [&'static str],
+    /// The session modes that ask less than `phone_modes` but don't skip
+    /// approvals altogether: edits accepted, or a classifier deciding
+    /// which tools need asking. A phone may prompt or answer a session in
+    /// one, and switch to one, only with the Modes permission, which is
+    /// off unless the user turns it on (ADR 0026, D-1797353976). Modes
+    /// on neither list still fail closed.
+    pub phone_modes_ask_less: &'static [&'static str],
 }
 
 /// Reads a task's start or stop from a tool call's update: its `_meta`,
@@ -8147,6 +8154,7 @@ mod tests {
                 resume: &["-l"],
             }),
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         if find_program("sh").is_none() {
             return;
@@ -8394,6 +8402,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -8542,6 +8551,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -8715,6 +8725,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let send = |agents: &mut Agents, update: SessionUpdate, meta: Value| {
             agents.event(
@@ -8868,6 +8879,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let send = |agents: &mut Agents, update: SessionUpdate, id: &str| {
             agents.event(
@@ -9010,6 +9022,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -9186,6 +9199,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let root = PathBuf::from("/p/here");
         let mut tree = WidgetTree::new();
@@ -9428,6 +9442,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(root.clone(), vec![agent], None);
@@ -9503,6 +9518,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(here.clone(), vec![agent], None);
@@ -9647,6 +9663,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -9760,6 +9777,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -9874,6 +9892,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -10013,6 +10032,7 @@ done"##,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -10118,6 +10138,7 @@ done"#;
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let store = dir.join("agents.json");
         std::fs::write(
@@ -10203,6 +10224,7 @@ done"#,
             api_key_env: Some("FAKE_API_KEY"),
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -10289,6 +10311,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -10554,6 +10577,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let store = dir.join("state/agents.json");
         let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
@@ -10673,6 +10697,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -10711,6 +10736,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -10776,6 +10802,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -10837,6 +10864,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -10885,6 +10913,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -10927,6 +10956,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let dir = std::env::temp_dir().join(format!("oxide-media-chat-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -11055,6 +11085,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11109,6 +11140,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11174,6 +11206,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11241,6 +11274,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11411,6 +11445,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11487,6 +11522,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11560,6 +11596,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -11627,6 +11664,7 @@ done"#,
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         };
         let mut a = Agents::new(
             "/p".into(),
