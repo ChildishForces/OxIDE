@@ -30,6 +30,7 @@ use oxide_companion_proto::tls::{self, Peer};
 use rustls::ServerConnection;
 
 use crate::hub::{Hub, Out, Role};
+use crate::media::Uploads;
 use crate::store::DeviceId;
 
 /// What a connection's thread waits for.
@@ -188,11 +189,13 @@ fn serve(hub: &Hub, id: u64, tcp: TcpStream, ip: IpAddr, rx: Receiver<Input>) {
 /// A paired device's connection, until it ends.
 fn device(hub: &Hub, link: &mut Link, id: u64, d: DeviceId) {
     let mut idle = Instant::now() + hub.limits.idle;
+    // Deleted, with whatever no prompt claimed, when this returns.
+    let mut uploads = Uploads::new(hub.media_dir.clone(), id);
     loop {
         match link.next(idle) {
             Next::Frame(msg) => {
                 idle = Instant::now() + hub.limits.idle;
-                match hub.on_message(id, d, msg) {
+                match hub.on_message(id, d, msg, &mut uploads) {
                     Ok(outs) => {
                         for o in outs {
                             let sent = match o {

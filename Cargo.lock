@@ -7687,6 +7687,7 @@ version = "0.3.2"
 dependencies = [
  "oxide-companion",
  "oxide-companion-proto",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

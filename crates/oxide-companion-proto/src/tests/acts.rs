@@ -39,6 +39,7 @@ fn kinds() -> Vec<ActKind> {
         },
         ActKind::Prompt {
             text: "Carry on".into(),
+            media: Vec::new(),
         },
         ActKind::Stop {},
         ActKind::SetModel {
@@ -166,7 +167,8 @@ fn acts_name_their_session_except_a_new_one() {
     assert!(n.validate().is_err());
     assert!(
         act(ActKind::Prompt {
-            text: "  \n".into()
+            text: "  \n".into(),
+            media: Vec::new()
         })
         .validate()
         .is_err()
@@ -185,14 +187,18 @@ fn acts_name_their_session_except_a_new_one() {
         sign(
             &k,
             act(ActKind::Prompt {
-                text: String::new()
+                text: String::new(),
+                media: Vec::new()
             }),
             &MAC,
             &DEVICE
         )
         .is_err()
     );
-    let mut bad = act(ActKind::Prompt { text: "x".into() });
+    let mut bad = act(ActKind::Prompt {
+        text: "x".into(),
+        media: Vec::new(),
+    });
     bad.session = None;
     let sig = k.sign(&signed_bytes(&bad, &MAC, &DEVICE)).unwrap();
     let signed = SignedAct {
@@ -222,7 +228,13 @@ fn scopes() {
         }),
         Scope::Answer
     );
-    assert_eq!(scope(Prompt { text: "x".into() }), Scope::Prompt);
+    assert_eq!(
+        scope(Prompt {
+            text: "x".into(),
+            media: Vec::new()
+        }),
+        Scope::Prompt
+    );
     assert_eq!(scope(Stop {}), Scope::Prompt);
     assert_eq!(scope(SetModel { value: "m".into() }), Scope::Prompt);
     assert_eq!(
@@ -307,13 +319,20 @@ fn every_field_of_every_act_kind_is_signed() {
         (
             ActKind::Prompt {
                 text: "Carry on".into(),
+                media: Vec::new(),
             },
             vec![
                 ActKind::Prompt {
                     text: "Carry on!".into(),
+                    media: Vec::new(),
                 },
                 ActKind::Prompt {
                     text: "carry on".into(),
+                    media: Vec::new(),
+                },
+                ActKind::Prompt {
+                    text: "Carry on".into(),
+                    media: vec![MediaRef { sha256: [3; 32] }],
                 },
             ],
         ),
@@ -385,4 +404,64 @@ fn every_field_of_every_act_kind_is_signed() {
             );
         }
     }
+}
+
+#[test]
+fn a_prompts_media_is_signed_bounded_and_may_stand_alone() {
+    let with = |media: Vec<MediaRef>| {
+        act(ActKind::Prompt {
+            text: String::new(),
+            media,
+        })
+    };
+    let one = |b: u8| MediaRef { sha256: [b; 32] };
+    // A picture alone is a prompt.
+    assert!(with(vec![one(1)]).validate().is_ok());
+    assert!(with(vec![]).validate().is_err());
+    assert!(with(vec![one(1), one(1)]).validate().is_err());
+    let most: Vec<MediaRef> = (0..crate::msg::MAX_PROMPT_MEDIA as u8).map(one).collect();
+    assert!(with(most.clone()).validate().is_ok());
+    let mut over = most;
+    over.push(one(200));
+    assert!(with(over).validate().is_err());
+    // Which pictures, and their order, are signed.
+    let bytes = |m| signed_bytes(&with(m), &MAC, &DEVICE);
+    assert_ne!(bytes(vec![one(1)]), bytes(vec![one(2)]));
+    assert_ne!(bytes(vec![one(1), one(2)]), bytes(vec![one(2), one(1)]));
+}
+
+#[test]
+fn uploads_carry_pictures_and_videos_within_their_limits() {
+    use crate::msg::{MAX_CHUNK, MAX_MEDIA, ToMac};
+    let upload = |media_type: &str, size: u64| ToMac::Upload {
+        upload: 1,
+        name: "a".into(),
+        media_type: media_type.into(),
+        size,
+    };
+    assert!(upload("image/png", 1).validate().is_ok());
+    assert!(upload("video/quicktime", MAX_MEDIA).validate().is_ok());
+    assert!(upload("video/mp4", MAX_MEDIA + 1).validate().is_err());
+    assert!(upload("image/png", 0).validate().is_err());
+    for bad in [
+        "text/plain",
+        "image/",
+        "image/png;x=1",
+        "application/octet-stream",
+    ] {
+        assert!(upload(bad, 1).validate().is_err(), "{bad}");
+    }
+    let chunk = |n: usize| ToMac::Chunk {
+        upload: 1,
+        data: vec![7; n],
+    };
+    assert!(chunk(0).validate().is_err());
+    // The largest chunk fits a frame; a larger one isn't sent or read.
+    assert!(crate::encode(&chunk(MAX_CHUNK)).is_ok());
+    assert!(crate::encode(&chunk(MAX_CHUNK + 1)).is_err());
+    let big = format!(
+        r#"{{"type":"chunk","upload":1,"data":"{}"}}"#,
+        "A".repeat((MAX_CHUNK + 3) / 3 * 4)
+    );
+    assert!(crate::decode::<ToMac>(big.as_bytes()).is_err());
 }

@@ -147,6 +147,16 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
         ToMac::NonceRequest {},
         ToMac::RevocationReceived {},
         ToMac::Act { act },
+        ToMac::Upload {
+            upload: 1,
+            name: "IMG_0001.HEIC".into(),
+            media_type: "image/heic".into(),
+            size: 3,
+        },
+        ToMac::Chunk {
+            upload: 1,
+            data: vec![1, 2, 3],
+        },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![

@@ -33,11 +33,17 @@ Each phone has its own permissions, which you choose when you pair it and change
 |---|---|---|
 | **Watch** | List the sessions and show their transcripts | Yes |
 | **Answer** | Answer permission requests and questions | Yes |
-| **Prompt** | Send prompts, stop a session, choose its model, start a session in an open project | Yes |
+| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project | Yes |
 | **Modes** | Switch a session's mode | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. Each agent names the modes that still ask before it runs tools; an agent that names none can only be watched from a phone.
+
+## Send pictures and videos
+
+With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. On the phone, the message names them.
+
+Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a message didn't end up sending is deleted when the phone disconnects.
 
 ## Start a session from your phone
 

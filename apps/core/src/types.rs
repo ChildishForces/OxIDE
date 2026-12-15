@@ -445,8 +445,12 @@ pub enum ActKind {
     Decline {
         request: String,
     },
+    /// A prompt, with pictures and videos from the phone's files (the
+    /// text may be empty when there are some). The core uploads each
+    /// before the act is signed; the signature covers their contents.
     Prompt {
         text: String,
+        media: Vec<MediaFile>,
     },
     /// Stop the turn.
     Stop,
@@ -460,6 +464,16 @@ pub enum ActKind {
         project: String,
         agent: String,
     },
+}
+
+/// A picture or video to send: a file the app can read (a copy of the
+/// library's), the name to show, and its media type (`image/…` or
+/// `video/…`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MediaFile {
+    pub path: String,
+    pub name: String,
+    pub media_type: String,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -483,7 +497,11 @@ impl From<ActKind> for pa::ActKind {
                     .collect(),
             },
             ActKind::Decline { request } => pa::ActKind::Decline { request },
-            ActKind::Prompt { text } => pa::ActKind::Prompt { text },
+            // The media's hashes are filled in as they're uploaded.
+            ActKind::Prompt { text, .. } => pa::ActKind::Prompt {
+                text,
+                media: Vec::new(),
+            },
             ActKind::Stop => pa::ActKind::Stop {},
             ActKind::SetModel { value } => pa::ActKind::SetModel { value },
             ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },

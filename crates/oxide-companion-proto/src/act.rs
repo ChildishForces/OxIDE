@@ -14,7 +14,9 @@ use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::msg::{MAX_TEXT, SessionRef, Validate, check_id, check_len, check_text};
+use crate::msg::{
+    MAX_PROMPT_MEDIA, MAX_TEXT, SessionRef, Validate, check_id, check_len, check_text,
+};
 use crate::tls::{P256Key, point_of};
 
 /// What a device must be allowed to do an act.
@@ -61,8 +63,13 @@ pub enum ActKind {
     Decline {
         request: String,
     },
+    /// A prompt, with the pictures and videos uploaded for it (by hash;
+    /// see [`crate::ToMac::Upload`]). The text may be empty when there's
+    /// media.
     Prompt {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<MediaRef>,
     },
     /// Stop the running turn.
     Stop {},
@@ -79,6 +86,15 @@ pub enum ActKind {
         project: String,
         agent: String,
     },
+}
+
+/// A picture or video uploaded on this connection, by its contents'
+/// SHA-256.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaRef {
+    #[serde(with = "crate::b64::fixed")]
+    pub sha256: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,9 +159,17 @@ impl Validate for Act {
                 Ok(())
             }
             ActKind::Decline { request } => check_id(request, "request id"),
-            ActKind::Prompt { text } => {
-                if text.trim().is_empty() {
+            ActKind::Prompt { text, media } => {
+                if text.trim().is_empty() && media.is_empty() {
                     return Err(Error::Invalid("an empty prompt".into()));
+                }
+                if media.len() > MAX_PROMPT_MEDIA {
+                    return Err(Error::Invalid("too many pictures and videos".into()));
+                }
+                for (k, m) in media.iter().enumerate() {
+                    if media[..k].contains(m) {
+                        return Err(Error::Invalid("the same picture twice".into()));
+                    }
                 }
                 check_text(text, MAX_TEXT, "prompt")
             }
@@ -204,9 +228,13 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(3);
             w.str(request);
         }
-        ActKind::Prompt { text } => {
+        ActKind::Prompt { text, media } => {
             w.tag(4);
             w.str(text);
+            w.u64(media.len() as u64);
+            for m in media {
+                w.raw(&m.sha256);
+            }
         }
         ActKind::Stop {} => w.tag(5),
         ActKind::SetModel { value } => {

@@ -1132,6 +1132,8 @@ enum ChatClick {
     JumpToLatest,
     /// Text sent as a prompt (a menu's `/compact`), queued if need be.
     SendText(String),
+    /// Text sent with attachments (a phone's prompt with its pictures).
+    SendWith(String, Vec<Attachment>),
     /// Where the session works: the project (0) or a new worktree (1).
     Place(usize),
     /// A worktree's changes into your checkout.
@@ -5257,6 +5259,7 @@ impl Agents {
                     }
                 }
                 ChatClick::SendText(text) => self.submit(i, text, Vec::new()),
+                ChatClick::SendWith(text, att) => self.submit(i, text, att),
                 ChatClick::ContextMenu => {
                     let f = tree.frame(self.chats[i].meters);
                     out.push(Effect::ContextMenu {

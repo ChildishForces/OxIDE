@@ -27,6 +27,8 @@ bindgen = ["uniffi/cli"]
 oxide-companion-proto.workspace = true
 # The same rustls and provider as the protocol crate (D-766, D-767).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+# SHA-256 of the pictures and videos a prompt carries (rustls's provider).
+ring = "0.17"
 # The transcript cache's file, in the protocol's own JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

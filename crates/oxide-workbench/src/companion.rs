@@ -157,6 +157,8 @@ pub struct ActIn {
     pub device: String,
     pub scopes: Scopes,
     pub act: Act,
+    /// A prompt's pictures and videos, where the companion keeps them.
+    pub media: Vec<std::path::PathBuf>,
 }
 
 #[derive(Default)]
@@ -303,6 +305,7 @@ fn pump(b: &mut Bridge) {
                 device,
                 scopes,
                 act,
+                media,
             } => {
                 let device = name(b, &device);
                 b.acts.push(ActIn {
@@ -310,6 +313,7 @@ fn pump(b: &mut Bridge) {
                     device,
                     scopes,
                     act,
+                    media: media.into_iter().map(|m| m.path).collect(),
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
@@ -743,7 +747,7 @@ impl Workbench {
             }
             (Some(s), kind) => Applied::Now(
                 self.agents
-                    .remote_act(&s.session, kind, &a.scopes, &a.device),
+                    .remote_act_with(&s.session, kind, &a.media, &a.scopes, &a.device),
             ),
             (None, _) => Applied::Now(Err(Refusal::UnknownSession {})),
         }

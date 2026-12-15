@@ -65,3 +65,24 @@ pub(crate) mod var {
         decode(&text, MAX_BYTES).map_err(serde::de::Error::custom)
     }
 }
+
+/// An upload's chunk: `Vec<u8>` of at most [`crate::msg::MAX_CHUNK`].
+pub(crate) mod chunk {
+    use super::*;
+    use crate::msg::MAX_CHUNK;
+
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        if v.len() > MAX_CHUNK {
+            return Err(serde::ser::Error::custom(format!(
+                "{} bytes, more than {MAX_CHUNK}",
+                v.len()
+            )));
+        }
+        s.serialize_str(&encode(v))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        decode(&text, MAX_CHUNK).map_err(serde::de::Error::custom)
+    }
+}

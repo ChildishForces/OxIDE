@@ -26,6 +26,13 @@ pub const MAX_TEXT: usize = 256 * 1024;
 pub const MAX_PATCH: usize = 512 * 1024;
 /// Items in any one list at most (entries in a page, sessions, options).
 pub const MAX_ITEMS: usize = 4096;
+/// A picture or video sent from the phone at most: 100 MiB.
+pub const MAX_MEDIA: u64 = 100 << 20;
+/// An upload's chunk at most: 512 KiB, under 700 KiB of a frame in
+/// base64.
+pub const MAX_CHUNK: usize = 512 << 10;
+/// Pictures and videos one prompt carries at most.
+pub const MAX_PROMPT_MEDIA: usize = 8;
 
 /// Checks a message against the protocol's limits and rules.
 pub trait Validate {
@@ -68,6 +75,23 @@ pub enum ToMac {
     },
     /// A nonce for the next act ([`ToPhone::Nonce`]).
     NonceRequest {},
+    /// A picture or video for a prompt: `size` bytes follow in
+    /// [`ToMac::Chunk`]s, in order. One upload at a time per connection
+    /// (a new one drops an unfinished one). The Mac keeps it, by its
+    /// SHA-256, until the connection ends; a prompt names it by that hash
+    /// ([`crate::act::MediaRef`]), so the act's signature covers it.
+    Upload {
+        upload: u64,
+        name: String,
+        media_type: String,
+        size: u64,
+    },
+    /// The next bytes of upload `upload`.
+    Chunk {
+        upload: u64,
+        #[serde(with = "crate::b64::chunk")]
+        data: Vec<u8>,
+    },
     /// Something to do, signed.
     Act {
         act: SignedAct,
@@ -412,6 +436,23 @@ pub(crate) fn check_name(s: &str, what: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A picture's or video's media type: `image/…` or `video/…`.
+pub(crate) fn check_media_type(s: &str) -> Result<(), Error> {
+    let ok = s.len() <= MAX_ID
+        && ["image/", "video/"].iter().any(|p| {
+            s.strip_prefix(p).is_some_and(|sub| {
+                !sub.is_empty()
+                    && sub
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            })
+        });
+    if !ok {
+        return invalid("media type");
+    }
+    Ok(())
+}
+
 pub(crate) fn check_text(s: &str, max: usize, what: &str) -> Result<(), Error> {
     if s.len() > max || s.contains('\0') {
         return invalid(what);
@@ -541,6 +582,25 @@ impl Validate for ToMac {
             }
             ToMac::Open { session } | ToMac::Close { session } => session.validate(),
             ToMac::Act { act } => act.act.validate(),
+            ToMac::Upload {
+                name,
+                media_type,
+                size,
+                ..
+            } => {
+                check_name(name, "file name")?;
+                check_media_type(media_type)?;
+                if *size == 0 || *size > MAX_MEDIA {
+                    return invalid("upload size");
+                }
+                Ok(())
+            }
+            ToMac::Chunk { data, .. } => {
+                if data.is_empty() {
+                    return invalid("an empty chunk");
+                }
+                Ok(())
+            }
             ToMac::ListSessions {}
             | ToMac::NonceRequest {}
             | ToMac::Ping { .. }

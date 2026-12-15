@@ -4,7 +4,9 @@
 // Glass, as Messages' does. The list is UIKit's (`ChatViewController`),
 // its rows SwiftUI (D-1797272482).
 
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TranscriptView: View {
     let ref: SessionRef
@@ -76,6 +78,10 @@ struct ComposerView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var text = ""
+    /// Pictures and videos for the next prompt, and the picker's choice
+    /// while they're copied out of the library.
+    @State private var media: [ComposerMedia] = []
+    @State private var picks: [PhotosPickerItem] = []
     @FocusState private var focused: Bool
     @Namespace private var glass
     /// The send button's box, and the capsule's height on one line.
@@ -83,7 +89,8 @@ struct ComposerView: View {
 
     var body: some View {
         let working = app.summary(ref)?.state == .working
-        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText =
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !media.isEmpty
         GlassEffectContainer(spacing: 8) {
             if !app.scopes.prompt {
                 Text("This iPhone may answer but not send prompts.")
@@ -105,17 +112,36 @@ struct ComposerView: View {
                         .accessibilityLabel("Stop")
                         .disabled(!app.canAct || app.isPending(session: ref))
                     }
+                    PhotosPicker(
+                        selection: $picks,
+                        maxSelectionCount: max(1, Self.most - media.count),
+                        matching: .any(of: [.images, .videos]),
+                        photoLibrary: .shared()
+                    ) {
+                        OxideIcon("attach", size: 20)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffectID("attach", in: glass)
+                    .accessibilityLabel("Add pictures or videos")
+                    .disabled(media.count >= Self.most)
                     // Only the field sizes the capsule: the send button
                     // floats over its trailing end, in room the field keeps
                     // for it, so it never changes the composer's height.
-                    TextField("Describe a task", text: $text, axis: .vertical)
-                        .font(Oxide.body)
-                        .lineLimit(1...6)
-                        .focused($focused)
-                        .padding(.leading, 16)
-                        .padding(.trailing, hasText ? Self.button : 16)
-                        .padding(.vertical, 11)
-                        .frame(minHeight: Self.button)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !media.isEmpty {
+                            ComposerMediaRow(media: $media)
+                        }
+                        TextField("Describe a task", text: $text, axis: .vertical)
+                            .font(Oxide.body)
+                            .lineLimit(1...6)
+                            .focused($focused)
+                            .padding(.leading, 16)
+                            .padding(.trailing, hasText ? Self.button : 16)
+                            .padding(.vertical, 11)
+                            .frame(minHeight: Self.button)
+                    }
                         .overlay(alignment: .bottomTrailing) {
                             if hasText {
                                 Button(action: send) {
@@ -144,10 +170,46 @@ struct ComposerView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .animation(.smooth(duration: 0.25), value: hasText)
+        .animation(.smooth(duration: 0.25), value: media)
+        .onChange(of: picks) { _, items in
+            guard !items.isEmpty else { return }
+            picks = []
+            Task {
+                for item in items {
+                    if media.count >= Self.most { break }
+                    if let m = await ComposerMedia.load(item) {
+                        media.append(m)
+                    } else {
+                        app.message = Message(
+                            title: "Couldn't add it",
+                            text: "That picture or video couldn't be read.")
+                    }
+                }
+            }
+        }
         .animation(.smooth(duration: 0.25), value: working)
         #if DEBUG && targetEnvironment(simulator)
         .onAppear {
             if text.isEmpty, let debug = DebugLaunch.composerText() { text = debug }
+            if media.isEmpty {
+                for path in DebugLaunch.composerMedia() {
+                    guard let picked = try? PickedFile(copying: URL(fileURLWithPath: path)) else {
+                        continue
+                    }
+                    let type = UTType(filenameExtension: picked.url.pathExtension)
+                    var m = ComposerMedia(
+                        url: picked.url, mediaType: type?.preferredMIMEType ?? "image/png")
+                    m.thumbnail = UIImage(contentsOfFile: picked.url.path)?
+                        .preparingThumbnail(of: CGSize(width: 160, height: 160))
+                    media.append(m)
+                }
+            }
+            if DebugLaunch.composerSend() {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    send()
+                }
+            }
             if DebugLaunch.composerFocus() {
                 Task {
                     try? await Task.sleep(for: .seconds(3))
@@ -161,12 +223,24 @@ struct ComposerView: View {
             if let prompt, text.isEmpty { text = prompt }
             app.unsent[ref] = nil
         }
+        .onChange(of: app.unsentMedia[ref]) { _, back in
+            if let back, media.isEmpty { media = back }
+            app.unsentMedia[ref] = nil
+        }
     }
+
+    /// Pictures and videos a prompt carries at most (the protocol's
+    /// limit).
+    private static let most = 8
 
     private func send() {
         let prompt = text
-        app.act(.prompt(text: prompt), session: ref, label: "Prompt")
+        let files = media.map(\.file)
+        app.act(
+            .prompt(text: prompt, media: files), session: ref, label: "Prompt", media: media)
         text = ""
+        // The copies are deleted once the act is done, or come back here.
+        media = []
         focused = false
     }
 }

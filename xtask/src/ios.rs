@@ -189,8 +189,10 @@ fn stale(file: &Path, source: &Path) -> bool {
 /// agent's own.
 const ICONS: &[(&str, &str)] = &[
     ("arrowUp", "crates/oxide-ui/icons/arrowUp.svg"),
+    ("attach", "crates/oxide-ui/icons/attach.svg"),
     ("chevronDown", "crates/oxide-ui/icons/chevronDown.svg"),
     ("chevronRight", "crates/oxide-ui/icons/chevronRight.svg"),
+    ("closeSmall", "crates/oxide-ui/icons/closeSmall.svg"),
     ("config", "crates/oxide-ui/icons/config.svg"),
     ("docEdit", "crates/oxide-ui/icons/docEdit.svg"),
     ("docRead", "crates/oxide-ui/icons/docRead.svg"),

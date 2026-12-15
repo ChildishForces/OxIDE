@@ -95,6 +95,9 @@ pub(crate) struct ActSummary {
     /// A prompt's or answers' size in bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<usize>,
+    /// The pictures and videos a prompt carried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<usize>,
 }
 
 impl ActSummary {
@@ -105,6 +108,7 @@ impl ActSummary {
             request: None,
             value: None,
             bytes: None,
+            media: None,
         };
         match &act.kind {
             ActKind::Answer { request, option } => {
@@ -127,9 +131,12 @@ impl ActSummary {
                 s.kind = "decline";
                 s.request = Some(request.clone());
             }
-            ActKind::Prompt { text } => {
+            ActKind::Prompt { text, media } => {
                 s.kind = "prompt";
                 s.bytes = Some(text.len());
+                if !media.is_empty() {
+                    s.media = Some(media.len());
+                }
             }
             ActKind::Stop {} => s.kind = "stop",
             ActKind::SetModel { value } => {
