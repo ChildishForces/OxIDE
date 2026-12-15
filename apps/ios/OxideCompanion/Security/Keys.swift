@@ -1,6 +1,7 @@
 // The phone's keys for one paired Mac (ADR 0026): a channel key, which
 // signs every TLS handshake, and an act key, which signs every answer,
-// prompt and stop and needs the owner's biometrics for each signature.
+// prompt and stop and needs the owner's biometrics: those the app was
+// unlocked with at launch (`SessionAuth`, D-1797295529), else fresh ones.
 // Both are P-256 keys made in the Secure Enclave at pairing, usable on
 // this device only; their private halves never leave it, and Rust only
 // ever asks them for signatures (`EnclaveKey`).
@@ -92,7 +93,7 @@ enum Keys {
     #else
     private static func make(_ role: KeyRole, pairing: String) throws {
         // The channel key signs handshakes without the user (it must work
-        // whenever the app connects); the act key only after a fresh
+        // whenever the app connects); the act key only after a
         // biometric check, and it's invalidated if the enrolled faces or
         // fingers change (the device pairs again).
         let flags: SecAccessControlCreateFlags =
@@ -168,15 +169,22 @@ final class PairingKey: EnclaveKey, @unchecked Sendable {
     }
 
     func sign(message: Data) throws -> Data {
-        let context = LAContext()
+        var context = LAContext()
         if role == .act {
-            context.localizedReason = "Confirm this action for \(macName)"
-            #if targetEnvironment(simulator)
-            // SIMULATOR ONLY: the software act key has no biometric gate,
-            // so ask the simulator's (enrolled) Face ID here when it has
-            // one. A simulator without one signs without asking.
-            try Self.simulatorPresence(context)
-            #endif
+            if let unlocked = SessionAuth.current {
+                // The launch's authentication: the enclave signs without
+                // asking again (D-1797295529).
+                context = unlocked
+            } else {
+                context.localizedReason = "Confirm this action for \(macName)"
+                #if targetEnvironment(simulator)
+                // SIMULATOR ONLY: the software act key has no biometric
+                // gate, so ask the simulator's (enrolled) Face ID here when
+                // it has one and the app wasn't unlocked with it. A
+                // simulator without one signs without asking.
+                try Self.simulatorPresence(context)
+                #endif
+            }
         }
         let key: SecKey
         do {

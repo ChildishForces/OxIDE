@@ -39,7 +39,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. Each agent names the modes that still ask before it runs tools; an agent that names none can only be watched from a phone.
 
-Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID for each answer and prompt.
+Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID when it opens, and that lasts until you quit it.
 
 ## Manage devices
 
@@ -54,7 +54,7 @@ When a paired phone connects from an address it hasn't used before, a notificati
 ## How it's kept safe
 
 - The connection is TLS 1.3, both ways, with keys pinned when you pair: your Mac and your phone only talk to each other. There are no passwords or tokens to steal.
-- The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID each time.
+- The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID: the check the app made when it opened.
 - The phone can only do what the table above says, each checked by OxIDE as well as the app. There's no way for a phone to run commands, read files or change settings.
 - OxIDE limits how often a phone may act, and stops answering an address that fails to connect too often.
 - The list of paired phones is sealed: if someone edits it, OxIDE sets it aside and trusts no phone until you pair again.

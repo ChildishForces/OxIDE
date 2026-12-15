@@ -2,8 +2,8 @@
 //
 // On start, before anything is shown or any connection made, a marked
 // revocation's erasure is finished and old caches expire (D-1797200935).
-// Then the app lock asks for Face ID; the app switcher only ever shows a
-// cover.
+// Then the app lock asks for Face ID, once per launch (D-1797295529); the
+// app switcher only ever shows a cover.
 
 import SwiftUI
 
@@ -28,9 +28,13 @@ struct OxideCompanionApp: App {
                 .onChange(of: phase) { _, now in
                     switch now {
                     case .active:
-                        if app.ready { lock.unlock() }
+                        // Unlocked once this launch: just reconnect.
+                        if lock.state == .unlocked {
+                            app.activate()
+                        } else if app.ready {
+                            lock.unlock()
+                        }
                     case .background:
-                        lock.lock()
                         app.deactivate()
                     default:
                         break
