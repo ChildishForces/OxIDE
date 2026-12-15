@@ -55,6 +55,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private var lift: CGFloat = 0
     private var composerHeight: CGFloat = 0
     private var shown = false
+    /// Jump to Latest: floats above the composer at the right once the
+    /// list is a screen or more above its bottom.
+    private let jump = UIButton(configuration: .glass())
+    private var jumpShown = false
 
     init(session: SessionRef, app: AppModel, openURL: OpenURLAction) {
         self.session = session
@@ -77,7 +81,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         list.bottomEdgeEffect.style = .soft
         list.delegate = self
         list.translatesAutoresizingMaskIntoConstraints = false
-        list.contentSizeChanged = { [weak self] in self?.keepBottom() }
+        list.contentSizeChanged = { [weak self] in
+            self?.keepBottom()
+            self?.showJump()
+        }
         view.addSubview(list)
 
         let cell = UICollectionView.CellRegistration<UICollectionViewCell, ChatRow> {
@@ -115,6 +122,30 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             composer.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
 
+        var look = UIButton.Configuration.glass()
+        look.image = UIImage(named: "chevronDown").map { icon in
+            UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+                icon.draw(in: CGRect(x: 0, y: 0, width: 18, height: 18))
+            }.withRenderingMode(.alwaysTemplate)
+        }
+        look.baseForegroundColor = UIColor(named: "text")
+        look.cornerStyle = .capsule
+        look.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 13, bottom: 13, trailing: 13)
+        jump.configuration = look
+        jump.accessibilityLabel = "Jump to latest"
+        jump.alpha = 0
+        jump.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        jump.isHidden = true
+        jump.translatesAutoresizingMaskIntoConstraints = false
+        jump.addTarget(self, action: #selector(jumpToLatest), for: .primaryActionTriggered)
+        view.addSubview(jump)
+        NSLayoutConstraint.activate([
+            jump.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            jump.bottomAnchor.constraint(equalTo: composer.view.topAnchor, constant: -8),
+            jump.widthAnchor.constraint(equalToConstant: 44),
+            jump.heightAnchor.constraint(equalToConstant: 44),
+        ])
+
         // A tap between rows dismisses the keyboard; a row's own taps are
         // its SwiftUI content's (`content(for:)`).
         let tap = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard))
@@ -136,6 +167,18 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
         keepBottom()
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let after = DebugLaunch.tapJump()
+        if after > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+                self?.jump.sendActions(for: .primaryActionTriggered)
+            }
+        }
+    }
+    #endif
 
     // MARK: Rows
 
@@ -233,9 +276,41 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        showJump()
         // Only the user's scrolling pins or unpins the list.
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         pinned = bottom - scrollView.contentOffset.y < 8
+    }
+
+    /// Jump to Latest shows while the list is at least a screen (the part
+    /// of it not under the bars and composer) above its bottom.
+    private func showJump() {
+        let screen = list.bounds.height - list.adjustedContentInset.top - list.adjustedContentInset.bottom
+        let show = screen > 0 && bottom - list.contentOffset.y >= screen
+        guard show != jumpShown else { return }
+        jumpShown = show
+        if show { jump.isHidden = false }
+        let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.2
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.jump.alpha = show ? 1 : 0
+            self.jump.transform = show ? .identity : CGAffineTransform(scaleX: 0.8, y: 0.8)
+        } completion: { _ in
+            if !self.jumpShown { self.jump.isHidden = true }
+        }
+    }
+
+    /// Back to the bottom, following the transcript again.
+    @objc private func jumpToLatest() {
+        #if DEBUG && targetEnvironment(simulator)
+        DebugLaunch.chatTopUntilJump = false
+        #endif
+        pinned = true
+        list.setContentOffset(CGPoint(x: list.contentOffset.x, y: bottom), animated: true)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        // Rows that sized themselves on the way down moved the bottom.
+        keepBottom()
     }
 
     /// The composer and the keyboard above the bottom safe area, which the
