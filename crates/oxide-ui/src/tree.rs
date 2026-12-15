@@ -1180,7 +1180,8 @@ pub struct TreeView {
     /// the bar stays sharp over it (D-224).
     foot: Option<Foot>,
     /// The header over the inset is opaque (D-227): a hairline under it
-    /// while the rows are scrolled, and blits leave the inset alone.
+    /// while the rows are scrolled, blits leave the inset alone, and rows
+    /// aren't drawn in it.
     hairline: bool,
     /// Vertical lines down each level of the hierarchy (D-229).
     indent_guides: bool,
@@ -2282,9 +2283,6 @@ impl TreeView {
         self.inset_bottom = 0.0;
     }
 
-    /// An opaque header over the inset instead of a blurred one (D-227):
-    /// a hairline (`theme::SHELL`, as the editor's gutter's) under it while the rows are scrolled
-    /// down, and scrolls leave the inset and the hairline's row alone.
     /// Draw indent guides (D-229): a vertical line under each expanded
     /// node's chevron, down through its children. Returns whether it
     /// changed (the caller repaints).
@@ -2294,6 +2292,11 @@ impl TreeView {
         changed
     }
 
+    /// An opaque header over the inset instead of a blurred one (D-227):
+    /// a hairline (`theme::SHELL`, as the editor's gutter's) under it
+    /// while the rows are scrolled down, and scrolls leave the inset and
+    /// the hairline's row alone. Rows aren't drawn in the inset, so
+    /// nothing need cover it.
     pub fn set_top_hairline(&mut self, on: bool) {
         self.hairline = on;
     }
@@ -3065,8 +3068,21 @@ impl Widget for TreeView {
         }
 
         let rows_rect = self.rows_rect();
-        cx.scene.push_clip(rows_rect);
-        let top = rows_rect.y + self.lead();
+        // With a hairline, nothing over the inset may be opaque (the
+        // Agent Sessions list's own 3 px): rows stop at it, as blits leave
+        // the inset alone and would leave rows' slivers behind there.
+        let lead = self.lead();
+        if self.hairline && lead > 0.0 {
+            cx.scene.push_clip(Rect::new(
+                rows_rect.x,
+                rows_rect.y + lead,
+                rows_rect.w,
+                (rows_rect.h - lead).max(0.0),
+            ));
+        } else {
+            cx.scene.push_clip(rows_rect);
+        }
+        let top = rows_rect.y + lead;
         let first = self.first_row();
         let count = (rows_rect.h / row_height()) as usize + 2;
         let query = self.search.as_ref().map(|s| s.text.clone());

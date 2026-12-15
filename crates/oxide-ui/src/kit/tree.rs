@@ -2605,6 +2605,13 @@ impl WidgetTree {
         self.scroll_lock.began(std::time::Instant::now());
     }
 
+    /// A new gesture, whatever the time since the last one: verifiers'
+    /// and tests' steps come faster than fingers, and the axis one
+    /// settled would drop the next one's other axis (D-364).
+    pub fn new_scroll_gesture(&mut self) {
+        self.scroll_lock = ScrollLock::default();
+    }
+
     pub fn scroll(&mut self, pos: (f32, f32), dx: f32, dy: f32, precise: bool) -> bool {
         // One axis per gesture (D-364): a code block in a chat message
         // scrolls sideways or the chat scrolls down, never both.

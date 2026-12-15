@@ -2854,6 +2854,9 @@ mod verify {
         // view; the x bar shows, and its row stays out of vertical blits.
         let scroll_project = move |t: &mut WidgetTree, dx: f32, dy: f32| {
             let pf = t.frame(project);
+            // Each step a gesture of its own: one sideways would drop the
+            // next one's vertical move (D-364).
+            t.new_scroll_gesture();
             t.scroll((pf.x + 60.0, pf.y + 200.0), dx, dy, true);
         };
         steps.push((
@@ -2912,6 +2915,50 @@ mod verify {
                 Box::new(move |t: &mut WidgetTree| scroll_project(t, 0.0, dy)),
             ));
         }
+        // A hairline with nothing over the inset (the Agent Sessions list's
+        // own 3 px): rows passing through it repaint there too.
+        steps.push((
+            "project: hairline, the inset uncovered",
+            Box::new(move |t: &mut WidgetTree| {
+                let panel = t.parent(project).unwrap();
+                let header = t.children(panel)[1];
+                if let Some(p) = t.get_mut_quiet::<oxide_ui::kit::widgets::Panel>(header) {
+                    p.background = None;
+                    p.layer = false;
+                }
+                let f = t.frame(panel);
+                t.invalidate(f);
+            }),
+        ));
+        for (name, dy) in [
+            ("project: uncovered: 1 px", 1.0),
+            ("project: uncovered: 7 px", 7.0),
+            ("project: uncovered: 3 px back", -3.0),
+            (
+                "project: uncovered: 2 rows",
+                2.0 * oxide_ui::tree::ROW_HEIGHT,
+            ),
+            ("project: uncovered: 1 px back", -1.0),
+            ("project: uncovered: to the top", -1.0e6),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| scroll_project(t, 0.0, dy)),
+            ));
+        }
+        steps.push((
+            "project: header opaque again",
+            Box::new(move |t: &mut WidgetTree| {
+                let panel = t.parent(project).unwrap();
+                let header = t.children(panel)[1];
+                if let Some(p) = t.get_mut_quiet::<oxide_ui::kit::widgets::Panel>(header) {
+                    p.background = Some(oxide_ui::theme::PANEL.into());
+                    p.layer = true;
+                }
+                let f = t.frame(panel);
+                t.invalidate(f);
+            }),
+        ));
         // Indent guides (D-229): on, then scrolled a pixel and sideways.
         steps.push((
             "project: indent guides on",

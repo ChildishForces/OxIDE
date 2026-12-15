@@ -53,7 +53,7 @@ EventLoop<UiEvent>
 
 - **Normal operation:**
   - `ControlFlow::Wait`; events wake the loop.
-  - **One axis per trackpad gesture** (D-364): `WidgetTree::scroll` drops the minor axis of precise scrolls; the first 4 px of a gesture decide it, a 150 ms pause or a new gesture (`scroll_began`, from winit's `TouchPhase::Started`, unless within 40 ms of the last event: momentum) decides again. Scroll views inside scroll views (a code block in a chat message) don't both move.
+  - **One axis per trackpad gesture** (D-364): `WidgetTree::scroll` drops the minor axis of precise scrolls; the first 4 px of a gesture decide it, a 150 ms pause or a new gesture (`scroll_began`, from winit's `TouchPhase::Started`, unless within 40 ms of the last event: momentum) decides again. Verifiers and tests start each step's gesture with `new_scroll_gesture`. Scroll views inside scroll views (a code block in a chat message) don't both move.
   - **A trackpad's pinch** (D-542) is `Event::Magnify { pos, delta }` (winit's `PinchGesture`), sent by `WidgetTree::magnify` to the widget under the pointer and bubbled until one takes it; scale by `1 + delta`. A mouse's wheel is `Event::Scroll` with `precise: false` (lines, 40 px each); a trackpad's two-finger scroll, `precise: true`.
   - `Waker::wake` posts one `UiEvent::Wake` at a time: wakes sent before the view handles it merge into it (D-360), so `View::wake` must drain everything waiting.
   - After each callback, `flush` turns `cx.redraw` into `window.request_redraw()`.
