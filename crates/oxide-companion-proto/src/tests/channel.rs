@@ -58,11 +58,16 @@ pub(crate) fn connect(
         }
         let peer = peer(&conn).map_err(|e| e.to_string())?;
         let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
-        let hello = ToMac::Hello { min: 1, max: 1 };
+        let hello = ToMac::Hello {
+            min: crate::PROTOCOL,
+            max: crate::PROTOCOL,
+        };
         tls.write_all(&encode(&hello).unwrap())
             .map_err(|e| e.to_string())?;
         let welcome: ToPhone = decode(&read_frame(&mut tls)?).map_err(|e| e.to_string())?;
-        assert!(matches!(welcome, ToPhone::Welcome { protocol: 1, .. }));
+        assert!(
+            matches!(welcome, ToPhone::Welcome { protocol, .. } if protocol == crate::PROTOCOL)
+        );
         Ok(peer)
     })();
     (phone, mac.join().unwrap())

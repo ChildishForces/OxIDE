@@ -33,6 +33,10 @@ use crate::{CompanionError, EnclaveKey, Key, KeyError};
 /// work before returning.
 #[uniffi::export(callback_interface)]
 pub trait ConnectionListener: Send + Sync {
+    /// The open projects this device may see, each with the agents a new
+    /// session there may use (after `list_sessions`, before `sessions`;
+    /// again whole whenever they change).
+    fn projects(&self, projects: Vec<ProjectSummary>);
     /// The sessions this device may see (after `list_sessions`).
     fn sessions(&self, sessions: Vec<SessionSummary>);
     /// A session added or changed.
@@ -132,8 +136,9 @@ impl Connection {
         self.address.clone()
     }
 
-    /// Asks for the session list (`ConnectionListener::sessions`), kept
-    /// current from then on.
+    /// Asks for the projects and the session list
+    /// (`ConnectionListener::projects`, then `sessions`), kept current
+    /// from then on.
     pub fn list_sessions(&self) {
         let _ = self.tx.send(Input::Send(ToMac::ListSessions {}));
     }
@@ -445,6 +450,9 @@ impl Owner {
 
     fn handle(&mut self, m: ToPhone) -> Result<(), End> {
         match m {
+            ToPhone::Projects { projects } => self
+                .listener
+                .projects(projects.into_iter().map(Into::into).collect()),
             ToPhone::Sessions { sessions } => self
                 .listener
                 .sessions(sessions.into_iter().map(Into::into).collect()),
@@ -481,9 +489,14 @@ impl Owner {
                     kind,
                 });
             }
-            ToPhone::ActDone { id } => {
+            ToPhone::ActDone { id, session } => {
                 if self.sent.remove(&id) {
-                    self.listener.act_result(id, ActOutcome::Done);
+                    self.listener.act_result(
+                        id,
+                        ActOutcome::Done {
+                            session: session.map(Into::into),
+                        },
+                    );
                 }
             }
             ToPhone::ActRefused { id, reason } => {

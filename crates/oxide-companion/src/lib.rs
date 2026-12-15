@@ -33,7 +33,9 @@ use std::time::Duration;
 
 pub use oxide_companion_proto as proto;
 use oxide_companion_proto::act::Act;
-use oxide_companion_proto::msg::{Entry, Refusal, Scopes, SessionRef, SessionSummary};
+use oxide_companion_proto::msg::{
+    Entry, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
+};
 
 pub use audit::{AUDIT_FILE, AUDIT_ROTATED, MAX_LOG};
 pub use limits::Limits;
@@ -100,7 +102,8 @@ pub enum Event {
     },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
-    /// permissions) and answer with [`Companion::act_done`].
+    /// permissions) and answer with [`Companion::act_done`] (or, for a
+    /// new session, [`Companion::session_started`]).
     Act {
         ticket: u64,
         device: DeviceId,
@@ -267,9 +270,25 @@ impl Companion {
         self.hub.put_entry(session, entry);
     }
 
+    /// The open projects (the workbench's windows), each with the agents
+    /// that can start a session there: each device sees those of its
+    /// projects, for a new session ([`ActKind::NewSession`]).
+    ///
+    /// [`ActKind::NewSession`]: proto::act::ActKind::NewSession
+    pub fn set_projects(&self, projects: Vec<ProjectSummary>) {
+        self.hub.set_projects(projects);
+    }
+
     /// The outcome of an [`Event::Act`].
     pub fn act_done(&self, ticket: u64, result: Result<(), Refusal>) {
-        self.hub.act_done(ticket, result);
+        self.hub.act_done(ticket, result.map(|()| None));
+    }
+
+    /// The outcome of an [`Event::Act`] that started a session: the
+    /// session, once its agent has opened it (and its summary has been
+    /// given to [`Companion::set_sessions`], so the phone has it first).
+    pub fn session_started(&self, ticket: u64, result: Result<SessionRef, Refusal>) {
+        self.hub.act_done(ticket, result.map(Some));
     }
 
     /// Stops listening and closes every connection.

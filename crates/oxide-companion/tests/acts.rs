@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use common::*;
 use oxide_companion::proto::act::{self, Act, ActKind, Scope};
-use oxide_companion::proto::msg::{Entry, EntryBody, Refusal, Scopes, SessionRef, ToMac, ToPhone};
+use oxide_companion::proto::msg::{
+    AgentChoice, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
+};
 use oxide_companion::{Event, Limits, ProjectScope};
 
 fn answer(request: &str, option: &str) -> ActKind {
@@ -188,9 +190,10 @@ fn a_device_sees_only_its_projects() {
         ProjectScope::Only(vec!["mine".into()]),
     );
     p.send(&ToMac::ListSessions {}).unwrap();
-    let ToPhone::Sessions { sessions } = p.recv().unwrap() else {
-        panic!()
-    };
+    let sessions = p.recv_until(|m| match m {
+        ToPhone::Sessions { sessions } => Some(sessions.clone()),
+        _ => None,
+    });
     assert_eq!(
         sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
         vec![session("mine", "a")]
@@ -234,8 +237,122 @@ fn without_watch_a_device_sees_no_sessions() {
         },
         ProjectScope::All,
     );
+    mac.c.set_projects(vec![project("p", &["agent"])]);
     p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(p.recv().unwrap(), ToPhone::Projects { projects: vec![] });
     assert_eq!(p.recv().unwrap(), ToPhone::Sessions { sessions: vec![] });
+}
+
+fn project(id: &str, agents: &[&str]) -> ProjectSummary {
+    ProjectSummary {
+        id: id.into(),
+        name: format!("Project {id}"),
+        agents: agents
+            .iter()
+            .map(|a| AgentChoice {
+                id: a.to_string(),
+                name: a.to_uppercase(),
+            })
+            .collect(),
+    }
+}
+
+fn new_session(project: &str) -> ActKind {
+    ActKind::NewSession {
+        project: project.into(),
+        agent: "agent".into(),
+    }
+}
+
+/// The phone hears the open projects it may see and their agents, first
+/// and whenever they change for it; a new session's act is answered
+/// with the session, after the list that has it.
+#[test]
+fn a_new_session_is_offered_where_the_phone_may_see_and_answered_with_its_session() {
+    let mac = Mac::start(quick());
+    mac.c.set_projects(vec![
+        project("mine", &["agent"]),
+        project("theirs", &["agent"]),
+    ]);
+    let mut p = pair(
+        &mac,
+        Scopes::DEFAULT,
+        ProjectScope::Only(vec!["mine".into()]),
+    );
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(
+        p.recv().unwrap(),
+        ToPhone::Projects {
+            projects: vec![project("mine", &["agent"])]
+        }
+    );
+    assert_eq!(p.recv().unwrap(), ToPhone::Sessions { sessions: vec![] });
+
+    // A change it can't see isn't sent; one it can is, whole.
+    mac.c.set_projects(vec![
+        project("mine", &["agent"]),
+        project("theirs", &["agent", "other"]),
+    ]);
+    mac.c.set_projects(vec![
+        project("mine", &["agent", "other"]),
+        project("theirs", &["agent", "other"]),
+    ]);
+    assert_eq!(
+        p.recv().unwrap(),
+        ToPhone::Projects {
+            projects: vec![project("mine", &["agent", "other"])]
+        }
+    );
+
+    p.act(1, None, new_session("mine"));
+    let (ticket, got) = act_event(&mac);
+    assert_eq!(got.kind, new_session("mine"));
+    mac.c
+        .set_sessions(vec![summary("mine", "new", "New Session")]);
+    mac.c.session_started(ticket, Ok(session("mine", "new")));
+    assert_eq!(
+        p.recv().unwrap(),
+        ToPhone::Sessions {
+            sessions: vec![summary("mine", "new", "New Session")]
+        }
+    );
+    assert_eq!(
+        p.recv().unwrap(),
+        ToPhone::ActDone {
+            id: 1,
+            session: Some(session("mine", "new"))
+        }
+    );
+
+    // A start that failed says why.
+    p.act(2, None, new_session("mine"));
+    let (ticket, _) = act_event(&mac);
+    let failed = Refusal::Failed {
+        message: "The agent didn't start.".into(),
+    };
+    mac.c.session_started(ticket, Err(failed.clone()));
+    assert_eq!(p.act_result(2), Err(failed));
+
+    // Not in a project that isn't open, even one it may see.
+    let mut q = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
+    q.act(3, None, new_session("closed"));
+    assert_eq!(q.act_result(3), Err(Refusal::UnknownSession {}));
+    // Nor without the prompt scope.
+    let mut r = pair(
+        &mac,
+        Scopes {
+            prompt: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    r.act(4, None, new_session("mine"));
+    assert_eq!(
+        r.act_result(4),
+        Err(Refusal::Scope {
+            needed: Scope::Prompt
+        })
+    );
 }
 
 #[test]

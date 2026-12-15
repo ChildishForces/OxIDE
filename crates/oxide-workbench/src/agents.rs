@@ -48,7 +48,7 @@ mod panes;
 mod plan;
 mod question;
 mod remote;
-pub use remote::RemoteSession;
+pub use remote::{RemoteSession, RemoteStart};
 mod sessions;
 pub use asks::Ask;
 pub use log::MessageAct;
@@ -850,6 +850,13 @@ pub fn title_of(prompt: &str) -> String {
 pub enum Effect {
     /// Show a chat's tab (`title`) in the editor area, or select it.
     ShowTab {
+        container: WidgetId,
+        title: String,
+        icon: Option<Icon>,
+    },
+    /// Add a chat's tab behind the one shown, leaving the selection and
+    /// the focus where they are (a session a phone started).
+    AddTab {
         container: WidgetId,
         title: String,
         icon: Option<Icon>,
@@ -3013,6 +3020,18 @@ impl Agents {
         root: Option<&Path>,
         agent: Option<usize>,
     ) -> Vec<Effect> {
+        self.open_new_session(tree, root, agent, false)
+    }
+
+    /// A new session's chat opened, its tab shown and its prompt focused,
+    /// or (`behind`) its tab added behind the one shown, nothing moved.
+    pub(crate) fn open_new_session(
+        &mut self,
+        tree: &mut WidgetTree,
+        root: Option<&Path>,
+        agent: Option<usize>,
+        behind: bool,
+    ) -> Vec<Effect> {
         let root = root.filter(|r| *r != self.root);
         let Some(agent) = agent.or_else(|| self.default_agent()) else {
             let on = (0..self.agents.len()).find(|&i| self.enabled[i]);
@@ -3042,6 +3061,16 @@ impl Agents {
                 self.ask_branch(root.to_path_buf());
             }
             self.panel_dirty = true;
+        }
+        if behind {
+            let title = self.tab_title(i);
+            let c = &mut self.chats[i];
+            c.tab_title = title.clone();
+            return vec![Effect::AddTab {
+                container: c.container,
+                title,
+                icon: self.agents[c.agent].icon.clone(),
+            }];
         }
         // Its prompt focused, to type in at once.
         tree.set_focus(Some(self.chats[i].composer));
