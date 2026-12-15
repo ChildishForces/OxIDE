@@ -11157,6 +11157,7 @@ done"#,
             skills: None,
             api_key_env: None,
             terminal: None,
+            phone_modes: &[],
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
