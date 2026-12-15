@@ -19,15 +19,15 @@ struct SettingsView: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(mac.name).foregroundStyle(.primary)
+                                    Text(mac.name).foregroundStyle(Oxide.text)
                                     Text(formatFingerprint(fingerprint: mac.fingerprint).prefix(19) + "…")
-                                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                                        .font(Oxide.mono(12)).foregroundStyle(Oxide.textSecondary)
                                     Text("Last reached \(mac.lastReached.formatted(.relative(presentation: .named)))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(Oxide.caption).foregroundStyle(Oxide.textSecondary)
                                 }
                                 Spacer()
                                 if mac.id == app.selected {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                    Image(systemName: "checkmark").foregroundStyle(Oxide.checked)
                                 }
                             }
                         }
@@ -37,14 +37,21 @@ struct SettingsView: View {
                     }
                     Button("Pair Another Mac", systemImage: "plus") { pairing = true }
                 } header: {
-                    Text("Paired Macs")
+                    Text("Paired Macs").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
                 } footer: {
                     Text("Forgetting a Mac erases this iPhone's keys and saved transcripts for it. Remove the iPhone on the Mac too, in Settings ▸ Tools ▸ Mobile Devices.")
+                        .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
                 }
-                Section("About") {
+                .listRowBackground(Oxide.background)
+                Section {
                     NavigationLink("Acknowledgments") { Acknowledgments() }
+                } header: {
+                    Text("About").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
                 }
+                .listRowBackground(Oxide.background)
             }
+            .scrollContentBackground(.hidden)
+            .background(Oxide.shell)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -68,10 +75,11 @@ struct Acknowledgments: View {
     var body: some View {
         ScrollView {
             Text(Self.text)
-                .font(.system(.caption2, design: .monospaced))
+                .font(Oxide.mono(11))
                 .textSelection(.enabled)
                 .padding()
         }
+        .background(Oxide.background)
         .navigationTitle("Acknowledgments")
     }
 

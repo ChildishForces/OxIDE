@@ -9,6 +9,8 @@
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
+// - `-chatTop YES`: shows a session's transcript from its top, not pinned
+//   to its bottom.
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
 
@@ -53,6 +55,11 @@ enum DebugLaunch {
     /// `-composerText TEXT`: the composer's text when it first appears.
     static func composerText() -> String? {
         UserDefaults.standard.string(forKey: "composerText")
+    }
+
+    /// `-chatTop YES`: the transcript opens at its top.
+    static func chatTop() -> Bool {
+        UserDefaults.standard.bool(forKey: "chatTop")
     }
 
     /// `-composerFocus YES`: the composer takes focus when it appears.
