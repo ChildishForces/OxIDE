@@ -127,8 +127,9 @@ event ─► WidgetTree dispatch (hit test / responder chain)
            widgets call set_needs_display[_in] ─► damage: Vec<Rect>
                                                    (merged when overlapping, ≤ 8 rects)
 frame ─► tree.update(): fire timers (caret blink), animate
-      ─► tree.layout(): only if asked or resized; incremental (D-366): styles are set only where they changed, and only widgets
-                        changed through get_mut are measured again (set_needs_layout: everything); moved widgets repaint old + new frames
+      ─► tree.layout(): only if asked or resized; incremental (D-366): only widgets changed through get_mut (or set_needs_measure)
+                        are measured again, and only they and those hidden, weighted or moved are restyled (D-1797295853);
+                        set_needs_layout: everything; moved widgets repaint old + new frames
       ─► tree.paint(): draw only widgets intersecting a damage rect ─► Scene, which drops what's outside the rects (rendering.md §2.4)
       ─► host: render the Scene into the persistent back buffer:
               LoadOp::Load (keep last frame) + one scissor pass per damage rect

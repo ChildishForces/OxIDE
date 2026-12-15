@@ -174,6 +174,11 @@ pub struct WidgetTree {
     /// move); the rest keeps its cached layout.
     layout_all: bool,
     layout_dirty: Vec<WidgetId>,
+    /// Widgets whose style the next layout sets again (besides
+    /// `layout_dirty`'s): hidden or shown, weighted, moved to another
+    /// parent, made the root. Only these and the dirty ones are restyled,
+    /// not every widget in the window (D-1797295853).
+    restyle: Vec<WidgetId>,
     /// A clipped item waiting to be shown in full (owner, item, when) and
     /// the one shown (overlay, owner, key) (D-230).
     expansion_due: Option<(WidgetId, super::widgets::Expansion, Instant)>,
@@ -320,6 +325,7 @@ impl WidgetTree {
             scroll_lock: ScrollLock::default(),
             layout_all: true,
             layout_dirty: Vec::new(),
+            restyle: Vec::new(),
             expansion_due: None,
             expansion_shown: None,
             tooltip_warm_until: None,
@@ -412,6 +418,8 @@ impl WidgetTree {
         self.node_mut(child).unwrap().parent = Some(parent);
         self.node_mut(parent).unwrap().children.push(child);
         self.needs_layout = true;
+        // Its style depends on its parent's (dropping by weight).
+        self.restyle_later(child);
         self.a11y_dirty = true;
     }
 
@@ -447,6 +455,7 @@ impl WidgetTree {
         self.node_mut(child).unwrap().parent = Some(parent);
         self.node_mut(parent).unwrap().children.insert(index, child);
         self.needs_layout = true;
+        self.restyle_later(child);
         self.a11y_dirty = true;
     }
 
@@ -484,6 +493,7 @@ impl WidgetTree {
         // Its area repaints whichever way it goes; layout moves the rest.
         self.invalidate(frame);
         self.needs_layout = true;
+        self.restyle_later(id);
         self.a11y_dirty = true;
         if hidden
             && let Some(f) = self.focus
@@ -514,6 +524,11 @@ impl WidgetTree {
         if let Some(layout) = self.node(root).map(|n| n.layout) {
             let _ = self.taffy.set_children(self.window_node, &[layout]);
         }
+        // The root's style fills the window; the old root's no longer.
+        if let Some(old) = self.root {
+            self.restyle_later(old);
+        }
+        self.restyle_later(root);
         self.root = Some(root);
         self.full_redraw = true;
         self.needs_layout = true;
@@ -589,6 +604,14 @@ impl WidgetTree {
         self.needs_layout = true;
         if !self.layout_all && !self.layout_dirty.contains(&id) {
             self.layout_dirty.push(id);
+        }
+    }
+
+    /// Set `id`'s style again at the next layout (what it's derived from
+    /// changed: hidden, weight, parent, root).
+    fn restyle_later(&mut self, id: WidgetId) {
+        if !self.layout_all {
+            self.restyle.push(id);
         }
     }
 
@@ -1968,6 +1991,7 @@ impl WidgetTree {
         {
             n.drop_weight = weight;
             self.needs_layout = true;
+            self.restyle_later(id);
         }
     }
 
@@ -1991,14 +2015,30 @@ impl WidgetTree {
         // marks its node and its ancestors for layout again), and only
         // widgets changed through `get_mut` are measured again: the rest
         // of the tree keeps taffy's cached layout (D-366). Before, every
-        // pass set every style, so every pass laid out everything.
+        // pass set every style, so every pass laid out everything. A
+        // widget's style is read again only when it's marked (`get_mut`,
+        // `set_needs_measure`) or what the tree adds to it changed
+        // (`restyle`), so a style changed any other way waits for a full
+        // layout, as a size does.
         let all = std::mem::replace(&mut self.layout_all, false);
         let dirty = std::mem::take(&mut self.layout_dirty);
-        for index in 0..self.slots.len() {
-            if let Some((layout, style)) = self.effective_style(index, root)
-                && (all || self.taffy.style(layout).ok() != Some(&style))
-            {
-                let _ = self.taffy.set_style(layout, style);
+        let restyle = std::mem::take(&mut self.restyle);
+        if all {
+            for index in 0..self.slots.len() {
+                if let Some((layout, style)) = self.effective_style(index, root) {
+                    let _ = self.taffy.set_style(layout, style);
+                }
+            }
+        } else {
+            // Only what can have changed: walking every widget's style
+            // here cost a big window ~1 ms a layout (D-1797295853).
+            for &id in dirty.iter().chain(&restyle) {
+                if self.node(id).is_some()
+                    && let Some((layout, style)) = self.effective_style(id.index as usize, root)
+                    && self.taffy.style(layout).ok() != Some(&style)
+                {
+                    let _ = self.taffy.set_style(layout, style);
+                }
             }
         }
         for id in dirty {
@@ -3391,6 +3431,55 @@ mod tests {
     use taffy::{Dimension, FlexDirection, Style};
 
     use super::*;
+
+    /// One widget resized in a big window: the layout restyles it (and
+    /// what the tree changed), not all 20,000 (D-1797295853).
+    /// `cargo test --release -p oxide-ui --lib bench_one_change_in_a_big_window -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_one_change_in_a_big_window() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let probe = |size| Probe {
+            name: "p",
+            size,
+            focusable: false,
+            handles: false,
+            log: log.clone(),
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Probe {
+            name: "root",
+            size: None,
+            focusable: false,
+            handles: false,
+            log: log.clone(),
+        });
+        tree.set_root(root);
+        let mut leaves = Vec::new();
+        for _ in 0..2_000 {
+            let row = tree.add_child(root, probe(None));
+            for _ in 0..10 {
+                leaves.push(tree.add_child(row, probe(Some((4.0, 4.0)))));
+            }
+        }
+        let mut text = TextSystem::new();
+        tree.layout((1200.0, 800.0), 2.0, &mut text);
+        let mut times = Vec::new();
+        for step in 0..200 {
+            let leaf = leaves[step * 97 % leaves.len()];
+            tree.get_mut::<Probe>(leaf).unwrap().size = Some((4.0 + (step % 3) as f32, 4.0));
+            let t = std::time::Instant::now();
+            tree.layout((1200.0, 800.0), 2.0, &mut text);
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "one change in {} widgets: layout median {:.3} ms (max {:.3})",
+            leaves.len() + 2_001,
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+    }
 
     /// A box of fixed size that records events it sees.
     struct Probe {
