@@ -11103,6 +11103,70 @@ done"#,
         println!("layout median {l:.2} ms (max {lmax:.2}), paint median {p:.2} ms (max {pmax:.2})");
     }
 
+    /// A reply streaming into a long chat: each chunk lays out its own
+    /// row, not the whole chat (D-1797286857).
+    /// `cargo test --release -p oxide-workbench --lib bench_streaming_into_a_chat -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_streaming_into_a_chat() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let reply = "Here's what I found.\n\n- `src/main.rs` builds the router\n- `routes.rs` has the handlers\n\n```rust\nfn main() {\n    let app = Router::new();\n    serve(app);\n}\n```\n\nThe **state** lives in an `Arc<Mutex<_>>`, shared by every handler, which is fine for a small service but would want a real store later on.";
+        for k in 0..300 {
+            let c = &mut agents.chats[0];
+            c.log.push(Entry::User {
+                text: format!("Question {k}: what does the service do, in some detail please?"),
+                at: 1,
+                done: Some(2),
+                resumed: false,
+            });
+            c.log.stream(true, reply);
+        }
+        let container = agents.chats[0].container;
+        tree.set_root(container);
+        agents.sync_chat(&mut tree, 0);
+        // Earlier history loaded, as after scrolling up through it.
+        agents.chats[0].log.limit = usize::MAX;
+        agents.sync_chat(&mut tree, 0);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.layout((1100.0, 800.0), 2.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let mut lay = Vec::new();
+        for step in 0..60 {
+            agents.chats[0].log.stream(true, &format!(" word{step}"));
+            agents.sync_chat(&mut tree, 0);
+            let t = std::time::Instant::now();
+            tree.layout((1100.0, 800.0), 2.0, &mut text);
+            lay.push(t.elapsed().as_secs_f64() * 1000.0);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut text);
+        }
+        lay.sort_by(f64::total_cmp);
+        println!(
+            "layout per chunk: median {:.3} ms (max {:.3})",
+            lay[lay.len() / 2],
+            lay[lay.len() - 1]
+        );
+    }
+
     /// Text selected in a reply: one selection in the log at a time, and
     /// it stays (with focus, so ⌘C copies it) while the agent works on and
     /// the reply's row is rebuilt without its actions.
