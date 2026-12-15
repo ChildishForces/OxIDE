@@ -2985,8 +2985,15 @@ impl Widget for TreeView {
         // Detail columns' widths (D-253), once per set of details.
         if self.detail_widths.is_empty() && self.node_details.iter().any(Option::is_some) {
             let mut widths: Vec<f32> = Vec::new();
+            // Each text measured once: tens of thousands of rows repeat a
+            // few hundred counts ("+3", "−1").
+            let mut seen: std::collections::HashSet<(usize, &str)> =
+                std::collections::HashSet::new();
             for cols in self.node_details.iter().flatten() {
                 for (k, text) in cols.iter().enumerate() {
+                    if !seen.insert((k, text.as_str())) {
+                        continue;
+                    }
                     let w = detail_parts(text)
                         .iter()
                         .map(|t| {

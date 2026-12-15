@@ -6,6 +6,11 @@
 //!
 //! It redraws itself by its id (not a rect), so a fade that's scrolled
 //! mid-way still finishes where the row is.
+//!
+//! Only an arrival seen as it happens fades: one first drawn longer than
+//! the fade after it was made (a row of a replayed history scrolled to
+//! later, a tab shown) is simply there, not faded in then, which would
+//! repaint each row through an image of its own as it scrolls into view.
 
 use std::time::{Duration, Instant};
 
@@ -22,6 +27,8 @@ const FRAME: Duration = crate::theme::motion::FRAME;
 pub struct FadeIn {
     style: Style,
     started: Option<Instant>,
+    /// When it was made.
+    made: Instant,
     /// Held at this progress (verifiers and tests: a frame that doesn't
     /// depend on the clock).
     held: Option<f32>,
@@ -29,11 +36,12 @@ pub struct FadeIn {
 
 impl FadeIn {
     /// A container laid out with `style`, fading in from when it's first
-    /// drawn.
+    /// drawn, if that's within the fade's time of now (else it's there).
     pub fn new(style: Style) -> Self {
         Self {
             style,
             started: None,
+            made: Instant::now(),
             held: None,
         }
     }
@@ -53,8 +61,11 @@ impl FadeIn {
         if let Some(h) = self.held {
             return h;
         }
-        self.started
-            .map_or(0.0, |s| Self::progress(s.elapsed().as_secs_f32()))
+        match self.started {
+            Some(s) => Self::progress(s.elapsed().as_secs_f32()),
+            None if self.made.elapsed() >= DURATION => 1.0,
+            None => 0.0,
+        }
     }
 }
 
@@ -80,7 +91,15 @@ impl Widget for FadeIn {
             return;
         }
         let now = Instant::now();
-        let started = *self.started.get_or_insert(now);
+        // First drawn late: it's in place already.
+        let made = self.made;
+        let started = *self.started.get_or_insert_with(|| {
+            if now.duration_since(made) >= DURATION {
+                made
+            } else {
+                now
+            }
+        });
         if now.duration_since(started) < DURATION {
             cx.set_needs_display_at(now + FRAME);
         }
@@ -104,5 +123,16 @@ mod tests {
         assert_eq!(FadeIn::progress(10.0), 1.0);
         // Eased out: most of the way there by halfway.
         assert!(FadeIn::progress(DURATION.as_secs_f32() / 2.0) > 0.85);
+    }
+
+    /// One first drawn long after it was made (a replayed row scrolled to)
+    /// doesn't fade in then: it's drawn straight into the frame.
+    #[test]
+    fn first_drawn_late_it_is_simply_there() {
+        let mut f = FadeIn::new(Style::default());
+        f.made = Instant::now() - DURATION;
+        assert!(f.composite().is_none());
+        let fresh = FadeIn::new(Style::default());
+        assert_eq!(fresh.composite().map(|c| c.opacity), Some(0.0));
     }
 }

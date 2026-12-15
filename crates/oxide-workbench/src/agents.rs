@@ -1373,6 +1373,10 @@ struct Chat {
     /// The worktree's changes from git, the log's version they were asked
     /// at, whether an ask is under way, and the sidebar's rows' files.
     git: Option<oxide_git::worktree::Changes>,
+    /// Bumped each time `git` changes: what's derived from it (the
+    /// sidebar, the session's files) is kept by this, not by going over
+    /// every commit's files each frame.
+    git_rev: u64,
     git_asked: u64,
     git_busy: bool,
     git_rows: Vec<Option<PathBuf>>,
@@ -2385,8 +2389,11 @@ impl Agents {
             }
             Job::Changes { changes, .. } => {
                 c.git_busy = false;
-                c.git = changes.ok();
-                c.shown_pane = 0;
+                let git = changes.ok();
+                if git != c.git {
+                    c.git = git;
+                    c.git_rev += 1;
+                }
             }
             Job::Others { .. } | Job::Branch { .. } => {}
         }
@@ -3148,6 +3155,7 @@ impl Agents {
             preparing: false,
             place: w.place,
             git: None,
+            git_rev: 0,
             git_asked: u64::MAX,
             git_busy: false,
             git_rows: Vec::new(),
@@ -3548,16 +3556,7 @@ impl Agents {
         for ch in &c.changes {
             (&ch.path, ch.steps.len(), ch.steps.last().map(|s| s.1.len())).hash(&mut h);
         }
-        if let Some(g) = &c.git {
-            for f in g
-                .uncommitted
-                .iter()
-                .chain(g.commits.iter().flat_map(|c| &c.files))
-            {
-                (f.status, &f.path, f.added, f.removed).hash(&mut h);
-            }
-        }
-        (c.worktree.is_some(), c.git.is_some()).hash(&mut h);
+        (c.worktree.is_some(), c.git.is_some(), c.git_rev).hash(&mut h);
         let key = h.finish();
         if key == c.touched_key {
             return;
@@ -4712,6 +4711,7 @@ impl Agents {
                 c.opening = None;
                 c.loading = false;
                 c.git = None;
+                c.git_rev += 1;
                 c.shown_branch = None;
                 if let Some(w) = w {
                     self.drop_worktree(w);
@@ -6151,11 +6151,8 @@ impl Agents {
                 });
             }
             let c = &mut self.chats[i];
-            let sig = c.git.as_ref().map_or(1, |g| {
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                std::hash::Hash::hash(&format!("{g:?}"), &mut h);
-                std::hash::Hasher::finish(&h) | 1
-            });
+            // Never 0 (asked again: rebuilt).
+            let sig = (c.git_rev << 1) | 1;
             if sig != c.shown_pane {
                 c.shown_pane = sig;
                 let empty = oxide_git::worktree::Changes::default();
