@@ -13,6 +13,8 @@
 //   to its bottom.
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
+// - `-composerType TEXT`: types TEXT into the composer a character at a
+//   time (`\n` a new line), 3 s after it appears, as fingers would.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -60,6 +62,12 @@ enum DebugLaunch {
     /// `-chatTop YES`: the transcript opens at its top.
     static func chatTop() -> Bool {
         UserDefaults.standard.bool(forKey: "chatTop")
+    }
+
+    /// `-composerType TEXT`: what to type into the composer.
+    static func composerType() -> String? {
+        UserDefaults.standard.string(forKey: "composerType")?
+            .replacingOccurrences(of: "\\n", with: "\n")
     }
 
     /// `-composerFocus YES`: the composer takes focus when it appears.

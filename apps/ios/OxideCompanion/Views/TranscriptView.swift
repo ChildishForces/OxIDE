@@ -149,6 +149,16 @@ struct ComposerView: View {
                     focused = true
                 }
             }
+            if let typed = DebugLaunch.composerType() {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    focused = true
+                    for c in typed {
+                        try? await Task.sleep(for: .milliseconds(40))
+                        text.append(c)
+                    }
+                }
+            }
         }
         #endif
         .onChange(of: app.unsent[ref]) { _, prompt in
