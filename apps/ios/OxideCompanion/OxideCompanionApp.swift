@@ -13,9 +13,14 @@ struct OxideCompanionApp: App {
     @State private var lock = AppLock()
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        Oxide.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
+                .oxideStyle()
                 .environment(app)
                 .environment(lock)
                 .overlay {
@@ -59,6 +64,8 @@ struct RootView: View {
                 SessionListView()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Oxide.background)
         .alert(
             app.message?.title ?? "",
             isPresented: Binding(
@@ -77,14 +84,14 @@ struct LockView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "lock.fill").font(.system(size: 40)).foregroundStyle(.secondary)
-            Text("OxIDE Companion is locked").font(.headline)
+            OxideIcon("lock", size: 40)
+            Text("OxIDE Companion is locked").font(Oxide.bodyBold)
             switch lock.state {
             case .noPasscode:
                 Text("Set a passcode for this iPhone in Settings to use OxIDE Companion: its keys need one.")
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).foregroundStyle(Oxide.textSecondary)
             case .failed(let why):
-                Text(why).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text(why).foregroundStyle(Oxide.textSecondary).multilineTextAlignment(.center)
                 Button("Unlock") { lock.unlock() }.buttonStyle(.borderedProminent)
             case .unlocking:
                 ProgressView()
@@ -100,10 +107,10 @@ struct LockView: View {
 struct PrivacyCover: View {
     var body: some View {
         ZStack {
-            Color(.systemBackground).ignoresSafeArea()
+            Oxide.background.ignoresSafeArea()
             VStack(spacing: 12) {
-                Image(systemName: "lock.shield").font(.system(size: 44)).foregroundStyle(.secondary)
-                Text("OxIDE Companion").font(.headline).foregroundStyle(.secondary)
+                OxideIcon("lock", size: 44)
+                Text("OxIDE Companion").font(Oxide.bodyBold).foregroundStyle(Oxide.textSecondary)
             }
         }
     }

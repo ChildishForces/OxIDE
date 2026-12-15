@@ -58,14 +58,16 @@ struct Entry {
 
 /// What a notices file covers: the product it's for, the task that
 /// writes it, the `cargo tree` arguments of each section of crates, the
-/// manifests to fetch first, and whether the files bundled under crates/
-/// ship too.
+/// manifests to fetch first, and which folders of files bundled from other
+/// projects ship too.
 pub struct Spec {
     pub product: &'static str,
     pub by: &'static str,
     pub sections: &'static [(&'static str, &'static [&'static str])],
     pub manifests: &'static [Option<&'static str>],
-    pub bundled: bool,
+    /// The folders (relative to the root) whose license files are listed
+    /// as bundled: `crates` for everything, none for nothing.
+    pub bundled: &'static [&'static str],
     /// Licenses' standard texts in the repository, by license id, for
     /// crates that ship none of their own and whose license no other
     /// crate's file gives.
@@ -84,11 +86,12 @@ pub const OXIDE: Spec = Spec {
         ),
     ],
     manifests: &[None, Some(SCRIPTS)],
-    bundled: true,
+    bundled: &["crates"],
     std_files: &[],
 };
 
-/// The iOS companion app's (ADR 0026): the crates its Rust core links.
+/// The iOS companion app's (ADR 0026): the crates its Rust core links, and
+/// the desktop's icons and Inter, which it bundles too (`ios::assets`).
 pub const COMPANION: Spec = Spec {
     product: "OxIDE Companion",
     by: "cargo xtask ios-core",
@@ -97,7 +100,7 @@ pub const COMPANION: Spec = Spec {
         &["-p", "oxide-companion-client"],
     )],
     manifests: &[None],
-    bundled: false,
+    bundled: &["crates/oxide-render/fonts", "crates/oxide-ui/icons"],
     // UniFFI's crates ship no license file; its repository's is MPL 2.0's.
     std_files: &[("MPL-2.0", "apps/core/licenses/MPL-2.0.txt")],
 };
@@ -121,11 +124,7 @@ pub fn write_for(root: &Path, out: &Path, spec: &Spec) -> Result {
         }
         run_cmd(&mut c)?;
     }
-    let bundled = if spec.bundled {
-        bundled(root)?
-    } else {
-        Vec::new()
-    };
+    let bundled = bundled(root, spec.bundled)?;
     let mut crates = Vec::new();
     for (section, args) in spec.sections {
         crates.extend(shipped(root, &cargo_home, section, args)?);
@@ -389,9 +388,9 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The license files bundled under crates/, relative to the root, sorted
+/// The license files bundled under `folders`, relative to the root, sorted
 /// bytewise. Folders named target, node_modules or .git are skipped.
-fn bundled(root: &Path) -> Result<Vec<String>> {
+fn bundled(root: &Path, folders: &[&str]) -> Result<Vec<String>> {
     fn walk(root: &Path, rel: &str, out: &mut Vec<String>) -> Result {
         let dir = root.join(rel);
         let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -412,7 +411,9 @@ fn bundled(root: &Path) -> Result<Vec<String>> {
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, "crates", &mut out)?;
+    for folder in folders {
+        walk(root, folder, &mut out)?;
+    }
     out.sort();
     Ok(out)
 }

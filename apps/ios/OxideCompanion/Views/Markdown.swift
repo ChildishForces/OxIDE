@@ -2,26 +2,33 @@
 // from the agent and whatever it read). Nothing is loaded: an image is
 // shown as its description, HTML as the text it is, and a link only opens
 // after the user has seen its full address and confirmed (`LinkGuard`).
-// Code blocks are monospaced text.
+// Code blocks are monospaced text. Drawn as the desktop's chat draws it
+// (D-1797297111): prose in `editor.popup_prose`, code in `editor.code`,
+// blocks on `ui.code_block`, links in `ui.link`.
 
 import SwiftUI
 
 struct MarkdownText: View {
     let markdown: String
+    var colour: Color = Oxide.prose
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .code(let code):
                     CodeText(text: code)
                 case .heading(let text):
-                    Text(Self.inline(text)).font(.headline)
+                    Text(Self.inline(text)).font(Oxide.font(17, .bold, relativeTo: .headline))
+                        .foregroundStyle(Oxide.text)
+                        .padding(.top, 4)
                 case .text(let text):
-                    Text(Self.inline(text))
+                    Text(Self.inline(text)).font(Oxide.body).foregroundStyle(colour)
                 }
             }
         }
+        .lineSpacing(2)
+        .tint(Oxide.link)
         .textSelection(.enabled)
     }
 
@@ -79,33 +86,45 @@ struct MarkdownText: View {
         var a = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         var images: [Range<AttributedString.Index>] = []
         var badLinks: [Range<AttributedString.Index>] = []
+        var code: [Range<AttributedString.Index>] = []
         for run in a.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true { code.append(run.range) }
             if run.imageURL != nil { images.append(run.range) }
             if let url = run.link, !LinkGuard.allowed(url) { badLinks.append(run.range) }
         }
         for r in badLinks { a[r].link = nil }
+        // Inline code: monospaced in the code colour, no background.
+        for r in code {
+            a[r].font = Oxide.mono(15)
+            a[r].foregroundColor = Oxide.code
+        }
         for r in images.reversed() {
             let alt = String(a[r].characters)
             var label = AttributedString("[Image: \(alt.isEmpty ? "no description" : alt)]")
-            label.foregroundColor = .secondary
+            label.foregroundColor = Oxide.textGrey
             a.replaceSubrange(r, with: label)
         }
         return a
     }
 }
 
-/// Monospaced text that scrolls sideways rather than wrapping.
+/// Monospaced text that scrolls sideways rather than wrapping, on the code
+/// background (the desktop's code block: padding 10, radius 4).
 struct CodeText: View {
     let text: String
 
     var body: some View {
         ScrollView(.horizontal) {
             Text(text)
-                .font(.system(.footnote, design: .monospaced))
+                .font(Oxide.mono())
+                .foregroundStyle(Oxide.code)
+                .lineSpacing(3)
                 .fixedSize()
-                .padding(8)
+                .padding(10)
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 

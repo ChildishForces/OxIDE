@@ -14,28 +14,41 @@ struct SessionListView: View {
                 Section {
                     ConnectionRow()
                 }
+                .listRowBackground(Oxide.background)
                 let sessions = app.listed
                 if sessions.isEmpty {
                     Section {
-                        Text(emptyText).foregroundStyle(.secondary)
+                        Text(emptyText).font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
+                    .listRowBackground(Oxide.background)
                 } else {
                     ForEach(projects(sessions), id: \.self) { project in
-                        Section(project) {
+                        Section {
                             ForEach(sessions.filter { $0.projectName == project }, id: \.id) { s in
                                 NavigationLink(value: s.id) { SessionRow(session: s) }
                             }
+                        } header: {
+                            ProjectHeader(name: project)
                         }
+                        .listRowBackground(Oxide.background)
+                        .listRowSeparatorTint(Oxide.fill)
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Oxide.shell)
             .navigationTitle(app.macName ?? app.mac?.name ?? "OxIDE")
             .navigationDestination(for: SessionRef.self) { ref in
                 TranscriptView(ref: ref)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape") { showSettings = true }
+                    Button {
+                        showSettings = true
+                    } label: {
+                        OxideIcon("generalSettings", size: 20)
+                    }
+                    .accessibilityLabel("Settings")
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
@@ -70,75 +83,150 @@ struct ConnectionRow: View {
     var body: some View {
         switch app.link {
         case .connected:
-            Label("Connected", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            HStack(spacing: 10) {
+                Circle().fill(Oxide.success).frame(width: 8, height: 8)
+                Text("Connected").font(Oxide.small).foregroundStyle(Oxide.textSecondary)
+            }
         case .connecting, .idle:
-            HStack {
-                ProgressView()
-                Text("Connecting…").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Connecting…").font(Oxide.small).foregroundStyle(Oxide.textSecondary)
             }
         case .offline(let why, let retry):
             VStack(alignment: .leading, spacing: 6) {
-                Label("Not connected", systemImage: "wifi.exclamationmark")
-                    .foregroundStyle(.orange)
-                Text(why).font(.footnote).foregroundStyle(.secondary)
-                if let retry {
-                    Text("Trying again in \(retry) s.").font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Circle().fill(Oxide.attention).frame(width: 8, height: 8)
+                    Text("Not connected").font(Oxide.smallBold).foregroundStyle(Oxide.text)
                 }
-                Button("Try Again") { app.retryNow() }.font(.footnote)
+                Text(why).font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                if let retry {
+                    Text("Trying again in \(retry) s.").font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                }
+                Button("Try Again") { app.retryNow() }
+                    .buttonStyle(OxideButtonStyle())
+                    .padding(.top, 2)
             }
         }
     }
 }
 
+/// A session as the desktop's Agent Sessions window lists it: its agent's
+/// icon (a spinner in its place while it works, an orange dot on it when it
+/// waits for you), its title, and how long ago at the right; under them the
+/// agent and what it's doing.
 struct SessionRow: View {
     let session: SessionSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(session.title.isEmpty ? "Untitled session" : session.title)
-                    .font(.body.weight(.medium))
-                    .lineLimit(2)
-                Spacer()
-                StateBadge(session: session)
-            }
-            HStack(spacing: 6) {
-                Text(session.agent)
-                if session.updated > 0 {
-                    Text("·")
-                    Text(
-                        Date(timeIntervalSince1970: TimeInterval(session.updated))
-                            .formatted(.relative(presentation: .named)))
+        HStack(alignment: .top, spacing: 10) {
+            AgentIcon(agent: session.agent, state: session.state)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(session.title.isEmpty ? "Untitled session" : session.title)
+                        .font(Oxide.body)
+                        .foregroundStyle(Oxide.text)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if session.updated > 0 {
+                        Text(Self.ago(session.updated))
+                            .font(Oxide.small)
+                            .foregroundStyle(Oxide.textGrey)
+                    }
                 }
+                HStack(spacing: 6) {
+                    Text(session.agent).foregroundStyle(Oxide.textSecondary)
+                    StateText(session: session)
+                }
+                .font(Oxide.small)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+    }
+
+    /// How long ago, as the desktop's list says it: now, 5m, 3h, 2d, 4w.
+    static func ago(_ t: UInt64) -> String {
+        let now = UInt64(max(Date().timeIntervalSince1970, 0))
+        let d = now > t ? now - t : 0
+        switch d {
+        case 0..<60: return "now"
+        case 60..<3600: return "\(d / 60)m"
+        case 3600..<86_400: return "\(d / 3600)h"
+        case 86_400..<604_800: return "\(d / 86_400)d"
+        default: return "\(d / 604_800)w"
+        }
     }
 }
 
-struct StateBadge: View {
+/// An agent's icon from the desktop (each agent's crate draws its own), by
+/// its name; the agents' icon when it's none OxIDE knows. A spinner takes
+/// its place while the session works, and a dot sits on it while it waits.
+struct AgentIcon: View {
+    let agent: String
+    var state: SessionState = .idle
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if state == .working {
+                ProgressView().controlSize(.small).frame(width: 18, height: 18)
+            } else {
+                OxideIcon(Self.icon(agent), size: 18)
+            }
+            if state == .waiting {
+                Circle().fill(Oxide.attention)
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().stroke(Oxide.background, lineWidth: 1.5))
+                    .offset(x: 3, y: -3)
+            }
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    static func icon(_ agent: String) -> String {
+        let a = agent.lowercased()
+        if a.contains("claude") { return "agentClaude" }
+        if a.contains("codex") { return "agentCodex" }
+        if a.contains("gemini") { return "agentGemini" }
+        if a.contains("opencode") { return "agentOpencode" }
+        return "toolWindowAgents"
+    }
+}
+
+/// What a session is doing, after its agent's name: nothing when idle.
+struct StateText: View {
     let session: SessionSummary
 
     var body: some View {
         switch session.state {
         case .working:
-            Label("Working", systemImage: "circle.dotted")
-                .labelStyle(.titleAndIcon)
-                .font(.caption).foregroundStyle(.blue)
+            Text("· Working").foregroundStyle(Oxide.textSecondary)
         case .waiting:
-            Text(session.waiting == 1 ? "1 waiting" : "\(session.waiting) waiting")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(.orange.opacity(0.2), in: Capsule())
-                .foregroundStyle(.orange)
+            Text(session.waiting > 1 ? "· \(session.waiting) need input" : "· Needs input")
+                .foregroundStyle(Oxide.attention)
         case .failed:
-            Label("Failed", systemImage: "xmark.octagon")
-                .font(.caption).foregroundStyle(.red)
+            Text("· Failed").foregroundStyle(Oxide.error)
         case .idle:
-            Text("Idle").font(.caption).foregroundStyle(.secondary)
+            EmptyView()
         }
+    }
+}
+
+/// A project's heading: its tile (initials on its colour, as the desktop's
+/// project picker and sessions list show it) and its name in bold.
+struct ProjectHeader: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Oxide.initials(name))
+                .font(Oxide.font(9, .bold, relativeTo: .caption2))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Oxide.projectColour(name), in: RoundedRectangle(cornerRadius: 5))
+            Text(name)
+                .font(Oxide.smallBold)
+                .foregroundStyle(Oxide.text)
+        }
+        .textCase(nil)
     }
 }

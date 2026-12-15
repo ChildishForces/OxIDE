@@ -13,6 +13,11 @@ PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide.dev
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 
+// The desktop's own icon (`packaging/macos/OxideLogo.icon`, an Icon
+// Composer file whose square is shared by every platform), compiled by
+// actool for the phone too (D-1797297111).
+ASSETCATALOG_COMPILER_APPICON_NAME = OxideLogo
+
 SDKROOT = iphoneos
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator
 SUPPORTS_MACCATALYST = NO

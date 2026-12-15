@@ -49,7 +49,7 @@ struct Toast: View {
     var body: some View {
         if let text = app.toast {
             Text(text)
-                .font(.footnote.weight(.medium))
+                .font(Oxide.smallMedium)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.thinMaterial, in: Capsule())
                 .padding(.top, 8)
@@ -65,7 +65,8 @@ struct Toast: View {
 /// The prompt field and its buttons, floating over the transcript in Liquid
 /// Glass with no bar behind them: a capsule holding the field and, once
 /// there's text, the send button; beside it a round Stop button while the
-/// agent is working.
+/// agent is working. The text, the icons and the send button's blue are the
+/// desktop composer's (D-1797297111).
 struct ComposerView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
@@ -79,7 +80,7 @@ struct ComposerView: View {
         GlassEffectContainer(spacing: 8) {
             if !app.scopes.prompt {
                 Text("This iPhone may answer but not send prompts.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .glassEffect(.regular, in: .capsule)
             } else {
@@ -88,19 +89,18 @@ struct ComposerView: View {
                         Button {
                             app.act(.stop, session: ref, label: "Stop")
                         } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.body.weight(.semibold))
+                            OxideIcon("runStop", size: 20)
                                 .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.red)
                         .glassEffect(.regular.interactive(), in: .circle)
                         .glassEffectID("stop", in: glass)
                         .accessibilityLabel("Stop")
                         .disabled(!app.canAct || app.isPending(session: ref))
                     }
                     HStack(alignment: .bottom, spacing: 4) {
-                        TextField("Message the agent", text: $text, axis: .vertical)
+                        TextField("Describe a task", text: $text, axis: .vertical)
+                            .font(Oxide.body)
                             .lineLimit(1...6)
                             .focused($focused)
                             .padding(.leading, 16)
@@ -108,10 +108,13 @@ struct ComposerView: View {
                             .padding(.vertical, 11)
                         if hasText {
                             Button(action: send) {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.system(size: 32))
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, Color.accentColor)
+                                Image("arrowUp")
+                                    .renderingMode(.template)
+                                    .resizable()
+                                    .frame(width: 18, height: 18)
+                                    .foregroundStyle(Oxide.buttonDefaultText)
+                                    .frame(width: 32, height: 32)
+                                    .background(Oxide.checked, in: Circle())
                             }
                             .buttonStyle(.plain)
                             .padding(6)
