@@ -499,6 +499,13 @@ pub fn bundled_font(i: usize) -> &'static [u8] {
 impl TextSystem {
     pub fn new() -> Self {
         let mut font_cx = FontContext::new();
+        // parley forgets a font file not used in the last 128 layouts it
+        // builds, and loads it again as a new blob: a new id, so its
+        // shaping data and glyphs are made again (a fallback font, for ▸
+        // or ⌥ in a line drawn now and then, took up to 300 ms each time).
+        // A shared cache gives back the blob still held (`fonts` keeps
+        // every one shaped with), id and all.
+        font_cx.source_cache.make_shared();
         for data in BUNDLED_FONTS {
             font_cx
                 .collection
@@ -1543,6 +1550,25 @@ mod tests {
             weight: 400.0,
             ligatures: true,
         }
+    }
+
+    /// A font file not used in parley's last 128 layouts comes back as the
+    /// same blob: no new id, so no shaping data or glyphs made again (a
+    /// help line with ▸ and ⌥ took up to 300 ms each time it was drawn
+    /// after a while).
+    #[test]
+    fn a_font_unused_for_a_while_is_not_loaded_again() {
+        let mut text = TextSystem::new();
+        let line = "View ▸ Navigation Bar too; ⌥Home jumps to it. 日本語";
+        let none: &[(Range<usize>, SpanStyle)] = &[];
+        let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+        text.shape_block(line, none, white, &style(), 2.0, 400.0);
+        let fonts = text.fonts.len();
+        for i in 0..200 {
+            text.shape_block(&format!("plain {i}"), none, white, &style(), 2.0, 400.0);
+        }
+        text.shape_block(line, none, white, &style(), 2.0, 400.0);
+        assert_eq!(text.fonts.len(), fonts, "a font loaded again");
     }
 
     /// Dilation (D-069) grows every glyph: the `i` once shrank, because
