@@ -50,6 +50,11 @@ pub struct PopUpButton {
     /// The open list's overlay.
     open: Option<WidgetId>,
     shaped: Option<(f32, String, ShapedLine)>,
+    /// Its widest option's width, logical px, for the scale, font and
+    /// size it was measured at: measuring shapes every option, and a list
+    /// of fonts has hundreds (Settings ▸ Appearance's UI font), measured
+    /// at every layout that reaches it.
+    widest: Option<(f32, String, f32, f32)>,
     /// Flat: the title as shaped muted (idle) and bright (hovered or open),
     /// per scale (D-274).
     flat_shaped: Option<(f32, String, ShapedLine, ShapedLine)>,
@@ -89,6 +94,7 @@ impl PopUpButton {
             on_change: Rc::default(),
             open: None,
             shaped: None,
+            widest: None,
             flat_shaped: None,
             width: Dimension::auto(),
             flat: false,
@@ -260,6 +266,7 @@ impl PopUpButton {
     /// Through `tree.get_mut` (re-measures it).
     pub fn set_options(&mut self, options: Vec<String>) {
         self.options = options.into_iter().map(crate::i18n::tr_owned).collect();
+        self.widest = None;
         self.set_selected(self.selected.get());
     }
 
@@ -440,22 +447,28 @@ impl Widget for PopUpButton {
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        let widest = self
-            .options
-            .iter()
-            .map(|o| {
-                cx.text
-                    .shape_line(
-                        o,
-                        &[],
-                        theme::TEXT.get(),
-                        &ui_style(theme::UI_FONT_SIZE),
-                        cx.scale,
-                    )
-                    .width
-                    / cx.scale
-            })
-            .fold(0.0, f32::max);
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let widest = match &self.widest {
+            Some((scale, family, size, w))
+                if *scale == cx.scale && *family == style.family && *size == style.size =>
+            {
+                *w
+            }
+            _ => {
+                let w = self
+                    .options
+                    .iter()
+                    .map(|o| {
+                        cx.text
+                            .shape_line(o, &[], theme::TEXT.get(), &style, cx.scale)
+                            .width
+                            / cx.scale
+                    })
+                    .fold(0.0, f32::max);
+                self.widest = Some((cx.scale, style.family.to_string(), style.size, w));
+                w
+            }
+        };
         if self.flat {
             let w = cx
                 .text
@@ -597,6 +610,29 @@ mod tests {
     use crate::kit::WidgetTree;
     use crate::kit::widgets::Panel;
     use winit::event::MouseButton;
+
+    /// Its widest option is measured once (a list of fonts has hundreds,
+    /// shaped at every layout that reached it), and again when its
+    /// options or scale change.
+    #[test]
+    fn its_widest_option_is_measured_once() {
+        let mut text = oxide_render::TextSystem::new();
+        let mut b = PopUpButton::new(vec!["A".into(), "Bb".into()], 0);
+        let mut cx = MeasureCx {
+            text: &mut text,
+            scale: 2.0,
+        };
+        let narrow = b.measure(&mut cx, None);
+        assert!(b.widest.is_some());
+        assert_eq!(b.measure(&mut cx, None), narrow);
+        b.set_options(vec!["A".into(), "A much longer option".into()]);
+        assert!(b.widest.is_none());
+        let wide = b.measure(&mut cx, None);
+        assert!(wide.0 > narrow.0, "{wide:?} vs {narrow:?}");
+        cx.scale = 1.0;
+        assert_eq!(b.measure(&mut cx, None).0, wide.0, "the same in logical px");
+        assert_eq!(b.widest.as_ref().map(|w| w.0), Some(1.0));
+    }
 
     /// A flat one stays lit while its list is open, and is told when the
     /// list closes (D-274): its tree hands an overlay's close back to the
