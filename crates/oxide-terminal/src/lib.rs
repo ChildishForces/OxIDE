@@ -31,6 +31,7 @@ use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use oxide_render::{Color, Quad, Rect, ShapedLine, SpanStyle, TextStyle};
+use oxide_ui::anim::{Momentum, SubpixelRest};
 use oxide_ui::kit::widgets::scrollbars::{BAR, Geometry, Scrollbars};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget, actions};
 use oxide_ui::theme;
@@ -491,15 +492,24 @@ impl Session {
     /// The command marks on screen (S21): each one's screen row and the
     /// exit code of the command before it.
     pub fn mark_rows(&self) -> Vec<(usize, Option<i32>)> {
+        self.mark_rows_in(0..self.size.rows as i32)
+            .into_iter()
+            .map(|(r, exit)| (r as usize, exit))
+            .collect()
+    }
+
+    /// Command blocks' marks on the view's rows in `rows` (0 is the
+    /// view's top row; -1 the one above it, part shown while scrolled a
+    /// part of a line, D-1797339683).
+    pub fn mark_rows_in(&self, rows: std::ops::Range<i32>) -> Vec<(i32, Option<i32>)> {
         let term = self.term.lock();
         let grid = term.grid();
         let offset = grid.display_offset() as i32;
-        let rows = self.size.rows as i32;
         self.marks
             .iter()
             .filter_map(|m| {
                 let r = self.grid_line(grid, m.id)? + offset;
-                (0..rows).contains(&r).then_some((r as usize, m.exit))
+                rows.contains(&r).then_some((r, m.exit))
             })
             .collect()
     }
@@ -1247,11 +1257,27 @@ pub struct TerminalView {
     rows: Vec<Option<Row>>,
     bounds: Rect,
     clipboard: Option<arboard::Clipboard>,
-    /// Fractional scroll lines (trackpads), carried between events.
+    /// Fractional scroll lines (trackpads), carried between events, for
+    /// what the wheel sends a program as lines (mouse reporting, the
+    /// alternate screen's arrows).
     scroll_acc: f32,
+    /// How far the view is scrolled up past alacritty's whole-line
+    /// display offset (logical px, whole device pixels, under a line):
+    /// that much of the line above the top row shows (D-1797339683). The
+    /// view's place in the scrollback is `(history - offset) × line - sub`
+    /// (`pos`).
+    sub: f32,
+    /// A mouse wheel's glide (as `ScrollView`'s, D-140), and what
+    /// snapping to device pixels kept back from its steps.
+    momentum: Momentum,
+    wheel_rest: SubpixelRest,
+    /// Something changed what every row shows without alacritty knowing
+    /// (the part-line offset): the next event, action or wake repaints it all.
+    repaint: bool,
     focused: bool,
-    /// The link under the mouse while ⌘ is held: its row, columns and target.
-    hover_link: Option<(usize, std::ops::Range<usize>, LinkTarget)>,
+    /// The link under the mouse while ⌘ is held: its view row (-1: the
+    /// row part shown above the top one), columns and target.
+    hover_link: Option<(i32, std::ops::Range<usize>, LinkTarget)>,
     /// Opens a file link (path, 1-based line and column).
     on_open_file: Option<OpenFile>,
     /// When the caret last moved or the user typed: blinking restarts.
@@ -1334,6 +1360,10 @@ impl TerminalView {
             bounds: Rect::default(),
             clipboard: arboard::Clipboard::new().ok(),
             scroll_acc: 0.0,
+            sub: 0.0,
+            momentum: Momentum { velocity: 0.0 },
+            wheel_rest: SubpixelRest::default(),
+            repaint: false,
             focused: false,
             hover_link: None,
             on_open_file: None,
@@ -1414,7 +1444,20 @@ impl TerminalView {
             return false;
         }
         term.scroll_display(Scroll::Delta(want - offset));
+        drop(term);
+        self.jumped();
         true
+    }
+
+    /// Scrolled to a whole line from elsewhere (a match, a prompt, an
+    /// end): no part line above, and a wheel's glide stops.
+    fn jumped(&mut self) {
+        if self.sub != 0.0 {
+            self.sub = 0.0;
+            self.repaint = true;
+        }
+        self.momentum.velocity = 0.0;
+        self.wheel_rest = SubpixelRest::default();
     }
 
     /// Clear the terminal (⌘K, S12; [`Session::clear`]). Returns what to
@@ -1424,6 +1467,7 @@ impl TerminalView {
             return Vec::new();
         }
         // The line being typed stays known (D-855): its line kept its id.
+        self.jumped();
         self.rows.clear();
         let _ = self.damage();
         vec![self.bounds]
@@ -1435,6 +1479,7 @@ impl TerminalView {
         if !self.session.jump_command(next) {
             return Vec::new();
         }
+        self.jumped();
         self.rows.clear();
         let _ = self.damage();
         vec![self.bounds]
@@ -1524,7 +1569,7 @@ impl TerminalView {
         let x = ((self.bounds.x + PAD) * self.scale.max(1.0)).round() / self.scale.max(1.0);
         let rect = Rect::new(
             x + cursor.column.0 as f32 * self.char_w,
-            self.bounds.y + PAD + row as f32 * self.line_h,
+            self.row_y(row),
             self.char_w,
             self.line_h,
         );
@@ -1538,8 +1583,8 @@ impl TerminalView {
     }
 
     /// The command line typed, when the IDE can run it (S21): its text,
-    /// and its first cell's row and column on screen.
-    fn ide_command(&self) -> Option<(String, usize, usize)> {
+    /// and its first cell's view row and column.
+    fn ide_command(&self) -> Option<(String, i32, usize)> {
         let f = self
             .ide_commands
             .as_ref()
@@ -1552,7 +1597,7 @@ impl TerminalView {
         let term = self.session.term.lock();
         let grid = term.grid();
         let row = self.session.grid_line(grid, abs)? + grid.display_offset() as i32;
-        (row >= 0).then_some((text, row as usize, col))
+        Some((text, row, col))
     }
 
     /// The width of a cell (logical px): completion's popup lines up with
@@ -1610,11 +1655,11 @@ impl TerminalView {
         self
     }
 
-    /// A visible row's characters, one per column.
-    fn row_chars(&self, row: usize) -> Vec<char> {
+    /// A view row's characters, one per column.
+    fn row_chars(&self, row: i32) -> Vec<char> {
         let term = self.session.term.lock();
         let grid = term.grid();
-        let line = Line(row as i32 - grid.display_offset() as i32);
+        let line = Line(row - grid.display_offset() as i32);
         (0..grid.columns())
             .map(|c| {
                 let cell = &grid[line][Column(c)];
@@ -1629,7 +1674,7 @@ impl TerminalView {
 
     /// The link at a visible row and column: a program's own hyperlink
     /// (OSC 8) first, else one found in the text.
-    fn link_at(&self, row: usize, col: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> {
+    fn link_at(&self, row: i32, col: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> {
         // Off in the settings (D-453).
         if !self.options.links {
             return None;
@@ -1637,7 +1682,7 @@ impl TerminalView {
         {
             let term = self.session.term.lock();
             let grid = term.grid();
-            let line = Line(row as i32 - grid.display_offset() as i32);
+            let line = Line(row - grid.display_offset() as i32);
             let cols = grid.columns();
             if col < cols
                 && let Some(link) = grid[line][Column(col)].hyperlink()
@@ -1666,44 +1711,144 @@ impl TerminalView {
         find_link(&self.row_chars(row), col, &exists)
     }
 
-    /// The visible row and column under `pos`.
-    fn cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
+    /// The column and view row under `pos` (the row -1 when it's the
+    /// one part shown above the top row), kept to the lines there are.
+    fn cell_at(&self, pos: (f32, f32)) -> (usize, i32) {
         let col = ((pos.0 - self.bounds.x - PAD).max(0.0) / self.char_w) as usize;
-        let row = ((pos.1 - self.bounds.y - PAD).max(0.0) / self.line_h) as usize;
-        (
-            col.min(self.session.size.cols.saturating_sub(1)),
-            row.min(self.session.size.rows.saturating_sub(1)),
-        )
+        let (offset, history) = {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            (grid.display_offset() as i32, grid.history_size() as i32)
+        };
+        let rows = self.session.size.rows as i32;
+        let row = self
+            .row_at(pos.1)
+            .clamp(offset - history, (rows - 1 + offset).max(offset - history));
+        (col.min(self.session.size.cols.saturating_sub(1)), row)
     }
 
-    /// The view onto the scrollback, for the scrollbar: the history above
-    /// the screen, scrolled up `display_offset` lines from the bottom.
-    fn geometry(&self) -> Geometry {
+    /// The screen's row and column under `pos`, for a program told about
+    /// the mouse (it knows only its screen).
+    fn screen_cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
+        let (col, row) = self.cell_at(pos);
+        let last = self.session.size.rows.saturating_sub(1);
+        (col, (row.max(0) as usize).min(last))
+    }
+
+    /// Device pixels per logical one, for snapping (below 1 too, D-1052).
+    fn device_scale(&self) -> f32 {
+        if self.scale > 0.0 { self.scale } else { 1.0 }
+    }
+
+    /// The rows' area: below the top margin, which stays put; a row
+    /// scrolled part out of view slides under it.
+    fn rows_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y + PAD, b.w, (b.h - PAD).max(0.0))
+    }
+
+    /// The top of view row `row`: 0 is the top row at alacritty's display
+    /// offset, -1 the one above it, part shown while `sub` isn't 0.
+    fn row_y(&self, row: i32) -> f32 {
+        self.bounds.y + PAD + self.sub + row as f32 * self.line_h
+    }
+
+    /// The view row at `y` (unclamped).
+    fn row_at(&self, y: f32) -> i32 {
+        ((y - self.bounds.y - PAD - self.sub) / self.line_h).floor() as i32
+    }
+
+    /// The view's place in the scrollback (D-1797339683): px from the
+    /// scrollback's top to the view's.
+    fn pos(&self) -> f32 {
         let term = self.session.term.lock();
         let grid = term.grid();
-        let history = grid.history_size() as f32 * self.line_h;
-        let up = grid.display_offset() as f32 * self.line_h;
-        Geometry {
-            view: self.bounds,
-            content: (self.bounds.w, self.bounds.h + history),
-            offset: (0.0, history - up),
-        }
+        let lines = grid.history_size() - grid.display_offset();
+        lines as f32 * self.line_h - self.sub
     }
 
-    /// Scroll so the view's top is `y` into the scrollback (whole lines).
-    fn scroll_to(&mut self, y: f32) {
+    /// Put the view's top `y` px into the scrollback (clamped, whole
+    /// device pixels): the whole lines go to alacritty's display offset,
+    /// the rest to `sub`. Returns how far it moved.
+    fn set_pos(&mut self, y: f32) -> f32 {
+        let before = self.pos();
+        let s = self.device_scale();
+        // In device pixels, where a line is a whole number of them.
+        let line = (self.line_h * s).round().max(1.0) as i64;
         let mut term = self.session.term.lock();
-        let history = term.grid().history_size() as i32;
-        let want = history - (y / self.line_h).round() as i32;
+        let history = term.grid().history_size() as i64;
+        let y = ((y.max(0.0) * s).round() as i64).min(history * line);
+        // The lines above the top row, and how much of the one above it
+        // shows.
+        let above = (y + line - 1) / line;
+        let sub = above * line - y;
+        let want = (history - above) as i32;
         let now = term.grid().display_offset() as i32;
         if want != now {
             term.scroll_display(Scroll::Delta(want - now));
         }
+        drop(term);
+        self.sub = sub as f32 / s;
+        self.pos() - before
     }
 
-    fn row_rect(&self, row: usize) -> Rect {
+    /// Scroll by `d` px (down the scrollback: positive), as a scroll view
+    /// does (D-1797339683): what's drawn moves (`scroll_rect`) and only
+    /// the exposed strip and the bar's column repaint. Returns how far it
+    /// moved.
+    fn scroll_by(&mut self, cx: &mut EventCx, d: f32) -> f32 {
+        // What's waiting to repaint does so where it is, then moves with
+        // the pixels; the ⌘-hovered link's row would move from under the
+        // mouse. Clear of the bar's column, which repaints whole below: a
+        // row meeting it would merge into one rect over everything.
+        let column = self.bar_column();
+        let beside = |r: Rect| Rect::new(r.x, r.y, (column.x - r.x).max(0.0), r.h);
+        for r in self.damage() {
+            cx.set_needs_display_in(beside(r));
+        }
+        if let Some((row, ..)) = self.hover_link.take() {
+            cx.set_needs_display_in(beside(self.row_rect(row)));
+        }
+        let moved = self.set_pos(self.pos() + d);
+        if moved == 0.0 {
+            return 0.0;
+        }
+        // alacritty counts a new display offset as everything changed: the
+        // blit carries what's drawn instead.
+        let mut term = self.session.term.lock();
+        term.reset_damage();
+        let grid = term.grid();
+        self.bar_drawn = (grid.history_size(), grid.display_offset());
+        drop(term);
+        let area = self.rows_rect();
+        // Clear of the bar's column too, which repaints on its own.
+        let blit = Rect::new(area.x, area.y, (column.x - area.x).max(0.0), area.h);
+        cx.scroll_rect(blit, 0.0, -moved);
+        self.bars.wake_v();
+        cx.set_needs_display_in(column);
+        moved
+    }
+
+    /// The scrollbar's column, at the right edge.
+    fn bar_column(&self) -> Rect {
         let b = self.bounds;
-        Rect::new(b.x, b.y + PAD + row as f32 * self.line_h, b.w, self.line_h)
+        Rect::new(b.x + (b.w - BAR).max(0.0), b.y, BAR.min(b.w), b.h)
+    }
+
+    /// The view onto the scrollback, for the scrollbar: the history above
+    /// the screen, the view's top `pos` px into it.
+    fn geometry(&self) -> Geometry {
+        let history = self.session.history_size() as f32 * self.line_h;
+        Geometry {
+            view: self.bounds,
+            content: (self.bounds.w, self.bounds.h + history),
+            offset: (0.0, self.pos()),
+        }
+    }
+
+    fn row_rect(&self, row: i32) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, self.row_y(row), b.w, self.line_h)
     }
 
     /// Open a link: the system for web addresses, the editor for files.
@@ -1738,7 +1883,7 @@ impl TerminalView {
     fn report(&self, button: u8, pos: (f32, f32), pressed: bool) {
         let sgr = self.mode().contains(TermMode::SGR_MOUSE);
         self.session
-            .write(mouse_report(sgr, button, self.cell_at(pos), pressed));
+            .write(mouse_report(sgr, button, self.screen_cell_at(pos), pressed));
     }
 
     /// After a wake: take the shell's output. Returns the rects to repaint
@@ -1754,21 +1899,26 @@ impl TerminalView {
 
     /// The rows the terminal says changed, as rects, and reset its damage.
     fn damage(&mut self) -> Vec<Rect> {
+        let full = std::mem::take(&mut self.repaint);
         let mut term = self.session.term.lock();
+        let rows = self.session.size.rows as i32;
         let rects = match term.damage() {
+            _ if full => vec![self.bounds],
             TermDamage::Full => vec![self.bounds],
             TermDamage::Partial(lines) => {
                 let b = self.bounds;
-                lines
-                    .map(|d| {
-                        Rect::new(
-                            b.x,
-                            b.y + PAD + d.line as f32 * self.line_h,
-                            b.w,
-                            self.line_h,
-                        )
-                    })
-                    .collect()
+                let top = b.y + PAD + self.sub;
+                let mut rects: Vec<Rect> = lines
+                    .map(|d| Rect::new(b.x, top + d.line as f32 * self.line_h, b.w, self.line_h))
+                    .collect();
+                // alacritty tells only of the rows at its display offset:
+                // scrolled up, the screen's lines below them (part shown
+                // under the last row) may have changed too.
+                if !rects.is_empty() && term.grid().display_offset() > 0 {
+                    let y = top + rows as f32 * self.line_h;
+                    rects.push(Rect::new(b.x, y, b.w, (b.y + b.h - y).max(0.0)));
+                }
+                rects
             }
         };
         // Output scrolled into the history (no rows change while scrolled
@@ -1805,6 +1955,7 @@ impl TerminalView {
         self.blink_epoch = std::time::Instant::now();
         self.note_input(&bytes);
         self.session.term.lock().scroll_display(Scroll::Bottom);
+        self.jumped();
         self.session.write(bytes);
     }
 
@@ -1895,16 +2046,18 @@ impl TerminalView {
     fn point_at(&self, pos: (f32, f32)) -> (Point, Side) {
         let term = self.session.term.lock();
         let x = (pos.0 - self.bounds.x - PAD).max(0.0) / self.char_w;
-        let row = ((pos.1 - self.bounds.y - PAD).max(0.0) / self.line_h) as usize;
-        let row = row.min(self.session.size.rows.saturating_sub(1));
         let col = (x as usize).min(self.session.size.cols.saturating_sub(1));
         let side = if x.fract() < 0.5 {
             Side::Left
         } else {
             Side::Right
         };
-        let offset = term.grid().display_offset() as i32;
-        (Point::new(Line(row as i32 - offset), Column(col)), side)
+        // Any line drawn, the one part shown above the top row too.
+        let grid = term.grid();
+        let offset = grid.display_offset() as i32;
+        let line =
+            (self.row_at(pos.1) - offset).clamp(grid.topmost_line().0, grid.bottommost_line().0);
+        (Point::new(Line(line), Column(col)), side)
     }
 
     /// Fit the grid to the widget.
@@ -2027,16 +2180,26 @@ impl Widget for TerminalView {
         self.focused = focused;
         // A command the IDE can run (S21), underlined.
         let ide_command = if focused { self.ide_command() } else { None };
-        // Command blocks' marks on screen (S21), before the grid's lock.
-        let marks = if self.options.separators {
-            self.session.mark_rows()
-        } else {
-            Vec::new()
-        };
+        // Where the rows go (D-1797339683): alacritty's display offset in
+        // whole lines, and `sub` px more of the line above the top row.
         let term = self.session.term.lock();
         let content = term.renderable_content();
+        let grid = term.grid();
         let offset = content.display_offset as i32;
-        let (cols, rows) = (self.session.size.cols, self.session.size.rows);
+        let history = grid.history_size() as i32;
+        if offset >= history || self.sub >= self.line_h {
+            self.sub = 0.0;
+        }
+        let lh = self.line_h;
+        let top = b.y + PAD + self.sub;
+        let area = Rect::new(b.x, b.y + PAD, b.w, (b.h - PAD).max(0.0));
+        let (cols, rows) = (grid.columns(), self.session.size.rows);
+        // The view rows drawn: from the one part shown above the top row,
+        // to the last line there is or the bottom edge, whichever's first.
+        let first: i32 = if self.sub > 0.0 { -1 } else { 0 };
+        let below = ((b.y + b.h - top) / lh).ceil() as i32;
+        let last = (below - 1).min(rows as i32 - 1 + offset);
+        let count = (last - first + 1).max(0) as usize;
         let selection = content.selection;
         let cursor = content.cursor;
         let colors = content.colors;
@@ -2044,65 +2207,83 @@ impl Widget for TerminalView {
         // ranges.
         // Matches are kept by their lines' ids (D-855), so they move with
         // the text as output scrolls it, until the next search.
-        let mut found: Vec<Vec<(usize, usize)>> = vec![Vec::new(); rows];
-        if !self.search.is_empty() {
-            let base = self.session.line_base(term.grid());
-            let first = base - offset as i64;
-            let last = first + rows as i64 - 1;
-            let from = self.search.partition_point(|f| f.end.line < first);
+        let mut found: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
+        if !self.search.is_empty() && count > 0 {
+            let base = self.session.line_base(grid);
+            let first_id = base - offset as i64 + first as i64;
+            let last_id = first_id + count as i64 - 1;
+            let from = self.search.partition_point(|f| f.end.line < first_id);
             for f in self.search[from..]
                 .iter()
-                .take_while(|f| f.start.line <= last)
+                .take_while(|f| f.start.line <= last_id)
             {
-                for line in f.start.line.max(first)..=f.end.line.min(last) {
+                for line in f.start.line.max(first_id)..=f.end.line.min(last_id) {
                     let a = if line == f.start.line { f.start.col } else { 0 };
                     let b = if line == f.end.line {
                         f.end.col
                     } else {
                         cols.saturating_sub(1)
                     };
-                    found[(line - first) as usize].push((a, b));
+                    found[(line - first_id) as usize].push((a, b));
                 }
             }
         }
-        // Rows of (char, fg, bg, flags), from the display iterator.
-        let mut grid: Vec<Vec<CellDraw>> = vec![Vec::with_capacity(cols); rows];
-        for cell in content.display_iter {
-            let row = (cell.point.line.0 + offset) as usize;
-            if row >= rows {
+        // Rows of (char, fg, bg, flags), for the rows this frame repaints
+        // (the rest are left as drawn).
+        let mut cells_of: Vec<Vec<CellDraw>> = vec![Vec::new(); count];
+        for (i, cells) in cells_of.iter_mut().enumerate() {
+            let r = first + i as i32;
+            if !cx.scene.shows(Rect::new(b.x, top + r as f32 * lh, b.w, lh)) {
                 continue;
             }
-            let mut fg = resolve(cell.fg, colors);
-            let mut bg = resolve(cell.bg, colors);
-            if cell.flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-                fg = fg.or(Some(theme::BG.get()));
-                bg = bg.or(Some(FOREGROUND.get()));
+            let line = Line(r - offset);
+            let row = &grid[line];
+            cells.reserve(cols);
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                let point = Point::new(line, Column(col));
+                let mut fg = resolve(cell.fg, colors);
+                let mut bg = resolve(cell.bg, colors);
+                if cell.flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                    fg = fg.or(Some(theme::BG.get()));
+                    bg = bg.or(Some(FOREGROUND.get()));
+                }
+                if found[i].iter().any(|&(a, b)| a <= col && col <= b) {
+                    bg = Some(theme::SEARCH_MATCH.get());
+                }
+                if selection.is_some_and(|r| r.contains(point)) {
+                    bg = Some(theme::SELECTION.get());
+                }
+                // A tab's first cell holds `\t` (so copying keeps the tab,
+                // alacritty's way): it draws as space, not a missing glyph.
+                let c = if cell.flags.contains(Flags::HIDDEN) || cell.c == '\t' {
+                    ' '
+                } else {
+                    cell.c
+                };
+                cells.push((c, fg, bg, cell.flags));
             }
-            let col = cell.point.column.0;
-            if found[row].iter().any(|&(a, b)| a <= col && col <= b) {
-                bg = Some(theme::SEARCH_MATCH.get());
-            }
-            if selection.is_some_and(|r| r.contains(cell.point)) {
-                bg = Some(theme::SELECTION.get());
-            }
-            // A tab's first cell holds `\t` (so copying keeps the tab,
-            // alacritty's way): it draws as space, not a missing glyph.
-            let c = if cell.flags.contains(Flags::HIDDEN) || cell.c == '\t' {
-                ' '
-            } else {
-                cell.c
-            };
-            grid[row].push((c, fg, bg, cell.flags));
         }
         drop(term);
-        self.rows.resize_with(rows, || None);
+        // Command blocks' marks on the rows drawn (S21).
+        let marks = if self.options.separators {
+            self.session.mark_rows_in(first..last + 1)
+        } else {
+            Vec::new()
+        };
+        self.rows.resize_with(count, || None);
+        self.rows.truncate(count);
         let x0 = ((b.x + PAD) * s).round() / s;
-        for (r, cells) in grid.iter().enumerate() {
-            let y = b.y + PAD + r as f32 * self.line_h;
+        // Nothing drawn over the top margin: a row part scrolled out of
+        // view slides under it.
+        cx.scene.push_clip(area);
+        for (i, cells) in cells_of.iter().enumerate() {
+            let r = first + i as i32;
+            let y = top + r as f32 * lh;
             // Backgrounds, merged into runs of one colour.
             let mut run: Option<(usize, Color)> = None;
-            for (i, cell) in cells
+            for (k, cell) in cells
                 .iter()
                 .chain([&(' ', None, None, Flags::empty())])
                 .enumerate()
@@ -2115,12 +2296,12 @@ impl Widget for TerminalView {
                             let r = Rect::new(
                                 x0 + start as f32 * self.char_w,
                                 y,
-                                (i - start) as f32 * self.char_w,
+                                (k - start) as f32 * self.char_w,
                                 self.line_h,
                             );
                             cx.scene.quad(Quad::fill(r, c));
                         }
-                        run = bg.map(|c| (i, c));
+                        run = bg.map(|c| (k, c));
                     }
                 }
             }
@@ -2173,14 +2354,29 @@ impl Widget for TerminalView {
                 }
                 h.finish()
             };
-            if self.rows[r].as_ref().is_none_or(|row| row.key != key) {
-                let mut line =
-                    cx.text
-                        .shape_line_styled(&text, &spans, FOREGROUND.get(), &self.style, s);
-                line.widen_cells(self.cell_w, self.extra_w);
-                self.rows[r] = Some(Row { key, line });
+            // Shaped already, here or on another row (a scroll moved it):
+            // taken from there, what was here kept for that row's text.
+            if self.rows[i].as_ref().is_none_or(|row| row.key != key) {
+                match self
+                    .rows
+                    .iter()
+                    .position(|row| row.as_ref().is_some_and(|row| row.key == key))
+                {
+                    Some(j) => self.rows.swap(i, j),
+                    None => {
+                        let mut line = cx.text.shape_line_styled(
+                            &text,
+                            &spans,
+                            FOREGROUND.get(),
+                            &self.style,
+                            s,
+                        );
+                        line.widen_cells(self.cell_w, self.extra_w);
+                        self.rows[i] = Some(Row { key, line });
+                    }
+                }
             }
-            if let Some(row) = &self.rows[r] {
+            if let Some(row) = &self.rows[i] {
                 // Every row's baseline at the same place in its cell, even a
                 // row whose fallback glyphs (prompt icons) make it taller.
                 let top = y + self.baseline - row.line.baseline / s;
@@ -2191,10 +2387,10 @@ impl Widget for TerminalView {
                 cx.scene.pop_clip();
             }
         }
-        if let Some((text, row, col)) = ide_command {
+        if let Some((text, row, col)) = ide_command.filter(|c| (first..=last).contains(&c.1)) {
             let room = self.session.size.cols.saturating_sub(col);
             let cols = text.trim_end().chars().count().min(room);
-            let y = ((b.y + PAD + (row + 1) as f32 * self.line_h) * s).round() / s - 1.0 / s;
+            let y = ((top + (row + 1) as f32 * lh) * s).round() / s - 1.0 / s;
             let x = ((b.x + PAD) * s).round() / s + col as f32 * self.char_w;
             cx.scene.quad(Quad::fill(
                 Rect::new(x, y, cols as f32 * self.char_w, (1.0 / s).max(1.0)),
@@ -2206,7 +2402,7 @@ impl Widget for TerminalView {
         for (r, exit) in marks {
             // The first prompt (no command before it): no line.
             let Some(exit) = exit else { continue };
-            let y = ((b.y + PAD + r as f32 * self.line_h) * s).round() / s;
+            let y = ((top + r as f32 * lh) * s).round() / s;
             let color = match exit {
                 code if code != 0 => theme::ERROR.get().with_alpha(0.7),
                 _ => theme::SEPARATOR.get(),
@@ -2218,9 +2414,9 @@ impl Widget for TerminalView {
         }
         // The ⌘-hovered link, underlined.
         if let Some((row, cols, _)) = &self.hover_link
-            && *row < rows
+            && (first..=last).contains(row)
         {
-            let y = b.y + PAD + *row as f32 * self.line_h + self.baseline + 2.0;
+            let y = top + *row as f32 * lh + self.baseline + 2.0;
             let r = Rect::new(
                 x0 + cols.start as f32 * self.char_w,
                 (y * s).round() / s,
@@ -2232,22 +2428,23 @@ impl Widget for TerminalView {
         // The cursor, unless scrolled away or hidden; blinking while focused
         // (timed redraws of its cell only).
         let row = cursor.point.line.0 + offset;
+        let shown = (first..=last).contains(&row);
         let visible = if focused {
             let elapsed = self.blink_epoch.elapsed();
             let phase = elapsed.as_millis() / BLINK.as_millis();
-            if row >= 0 && (row as usize) < rows {
+            if shown {
                 let next = self.blink_epoch + BLINK * (phase as u32 + 1);
                 let x = x0 + cursor.point.column.0 as f32 * self.char_w;
-                let y = b.y + PAD + row as f32 * self.line_h;
+                let y = top + row as f32 * lh;
                 cx.set_needs_display_in_at(Rect::new(x, y, self.char_w, self.line_h), next);
             }
             phase.is_multiple_of(2)
         } else {
             true
         };
-        if visible && cursor.shape != CursorShape::Hidden && row >= 0 && (row as usize) < rows {
+        if visible && cursor.shape != CursorShape::Hidden && shown {
             let x = x0 + cursor.point.column.0 as f32 * self.char_w;
-            let y = b.y + PAD + row as f32 * self.line_h;
+            let y = top + row as f32 * lh;
             let r = Rect::new(x, y, self.char_w, self.line_h);
             let caret = theme::CARET;
             match (cursor.shape, focused) {
@@ -2273,17 +2470,98 @@ impl Widget for TerminalView {
                 }
             }
         }
+        cx.scene.pop_clip();
         let g = self.geometry();
         self.bars.draw(cx.scene, &g);
         // Its column repaints when the bar hides (D-240).
         if let Some(at) = self.bars.v_hides_at(&g) {
-            let b = self.bounds;
-            let col = Rect::new(b.x + (b.w - BAR).max(0.0), b.y, BAR.min(b.w), b.h);
-            cx.set_needs_display_in_at(col, at);
+            cx.set_needs_display_in_at(self.bar_column(), at);
         }
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let handled = self.handle_event(cx, event);
+        self.repaint_if_asked(cx);
+        handled
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let handled = self.handle_action(cx, action);
+        self.repaint_if_asked(cx);
+        handled
+    }
+
+    /// A wheel's glide (D-140), a frame's step at a time.
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let d = self
+            .wheel_rest
+            .take(self.momentum.step_at(dt, oxide_ui::anim::WHEEL_RATE));
+        if d != 0.0 {
+            let moved = self.scroll_by(cx, d);
+            self.wheel_rest.keep(d, moved);
+        }
+        self.momentum.velocity != 0.0
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::COPY,
+            actions::PASTE,
+            actions::SELECT_ALL,
+            actions::MOVE_TO_BEGINNING_OF_DOCUMENT,
+            actions::MOVE_TO_END_OF_DOCUMENT,
+        ]
+        .contains(action)
+            || self.action_bytes(action).is_some()
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        self.bars.hit(&self.geometry(), pos)
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        true
+    }
+
+    fn claims_keystroke(&self, keystroke: &oxide_ui::kit::Keystroke, actions: &[Action]) -> bool {
+        claims(&self.options, keystroke, actions)
+    }
+
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        let term = self.session.term.lock();
+        let c = term.grid().cursor.point;
+        let row = c.line.0 + term.grid().display_offset() as i32;
+        drop(term);
+        Some(Rect::new(
+            self.bounds.x + PAD + c.column.0 as f32 * self.char_w,
+            self.row_y(row),
+            self.char_w,
+            self.line_h,
+        ))
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Terminal);
+        cx.node.set_label(self.session.title.as_str());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+impl TerminalView {
+    /// What changed every row without alacritty knowing (the part-line
+    /// offset gone back to a whole line) repaints it all.
+    fn repaint_if_asked(&mut self, cx: &mut EventCx) {
+        if std::mem::take(&mut self.repaint) {
+            cx.set_needs_display();
+        }
+    }
+
+    fn handle_event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::Ime(Ime::Commit(text)) => {
                 self.send(text.as_bytes().to_vec());
@@ -2397,16 +2675,16 @@ impl Widget for TerminalView {
                 }
                 true
             }
-            Event::Scroll { dy, .. } => {
+            Event::Scroll { dy, precise, .. } => {
                 let mode = self.mode();
-                self.scroll_acc += dy / self.line_h;
-                let lines = self.scroll_acc.trunc() as i32;
-                self.scroll_acc -= lines as f32;
-                if lines == 0 {
-                    return true;
-                }
                 if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL)
                 {
+                    self.scroll_acc += dy / self.line_h;
+                    let lines = self.scroll_acc.trunc() as i32;
+                    self.scroll_acc -= lines as f32;
+                    if lines == 0 {
+                        return true;
+                    }
                     // Full-screen programs (less, vim): arrows.
                     let key = if lines > 0 { "B" } else { "A" };
                     let seq = if mode.contains(TermMode::APP_CURSOR) {
@@ -2416,36 +2694,36 @@ impl Widget for TerminalView {
                     };
                     self.session
                         .write(seq.repeat(lines.unsigned_abs() as usize).into_bytes());
+                } else if *precise {
+                    // A trackpad: by the pixel, as a scroll view
+                    // (D-1797339683).
+                    self.momentum.velocity = 0.0;
+                    self.scroll_by(cx, *dy);
                 } else {
-                    self.session
-                        .term
-                        .lock()
-                        .scroll_display(Scroll::Delta(-lines));
-                    for r in self.damage() {
-                        cx.set_needs_display_in(r);
-                    }
-                    cx.set_needs_display();
+                    // A wheel's notch glides (D-140), as a scroll view's.
+                    self.momentum.wheel(*dy);
+                    cx.request_animation();
                 }
                 true
             }
             // The scrollbar: grab its thumb, or page (D-187).
             Event::MouseDown { pos, .. } if self.bars.hit(&self.geometry(), *pos) => {
                 let g = self.geometry();
+                self.momentum.velocity = 0.0;
                 if let Some((_, y)) = self.bars.press(&g, *pos) {
-                    self.scroll_to(y);
+                    self.scroll_by(cx, y - self.pos());
                 }
-                cx.set_needs_display();
+                cx.set_needs_display_in(self.bar_column());
                 true
             }
             Event::MouseDragged { pos } if self.bars.dragging() => {
                 if let Some((_, y)) = self.bars.drag(&self.geometry(), *pos) {
-                    self.scroll_to(y);
-                    cx.set_needs_display();
+                    self.scroll_by(cx, y - self.pos());
                 }
                 true
             }
             Event::MouseUp { .. } if self.bars.release() => {
-                cx.set_needs_display();
+                cx.set_needs_display_in(self.bar_column());
                 true
             }
             Event::MouseDown {
@@ -2554,7 +2832,7 @@ impl Widget for TerminalView {
         }
     }
 
-    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+    fn handle_action(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if *action == actions::COPY {
             let text = self.session.term.lock().selection_to_string();
             if let (Some(t), Some(cb)) = (text, &mut self.clipboard) {
@@ -2588,6 +2866,7 @@ impl Widget for TerminalView {
                 Scroll::Bottom
             };
             self.session.term.lock().scroll_display(to);
+            self.jumped();
             cx.set_needs_display();
             return true;
         }
@@ -2599,52 +2878,6 @@ impl Widget for TerminalView {
             None => false,
         }
     }
-
-    fn validate(&self, action: &Action) -> bool {
-        [
-            actions::COPY,
-            actions::PASTE,
-            actions::SELECT_ALL,
-            actions::MOVE_TO_BEGINNING_OF_DOCUMENT,
-            actions::MOVE_TO_END_OF_DOCUMENT,
-        ]
-        .contains(action)
-            || self.action_bytes(action).is_some()
-    }
-
-    fn accepts_focus(&self) -> bool {
-        true
-    }
-
-    fn claims(&self, pos: (f32, f32)) -> bool {
-        self.bars.hit(&self.geometry(), pos)
-    }
-
-    fn accepts_text_input(&self) -> bool {
-        true
-    }
-
-    fn claims_keystroke(&self, keystroke: &oxide_ui::kit::Keystroke, actions: &[Action]) -> bool {
-        claims(&self.options, keystroke, actions)
-    }
-
-    fn ime_cursor_rect(&self) -> Option<Rect> {
-        let term = self.session.term.lock();
-        let c = term.grid().cursor.point;
-        Some(Rect::new(
-            self.bounds.x + PAD + c.column.0 as f32 * self.char_w,
-            self.bounds.y + PAD + c.line.0 as f32 * self.line_h,
-            self.char_w,
-            self.line_h,
-        ))
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Terminal);
-        cx.node.set_label(self.session.title.as_str());
-    }
-
-    oxide_ui::impl_as_any!();
 }
 
 #[cfg(test)]
@@ -2910,7 +3143,7 @@ mod tests {
         while found.is_none() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
             v.session.drain();
-            found = (0..v.session.size.rows).find_map(|r| {
+            found = (0..v.session.size.rows as i32).find_map(|r| {
                 let text: String = v.row_chars(r).into_iter().collect();
                 (text.starts_with("LINK")).then_some((r, text))
             });
@@ -3090,6 +3323,110 @@ mod tests {
             Arc::new(|| {}),
         )
         .expect("spawn")
+    }
+
+    /// D-1797339683: the view's place is whole lines (alacritty's display
+    /// offset) and a part of one (`sub`, whole device pixels), and the
+    /// mouse finds the line part shown above the top row.
+    #[test]
+    fn the_view_scrolls_by_the_pixel() {
+        let mut v = TerminalView::new(quiet_session());
+        v.bounds = Rect::new(0.0, 0.0, 400.0, 10.0 * v.line_h + 2.0 * PAD);
+        v.fit();
+        for i in 0..100 {
+            v.session.print(&format!("line {i}\r\n"));
+        }
+        let history = v.session.history_size() as f32;
+        assert!(history > 50.0);
+        let lh = v.line_h;
+        let offset = |v: &TerminalView| v.session.term.lock().grid().display_offset();
+        let bottom = history * lh;
+        assert_eq!(v.pos(), bottom);
+        // 5 px up: the line above the screen shows 5 px of itself.
+        assert_eq!(v.set_pos(bottom - 5.0), -5.0);
+        assert_eq!((offset(&v), v.sub), (0, 5.0));
+        assert_eq!(v.row_y(-1), PAD + 5.0 - lh);
+        let (point, _) = v.point_at((20.0, PAD + 2.0));
+        assert_eq!(point.line, Line(-1), "the part row's line");
+        let (point, _) = v.point_at((20.0, PAD + 6.0));
+        assert_eq!(point.line, Line(0));
+        // A whole line up: alacritty's offset, nothing part shown.
+        v.set_pos(bottom - lh);
+        assert_eq!((offset(&v), v.sub), (1, 0.0));
+        v.set_pos(bottom - 2.5 * lh);
+        assert_eq!((offset(&v), v.sub), (2, lh / 2.0));
+        assert_eq!(v.pos(), bottom - 2.5 * lh);
+        // Clamped at both ends, nothing part shown above the top.
+        v.set_pos(-100.0);
+        assert_eq!((offset(&v) as f32, v.sub, v.pos()), (history, 0.0, 0.0));
+        v.set_pos(1e9);
+        assert_eq!((offset(&v), v.sub, v.pos()), (0, 0.0, bottom));
+        // Snapped to device pixels: at 2×, half a logical pixel.
+        v.scale = 2.0;
+        v.set_pos(bottom - 0.3);
+        assert_eq!(v.sub, 0.5);
+        // Typing goes back to the bottom, the part line gone (and all
+        // of it repainted).
+        v.send(Vec::new());
+        assert_eq!((offset(&v), v.sub), (0, 0.0));
+        assert!(v.damage().contains(&v.bounds));
+    }
+
+    /// D-1797339683: a trackpad's scroll moves what's drawn (a blit) and
+    /// repaints only the strip it exposes and the bar's column, not the
+    /// view; a wheel's notch glides over frames.
+    #[test]
+    fn a_scroll_blits_and_repaints_only_the_exposed_strip() {
+        use oxide_ui::kit::widgets::Panel;
+        use oxide_ui::kit::{WidgetTree, taffy};
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style {
+            size: taffy::Size {
+                width: taffy::Dimension::percent(1.0),
+                height: taffy::Dimension::percent(1.0),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TerminalView::new(quiet_session()));
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((600.0, 400.0), 2.0, &mut text);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut text)
+        };
+        frame(&mut tree);
+        let v = tree.get_mut_quiet::<TerminalView>(id).unwrap();
+        for i in 0..200 {
+            v.session.print(&format!("line {i}\r\n"));
+        }
+        let _ = v.damage();
+        tree.invalidate_all();
+        frame(&mut tree);
+        let _ = tree.take_blits();
+        assert!(tree.scroll((100.0, 100.0), 0.0, -3.0, true));
+        let damage = frame(&mut tree).expect("a partial frame");
+        let blits = tree.take_blits();
+        assert_eq!(blits.len(), 1);
+        assert_eq!(blits[0].dy, 3.0);
+        let area: f32 = damage.iter().map(|r| r.w * r.h).sum();
+        assert!(
+            area < 600.0 * 400.0 * 0.1,
+            "repainted {area} px² of {damage:?}"
+        );
+        let v = tree.get_mut_quiet::<TerminalView>(id).unwrap();
+        assert_eq!(v.sub, 3.0);
+        // A wheel's notch: nothing at once, then it glides.
+        let before = v.pos();
+        assert!(tree.scroll((100.0, 100.0), 0.0, -40.0, false));
+        let mut frames = 0;
+        while tree.update(1.0 / 120.0) {
+            frames += 1;
+        }
+        let v = tree.get_mut_quiet::<TerminalView>(id).unwrap();
+        assert!(frames > 5, "glided over {frames} frames");
+        assert!(v.pos() < before - 40.0, "went up {}", before - v.pos());
     }
 
     /// D-855: the command line's start is kept by its line's id: it holds

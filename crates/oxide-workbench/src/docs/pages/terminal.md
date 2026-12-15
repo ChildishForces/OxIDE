@@ -137,7 +137,7 @@ Typing scrolls back down to the prompt if you'd scrolled up.
 | Copy the selection | {{keys:copy}} |
 | Paste | {{keys:paste}} (bracketed paste, for programs that ask for it) |
 | Select everything | {{keys:selectAll}} |
-| Scroll | The mouse wheel or trackpad |
+| Scroll | The mouse wheel or trackpad (smoothly, pixel by pixel, as in the editor), or drag the scrollbar |
 | Jump to the top or bottom of the scrollback | {{keys:moveToBeginningOfDocument}} / {{keys:moveToEndOfDocument}} |
 
 The terminal keeps 10,000 lines of scrollback per session.

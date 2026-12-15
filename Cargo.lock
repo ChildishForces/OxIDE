@@ -8383,6 +8383,9 @@ dependencies = [
  "libc",
  "oxide-render",
  "oxide-ui",
+ "png",
+ "pollster",
+ "wgpu 30.0.2",
  "winit",
 ]
 
