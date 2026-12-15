@@ -1,0 +1,53 @@
+// OxIDE Companion's build settings. No signing identity, team, profile or
+// App Store Connect credential is kept in the repository (D-1797172324):
+// set DEVELOPMENT_TEAM in Config/Local.xcconfig (ignored by git) to build
+// for a device, e.g.
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//
+// The simulator needs none.
+
+PRODUCT_NAME = OxideCompanion
+// The maintainer's choice (D-1797266561).
+PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide.dev
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+TARGETED_DEVICE_FAMILY = 1
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+// The Rust core is built for arm64 only (devices, and the simulator on
+// Apple silicon).
+ARCHS = arm64
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64
+
+// The Rust core: `cargo xtask ios-core` (the first build phase) writes
+// it as an XCFramework. Its slice for the platform is linked by path, not
+// through the Frameworks phase: Xcode copies an XCFramework's library
+// before any build phase runs, so it would link the previous build's.
+OXIDE_CORE = $(PROJECT_DIR)/Generated/OxideCompanionCore.xcframework
+OXIDE_CORE_SLICE[sdk=iphoneos*] = ios-arm64
+OXIDE_CORE_SLICE[sdk=iphonesimulator*] = ios-arm64-simulator
+OTHER_LDFLAGS = $(inherited) $(OXIDE_CORE)/$(OXIDE_CORE_SLICE)/liboxide_companion_client.a
+SWIFT_INCLUDE_PATHS = $(inherited) $(OXIDE_CORE)/$(OXIDE_CORE_SLICE)/Headers/oxide_companion_clientFFI
+
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = OxIDE
+INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+INFOPLIST_KEY_NSCameraUsageDescription = Scans the pairing code OxIDE shows on your Mac.
+INFOPLIST_KEY_NSFaceIDUsageDescription = Unlocks the app, and confirms each answer, prompt and stop you send to your Mac.
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = Connects to OxIDE on your Mac over your network.
+
+#include? "Local.xcconfig"

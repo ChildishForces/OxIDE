@@ -156,6 +156,12 @@ fn project_dir_in(dir: &Path, root: &Path) -> PathBuf {
         .join(format!("{:016x}", fnv(&root.to_string_lossy())))
 }
 
+/// A project's stable key: its folder's FNV hash, as its folder in the
+/// app's data is named (the mobile companion's project id, ADR 0026).
+pub fn project_key(root: &Path) -> String {
+    format!("{:016x}", fnv(&root.to_string_lossy()))
+}
+
 /// A project's own folder in the app's data (its workspace, its index).
 pub fn project_dir(root: &Path) -> Option<PathBuf> {
     Some(project_dir_in(&data_dir()?, root))

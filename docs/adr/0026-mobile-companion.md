@@ -101,7 +101,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 
 **Never from the phone, whatever its scopes:** Bypass, or any mode that isn't known to keep permission prompts, the IDE's tools, the terminal, file reads or writes beyond what the transcript already shows, run configurations, settings, pairing other devices, changing its own scopes. **Nor driving a session that's already in such a mode:** if the user set Bypass on the Mac, a phone's prompt or answer to that session is refused (`not_allowed`), because a prompt to it would run tools with no approvals. The bridge checks the session's mode **when it hands the act to the agent**, after any queueing, not when the phone signed it or from the mode picker, and the phone shows the session as not controllable while it's in that mode. **Which modes keep approvals is an allowlist in each agent's crate** (a field of `agents::AgentContribution`, D-690): the mode ids, as the agent reports them over ACP, that still ask before running tools. ACP's modes carry only an id, a name and a description, so nothing else can say. A mode the agent's crate doesn't list counts as skipping permissions, so a new or renamed mode fails closed until it's reviewed (D-1797201920).
 
-**User presence:** every `answer`, `prompt`, `modes` and `always` act is signed by a second phone key that the enclave will use only after a fresh biometric check (iOS `.biometryCurrentSet`, Android `setUserAuthenticationRequired` with no timeout), over the act, the session, the request it answers and a nonce from the Mac. The Mac checks that signature as well as the channel. So even a hijacked channel or an unlocked, stolen phone can't approve anything, and adding a fingerprint to the phone invalidates the key (the device re-pairs).
+**User presence:** every `answer`, `prompt`, `modes` and `always` act is signed by a second phone key that the enclave will use only after a fresh biometric check (iOS `.biometryCurrentSet`, Android `setUserAuthenticationRequired` with no timeout), over the act, the session, the request it answers and a nonce from the Mac. The Mac checks that signature as well as the channel. So even a hijacked channel or an unlocked, stolen phone can't approve anything, and adding a fingerprint to the phone invalidates the key (the device re-pairs). **Since D-1797295529** the iOS app signs acts with the biometric check it made at launch, which lasts until the app quits; the key is unchanged, and the Mac checks every act as before.
 
 - **For:** the phone can do what it's for, and nothing that widens the agent's power beyond what the user grants one card at a time.
 - **Against:** a Face ID glance per approval; the maintainers may find it too strict for prompts (it can be relaxed to "within the last N minutes" per device, off by default).
@@ -178,7 +178,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 ### On the phone
 
-- **App lock:** biometrics to open the app; a privacy cover in the app switcher; screenshots allowed but not of the pairing screen.
+- **App lock:** biometrics to open the app, once per launch (D-1797295529); a privacy cover in the app switcher; screenshots allowed but not of the pairing screen.
 - **Content is untrusted (T7):** Markdown is drawn without loading remote images or HTML; a link shows its full URL and asks before opening; code and diffs are text. Nothing in a transcript can trigger an act.
 - **Cache:** transcripts kept only in the app's protected storage (iOS Data Protection Complete, Android's encrypted storage), erased on revocation (the revoked connection's notice, above) or sign-out, and after 30 days without reaching that Mac (checked before anything cached is shown; erasure needs the app to run).
 
@@ -200,7 +200,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 ## Risks and open questions
 
-- **The phone's biometric key on every approval** may prove too strict in daily use; measure it with the maintainer before relaxing it.
+- **The phone's biometric key on every approval** proved too strict in daily use: the maintainer relaxed it to the launch's check (D-1797295529).
 - **Sleeping Macs:** a sleeping Mac answers nothing. Keeping it awake while a session works (a power assertion, as `caffeinate`) is useful but drains a laptop; a setting, off by default.
 - **ACP churn:** the projection depends on ADR 0014's session model, not on ACP's wire format, so the phone protocol survives ACP's changes.
 - **The spike (D-1797173010):** `spikes/companion-spike` connects with rustls's RFC 7250 raw public keys both ways, the phone's signature made by a Secure Enclave key on macOS (median 5.7 ms a connection, 4.6 ms of it the enclave's signature). Two findings:

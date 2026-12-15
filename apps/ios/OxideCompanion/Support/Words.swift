@@ -1,0 +1,89 @@
+// What the core's errors and the Mac's refusals say, in plain words.
+
+import Foundation
+
+extension Error {
+    /// A sentence for the user.
+    var plainWords: String {
+        if let e = self as? CompanionError { return e.plainWords }
+        if let e = self as? KeyFailure { return e.errorDescription ?? "\(e)" }
+        return localizedDescription
+    }
+}
+
+extension CompanionError {
+    var plainWords: String {
+        switch self {
+        case .BadInvite:
+            "That isn't an OxIDE pairing code. On your Mac, open Settings ▸ Tools ▸ Mobile Devices and click Pair a Device."
+        case .Expired:
+            "That pairing code has expired. Start pairing again on your Mac."
+        case .Unreachable(let message):
+            "Couldn't reach your Mac. Check that it's awake, on the same network or VPN, and that Mobile Devices is on. (\(message))"
+        case .WrongMac:
+            "Something answered at your Mac's address, but it isn't the Mac this iPhone paired with. Nothing was sent."
+        case .Protocol(let message):
+            "The connection was closed because of an unexpected message (\(message))."
+        case .Closed(let reason):
+            reason.plainWords
+        case .Revoked:
+            "Your Mac revoked this iPhone's access."
+        case .Key(let message):
+            "This iPhone's key for your Mac can't be used (\(message)). Forget the Mac in Settings and pair again."
+        case .Refused:
+            "Pairing was refused on the Mac."
+        case .Canceled:
+            "Canceled."
+        case .TimedOut:
+            "Your Mac didn't answer in time."
+        }
+    }
+}
+
+extension ByeReason {
+    var plainWords: String {
+        switch self {
+        case .revoked: "Your Mac revoked this iPhone's access."
+        case .turnedOff: "Mobile Devices was turned off on your Mac."
+        case .quitting: "OxIDE quit on your Mac."
+        case .pairingRefused: "Pairing was refused on the Mac."
+        case .protocolError: "Your Mac closed the connection after an unexpected message."
+        case .idle: "The connection was idle for too long."
+        }
+    }
+}
+
+extension Refusal {
+    var plainWords: String {
+        switch self {
+        case .scope(let needed):
+            "This iPhone isn't allowed to \(needed.plainWords). You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
+        case .notAllowed:
+            "OxIDE doesn't take this from a phone. For example, the session may be in a mode that skips approvals."
+        case .badSignature:
+            "Your Mac couldn't verify this iPhone's signature. Pair again."
+        case .staleNonce:
+            "It took too long to confirm. Try again."
+        case .unknownSession:
+            "That session is no longer open on your Mac."
+        case .unknownRequest:
+            "That was already answered, or is no longer waiting."
+        case .rateLimited:
+            "Too many actions too quickly. Wait a moment and try again."
+        case .failed(let message):
+            "Your Mac couldn't do it: \(message)"
+        }
+    }
+}
+
+extension Scope {
+    var plainWords: String {
+        switch self {
+        case .watch: "see sessions"
+        case .answer: "answer cards and questions"
+        case .prompt: "send prompts or stop a turn"
+        case .modes: "change modes"
+        case .always: "allow always"
+        }
+    }
+}

@@ -1,0 +1,37 @@
+[package]
+name = "oxide-companion-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The mobile companion app's shared core: pairing, the session connection and signed acts over oxide-companion-proto, bound to Swift through UniFFI (ADR 0026)"
+
+[lib]
+# `cargo xtask ios-core` builds it as a static library for iOS
+# (`cargo rustc --crate-type staticlib`); here it's a plain library, so
+# the workspace's builds don't link one they don't need.
+crate-type = ["lib"]
+
+[[bin]]
+# The bindings' generator (`cargo xtask ios-core` runs it): UniFFI's own
+# command line, built only with the `bindgen` feature.
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+oxide-companion-proto.workspace = true
+# The same rustls and provider as the protocol crate (D-766, D-767).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+# The transcript cache's file, in the protocol's own JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Swift bindings (ADR 0026, Question 4; MPL-2.0).
+uniffi = "0.33"
+
+[dev-dependencies]
+oxide-companion = { path = "../../crates/oxide-companion" }

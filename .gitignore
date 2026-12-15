@@ -4,3 +4,12 @@
 # Fixture build output
 fixtures/*/target/
 /dist
+
+# The iOS app's build outputs: `cargo xtask ios-core` (the Rust core, its
+# Swift bindings, the notices), signing settings kept local (D-1797172324),
+# and Xcode's per-user state.
+/apps/ios/Generated/
+/apps/ios/Config/Local.xcconfig
+/apps/ios/build/
+xcuserdata/
+*.xcuserstate

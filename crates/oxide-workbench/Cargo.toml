@@ -29,6 +29,11 @@ roxmltree = "0.21"
 # Find in Files' trigram index (ADR 0012).
 oxide-index.workspace = true
 oxide-net.workspace = true
+# The mobile companion (ADR 0026): its Mac side and protocol.
+oxide-companion.workspace = true
+oxide-companion-proto.workspace = true
+# The pairing dialog's QR code.
+qrcode = { version = "0.15", default-features = false }
 # Voice input: the microphone and Whisper (S21, D-939).
 oxide-voice.workspace = true
 # Secrets (S15: hosting accounts' tokens) in the system's store: the macOS

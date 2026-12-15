@@ -1,0 +1,275 @@
+// The transcript's list in UIKit: a collection view whose rows are SwiftUI
+// (`EntryView`, through `UIHostingConfiguration`), with the floating glass
+// composer over its bottom edge (D-1797272482). Scrolling, the keyboard and
+// the bottom edge are UIKit's, which a chat needs to be reliable: the list
+// keeps its bottom while you're there and the transcript grows; it moves
+// in one animation with the keyboard; and a tap that no control takes
+// dismisses the keyboard.
+
+import SwiftUI
+import UIKit
+
+/// A row of the transcript.
+enum ChatRow: Hashable {
+    /// "Saved copy", when the Mac can't be reached.
+    case cached
+    /// "Loading…" or "Nothing saved", when there are no entries.
+    case placeholder(String)
+    case entry(UInt64)
+}
+
+/// The transcript's list and composer, for SwiftUI.
+struct ChatView: UIViewControllerRepresentable {
+    let session: SessionRef
+    let notices: [ChatRow]
+    let entries: [Entry]
+    let app: AppModel
+    /// What a tapped link does (`LinkGuard`'s confirmation).
+    let openURL: OpenURLAction
+
+    func makeUIViewController(context: Context) -> ChatViewController {
+        ChatViewController(session: session, app: app, openURL: openURL)
+    }
+
+    func updateUIViewController(_ controller: ChatViewController, context: Context) {
+        controller.show(notices: notices, entries: entries)
+    }
+}
+
+final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGestureRecognizerDelegate {
+    private let session: SessionRef
+    private let app: AppModel
+    private let openURL: OpenURLAction
+    private let list = ChatCollectionView(frame: .zero, collectionViewLayout: ChatViewController.layout())
+    private var source: UICollectionViewDiffableDataSource<Int, ChatRow>!
+    private var composer: UIHostingController<AnyView>!
+    /// The entries shown, by id, as the rows were last configured.
+    private var entries: [UInt64: Entry] = [:]
+    /// The list is at its bottom, and stays there as it grows. Only the
+    /// user's scrolling changes it.
+    private var pinned = true
+    /// How far the keyboard lifts the composer above the bottom safe area.
+    private var lift: CGFloat = 0
+    private var composerHeight: CGFloat = 0
+    private var shown = false
+
+    init(session: SessionRef, app: AppModel, openURL: OpenURLAction) {
+        self.session = session
+        self.app = app
+        self.openURL = openURL
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a storyboard") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        list.backgroundColor = .clear
+        list.alwaysBounceVertical = true
+        list.keyboardDismissMode = .interactive
+        list.selfSizingInvalidation = .enabledIncludingConstraints
+        list.bottomEdgeEffect.style = .soft
+        list.delegate = self
+        list.translatesAutoresizingMaskIntoConstraints = false
+        list.contentSizeChanged = { [weak self] in self?.keepBottom() }
+        view.addSubview(list)
+
+        let cell = UICollectionView.CellRegistration<UICollectionViewCell, ChatRow> {
+            [unowned self] cell, _, row in
+            cell.contentConfiguration = UIHostingConfiguration { self.content(for: row) }
+                .margins(.all, 0)
+            cell.backgroundConfiguration = .clear()
+        }
+        source = UICollectionViewDiffableDataSource(collectionView: list) { list, path, row in
+            list.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
+        }
+
+        // The composer floats over the list's bottom edge, on the keyboard.
+        composer = UIHostingController(rootView: AnyView(ComposerView(ref: session).environment(app)))
+        composer.view.backgroundColor = .clear
+        composer.sizingOptions = .intrinsicContentSize
+        composer.safeAreaRegions = []
+        addChild(composer)
+        composer.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(composer.view)
+        composer.didMove(toParent: self)
+        // The list's soft bottom edge sits under the composer.
+        let edge = UIScrollEdgeElementContainerInteraction()
+        edge.scrollView = list
+        edge.edge = .bottom
+        composer.view.addInteraction(edge)
+
+        NSLayoutConstraint.activate([
+            list.topAnchor.constraint(equalTo: view.topAnchor),
+            list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            composer.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            composer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            composer.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        // A tap between rows dismisses the keyboard; a row's own taps are
+        // its SwiftUI content's (`content(for:)`).
+        let tap = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        list.addGestureRecognizer(tap)
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let height = composer.view.frame.height
+        if height != composerHeight {
+            composerHeight = height
+            setInsets()
+        }
+        keepBottom()
+    }
+
+    // MARK: Rows
+
+    /// Shows the transcript's rows; entries that changed are configured again
+    /// in place.
+    func show(notices: [ChatRow], entries all: [Entry]) {
+        var next: [UInt64: Entry] = [:]
+        var rows = notices
+        var changed: [ChatRow] = []
+        for entry in all where next[entry.id] == nil {
+            next[entry.id] = entry
+            rows.append(.entry(entry.id))
+            if let old = entries[entry.id], old != entry { changed.append(.entry(entry.id)) }
+        }
+        entries = next
+        var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(rows)
+        snapshot.reconfigureItems(changed)
+        source.apply(snapshot, animatingDifferences: shown)
+        if !all.isEmpty { shown = true }
+        keepBottom()
+    }
+
+    @ViewBuilder
+    private func content(for row: ChatRow) -> some View {
+        Group {
+            switch row {
+            case .cached:
+                Label("Saved copy. Your Mac can't be reached right now.", systemImage: "clock")
+                    .font(.footnote).foregroundStyle(.secondary)
+            case .placeholder(let text):
+                Text(text).foregroundStyle(.secondary)
+            case .entry(let id):
+                if let entry = entries[id] { EntryView(entry: entry, session: session) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // A row is as tall as its content wants: a cell's first proposal is
+        // the layout's estimate, which would cut text short.
+        .fixedSize(horizontal: false, vertical: true)
+        // A tap no control in the row takes (buttons, links and cards take
+        // theirs first) dismisses the keyboard.
+        .contentShape(.rect)
+        .onTapGesture { [weak self] in self?.dismissKeyboard() }
+        .environment(app)
+        .environment(\.openURL, openURL)
+    }
+
+    private static func layout() -> UICollectionViewCompositionalLayout {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(80))
+        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = 14
+        section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
+        return UICollectionViewCompositionalLayout(section: section)
+    }
+
+    // MARK: The bottom
+
+    /// The offset that shows the list's bottom.
+    private var bottom: CGFloat {
+        max(-list.adjustedContentInset.top, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+    }
+
+    /// Keeps the list at its bottom while it's pinned there.
+    private func keepBottom() {
+        guard pinned, list.bounds.height > 0, abs(list.contentOffset.y - bottom) > 0.5 else { return }
+        list.contentOffset.y = bottom
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Only the user's scrolling pins or unpins the list.
+        guard scrollView.isTracking || scrollView.isDecelerating else { return }
+        pinned = bottom - scrollView.contentOffset.y < 8
+    }
+
+    /// The composer and the keyboard above the bottom safe area, which the
+    /// list adds itself.
+    private func setInsets() {
+        let inset = composerHeight + lift
+        list.contentInset.bottom = inset
+        list.verticalScrollIndicatorInsets.bottom = inset
+    }
+
+    // MARK: The keyboard
+
+    /// As the keyboard comes or goes, the list keeps its distance from its
+    /// bottom: its inset and offset change in one animation with the
+    /// keyboard's duration and curve, begun from its notification, so Core
+    /// Animation runs it with the keyboard and the composer (on the keyboard
+    /// layout guide), in lockstep.
+    @objc private func keyboardWillChange(_ note: Notification) {
+        guard let info = note.userInfo,
+            let end = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+            let screen = (note.object as? UIScreen) ?? view.window?.screen
+        else { return }
+        let frame = view.convert(end, from: screen.coordinateSpace)
+        let covered = max(0, view.bounds.maxY - frame.minY)
+        let lift = max(0, covered - view.safeAreaInsets.bottom)
+        let change = lift - self.lift
+        guard change != 0 else { return }
+        self.lift = lift
+        let fromBottom = bottom - list.contentOffset.y
+        let duration = info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+        let curve = info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
+        UIView.animate(
+            withDuration: duration, delay: 0,
+            options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState]
+        ) {
+            self.setInsets()
+            self.list.contentOffset.y = max(-self.list.adjustedContentInset.top, self.bottom - fromBottom)
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    @objc private func dismissKeyboard() {
+        view.window?.endEditing(true)
+    }
+
+    /// The list's tap takes only taps between rows.
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view, current !== list {
+            if current is UICollectionViewCell { return false }
+            view = current.superview
+        }
+        return true
+    }
+}
+
+/// A collection view that says when its content size changes, so the list
+/// can keep its bottom as rows arrive and size themselves.
+final class ChatCollectionView: UICollectionView {
+    var contentSizeChanged: (() -> Void)?
+
+    override var contentSize: CGSize {
+        didSet { if contentSize != oldValue { contentSizeChanged?() } }
+    }
+}

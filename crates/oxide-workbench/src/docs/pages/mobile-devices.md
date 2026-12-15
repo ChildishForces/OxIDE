@@ -1,0 +1,60 @@
+---
+id: mobile-devices
+title: Mobile devices
+group: Agents
+order: 72
+summary: Following and answering your coding agents' sessions from the OxIDE app on your phone: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
+---
+The OxIDE app on your iPhone lists your coding agents' sessions in every open project, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
+
+It's off until you turn it on, and only phones you pair here can connect.
+
+## Turn it on
+
+1. Open **Settings ▸ Tools ▸ Mobile Devices**.
+2. Turn on **Allow paired phones to connect**.
+
+OxIDE listens on your Mac's address on its local network. To reach it over a VPN (Tailscale, WireGuard), put the VPN's address of your Mac in **Listen on**; several addresses are separated by commas. **Port** is 47800 unless you change it.
+
+**Turn off after** stops listening when no phone has connected for that long (24 hours unless you change it). Turn it on again on the same page.
+
+## Pair a phone
+
+1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). A QR code shows, good for two minutes and one phone.
+2. In the app, tap **Pair with a Mac** and scan the code. If the camera can't, click **Copy Code** and paste the code in the app instead (through Universal Clipboard, say).
+3. OxIDE asks whether to pair the phone and shows a six-digit code. **Check that your phone shows the same code.** If it doesn't, someone else scanned the code: click **Don't Pair**.
+4. Choose what the phone may do (below), then click **Pair**.
+
+## What a phone may do
+
+Each phone has its own permissions, which you choose when you pair it and change in **Manage Devices…**:
+
+| Permission | Lets the phone | On at first |
+|---|---|---|
+| **Watch** | List the sessions and show their transcripts | Yes |
+| **Answer** | Answer permission requests and questions | Yes |
+| **Prompt** | Send prompts, stop a session, choose its model, start a session in an open project | Yes |
+| **Modes** | Switch a session's mode | No |
+| **Allow Always** | Answer a permission request with Allow Always | No |
+
+Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. Each agent names the modes that still ask before it runs tools; an agent that names none can only be watched from a phone.
+
+Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID when it opens, and that lasts until you quit it.
+
+## Manage devices
+
+**Manage Devices…** in **Settings ▸ Tools ▸ Mobile Devices** (or click **Phone connected** in the status bar) lists the paired phones: whether each is connected, when it last was, and its permissions, which you can change there.
+
+- **Revoke** stops a phone at once: its connections close and it can't connect again. The next time it tries, OxIDE tells it it was revoked, and the app erases what it keeps of your sessions and its keys. The list says whether that's **pending** (the phone hasn't connected since), **sent**, or **received** by the phone.
+- **Forget** removes the phone from the list. Forget a revoked phone only once it has received the revocation: after that OxIDE can't tell it to erase anything, and only the app's own expiry (30 days without reaching your Mac) clears what it keeps.
+- **Open Audit Log** opens the record of every pairing, connection and act. It names what was done and in which session, never what you typed in a prompt (only its length).
+
+When a paired phone connects from an address it hasn't used before, a notification says so.
+
+## How it's kept safe
+
+- The connection is TLS 1.3, both ways, with keys pinned when you pair: your Mac and your phone only talk to each other. There are no passwords or tokens to steal.
+- The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID: the check the app made when it opened.
+- The phone can only do what the table above says, each checked by OxIDE as well as the app. There's no way for a phone to run commands, read files or change settings.
+- OxIDE limits how often a phone may act, and stops answering an address that fails to connect too often.
+- The list of paired phones is sealed: if someone edits it, OxIDE sets it aside and trusts no phone until you pair again.

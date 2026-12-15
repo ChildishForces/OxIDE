@@ -30,6 +30,7 @@ pub fn agent() -> AgentContribution {
             program: "gemini",
             resume: &[],
         }),
+        phone_modes: &["default"],
     }
 }
 

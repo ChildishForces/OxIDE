@@ -29,6 +29,7 @@ const PLATFORM: &[&str] = &[
     "oxide-voice",
     "oxide-update",
     "oxide-companion-proto",
+    "oxide-companion",
 ];
 const FORBIDDEN: &[&str] = &[
     "cargo",
