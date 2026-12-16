@@ -197,6 +197,11 @@ impl Button {
         self
     }
 
+    /// Whether it's drawn as the default button.
+    pub fn set_default(&mut self, on: bool) {
+        self.default = on;
+    }
+
     /// Drawn as an outline: a 1 px `POPUP_BORDER` outline rounded 5 px,
     /// `UI_TEXT`, no fill, unchanged by hover and press (and by
     /// `default_button`, which still makes it the default). Focused, it

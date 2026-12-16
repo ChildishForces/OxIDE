@@ -222,6 +222,7 @@ fn a_device_sees_only_its_projects() {
         ActKind::NewSession {
             project: "theirs".into(),
             agent: "agent".into(),
+            worktree: false,
         },
     );
     assert_eq!(p.act_result(2), Err(Refusal::UnknownSession {}));
@@ -306,6 +307,7 @@ fn project(id: &str, agents: &[&str]) -> ProjectSummary {
                 name: a.to_uppercase(),
             })
             .collect(),
+        worktrees: true,
     }
 }
 
@@ -313,6 +315,7 @@ fn new_session(project: &str) -> ActKind {
     ActKind::NewSession {
         project: project.into(),
         agent: "agent".into(),
+        worktree: true,
     }
 }
 

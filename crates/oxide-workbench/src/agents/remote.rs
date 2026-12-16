@@ -383,11 +383,14 @@ impl Agents {
     /// A phone's new session with agent `id` in this window's project:
     /// its tab added behind the one shown (the Mac's user may be typing),
     /// a note saying where it came from. Gives the chat's container, to
-    /// follow its start with [`Agents::remote_start`].
+    /// follow its start with [`Agents::remote_start`]. With `worktree` it
+    /// works in a worktree made for it, as New Worktree in the chat does;
+    /// if none can be made it doesn't start.
     pub fn remote_new_session(
         &mut self,
         tree: &mut WidgetTree,
         id: &str,
+        worktree: bool,
         scopes: &Scopes,
         device: &str,
     ) -> Result<(WidgetId, Vec<Effect>), Refusal> {
@@ -411,14 +414,25 @@ impl Agents {
                 },
             });
         }
+        if worktree && !self.can_make_worktrees() {
+            return Err(Refusal::Failed {
+                message: "The project isn't in a Git repository, so it can't have a worktree."
+                    .into(),
+            });
+        }
         let n = self.chats.len();
-        let effects = self.open_new_session(tree, None, Some(i), true);
+        let mut effects = self.open_new_session(tree, None, Some(i), true);
         if self.chats.len() == n {
             return Err(Refusal::Failed {
                 message: "The session couldn't be opened.".into(),
             });
         }
-        let c = self.chats.last_mut().expect("just opened");
+        if worktree {
+            // Before anything is in its log: the place is chosen only then.
+            self.chats[n].needs_worktree = true;
+            effects.extend(self.choose_place(n, 1));
+        }
+        let c = &mut self.chats[n];
         c.log.push(Entry::Note {
             text: format!("Started from {device}"),
             error: false,
@@ -1155,7 +1169,7 @@ mod tests {
 
         let phone = Scopes::DEFAULT;
         let failed = |agents: &mut Agents, tree: &mut WidgetTree, id: &str| match agents
-            .remote_new_session(tree, id, &phone, "Phone")
+            .remote_new_session(tree, id, false, &phone, "Phone")
         {
             Err(Refusal::Failed { message }) => message,
             other => panic!("{id}: {other:?}"),
@@ -1181,6 +1195,7 @@ mod tests {
                 .remote_new_session(
                     &mut tree,
                     "ok",
+                    false,
                     &Scopes {
                         prompt: false,
                         ..phone
@@ -1196,7 +1211,7 @@ mod tests {
 
         let focus = tree.focused();
         let (chat, effects) = agents
-            .remote_new_session(&mut tree, "ok", &phone, "My iPhone")
+            .remote_new_session(&mut tree, "ok", false, &phone, "My iPhone")
             .unwrap();
         assert!(matches!(
             &effects[..],
@@ -1223,6 +1238,135 @@ mod tests {
             agents.remote_start(tree.add(oxide_ui::kit::widgets::Label::new("other"))),
             RemoteStart::Failed(_)
         ));
+    }
+
+    /// A phone's session in a worktree: made on its own branch, the session
+    /// opened there and never in the checkout, its branch named in the
+    /// transcript. Not offered outside a repository; and when none can be
+    /// made, the start fails and no session opens, until someone at the Mac
+    /// writes there.
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_starts_a_session_in_a_worktree_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("oxide-phone-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        let calls = dir.join("calls.log");
+        let script = format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'"}}}}' ;;
+  esac
+done"#,
+            log = calls.display()
+        );
+        let mut fake = agent("ok", true, &["default"]);
+        fake.command = Ok(AgentCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), script],
+            env: Vec::new(),
+        });
+        let store = dir.join("state/agents.json");
+        let mut agents = Agents::new(root.clone(), vec![fake], Some(store));
+        let mut tree = WidgetTree::new();
+        let phone = Scopes::DEFAULT;
+        // The folders sessions were opened in.
+        let opened = || -> Vec<String> {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|v| v["method"] == "session/new")
+                .map(|v| v["params"]["cwd"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+
+        // No repository: not offered, and refused if asked for anyway.
+        assert!(!agents.can_make_worktrees());
+        assert!(matches!(
+            agents.remote_new_session(&mut tree, "ok", true, &phone, "Phone"),
+            Err(Refusal::Failed { message }) if message.contains("Git repository")
+        ));
+        assert!(agents.chats.is_empty());
+
+        // A repository with no commit can't have a worktree: the phone is
+        // told why, and the session isn't opened in the checkout instead.
+        agents.set_branch(Some("main".into()));
+        assert!(agents.can_make_worktrees());
+        let (chat, _) = agents
+            .remote_new_session(&mut tree, "ok", true, &phone, "Phone")
+            .unwrap();
+        until(&mut agents, &mut tree, &|a| {
+            a.remote_start(chat) != RemoteStart::Starting
+                && a.runtimes[0].as_ref().is_some_and(|r| r.ready)
+        });
+        assert!(matches!(
+            agents.remote_start(chat),
+            RemoteStart::Failed(m) if m.starts_with("Can't make a worktree: ")
+        ));
+        for _ in 0..5 {
+            agents.poll(&mut tree, Some(wake.clone()));
+        }
+        assert!(agents.chats[0].session.is_none() && agents.chats[0].opening.is_none());
+        assert_eq!(opened(), Vec::<String>::new());
+        // Someone at the Mac writes there: it opens in the checkout.
+        agents.submit(0, "Go on here".into(), Vec::new());
+        until(&mut agents, &mut tree, &|a| a.chats[0].session.is_some());
+        assert_eq!(opened(), [root.display().to_string()]);
+
+        // With a commit: the worktree's session, the only one opened.
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let (chat, effects) = agents
+            .remote_new_session(&mut tree, "ok", true, &phone, "My iPhone")
+            .unwrap();
+        assert!(matches!(&effects[..], [Effect::AddTab { .. }]));
+        assert_eq!(agents.remote_start(chat), RemoteStart::Starting);
+        until(&mut agents, &mut tree, &|a| {
+            a.remote_start(chat) != RemoteStart::Starting
+        });
+        assert!(matches!(agents.remote_start(chat), RemoteStart::Open(_)));
+        let w = agents.chats[1].worktree.clone().unwrap();
+        assert!(w.tree.path.starts_with(dir.join("state/worktrees")));
+        assert_eq!(opened()[1..], [w.cwd.display().to_string()]);
+        let notes: Vec<&str> = agents.chats[1]
+            .log
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Note { text, error: false } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Started from My iPhone".to_string(),
+                format!("Working in a worktree on {}", w.tree.branch)
+            ]
+        );
+        if let Some(rt) = agents.runtimes[0].take() {
+            rt.client.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -120,6 +120,9 @@ pub(crate) struct ActSummary {
     /// The pictures and videos a prompt carried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<usize>,
+    /// A new session's: asked for in a worktree of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
 }
 
 impl ActSummary {
@@ -131,6 +134,7 @@ impl ActSummary {
             value: None,
             bytes: None,
             media: None,
+            worktree: None,
         };
         match &act.kind {
             ActKind::Answer { request, option } => {
@@ -169,10 +173,15 @@ impl ActSummary {
                 s.kind = "set_mode";
                 s.value = Some(mode.clone());
             }
-            ActKind::NewSession { project, agent } => {
+            ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            } => {
                 s.kind = "new_session";
                 s.request = Some(project.clone());
                 s.value = Some(agent.clone());
+                s.worktree = Some(*worktree);
             }
             ActKind::AnswerAsk { ask, allow, .. } => {
                 s.kind = "answer_ask";
