@@ -15,7 +15,8 @@
 //! session started two seconds after it's asked for). Type a
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
-//! session between working and waiting, `s` streams a
+//! session between working and waiting, `t` runs another command in it
+//! (its steps fold into one line), `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
@@ -31,9 +32,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
-    AgentChoice, ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep,
-    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
-    ToolStatus,
+    AgentChoice, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind, PermissionChoice,
+    PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
+    StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -75,10 +76,12 @@ enum Input {
         ticket: u64,
         project: String,
         agent: String,
+        worktree: bool,
     },
 }
 
-/// The open projects and their agents; `p3` has no sessions yet.
+/// The open projects and their agents; `p3` has no sessions yet, and
+/// isn't in a repository (no worktrees).
 fn projects() -> Vec<ProjectSummary> {
     let agents = || {
         vec![
@@ -102,6 +105,7 @@ fn projects() -> Vec<ProjectSummary> {
         id: id.into(),
         name: name.into(),
         agents: agents(),
+        worktrees: id != "p3",
     })
     .collect()
 }
@@ -134,6 +138,16 @@ fn sref(project: &str, session: &str) -> SessionRef {
 
 fn entry(id: u64, body: EntryBody) -> Entry {
     Entry { id, body }
+}
+
+/// A tool call that printed `detail` (nothing when empty).
+fn tool(title: &str, tool: ToolKind, status: ToolStatus, detail: &str) -> EntryBody {
+    EntryBody::Tool {
+        title: title.into(),
+        tool,
+        status,
+        detail: (!detail.is_empty()).then(|| detail.into()),
+    }
 }
 
 fn sessions() -> Vec<Session> {
@@ -186,11 +200,25 @@ fn sessions() -> Vec<Session> {
                 ),
                 entry(
                     4,
-                    EntryBody::Tool {
-                        title: "Read tests/login.rs".into(),
-                        status: ToolStatus::Done,
-                        detail: None,
+                    tool("Read tests/login.rs", ToolKind::Read, ToolStatus::Done, ""),
+                ),
+                entry(
+                    20,
+                    tool("cargo test --test login", ToolKind::Execute, ToolStatus::Failed, "test login_works ... FAILED"),
+                ),
+                entry(
+                    21,
+                    EntryBody::Thought {
+                        text: "It fails before the store answers. Who else waits on it?".into(),
                     },
+                ),
+                entry(
+                    22,
+                    tool("store.insert", ToolKind::Search, ToolStatus::Done, "src/session.rs:41"),
+                ),
+                entry(
+                    23,
+                    tool("git log --oneline -5 -- src/session.rs", ToolKind::Execute, ToolStatus::Done, "a1b2c3d Store sessions in the background"),
                 ),
                 entry(
                     5,
@@ -200,6 +228,10 @@ fn sessions() -> Vec<Session> {
                          ```rust\nstore.insert(id, session).await;\nnotify.notify_one();\n```\n\n\
                          ![a tracking pixel](https://example.com/pixel.png) <b>HTML is shown as text</b>",
                     ),
+                ),
+                entry(
+                    24,
+                    tool("Edit tests/login.rs", ToolKind::Edit, ToolStatus::Done, ""),
                 ),
                 entry(
                     6,
@@ -268,23 +300,29 @@ fn sessions() -> Vec<Session> {
                         fields: vec![
                             Field {
                                 id: "scope".into(),
-                                label: "Limit by".into(),
+                                label: "What should requests be counted by?".into(),
+                                header: Some("Limit by".into()),
                                 kind: FieldKind::Choice {
                                     options: vec![
-                                        "IP address".into(),
-                                        "API key".into(),
-                                        "Both".into(),
+                                        choice("IP address", "No sign-in needed; shared networks share a limit.", false),
+                                        choice("API key", "Each client has a limit of its own.", true),
+                                        choice("Both", "Whichever runs out first.", false),
                                     ],
                                     multiple: false,
+                                    other: true,
                                 },
                             },
                             Field {
                                 id: "rate".into(),
-                                label: "Requests per minute".into(),
-                                kind: FieldKind::Text { multiline: false },
+                                label: "How many requests per minute?".into(),
+                                header: Some("Rate".into()),
+                                kind: FieldKind::Text {
+                                    multiline: false,
+                                    number: true,
+                                },
                             },
                         ],
-                        answered: false,
+                        answered: None,
                     },
                 ),
             ],
@@ -319,6 +357,14 @@ fn sessions() -> Vec<Session> {
             ],
         },
     ]
+}
+
+fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
+    ChoiceOption {
+        label: label.into(),
+        description: Some(description.into()),
+        recommended,
+    }
 }
 
 struct Opts {
@@ -495,6 +541,31 @@ fn main() {
                     });
                     println!("streaming entry {stream_id}");
                 }
+                // A step at a time: each starts, and ends when the next does.
+                "t" => {
+                    let s = &mut sessions[0];
+                    s.summary.state = SessionState::Working;
+                    if let Some(last) = s.entries.last_mut()
+                        && let EntryBody::Tool { status, .. } = &mut last.body
+                    {
+                        *status = ToolStatus::Done;
+                        c.put_entry(s.summary.id.clone(), last.clone());
+                    }
+                    next_id += 1;
+                    let e = entry(
+                        next_id,
+                        tool(
+                            &format!("cargo test --test login -- --seed {next_id}"),
+                            ToolKind::Execute,
+                            ToolStatus::Running,
+                            "running 3 tests",
+                        ),
+                    );
+                    s.entries.push(e.clone());
+                    c.put_entry(s.summary.id.clone(), e);
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                    println!("running step {next_id}");
+                }
                 "w" => {
                     let s = &mut sessions[0].summary;
                     s.state = match s.state {
@@ -581,7 +652,12 @@ fn main() {
                             ticket,
                             act:
                                 oxide_companion::proto::act::Act {
-                                    kind: ActKind::NewSession { project, agent },
+                                    kind:
+                                        ActKind::NewSession {
+                                            project,
+                                            agent,
+                                            worktree,
+                                        },
                                     ..
                                 },
                             ..
@@ -594,6 +670,7 @@ fn main() {
                                     ticket,
                                     project,
                                     agent,
+                                    worktree,
                                 });
                             });
                         }
@@ -620,6 +697,7 @@ fn main() {
                 ticket,
                 project,
                 agent,
+                worktree,
             } => {
                 let found = projects.iter().find(|p| p.id == project).and_then(|p| {
                     p.agents
@@ -648,7 +726,17 @@ fn main() {
                         waiting: 0,
                         updated: now(),
                     },
-                    entries: Vec::new(),
+                    entries: worktree
+                        .then(|| {
+                            entry(
+                                1,
+                                EntryBody::Notice {
+                                    text: format!("Working in a worktree on oxide/agent-{}", now()),
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
                 });
                 c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                 c.session_started(ticket, Ok(id.clone()));
@@ -709,7 +797,14 @@ fn apply(
                 .cloned()
             {
                 if let EntryBody::Question { answered, .. } = &mut e.body {
-                    *answered = true;
+                    *answered = Some(match kind {
+                        ActKind::AnswerQuestion { answers, .. } => answers
+                            .iter()
+                            .map(|a| a.values.join(", "))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                        _ => "Skipped".into(),
+                    });
                 }
                 put(s, e);
                 put(s, notice);

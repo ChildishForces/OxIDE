@@ -496,6 +496,7 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
             id: "agent".into(),
             name: "Agent".into(),
         }],
+        worktrees: true,
     }]);
     let p = pair(&mac, pm::Scopes::DEFAULT);
     let (c, rx) = connect(&p);
@@ -514,6 +515,7 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
                 id: "agent".into(),
                 name: "Agent".into(),
             }],
+            worktrees: true,
         }]
     );
     hear(&rx, |h| {
@@ -525,12 +527,20 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
         ActKind::NewSession {
             project: "p".into(),
             agent: "agent".into(),
+            worktree: true,
         },
     );
-    let ticket = mac.expect("act", |e| match e {
-        Event::Act { ticket, .. } => Some(*ticket),
+    let (ticket, kind) = mac.expect("act", |e| match e {
+        Event::Act { ticket, act, .. } => Some((*ticket, act.kind.clone())),
         _ => None,
     });
+    assert!(
+        matches!(
+            kind,
+            oxide_companion::proto::ActKind::NewSession { worktree: true, .. }
+        ),
+        "{kind:?}"
+    );
     mac.c.set_sessions(vec![summary("p", "new")]);
     mac.c.session_started(
         ticket,

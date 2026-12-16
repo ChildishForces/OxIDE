@@ -34,6 +34,8 @@ struct PendingAct: Equatable {
 struct NewSession: Equatable {
     var project: String
     var agent: String
+    /// In a git worktree of its own, not the project's folder.
+    var worktree: Bool
     var prompt: String
 }
 
@@ -71,6 +73,9 @@ final class AppModel {
     /// Sessions showing cached transcripts, not live ones.
     var cachedOnly: Set<SessionRef> = []
     var pending: [UInt64: PendingAct] = [:]
+    /// Questions' forms being filled in, by request: kept here, as a row
+    /// loses its own state when it scrolls away.
+    var drafts: [String: QuestionDraft] = [:]
     var message: Message?
     /// A short note shown after an act is done.
     var toast: String?
@@ -228,6 +233,7 @@ final class AppModel {
                 cache(ref)
             }
         case .entry(let ref, let entry):
+            if case .question(let request, _, _, _?) = entry.body { drafts[request] = nil }
             var list = transcripts[ref] ?? []
             if let i = list.firstIndex(where: { $0.id == entry.id }) {
                 list[i] = entry
@@ -326,6 +332,7 @@ final class AppModel {
         sessions = []
         projects = []
         transcripts = [:]
+        drafts = [:]
         opened = []
     }
 
@@ -380,6 +387,7 @@ final class AppModel {
         newSession = nil
         transcripts = [:]
         cachedOnly = []
+        drafts = [:]
         opened = []
         pending = [:]
         macName = nil
@@ -479,7 +487,8 @@ final class AppModel {
         newSession = start
         startFailure = nil
         let id = connection.act(
-            session: nil, kind: .newSession(project: start.project, agent: start.agent))
+            session: nil,
+            kind: .newSession(project: start.project, agent: start.agent, worktree: start.worktree))
         pending[id] = PendingAct(session: nil, request: nil, label: "New session", start: start)
     }
 

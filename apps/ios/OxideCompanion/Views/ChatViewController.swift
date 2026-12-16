@@ -16,6 +16,8 @@ enum ChatRow: Hashable {
     /// "Loading…" or "Nothing saved", when there are no entries.
     case placeholder(String)
     case entry(UInt64)
+    /// Steps in a row as one line, by the first one's id.
+    case run(UInt64)
 }
 
 /// The transcript's list and composer, for SwiftUI.
@@ -48,6 +50,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// The entries that start someone's part of a turn, with who: "You",
     /// or the agent's name (the desktop's actor labels).
     private var actors: [UInt64: String] = [:]
+    /// The runs of steps shown as one line, by their first entry's id.
+    private var runs: [UInt64: StepsRun] = [:]
+    private let openRuns = OpenRuns()
     /// The list is at its bottom, and stays there as it grows. Only the
     /// user's scrolling changes it.
     private var pinned = true
@@ -195,6 +200,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     #if DEBUG && targetEnvironment(simulator)
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        let opening = DebugLaunch.openRuns()
+        if opening > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + opening) { [weak self] in
+                guard let self else { return }
+                withAnimation(.snappy(duration: 0.2)) { self.openRuns.ids.formUnion(self.runs.keys) }
+            }
+        }
         let after = DebugLaunch.tapJump()
         if after > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
@@ -209,6 +221,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// Shows the transcript's rows; entries that changed are configured again
     /// in place.
     func show(notices: [ChatRow], entries all: [Entry]) {
+        var (nextRuns, folded) = Self.fold(all)
         var next: [UInt64: Entry] = [:]
         var rows = notices
         var changed: [ChatRow] = []
@@ -217,7 +230,11 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         var speaking: String? = nil
         for entry in all where next[entry.id] == nil {
             next[entry.id] = entry
-            rows.append(.entry(entry.id))
+            if nextRuns[entry.id] != nil {
+                rows.append(.run(entry.id))
+            } else if !folded.contains(entry.id) {
+                rows.append(.entry(entry.id))
+            }
             switch entry.body {
             case .notice, .usage:
                 break
@@ -231,8 +248,15 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             let moved = nextActors[entry.id] != actors[entry.id]
             if let old = entries[entry.id], old != entry || moved { changed.append(.entry(entry.id)) }
         }
+        for (id, run) in nextRuns {
+            var run = run
+            run.actor = nextActors[id]
+            if let old = runs[id], old != run { changed.append(.run(id)) }
+            nextRuns[id] = run
+        }
         entries = next
         actors = nextActors
+        runs = nextRuns
         // Only a live row or two animates in. The whole transcript (a saved
         // copy replaced by the Mac's, pages, a session that moved on while
         // it wasn't open) appears in place, at the bottom: animated, it
@@ -245,10 +269,36 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
-        snapshot.reconfigureItems(changed)
+        // Only rows still shown: an entry may have joined a run.
+        snapshot.reconfigureItems(changed.filter(after.contains))
         source.apply(snapshot, animatingDifferences: animate)
         if !all.isEmpty { shown = true }
         if animate { keepBottom() } else { settle() }
+    }
+
+    /// The transcript's runs of two or more steps, by their first entry's
+    /// id, and the ids of every entry in one (the Rust core's `foldSteps`,
+    /// which folds as the desktop does).
+    private static func fold(_ all: [Entry]) -> (runs: [UInt64: StepsRun], folded: Set<UInt64>) {
+        // The usage line is always last, and isn't part of the work.
+        let end = all.lastIndex { if case .usage = $0.body { false } else { true } }
+        var runs: [UInt64: StepsRun] = [:]
+        var folded: Set<UInt64> = []
+        let marks: [FoldEntry] = all.map {
+            switch $0.body {
+            case .thought: .thought
+            case .tool(let title, let tool, _, _): .tool(tool: tool, title: title)
+            case .diff: .diff
+            default: .other
+            }
+        }
+        for run in foldSteps(entries: marks) {
+            let steps = Array(all[Int(run.first)...Int(run.last)])
+            runs[steps[0].id] = StepsRun(
+                entries: steps, summary: run.summary, actor: nil, last: Int(run.last) == end)
+            folded.formUnion(steps.map(\.id))
+        }
+        return (runs, folded)
     }
 
     @ViewBuilder
@@ -264,6 +314,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
                 Note(text: text)
             case .entry(let id):
                 if let entry = entries[id] { EntryView(entry: entry, session: session, actor: actors[id]) }
+            case .run(let id):
+                if let run = runs[id] { StepsView(run: run, session: session, open: openRuns) }
             }
         }
         // UIKit-hosted rows don't inherit SwiftUI's environment.

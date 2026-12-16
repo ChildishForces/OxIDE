@@ -21,6 +21,7 @@
 // crate's own code is `unsafe`.
 #![forbid(unsafe_code)]
 
+pub mod fold;
 mod net;
 mod pairing;
 mod session;

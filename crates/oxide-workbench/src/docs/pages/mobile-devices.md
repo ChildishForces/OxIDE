@@ -42,6 +42,14 @@ Each agent names the modes that still ask before it runs tools, and those that a
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. An agent that names no modes can only be watched from a phone.
 
+## Read a session
+
+A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight.
+
+## Answer questions
+
+With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+
 ## Send pictures and videos
 
 With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. On the phone, the message names them.
@@ -51,6 +59,8 @@ Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a m
 ## Start a session from your phone
 
 With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
+
+If the project is in a Git repository, choose where the session works under **Works in**: **Local**, the project's folder, or **New Worktree**, a [worktree](doc:coding-agents#sessions-in-a-worktree) of its own on a new branch, so the agent can't touch your working copy. The session's transcript names the branch. If the worktree can't be made, the app says why and the session doesn't start.
 
 The session opens on your Mac in a tab behind the one you're working in, so nothing you're typing there is interrupted, and its transcript says it was started from your phone. On the phone it opens as soon as the agent has started it, and your prompt is sent to it then. If the agent can't start (it's off, needs you to sign in on the Mac, or takes more than two minutes), the app says why.
 
