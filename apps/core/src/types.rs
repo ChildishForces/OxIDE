@@ -149,6 +149,43 @@ impl From<pm::Ask> for Ask {
     }
 }
 
+/// A file an agent opened on the Mac; its text with `Connection::get_file`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedFile {
+    pub id: u64,
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent opened it, when it's known.
+    pub session: Option<SessionRef>,
+    pub path: String,
+    /// The line it was opened at, from 1.
+    pub line: Option<u32>,
+}
+
+/// An opened file's text, as it was then.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FileText {
+    /// The number of the text's first line, from 1.
+    pub first_line: u32,
+    /// None: it isn't text, or it's no longer listed.
+    pub text: Option<String>,
+    /// There's more of the file than this.
+    pub truncated: bool,
+}
+
+impl From<pm::OpenedFile> for OpenedFile {
+    fn from(f: pm::OpenedFile) -> Self {
+        Self {
+            id: f.id,
+            project: f.project,
+            project_name: f.project_name,
+            session: f.session.map(Into::into),
+            path: f.path,
+            line: f.line,
+        }
+    }
+}
+
 /// A session's model or mode, and what it may be switched to.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Choices {

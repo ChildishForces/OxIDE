@@ -125,6 +125,8 @@ enum Heard {
     Asks(Vec<Ask>),
     Previews(Vec<Preview>),
     Picture(u64, Vec<u8>),
+    Files(Vec<OpenedFile>),
+    File(u64, FileText),
     Choices(SessionRef, Option<Choices>, Option<Choices>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
@@ -153,6 +155,12 @@ impl ConnectionListener for Ears {
     }
     fn picture(&self, id: u64, data: Vec<u8>) {
         self.hear(Heard::Picture(id, data));
+    }
+    fn files(&self, files: Vec<OpenedFile>) {
+        self.hear(Heard::Files(files));
+    }
+    fn file(&self, id: u64, text: FileText) {
+        self.hear(Heard::File(id, text));
     }
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
         self.hear(Heard::Choices(session, model, mode));
@@ -499,6 +507,45 @@ fn sessions_transcripts_and_their_changes_arrive() {
         _ => None,
     });
     assert_eq!(c.state, SessionState::Working);
+}
+
+/// The files agents opened are listed, and one's text comes when asked.
+#[test]
+fn an_opened_files_text_arrives() {
+    let mac = Mac::start(quick());
+    let file = |id| pm::OpenedFile {
+        id,
+        project: "p".into(),
+        project_name: "Project p".into(),
+        session: None,
+        path: "src/a".into(),
+        line: Some(7),
+    };
+    let text = oxide_companion::FileText {
+        first_line: 5,
+        text: Some("a\nb\n".into()),
+        truncated: true,
+    };
+    mac.c.set_files(vec![file(3)], [(3, text)].into());
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let listed = hear(&rx, |h| match h {
+        Heard::Files(f) => Some(f.clone()),
+        _ => None,
+    });
+    assert_eq!(listed, vec![file(3).into()]);
+    let ask = |id| {
+        c.get_file(id);
+        hear(&rx, |h| match h {
+            Heard::File(i, t) if *i == id => Some(t.clone()),
+            _ => None,
+        })
+    };
+    let got = ask(3);
+    assert_eq!((got.first_line, got.truncated), (5, true));
+    assert_eq!(got.text.as_deref(), Some("a\nb\n"));
+    assert_eq!(ask(4).text, None, "not one that's listed");
 }
 
 /// What an open session offers is heard as it changes.

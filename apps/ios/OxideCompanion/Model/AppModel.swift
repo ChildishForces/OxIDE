@@ -93,6 +93,10 @@ final class AppModel {
     var startSheetOpen = false
     /// Opened sessions' transcripts.
     var transcripts: [SessionRef: [Entry]] = [:]
+    /// The files agents opened on the Mac, oldest first, and the text of
+    /// those looked at here: in memory only.
+    var files: [OpenedFile] = []
+    var fileTexts: [UInt64: FileText] = [:]
     /// What opened sessions may be switched to.
     var choices: [SessionRef: SessionChoices] = [:]
     /// Sessions showing cached transcripts, not live ones.
@@ -284,6 +288,8 @@ final class AppModel {
         // Only what the Mac is asking now can be answered.
         asks = []
         choices = [:]
+        files = []
+        fileTexts = [:]
         previews = []
         // The Mac counts its pictures again when it starts again.
         pictures = [:]
@@ -306,6 +312,11 @@ final class AppModel {
             projects = list
         case .asks(let list):
             asks = list
+        case .files(let list):
+            files = list
+            fileTexts = fileTexts.filter { t in list.contains { $0.id == t.key } }
+        case .file(let id, let text):
+            if files.contains(where: { $0.id == id }) { fileTexts[id] = text }
         case .choices(let ref, let offered):
             choices[ref] = offered
         case .previews(let list):
@@ -440,6 +451,8 @@ final class AppModel {
         sessions = []
         projects = []
         asks = []
+        files = []
+        fileTexts = [:]
         previews = []
         pictures = [:]
         transcripts = [:]
@@ -497,6 +510,8 @@ final class AppModel {
         sessions = []
         projects = []
         asks = []
+        files = []
+        fileTexts = [:]
         previews = []
         pictures = [:]
         started = nil
@@ -597,6 +612,22 @@ final class AppModel {
         act(
             .answerAsk(project: ask.project, ask: ask.id, allow: allow), session: nil,
             request: ask.id, label: (allow ? ask.allow : ask.refuse) ?? "Answer")
+    }
+
+    // MARK: Files agents opened
+
+    /// Those session `ref`'s agent opened, the last one first.
+    func files(of ref: SessionRef) -> [OpenedFile] {
+        files.filter { $0.session == ref }.reversed()
+    }
+
+    /// Those of no session listed (an MCP client of its own), likewise.
+    var otherFiles: [OpenedFile] {
+        files.filter { f in !sessions.contains { $0.id == f.session } }.reversed()
+    }
+
+    func readFile(_ id: UInt64) {
+        if fileTexts[id] == nil { connection?.getFile(id: id) }
     }
 
     // MARK: Models and modes
@@ -710,6 +741,8 @@ extension ActOutcome {
 fileprivate enum News {
     case projects([ProjectSummary])
     case asks([Ask])
+    case files([OpenedFile])
+    case file(UInt64, FileText)
     case choices(SessionRef, SessionChoices)
     case previews([Preview])
     case picture(UInt64, Data)
@@ -742,6 +775,8 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
 
     func projects(projects: [ProjectSummary]) { tell(.projects(projects)) }
     func asks(asks: [Ask]) { tell(.asks(asks)) }
+    func files(files: [OpenedFile]) { tell(.files(files)) }
+    func file(id: UInt64, text: FileText) { tell(.file(id, text)) }
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {
         tell(.choices(session, SessionChoices(model: model, mode: mode)))
     }

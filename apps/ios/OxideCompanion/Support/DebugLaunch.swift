@@ -11,6 +11,8 @@
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-answerAsk allow|refuse`: answers the first thing OxIDE asks (a run,
 //   a push), 4 s after it arrives.
+// - `-readOpened YES`: reads a file the agent opens in the open session,
+//   2 s after it does.
 // - `-choose model|mode`: switches the open session to its last one, 4 s
 //   after its pickers show.
 // - `-openPreview YES`: opens the first preview once the previews arrive.
@@ -91,6 +93,9 @@ enum DebugLaunch {
             app.answer(ask, allow: how == "allow")
         }
     }
+
+    /// `-readOpened YES`.
+    static func readOpened() -> Bool { UserDefaults.standard.bool(forKey: "readOpened") }
 
     private static var chosen = false
 

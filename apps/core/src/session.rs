@@ -45,6 +45,11 @@ pub trait ConnectionListener: Send + Sync {
     fn previews(&self, previews: Vec<Preview>);
     /// A picture asked for with `get_picture`, whole (PNG or JPEG).
     fn picture(&self, id: u64, data: Vec<u8>);
+    /// The files agents opened on the Mac for the user to see, oldest
+    /// first: the whole list whenever it changes (none until then).
+    fn files(&self, files: Vec<OpenedFile>);
+    /// A file asked for with `get_file`.
+    fn file(&self, id: u64, text: FileText);
     /// The models and modes an open session may be switched to, both
     /// whenever either changes; `None`: nothing to choose.
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>);
@@ -183,6 +188,11 @@ impl Connection {
     /// comes if a newer one has taken its place).
     pub fn get_picture(&self, id: u64) {
         let _ = self.tx.send(Input::Send(ToMac::GetPicture { picture: id }));
+    }
+
+    /// Asks for an opened file's text (`ConnectionListener::file`).
+    pub fn get_file(&self, id: u64) {
+        let _ = self.tx.send(Input::Send(ToMac::GetFile { file: id }));
     }
 
     /// Asks the Mac to do something: requests a nonce, has the act key
@@ -642,6 +652,22 @@ impl Owner {
                     last,
                 );
             }
+            ToPhone::Files { files } => self
+                .listener
+                .files(files.into_iter().map(Into::into).collect()),
+            ToPhone::File {
+                file,
+                first_line,
+                text,
+                truncated,
+            } => self.listener.file(
+                file,
+                FileText {
+                    first_line,
+                    text,
+                    truncated,
+                },
+            ),
             ToPhone::Choices {
                 session,
                 model,

@@ -17,7 +17,8 @@
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
 //! session between working and waiting, `t` runs another command in it
-//! (its steps fold into one line), `s` streams a
+//! (its steps fold into one line), `o` opens a file for the user to see in
+//! it, `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
@@ -41,11 +42,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
     AgentChoice, Ask, AskDetail, Choice, ChoiceKind, ChoiceOption, Choices, Entry, EntryBody,
-    Field, FieldKind, PermissionChoice, PlanStep, Preview, PreviewDevice, PreviewPicture,
-    PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
-    StepStatus, ToolKind, ToolStatus,
+    Field, FieldKind, OpenedFile, PermissionChoice, PlanStep, Preview, PreviewDevice,
+    PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
+    SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
-use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
+use oxide_companion::{Companion, Config, Event, FileText, Limits, MacKeyStore, ProjectScope};
 
 /// The Mac's key in a file: for this example only. The real one is in the
 /// system's store (`KeychainKey`, D-887).
@@ -510,6 +511,37 @@ fn offered() -> (Choices, Choices) {
     )
 }
 
+/// A file an agent opens: one of the MCP client's at first, and with `o`,
+/// one of the first session's.
+fn opened(id: u64, session: Option<SessionRef>) -> (OpenedFile, FileText) {
+    let text: String = (1..=80)
+        .map(|n| match n % 8 {
+            1 => format!("/// Step {} of signing in.\n", n / 8 + 1),
+            2 => format!("async fn step_{}(app: &App) -> Result<(), Error> {{\n", n / 8 + 1),
+            3 => "    let store = app.store().await?;\n".into(),
+            4 => "    // Each test has a store of its own, so one clearing its sessions doesn't sign the others out.\n".into(),
+            5 => "    store.ready().await?;\n".into(),
+            6 => "    Ok(())\n".into(),
+            7 => "}\n".into(),
+            _ => "\n".into(),
+        })
+        .collect();
+    let file = OpenedFile {
+        id,
+        project: "p1".into(),
+        project_name: "axum-service".into(),
+        session,
+        path: "src/auth/login.rs".into(),
+        line: Some(44),
+    };
+    let text = FileText {
+        first_line: 1,
+        text: Some(text.into()),
+        truncated: false,
+    };
+    (file, text)
+}
+
 fn choose(c: &mut Choices, id: &str) {
     if let Some(o) = c.options.iter().find(|o| o.id == id) {
         (c.current, c.name) = (o.id.clone(), o.name.clone());
@@ -622,7 +654,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -646,6 +678,14 @@ fn main() {
     let (mut model, mut mode) = offered();
     let first = sessions[0].summary.id.clone();
     c.set_choices(first.clone(), Some(model.clone()), Some(mode.clone()));
+    let mut files = vec![opened(1, None)];
+    let show_files = |c: &Companion, files: &[(OpenedFile, FileText)]| {
+        c.set_files(
+            files.iter().map(|(f, _)| f.clone()).collect(),
+            files.iter().map(|(f, t)| (f.id, t.clone())).collect(),
+        );
+    };
+    show_files(&c, &files);
     if c.devices().is_empty() {
         show_invite(&c);
     }
@@ -667,6 +707,10 @@ fn main() {
                     println!("refused");
                 }
                 "p" => show_invite(&c),
+                "o" => {
+                    files.push(opened(files.len() as u64 + 1, Some(first.clone())));
+                    show_files(&c, &files);
+                }
                 "e" => {
                     next_id += 1;
                     let s = &mut sessions[0];

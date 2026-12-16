@@ -71,6 +71,37 @@ fn previews_are_bounded() {
     assert!(empty.validate().is_err());
 }
 
+fn opened(id: u64) -> OpenedFile {
+    OpenedFile {
+        id,
+        project: "p1".into(),
+        project_name: "app".into(),
+        session: Some(session()),
+        path: "src/main.x".into(),
+        line: Some(3),
+    }
+}
+
+/// The longest text fits a frame however it's escaped, and the list is
+/// bounded.
+#[test]
+fn an_opened_files_text_fits_a_frame() {
+    let m = |n: usize| ToPhone::File {
+        file: 1,
+        first_line: 1,
+        text: Some("\u{1}".repeat(n)),
+        truncated: false,
+    };
+    assert!(m(MAX_FILE_TEXT).validate().is_ok());
+    assert!(encode(&m(MAX_FILE_TEXT)).is_ok());
+    assert!(m(MAX_FILE_TEXT + 1).validate().is_err());
+    let list = |n: usize| ToPhone::Files {
+        files: vec![opened(1); n],
+    };
+    assert!(list(MAX_FILES).validate().is_ok());
+    assert!(list(MAX_FILES + 1).validate().is_err());
+}
+
 fn choices(n: usize) -> Choices {
     Choices {
         current: "c0".into(),
@@ -309,6 +340,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
         },
         ToMac::WatchPreviews { on: true },
         ToMac::GetPicture { picture: 7 },
+        ToMac::GetFile { file: 7 },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![
@@ -335,6 +367,21 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             sessions: vec![summary.clone()],
         },
         ToPhone::Asks { asks: vec![ask()] },
+        ToPhone::Files {
+            files: vec![opened(1)],
+        },
+        ToPhone::File {
+            file: 1,
+            first_line: 4,
+            text: Some("fn main() {}\n".into()),
+            truncated: true,
+        },
+        ToPhone::File {
+            file: 2,
+            first_line: 1,
+            text: None,
+            truncated: false,
+        },
         ToPhone::Choices {
             session: session(),
             model: Some(choices(2)),

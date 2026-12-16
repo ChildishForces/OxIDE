@@ -40,6 +40,11 @@ pub const MAX_PREVIEW_NAMES: usize = 100;
 pub const MAX_PREVIEW_ERROR: usize = 16 << 10;
 /// A preview's picture at most, in bytes, as it's sent (PNG or JPEG).
 pub const MAX_PICTURE: u64 = 8 << 20;
+/// Files agents opened, listed at most, and the text sent of one in bytes
+/// (a longer file is cut round the line it was opened at): however it's
+/// escaped, it fits a frame.
+pub const MAX_FILES: usize = 32;
+pub const MAX_FILE_TEXT: usize = 128 << 10;
 /// Models, or modes, a session offers a phone at most.
 pub const MAX_CHOICES: usize = 200;
 /// A picture or video sent from the phone at most: 100 MiB.
@@ -118,6 +123,11 @@ pub enum ToMac {
     GetPicture {
         picture: u64,
     },
+    /// A file an agent opened ([`ToPhone::Files`]), answered with
+    /// [`ToPhone::File`].
+    GetFile {
+        file: u64,
+    },
     /// Something to do, signed.
     Act {
         act: SignedAct,
@@ -183,6 +193,22 @@ pub enum ToPhone {
         session: SessionRef,
         entries: Vec<Entry>,
         last: bool,
+    },
+    /// The files agents opened in the editor for the user to see, oldest
+    /// first: the whole list whenever it changes. None until one is sent.
+    Files {
+        files: Vec<OpenedFile>,
+    },
+    /// A file asked for, as it was when it was opened.
+    File {
+        file: u64,
+        /// The number of the text's first line, from 1.
+        first_line: u32,
+        /// `None`: it isn't text, or it's no longer listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// There's more of it than this.
+        truncated: bool,
     },
     /// The models and modes an open session may be switched to
     /// ([`crate::act::ActKind::SetModel`], [`crate::act::ActKind::SetMode`]):
@@ -334,6 +360,24 @@ pub struct Ask {
 pub struct AskDetail {
     pub label: String,
     pub text: String,
+}
+
+/// A file an agent or an MCP client opened in the editor, to ask for with
+/// [`ToMac::GetFile`]. Opened again, it has another id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenedFile {
+    pub id: u64,
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent opened it; `None` when it isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRef>,
+    /// In the project.
+    pub path: String,
+    /// The line it was opened at, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 /// What a project's Preview window shows.
@@ -704,6 +748,17 @@ impl Validate for SessionRef {
     }
 }
 
+impl Validate for OpenedFile {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.project, "project id")?;
+        check_name(&self.project_name, "project name")?;
+        if let Some(s) = &self.session {
+            s.validate()?;
+        }
+        check_text(&self.path, MAX_TITLE, "file's path")
+    }
+}
+
 impl Validate for Choices {
     fn validate(&self) -> Result<(), Error> {
         check_id(&self.current, "current choice")?;
@@ -917,6 +972,7 @@ impl Validate for ToMac {
             }
             ToMac::WatchPreviews { .. }
             | ToMac::GetPicture { .. }
+            | ToMac::GetFile { .. }
             | ToMac::ListSessions {}
             | ToMac::NonceRequest {}
             | ToMac::Ping { .. }
@@ -939,6 +995,15 @@ impl Validate for ToPhone {
             ToPhone::Sessions { sessions } => {
                 check_len(sessions, "sessions")?;
                 sessions.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::Files { files } => {
+                if files.len() > MAX_FILES {
+                    return invalid("files");
+                }
+                files.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::File { text, .. } => {
+                check_text(text.as_deref().unwrap_or(""), MAX_FILE_TEXT, "file")
             }
             ToPhone::Choices {
                 session,
