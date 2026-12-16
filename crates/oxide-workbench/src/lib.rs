@@ -11107,6 +11107,7 @@ impl Workbench {
                 self.remote_replies.borrow_mut().insert(id, tx);
                 let call = agent_tools::ToolCall {
                     from: agent_tools::Caller::Remote(id),
+                    session: None,
                     id: serde_json::json!(id),
                     name: "reformat_file".into(),
                     arguments: serde_json::json!({ "path": next.to_string_lossy() }),
@@ -38801,6 +38802,8 @@ impl WindowDelegate for Workbench {
             );
         }
         self.run_tool_waits(tree);
+        // What that asks, to phones now: a locked Mac draws no frame.
+        self.tell_phones_asks(tree);
         self.run_registry();
         step.done("wake: analysis.poll");
         self.apply_semantic(tree);

@@ -16,6 +16,15 @@ struct SessionListView: View {
                     ConnectionRow()
                 }
                 .listRowBackground(Oxide.background)
+                let asks = app.otherAsks
+                if !asks.isEmpty {
+                    Section {
+                        ForEach(asks, id: \.id) { AskCard(ask: $0, showsProject: true) }
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                    .listRowBackground(Oxide.background)
+                    .listRowSeparator(.hidden)
+                }
                 let sessions = app.listed
                 if sessions.isEmpty {
                     Section {
@@ -91,6 +100,7 @@ struct SessionListView: View {
                 DebugLaunch.openFirstIfAsked(app, path: &path)
             }
         }
+        .onChange(of: app.asks) { DebugLaunch.answerAskIfAsked(app) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
     }

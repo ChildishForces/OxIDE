@@ -10,6 +10,45 @@ pub(crate) fn session() -> SessionRef {
     }
 }
 
+pub(crate) fn ask() -> Ask {
+    Ask {
+        id: "a1".into(),
+        project: "p1".into(),
+        project_name: "app".into(),
+        session: Some(session()),
+        title: "Run?".into(),
+        text: "An agent wants to run a command.".into(),
+        details: vec![AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: None,
+    }
+}
+
+#[test]
+fn asks_are_bounded_together() {
+    assert!(ask().validate().is_ok());
+    let mut long = ask();
+    long.details[0].text = "x".repeat(MAX_ASK - 100);
+    assert!(long.validate().is_ok());
+    long.details.push(long.details[0].clone());
+    assert!(long.validate().is_err());
+    let asks = |n| ToPhone::Asks {
+        asks: vec![ask(); n],
+    };
+    assert!(asks(MAX_ASKS).validate().is_ok());
+    assert!(asks(MAX_ASKS + 1).validate().is_err());
+    // The longest list fits a frame, escaped.
+    let mut quoted = ask();
+    quoted.details[0].text = "\"".repeat(MAX_ASK - 100);
+    let m = ToPhone::Asks {
+        asks: vec![quoted; MAX_ASKS],
+    };
+    assert!(encode(&m).is_ok());
+}
+
 /// One of every message each way.
 pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
     let summary = SessionSummary {
@@ -200,6 +239,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
         ToPhone::Sessions {
             sessions: vec![summary.clone()],
         },
+        ToPhone::Asks { asks: vec![ask()] },
         ToPhone::SessionChanged { summary },
         ToPhone::Transcript {
             session: session(),

@@ -509,6 +509,31 @@ impl Agents {
         }
     }
 
+    /// Whether a phone with `scopes` may allow what session `id`'s agent
+    /// asks OxIDE to do: in the modes it may answer a card in.
+    pub fn phone_may_allow(&self, id: &str, scopes: &Scopes) -> Result<(), Refusal> {
+        let i = self.remote_chat(id).ok_or(Refusal::UnknownSession {})?;
+        self.phone_may_drive(i, scopes)
+    }
+
+    /// A note in session `id`'s transcript ("Allowed from My iPhone").
+    pub fn remote_note(&mut self, id: &str, text: String) {
+        if let Some(i) = self.remote_chat(id) {
+            self.chats[i].log.push(Entry::Note { text, error: false });
+        }
+    }
+
+    /// The project session `id` is of (this window's, or an away chat's).
+    pub fn remote_home(&self, id: &str) -> Option<PathBuf> {
+        let i = self.remote_chat(id)?;
+        Some(
+            self.chats[i]
+                .home
+                .clone()
+                .unwrap_or_else(|| self.root.clone()),
+        )
+    }
+
     /// Applies a phone's act to the session `id`, as the chat tab's own
     /// buttons would, and says so in its transcript ("Allowed from My
     /// iPhone"). `scopes` are the device's, checked again here.
@@ -604,8 +629,8 @@ impl Agents {
                 c.clicks.borrow_mut().push(ChatClick::Mode(k));
                 format!("Mode set to {name} from {device}")
             }
-            // The workbench opens sessions (it has the tree).
-            ActKind::NewSession { .. } => {
+            // The workbench's (it has the tree, and its dialogs).
+            ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } => {
                 return Err(Refusal::Failed {
                     message: "Not a session's act.".into(),
                 });
@@ -852,6 +877,11 @@ mod tests {
             agents.remote_act("s1", &answer("maybe"), &all, "Phone"),
             Err(Refusal::UnknownRequest {})
         );
+        assert_eq!(agents.phone_may_allow("s1", &Scopes::DEFAULT), Ok(()));
+        assert_eq!(
+            agents.phone_may_allow("nope", &all),
+            Err(Refusal::UnknownSession {})
+        );
         // A mode that skips approvals is never one a phone switches to.
         assert_eq!(
             agents.remote_act(
@@ -889,6 +919,10 @@ mod tests {
                 &all,
                 "Phone"
             ),
+            Err(Refusal::NotAllowed {})
+        );
+        assert_eq!(
+            agents.phone_may_allow("s1", &all),
             Err(Refusal::NotAllowed {})
         );
         agents.chats[0].modes = None;

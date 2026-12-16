@@ -293,6 +293,15 @@ impl Companion {
         self.hub.set_projects(projects);
     }
 
+    /// What OxIDE is asking before it does something for an agent or an
+    /// MCP client, oldest first: each device sees those of its projects,
+    /// and answers with [`ActKind::AnswerAsk`].
+    ///
+    /// [`ActKind::AnswerAsk`]: proto::act::ActKind::AnswerAsk
+    pub fn set_asks(&self, asks: Vec<proto::msg::Ask>) {
+        self.hub.set_asks(asks);
+    }
+
     /// The outcome of an [`Event::Act`].
     pub fn act_done(&self, ticket: u64, result: Result<(), Refusal>) {
         self.hub.act_done(ticket, result.map(|()| None));

@@ -37,6 +37,9 @@ pub trait ConnectionListener: Send + Sync {
     /// session there may use (after `list_sessions`, before `sessions`;
     /// again whole whenever they change).
     fn projects(&self, projects: Vec<ProjectSummary>);
+    /// What OxIDE is asking before it does something for an agent, oldest
+    /// first: the whole list whenever it changes (none until then).
+    fn asks(&self, asks: Vec<Ask>);
     /// The sessions this device may see (after `list_sessions`).
     fn sessions(&self, sessions: Vec<SessionSummary>);
     /// A session added or changed.
@@ -570,6 +573,9 @@ impl Owner {
             ToPhone::Projects { projects } => self
                 .listener
                 .projects(projects.into_iter().map(Into::into).collect()),
+            ToPhone::Asks { asks } => self
+                .listener
+                .asks(asks.into_iter().map(Into::into).collect()),
             ToPhone::Sessions { sessions } => self
                 .listener
                 .sessions(sessions.into_iter().map(Into::into).collect()),

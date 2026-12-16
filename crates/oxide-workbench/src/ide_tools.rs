@@ -1067,6 +1067,7 @@ pub(crate) enum Wait {
         overlay: WidgetId,
         choice: std::rc::Rc<std::cell::Cell<Option<usize>>>,
         brave: std::rc::Rc<std::cell::Cell<bool>>,
+        shown: std::rc::Rc<Shown>,
         plan: Option<Box<crate::ide_tools_git::GitPlan>>,
     },
     /// A push's or pull request's plan being worked out (D-1146).
@@ -1077,12 +1078,37 @@ pub(crate) enum Wait {
 }
 
 /// A consent dialog on screen: its overlay, the choice, "Don't ask
-/// again".
+/// again", and what it says (a phone shows the same).
 pub(crate) type Consent = (
     WidgetId,
     std::rc::Rc<std::cell::Cell<Option<usize>>>,
     std::rc::Rc<std::cell::Cell<bool>>,
+    std::rc::Rc<Shown>,
 );
+
+/// What a consent dialog says: button 0 allows, 1 refuses.
+#[derive(Debug)]
+pub(crate) struct Shown {
+    /// This dialog's alone, across restarts too: a phone's answer names it.
+    pub id: String,
+    pub title: String,
+    pub first: String,
+    /// Each part's label and text, every character visible.
+    pub rows: Vec<(String, String)>,
+    pub buttons: Vec<String>,
+}
+
+/// An id no other dialog has had.
+fn shown_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static RUN: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    });
+    format!("{:x}-{}", *RUN, NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ProblemStage {
@@ -2343,13 +2369,14 @@ impl Workbench {
             Ok(x) => x,
             Err(e) => return self.tool_fail(&call, e),
         };
-        let (overlay, choice, brave) =
+        let (overlay, choice, brave, shown) =
             consent_dialog(tree, RUN_TITLE, &first, &rows, &["Run", "Cancel"]);
         self.tool_waits.push(Wait::Confirm {
             call,
             overlay,
             choice,
             brave,
+            shown,
             plan: None,
         });
     }
@@ -2524,6 +2551,7 @@ impl Workbench {
                 .insert(c.id, c.client.who());
             let call = ToolCall {
                 from: crate::agent_tools::Caller::Remote(c.id),
+                session: None,
                 id: json!(c.id),
                 name: c.name,
                 arguments: c.arguments,
@@ -2582,7 +2610,7 @@ impl Workbench {
                     ));
                 }
                 if stage == ProblemStage::Opening
-                    && let Some((overlay, choice, brave)) = ask.clone()
+                    && let Some((overlay, choice, brave, _)) = ask.clone()
                 {
                     match choice.get() {
                         None if tree.is_overlay(overlay) && !late => {
@@ -2905,6 +2933,7 @@ impl Workbench {
                 overlay,
                 choice,
                 brave,
+                shown,
                 plan,
             } => match choice.get() {
                 None if tree.is_overlay(overlay) => Some(Wait::Confirm {
@@ -2912,6 +2941,7 @@ impl Workbench {
                     overlay,
                     choice,
                     brave,
+                    shown,
                     plan,
                 }),
                 Some(0) => {
@@ -3559,6 +3589,13 @@ pub(crate) fn consent_dialog(
         .iter()
         .map(|(l, t)| (l.clone(), visible_command(t)))
         .collect();
+    let shown = std::rc::Rc::new(Shown {
+        id: shown_id(),
+        title: title.into(),
+        first: first.into(),
+        rows: rows.clone(),
+        buttons: buttons.iter().map(|b| b.to_string()).collect(),
+    });
     let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
         let px = LengthPercentage::length;
         let frame = tree.add_child(
@@ -3642,7 +3679,7 @@ pub(crate) fn consent_dialog(
         last,
         last,
     );
-    (overlay, choice, brave)
+    (overlay, choice, brave, shown)
 }
 
 /// Settings ▸ Tools ▸ MCP Server's brave mode: agents' runs aren't asked
@@ -3805,6 +3842,7 @@ mod tests {
             tree,
             ToolCall {
                 from: crate::agent_tools::Caller::Remote(n),
+                session: None,
                 id: json!(n),
                 name: name.into(),
                 arguments: args,
@@ -4366,6 +4404,7 @@ mod tests {
             });
         let c = ToolCall {
             from: crate::agent_tools::Caller::Remote(1),
+            session: None,
             id: json!(1),
             name: "execute_run_configuration".into(),
             arguments: json!({
@@ -4443,6 +4482,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A phone is shown what the consent dialog says and answers it as a
+    /// click would: with the Answer permission, once, never "Don't ask
+    /// again", and nothing it can't be shown whole or whose session isn't
+    /// known.
+    #[test]
+    fn a_phone_answers_the_consent_dialog() {
+        use oxide_companion::proto::msg::{Refusal, Scopes};
+        let (mut tree, mut wb, dir) = bench("phone-asks");
+        assert!(wb.phone_asks().is_empty());
+        let config = |args: &str| crate::run_configs::RunConfiguration {
+            name: "App".into(),
+            kind: "program".into(),
+            values: [
+                ("program".to_string(), "touch".to_string()),
+                ("args".to_string(), args.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            env: String::new(),
+            shared: false,
+            temporary: false,
+            detected: false,
+            before: None,
+            options: Default::default(),
+        };
+        wb.run_configs.types = std::rc::Rc::new(vec![crate::run_configs::program_type()]);
+        wb.run_configs.list.push(config("allowed.txt"));
+        let ask = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            let args = json!({ "configurationName": "App" });
+            assert!(call(wb, tree, "execute_run_configuration", args, 0).is_none());
+            wb.phone_asks().pop().expect("asked")
+        };
+        let shown = ask(&mut wb, &mut tree);
+        assert_eq!(shown.title, RUN_TITLE);
+        assert!(shown.details.iter().any(|d| d.text == "touch allowed.txt"));
+        assert_eq!(shown.allow.as_deref(), Some("Run"));
+        assert_eq!(shown.refuse.as_deref(), Some("Cancel"));
+        assert_eq!(shown.session, None, "an MCP client of its own");
+        let no_answer = Scopes {
+            answer: false,
+            ..Scopes::DEFAULT
+        };
+        assert!(matches!(
+            wb.answer_phone_ask(&shown.id, true, &no_answer, "Phone"),
+            Err(Refusal::Scope { .. })
+        ));
+        assert_eq!(
+            wb.answer_phone_ask("nope", true, &Scopes::DEFAULT, "Phone"),
+            Err(Refusal::UnknownRequest {})
+        );
+        // Refused: the dialog closes and nothing runs.
+        assert_eq!(
+            wb.answer_phone_ask(&shown.id, false, &Scopes::DEFAULT, "Phone"),
+            Ok(())
+        );
+        wb.run_tool_waits(&mut tree);
+        assert!(wb.tool_waits.is_empty() && wb.phone_asks().is_empty());
+        // Asked again it's another ask; the first's answer isn't its.
+        let again = ask(&mut wb, &mut tree);
+        assert_ne!(again.id, shown.id);
+        assert_eq!(
+            wb.answer_phone_ask(&shown.id, true, &Scopes::DEFAULT, "Phone"),
+            Err(Refusal::UnknownRequest {})
+        );
+        // One of OxIDE's agents' without its session: refused only.
+        let Some(Wait::Confirm { call: c, .. }) = wb.tool_waits.last_mut() else {
+            panic!("a question");
+        };
+        let remote = std::mem::replace(&mut c.from, crate::agent_tools::Caller::Agent(0));
+        assert_eq!(wb.phone_asks()[0].allow, None);
+        assert_eq!(
+            wb.answer_phone_ask(&again.id, true, &Scopes::DEFAULT, "Phone"),
+            Err(Refusal::NotAllowed {})
+        );
+        let Some(Wait::Confirm { call: c, .. }) = wb.tool_waits.last_mut() else {
+            panic!("a question");
+        };
+        c.from = remote;
+        assert_eq!(
+            wb.answer_phone_ask(&again.id, true, &Scopes::DEFAULT, "Phone"),
+            Ok(())
+        );
+        // Answered: nobody answers it twice.
+        assert_eq!(
+            wb.answer_phone_ask(&again.id, false, &Scopes::DEFAULT, "Phone"),
+            Err(Refusal::UnknownRequest {})
+        );
+        wb.run_tool_waits(&mut tree);
+        assert!(
+            !wb.tool_waits
+                .iter()
+                .any(|w| matches!(w, Wait::Confirm { .. }))
+        );
+        // Queued as a click on Run would (its process needs an event loop).
+        assert!(
+            wb.tool_waits
+                .iter()
+                .any(|w| matches!(w, Wait::Run { name, .. } if name == "App")),
+            "what was allowed was run"
+        );
+        assert_ne!(wb.settings.get(BRAVE_KEY).as_bool(), Some(true));
+        wb.run.terminate_all(&mut tree);
+        wb.tool_waits.clear();
+        // Too long to show whole: allowed only on the Mac.
+        wb.run_configs.list[0] = config(&"x ".repeat(30_000));
+        let long = ask(&mut wb, &mut tree);
+        assert_eq!(long.allow, None);
+        assert!(long.details.is_empty() && long.text.contains("on your Mac"));
+        assert_eq!(
+            wb.answer_phone_ask(&long.id, true, &Scopes::DEFAULT, "Phone"),
+            Err(Refusal::NotAllowed {})
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// In Safe Mode an agent's run, build, Terminal command and the tools
     /// that start servers or the build tool wait for the project's trust
     /// (D-704): nothing runs, a one-off run included; declining answers
@@ -4475,6 +4629,11 @@ mod tests {
             );
         }
         assert_eq!(wb.safe.held.len(), 5);
+        // A phone is told they wait, and can't answer.
+        let asks = wb.phone_asks();
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert!(asks[0].title.contains("Safe Mode"));
+        assert_eq!((&asks[0].allow, &asks[0].refuse), (&None, &None));
         assert!(wb.tool_waits.is_empty(), "nothing started");
         assert!(!wb.run.running());
         // A run with one-off changes, even reached directly, goes through
@@ -4502,6 +4661,7 @@ mod tests {
             &mut tree,
             ToolCall {
                 from: crate::agent_tools::Caller::Remote(0),
+                session: None,
                 id: json!(0),
                 name: "execute_run_configuration".into(),
                 arguments: json!({ "configurationName": "App", "envs": { "A": "1" } }),
@@ -4532,6 +4692,7 @@ mod tests {
         wb.remote_replies.borrow_mut().insert(n, tx);
         let _ = wb.unless_safe(crate::safe_mode::Held::Tool(Box::new(ToolCall {
             from: crate::agent_tools::Caller::Remote(n),
+            session: None,
             id: json!(n),
             name: "build_project".into(),
             arguments: json!({}),
@@ -4583,7 +4744,7 @@ mod tests {
             .is_none()
         );
         let Some(Wait::Problems {
-            ask: Some((_, choice, _)),
+            ask: Some((_, choice, ..)),
             ..
         }) = wb.tool_waits.last()
         else {
