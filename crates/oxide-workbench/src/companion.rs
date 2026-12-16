@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, Preview, ProjectSummary,
-    Refusal, Scopes, SessionRef, SessionSummary,
+    AgentChoice, Ask, AskDetail, Choices, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, Preview,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
@@ -156,6 +156,8 @@ struct Win {
     preview: Option<(Preview, Option<Arc<[u8]>>)>,
 }
 
+type Offered = (Option<Choices>, Option<Choices>);
+
 /// An act for a window: its ticket, the device's name and scopes.
 #[derive(Clone, Debug)]
 pub struct ActIn {
@@ -183,6 +185,8 @@ struct Bridge {
     published_projects: Vec<ProjectSummary>,
     published_asks: Vec<Ask>,
     published_previews: Vec<Preview>,
+    /// What each session phones have had open offers: its models, modes.
+    choices: HashMap<SessionRef, Offered>,
     interest: Vec<SessionRef>,
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
@@ -290,6 +294,7 @@ fn republish(b: &mut Bridge) {
         if let Some(c) = &b.companion {
             c.set_sessions(all.clone());
         }
+        b.choices.retain(|s, _| all.iter().any(|x| x.id == *s));
         b.published = all;
     }
     let asks: Vec<Ask> = b.windows.iter().flat_map(|w| w.asks.clone()).collect();
@@ -492,6 +497,9 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         c.set_sessions(b.published.clone());
                         c.set_asks(b.published_asks.clone());
                         c.set_previews(b.published_previews.clone(), pictures(&b));
+                        for (s, (model, mode)) in &b.choices {
+                            c.set_choices(s.clone(), model.clone(), mode.clone());
+                        }
                         b.devices = c.devices();
                         b.companion = Some(c);
                         RUNNING.store(true, Ordering::SeqCst);
@@ -856,6 +864,7 @@ impl Workbench {
             self.companion.transcripts.remove(s);
         }
         self.send_transcripts(&companion, &remote, &interest);
+        self.send_choices(&companion, &interest);
         if answered {
             self.tell_phones_asks(tree);
         }
@@ -1156,6 +1165,22 @@ impl Workbench {
         // Held back: a wake when it's due.
         if let Some(due) = later {
             self.wake_later(due);
+        }
+    }
+
+    /// What this window's open sessions offer, where it changed.
+    fn send_choices(&self, companion: &Companion, interest: &[SessionRef]) {
+        for s in interest {
+            let own = self.companion.sent.iter().any(|x| x.id == *s);
+            if !own {
+                continue;
+            }
+            let now = self.agents.remote_choices(&s.session);
+            let mut b = bridge();
+            if b.choices.get(s) != Some(&now) {
+                companion.set_choices(s.clone(), now.0.clone(), now.1.clone());
+                b.choices.insert(s.clone(), now);
+            }
         }
     }
 

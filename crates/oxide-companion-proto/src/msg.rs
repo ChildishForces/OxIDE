@@ -40,6 +40,8 @@ pub const MAX_PREVIEW_NAMES: usize = 100;
 pub const MAX_PREVIEW_ERROR: usize = 16 << 10;
 /// A preview's picture at most, in bytes, as it's sent (PNG or JPEG).
 pub const MAX_PICTURE: u64 = 8 << 20;
+/// Models, or modes, a session offers a phone at most.
+pub const MAX_CHOICES: usize = 200;
 /// A picture or video sent from the phone at most: 100 MiB.
 pub const MAX_MEDIA: u64 = 100 << 20;
 /// An upload's chunk at most: 512 KiB, under 700 KiB of a frame in
@@ -182,6 +184,17 @@ pub enum ToPhone {
         entries: Vec<Entry>,
         last: bool,
     },
+    /// The models and modes an open session may be switched to
+    /// ([`crate::act::ActKind::SetModel`], [`crate::act::ActKind::SetMode`]):
+    /// both whenever either changes; `None`: not from a phone, or the agent
+    /// has none.
+    Choices {
+        session: SessionRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<Choices>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<Choices>,
+    },
     /// An entry added to an open session, or one that changed (same `id`).
     Entry {
         session: SessionRef,
@@ -242,6 +255,27 @@ impl Scopes {
 pub struct SessionRef {
     pub project: String,
     pub session: String,
+}
+
+/// What a session has of something to choose (its model, its mode) and
+/// what a phone may choose instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choices {
+    /// The one in use, and its name: not always among the options (a mode
+    /// no phone may choose).
+    pub current: String,
+    pub name: String,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// An open project (a window on the Mac), by the Mac's opaque id for it.
@@ -670,6 +704,24 @@ impl Validate for SessionRef {
     }
 }
 
+impl Validate for Choices {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.current, "current choice")?;
+        check_name(&self.name, "current choice's name")?;
+        if self.options.len() > MAX_CHOICES {
+            return invalid("choices");
+        }
+        for o in &self.options {
+            check_id(&o.id, "choice's id")?;
+            check_name(&o.name, "choice's name")?;
+            if let Some(d) = &o.description {
+                check_text(d, MAX_TITLE, "choice's description")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Validate for ProjectSummary {
     fn validate(&self) -> Result<(), Error> {
         check_id(&self.id, "project id")?;
@@ -887,6 +939,17 @@ impl Validate for ToPhone {
             ToPhone::Sessions { sessions } => {
                 check_len(sessions, "sessions")?;
                 sessions.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::Choices {
+                session,
+                model,
+                mode,
+            } => {
+                session.validate()?;
+                [model, mode]
+                    .into_iter()
+                    .flatten()
+                    .try_for_each(Validate::validate)
             }
             ToPhone::Previews { previews } => {
                 if previews.len() > MAX_PREVIEWS {

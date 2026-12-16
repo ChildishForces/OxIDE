@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
-//!     [--pictures DARK.png,LIGHT.png]
+//!     [--pictures DARK.png,LIGHT.png] [--all]
 //! ```
 //!
 //! It prints the pairing invite (text and a QR code) and, when a phone
@@ -25,6 +25,9 @@
 //! (without them it only says it has none); the second's failed to build. A
 //! change from the phone "builds" for a second, then shows.
 //!
+//! `--all` gives an approved phone every permission, Modes and Allow Always
+//! too.
+//!
 //! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
 //! the temporary directory), so a phone stays paired across runs; the
 //! devices' file is in the same folder. Neither is the real Mac's.
@@ -37,10 +40,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind,
-    PermissionChoice, PlanStep, Preview, PreviewDevice, PreviewPicture, PreviewState,
-    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
-    ToolKind, ToolStatus,
+    AgentChoice, Ask, AskDetail, Choice, ChoiceKind, ChoiceOption, Choices, Entry, EntryBody,
+    Field, FieldKind, PermissionChoice, PlanStep, Preview, PreviewDevice, PreviewPicture,
+    PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
+    StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -479,6 +482,40 @@ fn show_previews(c: &Companion, previews: &mut [Preview], files: &[PathBuf], sho
     c.set_previews(previews.to_vec(), pictures);
 }
 
+/// What the first session offers: its models and modes.
+fn offered() -> (Choices, Choices) {
+    let choices = |list: &[(&str, &str, &str)]| Choices {
+        current: list[0].0.into(),
+        name: list[0].1.into(),
+        options: list
+            .iter()
+            .map(|(id, name, what)| Choice {
+                id: (*id).into(),
+                name: (*name).into(),
+                description: (!what.is_empty()).then(|| (*what).into()),
+            })
+            .collect(),
+    };
+    (
+        choices(&[
+            ("large", "Large", "The most capable, for hard work"),
+            ("medium", "Medium", "Quick, for everyday work"),
+            ("small", "Small", ""),
+        ]),
+        choices(&[
+            ("ask", "Always Ask", "Asks before it changes anything"),
+            ("plan", "Plan", "Reads and plans, changes nothing"),
+            ("edits", "Accept Edits", "Changes files without asking"),
+        ]),
+    )
+}
+
+fn choose(c: &mut Choices, id: &str) {
+    if let Some(o) = c.options.iter().find(|o| o.id == id) {
+        (c.current, c.name) = (o.id.clone(), o.name.clone());
+    }
+}
+
 fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
@@ -490,6 +527,7 @@ fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
 struct Opts {
     listen: Vec<SocketAddr>,
     auto: bool,
+    scopes: Scopes,
     data: PathBuf,
     /// The preview's pictures: dark, light.
     pictures: Vec<PathBuf>,
@@ -499,6 +537,7 @@ fn opts() -> Result<Opts, String> {
     let mut o = Opts {
         listen: Vec::new(),
         auto: false,
+        scopes: Scopes::DEFAULT,
         data: std::env::temp_dir().join("oxide-fake-mac"),
         pictures: Vec::new(),
     };
@@ -511,6 +550,10 @@ fn opts() -> Result<Opts, String> {
                     .push(v.parse().map_err(|_| format!("not an address: {v}"))?);
             }
             "--auto-approve" => o.auto = true,
+            "--all" => {
+                o.scopes.modes = true;
+                o.scopes.always = true;
+            }
             "--data" => o.data = args.next().ok_or("--data needs a folder")?.into(),
             "--pictures" => {
                 let v = args.next().ok_or("--pictures needs two PNGs")?;
@@ -600,6 +643,9 @@ fn main() {
     let mut shot = 1;
     show_previews(&c, &mut previews, &o.pictures, shot);
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+    let (mut model, mut mode) = offered();
+    let first = sessions[0].summary.id.clone();
+    c.set_choices(first.clone(), Some(model.clone()), Some(mode.clone()));
     if c.devices().is_empty() {
         show_invite(&c);
     }
@@ -611,7 +657,7 @@ fn main() {
             Input::Line(line) => match line.trim() {
                 "y" | "Y" if pending.is_some() => {
                     let p = pending.take().unwrap();
-                    match c.approve_pairing(p, Scopes::DEFAULT, ProjectScope::All) {
+                    match c.approve_pairing(p, o.scopes, ProjectScope::All) {
                         Ok(_) => println!("approved"),
                         Err(e) => println!("couldn't approve: {e}"),
                     }
@@ -758,8 +804,7 @@ fn main() {
                             let code = oxide_companion::proto::pairing::format_code(code);
                             println!("\n{name} asks to pair. Code: {code}");
                             if o.auto {
-                                match c.approve_pairing(pairing, Scopes::DEFAULT, ProjectScope::All)
-                                {
+                                match c.approve_pairing(pairing, o.scopes, ProjectScope::All) {
                                     Ok(_) => println!("approved (auto)"),
                                     Err(e) => println!("couldn't approve: {e}"),
                                 }
@@ -816,6 +861,18 @@ fn main() {
                             if let ActKind::AnswerAsk { ask, .. } = &act.kind {
                                 asks.retain(|a| a.id != *ask);
                                 c.set_asks(asks.clone());
+                            }
+                            if act.session.as_ref() == Some(&first) {
+                                match &act.kind {
+                                    ActKind::SetModel { value } => choose(&mut model, value),
+                                    ActKind::SetMode { mode: to } => choose(&mut mode, to),
+                                    _ => {}
+                                }
+                                c.set_choices(
+                                    first.clone(),
+                                    Some(model.clone()),
+                                    Some(mode.clone()),
+                                );
                             }
                             if let ActKind::ChangePreview {
                                 project, change, ..

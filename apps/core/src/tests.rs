@@ -124,6 +124,7 @@ enum Heard {
     Asks(Vec<Ask>),
     Previews(Vec<Preview>),
     Picture(u64, Vec<u8>),
+    Choices(SessionRef, Option<Choices>, Option<Choices>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -151,6 +152,9 @@ impl ConnectionListener for Ears {
     }
     fn picture(&self, id: u64, data: Vec<u8>) {
         self.hear(Heard::Picture(id, data));
+    }
+    fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
+        self.hear(Heard::Choices(session, model, mode));
     }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
@@ -494,6 +498,29 @@ fn sessions_transcripts_and_their_changes_arrive() {
         _ => None,
     });
     assert_eq!(c.state, SessionState::Working);
+}
+
+/// What an open session offers is heard as it changes.
+#[test]
+fn a_sessions_models_and_modes_arrive() {
+    let mac = Mac::start(quick());
+    let (_c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let model = pm::Choices {
+        current: "big".into(),
+        name: "Big".into(),
+        options: vec![pm::Choice {
+            id: "small".into(),
+            name: "Small".into(),
+            description: Some("Quick".into()),
+        }],
+    };
+    mac.c
+        .set_choices(s.clone().into(), Some(model.clone()), None);
+    let (of, got, mode) = hear(&rx, |h| match h {
+        Heard::Choices(s, model, mode) => Some((s.clone(), model.clone(), mode.clone())),
+        _ => None,
+    });
+    assert_eq!((of, got, mode), (s, Some(model.into()), None));
 }
 
 /// Messages many times a TLS record's size, arriving several records to a

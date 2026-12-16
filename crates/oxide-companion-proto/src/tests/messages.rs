@@ -71,6 +71,38 @@ fn previews_are_bounded() {
     assert!(empty.validate().is_err());
 }
 
+fn choices(n: usize) -> Choices {
+    Choices {
+        current: "c0".into(),
+        name: "Choice 0".into(),
+        options: (0..n)
+            .map(|i| Choice {
+                id: format!("c{i}"),
+                name: format!("Choice {i}"),
+                description: (i > 0).then(|| "\"".repeat(MAX_TITLE)),
+            })
+            .collect(),
+    }
+}
+
+/// As many as a session may offer fit a frame, and no more pass.
+#[test]
+fn a_sessions_choices_are_bounded() {
+    let m = |n, id: &str| ToPhone::Choices {
+        session: session(),
+        model: Some(choices(n)),
+        mode: Some(Choices {
+            current: id.into(),
+            ..choices(n)
+        }),
+    };
+    assert!(m(MAX_CHOICES, "c").validate().is_ok());
+    assert!(encode(&m(MAX_CHOICES, "c")).is_ok());
+    assert!(m(MAX_CHOICES + 1, "c").validate().is_err());
+    assert!(m(1, "").validate().is_err());
+    assert!(m(1, "a\u{202E}b").validate().is_err());
+}
+
 pub(crate) fn ask() -> Ask {
     Ask {
         id: "a1".into(),
@@ -303,6 +335,11 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             sessions: vec![summary.clone()],
         },
         ToPhone::Asks { asks: vec![ask()] },
+        ToPhone::Choices {
+            session: session(),
+            model: Some(choices(2)),
+            mode: None,
+        },
         ToPhone::Previews {
             previews: vec![preview()],
         },
