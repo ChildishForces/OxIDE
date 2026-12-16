@@ -19,6 +19,9 @@
 // - `-previewNumber N`: the Nth one (from 1) instead.
 // - `-changePreview device|light|refresh`: makes that change 4 s later.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
+// - `-switchSessions SECS`: that long after the first session opens, goes
+//   back to the list, into the next session and back to the first, staying
+//   2 s at each, as taps would.
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
 //   fields.
@@ -246,6 +249,23 @@ enum DebugLaunch {
             NewSession(
                 project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
                 prompt: prompt == "-" ? "" : prompt))
+    }
+
+    private static var switched = false
+
+    /// `-switchSessions SECS`: another session, then the first again.
+    static func switchIfAsked(_ app: AppModel, show: @escaping ([SessionRef]) -> Void) {
+        let delay = UserDefaults.standard.double(forKey: "switchSessions")
+        guard delay > 0, opened, !switched, app.sessions.count > 1 else { return }
+        switched = true
+        let (first, second) = (app.sessions[0].id, app.sessions[1].id)
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            for path in [[], [second], [], [first]] {
+                show(path)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {

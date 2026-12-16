@@ -22,7 +22,7 @@ struct TranscriptView: View {
         let entries = app.transcripts[ref] ?? []
         ChatView(
             session: ref, notices: notices(app.transcripts[ref]), entries: entries,
-            asks: app.asks(of: ref), app: app,
+            asks: app.asks(of: ref), working: working(app.transcripts[ref]), app: app,
             openURL: links.action
         )
         // The list lays itself out under the bars, the home indicator and
@@ -108,6 +108,31 @@ struct TranscriptView: View {
             }
             .animation(.snappy(duration: 0.25), value: offered)
         }
+    }
+
+    /// What the agent is doing, for the line at the transcript's end. Not
+    /// said of a saved copy, or once the Mac can't be reached: it isn't
+    /// known then.
+    private func working(_ entries: [Entry]?) -> String? {
+        guard let entries, !app.cachedOnly.contains(ref), app.link == .connected || app.resuming
+        else { return nil }
+        let state = app.summary(ref)?.state
+        guard state == .working || state == .waiting else { return nil }
+        // The usage line is always last, and a call's changes come after it.
+        let last = entries.last {
+            switch $0.body {
+            case .usage, .diff: false
+            default: true
+            }
+        }
+        let step: LastEntry =
+            switch last?.body {
+            case .thought: .thought
+            case .agent: .agent
+            case .tool(_, let tool, let status, _): .tool(tool: tool, status: status)
+            default: .other
+            }
+        return workingLabel(last: step, waiting: state == .waiting)
     }
 
     /// The rows above the entries.

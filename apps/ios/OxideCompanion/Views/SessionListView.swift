@@ -124,6 +124,7 @@ struct SessionListView: View {
         #if DEBUG && targetEnvironment(simulator)
         .onChange(of: app.sessions.count) {
             let delay = DebugLaunch.openFirstDelay()
+            defer { DebugLaunch.switchIfAsked(app) { path = $0 } }
             guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
             Task {
                 try? await Task.sleep(for: .seconds(delay))
