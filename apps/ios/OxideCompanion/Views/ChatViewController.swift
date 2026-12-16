@@ -54,6 +54,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// How far the keyboard lifts the composer above the bottom safe area.
     private var lift: CGFloat = 0
     private var composerHeight: CGFloat = 0
+    /// The composer's height, as its content measures it.
+    private lazy var composerFit = composer.view.heightAnchor.constraint(equalToConstant: 60)
     private var shown = false
 
     init(session: SessionRef, app: AppModel, openURL: OpenURLAction) {
@@ -91,9 +93,20 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
 
         // The composer floats over the list's bottom edge, on the keyboard.
-        composer = UIHostingController(rootView: AnyView(ComposerView(ref: session).environment(app).oxideStyle()))
+        // Its own height whatever it's offered (the hosting view proposes
+        // the height it has, which would hold a growing prompt to its first
+        // line), given to its view's height constraint as it changes: the
+        // hosting view's intrinsic size doesn't reach Auto Layout as the
+        // prompt grows, so its last lines went under the keyboard.
+        composer = UIHostingController(
+            rootView: AnyView(
+                ComposerView(ref: session).environment(app).oxideStyle()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        [weak self] height in self?.composerGrew(to: height)
+                    }))
         composer.view.backgroundColor = .clear
-        composer.sizingOptions = .intrinsicContentSize
+        composer.sizingOptions = []
         composer.safeAreaRegions = []
         addChild(composer)
         composer.view.translatesAutoresizingMaskIntoConstraints = false
@@ -113,6 +126,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             composer.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             composer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             composer.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            composerFit,
         ])
 
         // A tap between rows dismisses the keyboard; a row's own taps are
@@ -125,6 +139,16 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardWillChange(_:)),
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+
+    /// The composer's content changed height (a line typed or removed):
+    /// its view follows, and the list's inset with it, keeping the bottom
+    /// in view if it was.
+    private func composerGrew(to height: CGFloat) {
+        guard height > 0, abs(composerFit.constant - height) > 0.5 else { return }
+        composerFit.constant = height
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
     }
 
     override func viewDidLayoutSubviews() {

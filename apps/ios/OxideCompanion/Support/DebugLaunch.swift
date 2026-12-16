@@ -13,6 +13,8 @@
 //   to its bottom.
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
+// - `-composerType TEXT`: types TEXT into the composer a character at a
+//   time (`\n` a new line), 3 s after it appears, as fingers would.
 // - `-newSession YES`: opens the New Session sheet once the projects arrive.
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
@@ -64,6 +66,12 @@ enum DebugLaunch {
     /// `-chatTop YES`: the transcript opens at its top.
     static func chatTop() -> Bool {
         UserDefaults.standard.bool(forKey: "chatTop")
+    }
+
+    /// `-composerType TEXT`: what to type into the composer.
+    static func composerType() -> String? {
+        UserDefaults.standard.string(forKey: "composerType")?
+            .replacingOccurrences(of: "\\n", with: "\n")
     }
 
     /// `-composerFocus YES`: the composer takes focus when it appears.
