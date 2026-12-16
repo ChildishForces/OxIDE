@@ -23,23 +23,23 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Entry, MAX_NAME, MAX_TITLE, ProjectSummary, Refusal, Scopes, SessionRef,
-    SessionSummary,
+    AgentChoice, Ask, AskDetail, Choices, Entry, MAX_ASK, MAX_FILES, MAX_NAME, MAX_TITLE,
+    OpenedFile, Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
-    Companion, Config, Device, DeviceId, Event, KeychainKey, Limits, PairingClosed, ProjectScope,
-    RevocationState,
+    Companion, Config, Device, DeviceId, Event, FileText, KeychainKey, Limits, PairingClosed,
+    ProjectScope, RevocationState,
 };
-use oxide_render::{Frame, Surface};
-use oxide_ui::kit::taffy::{Dimension, Size, Style};
+use oxide_ui::kit::taffy::{LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Button, ButtonSize, Dialog, Label, Panel, Toggle};
-use oxide_ui::kit::{AccessCx, Action, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree, WinId};
 use oxide_ui::theme;
 
 use crate::Workbench;
 use crate::mcp_pages::{column, row};
-use crate::settings::SettingDef;
+use crate::pair_dialog::{self, Badge, Chosen, ScopeField};
+use crate::settings::{Scope, SettingDef};
 
 /// Settings ▸ Tools ▸ Mobile Devices.
 pub const PAGE: &str = "Tools/Mobile Devices";
@@ -50,6 +50,8 @@ pub const ADDRESSES_KEY: &str = "companion.addresses";
 pub const PORT_KEY: &str = "companion.port";
 /// `24h`, `8h`, `1h` or `never`.
 pub const AUTO_OFF_KEY: &str = "companion.auto_off";
+/// What [`Want::parse`] reads, and Turn On and Pair applies.
+const KEYS: [&str; 4] = [ENABLED_KEY, ADDRESSES_KEY, PORT_KEY, AUTO_OFF_KEY];
 pub const DEFAULT_PORT: u16 = 47_800;
 
 /// Pair a Device… (the dialog with the QR code).
@@ -148,7 +150,15 @@ struct Win {
     /// may use (`None` until the window first runs).
     summary: Option<ProjectSummary>,
     sessions: Vec<SessionSummary>,
+    /// What it's asking before it does something for an agent.
+    asks: Vec<Ask>,
+    /// What its Preview window shows, and its picture.
+    preview: Option<(Preview, Option<Arc<[u8]>>)>,
+    /// The last files agents opened in it, oldest first.
+    files: Vec<(OpenedFile, FileText)>,
 }
+
+type Offered = (Option<Choices>, Option<Choices>);
 
 /// An act for a window: its ticket, the device's name and scopes.
 #[derive(Clone, Debug)]
@@ -175,6 +185,11 @@ struct Bridge {
     /// What the companion was last given.
     published: Vec<SessionSummary>,
     published_projects: Vec<ProjectSummary>,
+    published_asks: Vec<Ask>,
+    published_previews: Vec<Preview>,
+    published_files: Vec<OpenedFile>,
+    /// What each session phones have had open offers: its models, modes.
+    choices: HashMap<SessionRef, Offered>,
     interest: Vec<SessionRef>,
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
@@ -188,8 +203,6 @@ struct Bridge {
 
 static BRIDGE: LazyLock<Mutex<Bridge>> = LazyLock::new(Mutex::default);
 type Wake = Arc<dyn Fn() + Send + Sync>;
-/// A scope's switch in the dialogs: its flag in [`Scopes`].
-type ScopeField = fn(&mut Scopes) -> &mut bool;
 /// Forget's confirmation: its overlay, its choice, the device.
 type Confirm = (WidgetId, Rc<Cell<Option<usize>>>, DeviceId);
 
@@ -199,6 +212,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static VERSION: AtomicU64 = AtomicU64::new(0);
 /// A companion is running (checked each frame without a lock).
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Some phone is showing a preview.
+static WATCHED: AtomicBool = AtomicBool::new(false);
 
 fn bridge() -> MutexGuard<'static, Bridge> {
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
@@ -256,6 +271,9 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         project: project_id(root),
         summary: None,
         sessions: Vec::new(),
+        asks: Vec::new(),
+        preview: None,
+        files: Vec::new(),
     });
     Registration(key)
 }
@@ -280,8 +298,97 @@ fn republish(b: &mut Bridge) {
         if let Some(c) = &b.companion {
             c.set_sessions(all.clone());
         }
+        b.choices.retain(|s, _| all.iter().any(|x| x.id == *s));
         b.published = all;
     }
+    let asks: Vec<Ask> = b.windows.iter().flat_map(|w| w.asks.clone()).collect();
+    if asks != b.published_asks {
+        if let Some(c) = &b.companion {
+            c.set_asks(asks.clone());
+        }
+        b.published_asks = asks;
+    }
+    let previews = previews(b);
+    if previews != b.published_previews {
+        if let Some(c) = &b.companion {
+            c.set_previews(previews.clone(), pictures(b));
+        }
+        b.published_previews = previews;
+    }
+    let files = files(b);
+    if files != b.published_files {
+        if let Some(c) = &b.companion {
+            c.set_files(files.clone(), file_texts(b));
+        }
+        b.published_files = files;
+    }
+}
+
+/// What every window's Preview window shows, and the pictures of it.
+fn previews(b: &Bridge) -> Vec<Preview> {
+    b.windows
+        .iter()
+        .filter_map(|w| Some(w.preview.as_ref()?.0.clone()))
+        .collect()
+}
+
+fn pictures(b: &Bridge) -> HashMap<u64, Arc<[u8]>> {
+    b.windows
+        .iter()
+        .filter_map(|w| {
+            let (p, bytes) = w.preview.as_ref()?;
+            Some((p.picture?.id, bytes.clone()?))
+        })
+        .collect()
+}
+
+/// The files agents opened in every window, oldest first.
+fn files(b: &Bridge) -> Vec<OpenedFile> {
+    let mut all: Vec<OpenedFile> = b
+        .windows
+        .iter()
+        .flat_map(|w| w.files.iter().map(|(f, _)| f.clone()))
+        .collect();
+    all.sort_by_key(|f| f.id);
+    all.split_off(all.len().saturating_sub(MAX_FILES))
+}
+
+fn file_texts(b: &Bridge) -> HashMap<u64, FileText> {
+    b.windows
+        .iter()
+        .flat_map(|w| w.files.iter().map(|(f, t)| (f.id, t.clone())))
+        .collect()
+}
+
+/// Files a window keeps for phones.
+const FILES_KEPT: usize = 8;
+
+/// An agent opened `file` in window `key`, to phones. Opened again, it
+/// takes its earlier place.
+pub(crate) fn publish_opened(key: u64, file: OpenedFile, text: FileText) {
+    let mut b = bridge();
+    if let Some(w) = b.windows.iter_mut().find(|w| w.key == key) {
+        w.files
+            .retain(|(f, _)| f.path != file.path || f.session != file.session);
+        w.files.push((file, text));
+        let extra = w.files.len().saturating_sub(FILES_KEPT);
+        w.files.drain(..extra);
+        republish(&mut b);
+    }
+}
+
+/// What window `key`'s Preview window shows now, to phones.
+pub(crate) fn publish_preview(key: u64, preview: Option<(Preview, Option<Arc<[u8]>>)>) {
+    let mut b = bridge();
+    if let Some(w) = b.windows.iter_mut().find(|w| w.key == key) {
+        w.preview = preview;
+        republish(&mut b);
+    }
+}
+
+/// Some phone is showing a preview (checked each wake without a lock).
+pub(crate) fn previews_watched() -> bool {
+    WATCHED.load(Ordering::SeqCst)
 }
 
 /// The companion's events, sorted: acts to their windows, the rest to
@@ -320,6 +427,7 @@ fn pump(b: &mut Bridge) {
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
+            Event::WatchingPreviews { on } => WATCHED.store(on, Ordering::SeqCst),
             Event::TranscriptWanted { session } => {
                 if !b.wanted.contains(&session) {
                     b.wanted.push(session);
@@ -363,6 +471,7 @@ fn pump(b: &mut Bridge) {
                 );
                 let old = b.companion.take();
                 RUNNING.store(false, Ordering::SeqCst);
+                WATCHED.store(false, Ordering::SeqCst);
                 b.connected.clear();
                 stop_later(old);
             }
@@ -415,6 +524,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                 let (target, old) = {
                     let mut b = bridge();
                     RUNNING.store(false, Ordering::SeqCst);
+                    WATCHED.store(false, Ordering::SeqCst);
                     b.connected.clear();
                     (b.want.clone(), b.companion.take())
                 };
@@ -431,6 +541,12 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         let c = Arc::new(c);
                         c.set_projects(b.published_projects.clone());
                         c.set_sessions(b.published.clone());
+                        c.set_asks(b.published_asks.clone());
+                        c.set_previews(b.published_previews.clone(), pictures(&b));
+                        c.set_files(b.published_files.clone(), file_texts(&b));
+                        for (s, (model, mode)) in &b.choices {
+                            c.set_choices(s.clone(), model.clone(), mode.clone());
+                        }
                         b.devices = c.devices();
                         b.companion = Some(c);
                         RUNNING.store(true, Ordering::SeqCst);
@@ -476,7 +592,7 @@ fn start(want: &Want, mac_name: Option<String>) -> Result<Companion, String> {
 
 /// A name a phone accepts: no control characters, at most
 /// [`MAX_NAME`] characters, never empty.
-fn name_for_phones(s: &str) -> String {
+pub(crate) fn name_for_phones(s: &str) -> String {
     let clean: String = s
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
@@ -543,14 +659,25 @@ pub struct Link {
     /// A wake asked for, for a transcript held back by the rate.
     wake_due: Option<Instant>,
     /// The pairing dialog and the devices' dialog, when this window shows
-    /// them.
-    pairing: Option<PairDialog>,
-    devices: Option<DevicesDialog>,
+    /// them, and the window each is over.
+    pairing: Option<(Over, PairDialog)>,
+    devices: Option<(Over, DevicesDialog)>,
+    /// What was last given of what this window asks.
+    asks: Vec<Ask>,
+    /// What phones are shown of its Preview window.
+    pub(crate) preview: crate::companion_preview::PhonePreview,
     /// What was last given of this window's project.
     project: Option<ProjectSummary>,
     /// Sessions phones started, until their agent opens them: the act's
     /// ticket, the chat, and when it was asked.
     starting: Vec<(u64, WidgetId, Instant)>,
+}
+
+impl Link {
+    /// This window's key in the bridge, once it's registered.
+    pub(crate) fn key(&self) -> Option<u64> {
+        self.reg.as_ref().map(|r| r.0)
+    }
 }
 
 impl Drop for Link {
@@ -573,6 +700,18 @@ impl Drop for Link {
     }
 }
 
+/// The window a dialog is shown over: the IDE's (`None`), or the Settings
+/// window its button is in (which has a widget tree of its own).
+type Over = Option<WinId>;
+
+/// The tree of the window a dialog is over; `None` once it's closed.
+fn tree_over(tree: &mut WidgetTree, over: Over) -> Option<&mut WidgetTree> {
+    match over {
+        None => Some(tree),
+        Some(w) => tree.window_tree(w),
+    }
+}
+
 /// How an act went for the window: answered now, or a session starting
 /// (answered once its agent has opened it).
 enum Applied {
@@ -590,8 +729,9 @@ const TRANSCRIPT_EVERY: Duration = Duration::from_millis(200);
 const START_WAIT: Duration = Duration::from_secs(120);
 
 /// A window's project as phones see it: its id, its folder's name, and
-/// the agents a phone may start a session with there.
-fn project_summary(root: &Path, agents: Vec<(String, String)>) -> ProjectSummary {
+/// the agents a phone may start a session with there, and whether it may
+/// work in a worktree.
+fn project_summary(root: &Path, agents: Vec<(String, String)>, worktrees: bool) -> ProjectSummary {
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -606,6 +746,7 @@ fn project_summary(root: &Path, agents: Vec<(String, String)>) -> ProjectSummary
                 name: name_for_phones(&name),
             })
             .collect(),
+        worktrees,
     }
 }
 
@@ -672,6 +813,8 @@ impl Workbench {
                 self.companion.sent.clear();
                 self.companion.transcripts.clear();
             }
+            self.companion.asks.clear();
+            self.companion.preview = Default::default();
             // Their phone was told the connection closed.
             self.companion.starting.clear();
             self.companion.project = None;
@@ -680,18 +823,34 @@ impl Workbench {
         let Some(key) = self.companion.reg.as_ref().map(|r| r.0) else {
             return;
         };
-        let remote = self.agents.remote_sessions();
+        let mut remote = self.agents.remote_sessions();
+        let asks = self.phone_asks();
+        // A session whose agent waits on one waits for the user.
+        for s in asks.iter().filter_map(|a| a.session.as_ref()) {
+            if let Some(r) = remote
+                .iter_mut()
+                .find(|r| r.id == s.session && project_id(&r.home) == s.project)
+            {
+                r.waiting += 1;
+                r.state = oxide_companion::proto::msg::SessionState::Waiting;
+            }
+        }
         let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
-        let project = project_summary(&self.root_dir, self.agents.phone_agents());
+        let project = project_summary(
+            &self.root_dir,
+            self.agents.phone_agents(),
+            self.agents.can_make_worktrees(),
+        );
         let (acts, interest, wanted, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
             let project_changed = self.companion.project.as_ref() != Some(&project);
-            if (sessions != self.companion.sent || project_changed)
+            if (sessions != self.companion.sent || project_changed || asks != self.companion.asks)
                 && let Some(w) = b.windows.iter_mut().find(|w| w.key == key)
             {
                 w.sessions = sessions.clone();
                 w.summary = Some(project.clone());
+                w.asks = asks.clone();
                 republish(&mut b);
             }
             let own = project_id(&self.root_dir);
@@ -730,6 +889,7 @@ impl Workbench {
         };
         self.companion.sent = sessions;
         self.companion.project = Some(project);
+        self.companion.asks = asks;
         for n in notices {
             self.notice = Some(n);
         }
@@ -737,7 +897,9 @@ impl Workbench {
             return;
         };
         let now = Instant::now();
+        let mut answered = false;
         for a in acts {
+            answered |= matches!(a.act.kind, ActKind::AnswerAsk { .. });
             match self.apply_remote_act(tree, &a) {
                 Applied::Now(result) => companion.act_done(a.ticket, result),
                 Applied::Starting(chat) => self.companion.starting.push((a.ticket, chat, now)),
@@ -749,14 +911,31 @@ impl Workbench {
             self.companion.transcripts.remove(s);
         }
         self.send_transcripts(&companion, &remote, &interest);
+        self.send_choices(&companion, &interest);
+        if answered {
+            self.tell_phones_asks(tree);
+        }
+    }
+
+    /// Publishes what's asked if it changed since phones were last told,
+    /// without waiting for a frame (a locked Mac draws none).
+    pub(crate) fn tell_phones_asks(&mut self, tree: &mut WidgetTree) {
+        if running() && self.companion.reg.is_some() && self.phone_asks() != self.companion.asks {
+            self.run_companion(tree);
+        }
     }
 
     fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Applied {
         match (&a.act.session, &a.act.kind) {
-            (None, ActKind::NewSession { agent, .. }) => {
+            (
+                None,
+                ActKind::NewSession {
+                    agent, worktree, ..
+                },
+            ) => {
                 match self
                     .agents
-                    .remote_new_session(tree, agent, &a.scopes, &a.device)
+                    .remote_new_session(tree, agent, *worktree, &a.scopes, &a.device)
                 {
                     Ok((chat, effects)) => {
                         for e in effects {
@@ -771,8 +950,166 @@ impl Workbench {
                 self.agents
                     .remote_act_with(&s.session, kind, &a.media, &a.scopes, &a.device),
             ),
+            (None, ActKind::AnswerAsk { ask, allow, .. }) => {
+                let r = self.answer_phone_ask(ask, *allow, &a.scopes, &a.device);
+                if r.is_ok() {
+                    // The dialog closes and what was allowed starts now.
+                    self.run_tool_waits(tree);
+                }
+                Applied::Now(r)
+            }
+            (None, ActKind::ChangePreview { file, change, .. }) => {
+                Applied::Now(self.change_phone_preview(tree, file, change, &a.scopes))
+            }
             (None, _) => Applied::Now(Err(Refusal::UnknownSession {})),
         }
+    }
+
+    /// The consent dialogs open now, each with its tool call.
+    fn open_consents(
+        &self,
+    ) -> impl Iterator<Item = (&crate::agent_tools::ToolCall, OpenConsent<'_>)> {
+        use crate::ide_tools::Wait;
+        self.tool_waits.iter().filter_map(|w| {
+            let (call, choice, shown) = match w {
+                Wait::Confirm {
+                    call,
+                    choice,
+                    shown,
+                    ..
+                } => (call, choice, shown),
+                Wait::Problems {
+                    call,
+                    ask: Some((_, choice, _, shown)),
+                    ..
+                } => (call, choice, shown),
+                _ => return None,
+            };
+            choice
+                .get()
+                .is_none()
+                .then_some((call, OpenConsent { choice, shown }))
+        })
+    }
+
+    /// What phones are shown of what this window asks before it does
+    /// something for an agent: its consent dialogs, with their buttons, and
+    /// the tools Safe Mode holds, which only trusting the project on the
+    /// Mac lets go.
+    pub(crate) fn phone_asks(&self) -> Vec<Ask> {
+        if self.safe.held.is_empty() && self.open_consents().next().is_none() {
+            return Vec::new();
+        }
+        let held = self.safe.held.iter().filter_map(|h| match h {
+            crate::safe_mode::Held::Tool(call) => Some(call),
+            _ => None,
+        });
+        let project = project_id(&self.root_dir);
+        let name = || {
+            name_for_phones(&self.root_dir.file_name().map_or_else(
+                || self.root_dir.display().to_string(),
+                |n| n.to_string_lossy().to_string(),
+            ))
+        };
+        let session = |call: &crate::agent_tools::ToolCall| {
+            let id = call.session.clone()?;
+            Some(SessionRef {
+                project: project_id(&self.agents.remote_home(&id)?),
+                session: id,
+            })
+        };
+        let mut out: Vec<Ask> = self
+            .open_consents()
+            .map(|(call, c)| {
+                let button = |i: usize| c.shown.buttons.get(i).cloned();
+                fit(Ask {
+                    id: c.shown.id.clone(),
+                    project: project.clone(),
+                    project_name: name(),
+                    session: session(call),
+                    title: c.shown.title.clone(),
+                    text: c.shown.first.clone(),
+                    details: c
+                        .shown
+                        .rows
+                        .iter()
+                        .map(|(label, text)| AskDetail {
+                            label: label.clone(),
+                            text: text.clone(),
+                        })
+                        .collect(),
+                    allow: button(0).filter(|_| checkable(call)),
+                    refuse: button(1),
+                })
+            })
+            .collect();
+        for (k, call) in held.enumerate() {
+            let session = session(call);
+            let id = format!("safe-mode-{project}-{k}");
+            // One for a session, however many of its calls wait.
+            if out
+                .iter()
+                .any(|a| a.id.starts_with("safe-mode-") && a.session == session)
+            {
+                continue;
+            }
+            out.push(Ask {
+                id,
+                project: project.clone(),
+                project_name: name(),
+                session,
+                title: "Waiting in Safe Mode".into(),
+                text: format!(
+                    "{} wants to use \u{201c}{}\u{201d}, which runs the project\u{2019}s code. It waits until you trust the project in OxIDE on your Mac.",
+                    self.caller_who(call.from),
+                    call.name
+                ),
+                details: Vec::new(),
+                allow: None,
+                refuse: None,
+            });
+        }
+        out
+    }
+
+    /// A phone's answer to the consent dialog `id`: its button clicked.
+    /// Allowing for a session's agent needs the session in a mode the phone
+    /// may answer in; refusing never does. "Don't ask again" isn't a
+    /// phone's to choose.
+    pub(crate) fn answer_phone_ask(
+        &mut self,
+        id: &str,
+        allow: bool,
+        scopes: &Scopes,
+        device: &str,
+    ) -> Result<(), Refusal> {
+        if !scopes.answer {
+            return Err(Refusal::Scope {
+                needed: oxide_companion::proto::act::Scope::Answer,
+            });
+        }
+        let (session, what) = {
+            let (call, c) = self
+                .open_consents()
+                .find(|(_, c)| c.shown.id == id)
+                .ok_or(Refusal::UnknownRequest {})?;
+            if allow {
+                if size_of(c.shown) > MAX_ASK || !checkable(call) {
+                    return Err(Refusal::NotAllowed {});
+                }
+                if let Some(s) = &call.session {
+                    self.agents.phone_may_allow(s, scopes)?;
+                }
+            }
+            c.choice.set(Some(usize::from(!allow)));
+            let button = c.shown.buttons.get(usize::from(!allow));
+            (call.session.clone(), button.cloned().unwrap_or_default())
+        };
+        if let Some(s) = session {
+            self.agents
+                .remote_note(&s, format!("Answered \u{201c}{what}\u{201d} from {device}"));
+        }
+        Ok(())
     }
 
     /// Sessions phones started: answered with the session once its agent
@@ -878,6 +1215,22 @@ impl Workbench {
         }
     }
 
+    /// What this window's open sessions offer, where it changed.
+    fn send_choices(&self, companion: &Companion, interest: &[SessionRef]) {
+        for s in interest {
+            let own = self.companion.sent.iter().any(|x| x.id == *s);
+            if !own {
+                continue;
+            }
+            let now = self.agents.remote_choices(&s.session);
+            let mut b = bridge();
+            if b.choices.get(s) != Some(&now) {
+                companion.set_choices(s.clone(), now.0.clone(), now.1.clone());
+                b.choices.insert(s.clone(), now);
+            }
+        }
+    }
+
     /// A wake at `due`, unless one is already coming before it.
     fn wake_later(&mut self, due: Instant) {
         let now = Instant::now();
@@ -917,91 +1270,156 @@ impl Workbench {
 
     // --- Pairing ------------------------------------------------------------
 
+    /// The window a dialog asked for now goes over: Settings when one of
+    /// its page's buttons asked, else the IDE's.
+    fn companion_over(&self) -> Over {
+        self.asked_in_settings
+            .then(|| self.settings_dialog.window())
+            .flatten()
+    }
+
     /// Pair a Device…: the QR code, then the phone's code to compare and
-    /// its scopes.
+    /// its scopes. When OxIDE isn't listening, it offers to first.
     pub(crate) fn show_pair_dialog(&mut self, tree: &mut WidgetTree) {
-        if self.companion.pairing.is_some() {
-            return;
-        }
-        let Some(c) = companion() else {
-            let (overlay, choice) = Dialog::show(
-                tree,
-                "Pair a Device",
-                &[&format!(
-                    "Turn on “Allow paired phones to connect” in Settings ▸ Tools ▸ Mobile Devices first. {}",
-                    state_text()
-                )],
-                &["OK"],
-                0,
-                0,
-            );
-            self.companion.pairing = Some(PairDialog::Info { overlay, choice });
-            return;
-        };
-        let invite = match c.start_pairing() {
-            Ok(i) => i,
-            Err(e) => {
-                self.notice = Some(format!("Can't pair a device: {e}"));
-                return;
+        let over = self.companion_over();
+        match &self.companion.pairing {
+            Some((o, _)) if *o == over => return,
+            // Open over the other window, maybe behind this one: it moves
+            // here, as a new pairing.
+            Some((o, d)) => {
+                let overlay = d.overlay();
+                if let Some(t) = tree_over(tree, *o) {
+                    t.close_overlay(overlay);
+                }
+                self.companion.pairing = None;
+                self.end_pairing();
             }
+            None => {}
+        }
+        let Some(t) = tree_over(tree, over) else {
+            return;
         };
-        let text = invite.to_text();
-        bridge().pairing = Some(Pairing::Showing(text.clone()));
-        let qr = text.clone();
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            "Pair a Device",
-            &[
-                "Scan this code with the OxIDE app on your phone. It's good for two minutes and one phone.",
-            ],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                tree.add_child(body, QrCode::new(&qr));
-            })),
-            &["Copy Code", "Cancel"],
-            1,
-            1,
-        );
-        self.companion.pairing = Some(PairDialog::Showing {
-            overlay,
-            choice,
-            text,
-        });
+        let d = if running() {
+            PairDialog::show_code(t, Rc::new(RefCell::new(Scopes::DEFAULT)))
+        } else if bridge().busy {
+            PairDialog::starting(t)
+        } else {
+            PairDialog::off(t)
+        };
+        self.companion.pairing = Some((over, d));
+    }
+
+    /// Turn On and Pair: the setting on, with the page's other values as
+    /// they're shown when Settings is open, saved and applied now; tried
+    /// again after it failed or turned itself off.
+    fn turn_on_companion(&mut self) -> Result<(), String> {
+        if !self.persist || self.waker.is_none() {
+            return Err("this window doesn't run it".into());
+        }
+        let draft = self.settings_dialog.draft();
+        let value = |key: &str| match &draft {
+            Some(d) => d.borrow().get(key),
+            None => self.settings.get(key),
+        };
+        let text = |key: &str| value(key).as_str().unwrap_or_default().to_string();
+        let want = Want::parse(
+            &text(ADDRESSES_KEY),
+            value(PORT_KEY).as_i64().unwrap_or(DEFAULT_PORT.into()),
+            &text(AUTO_OFF_KEY),
+        )?;
+        let values = KEYS.map(|k| (k, value(k)));
+        for (key, v) in values {
+            let v = if key == ENABLED_KEY { true.into() } else { v };
+            self.settings.set(key, Some(v), Scope::Global);
+        }
+        self.save_settings();
+        self.settings_dialog.applied(&self.settings, &KEYS);
+        {
+            let mut b = bridge();
+            b.turned_off = false;
+            b.error = None;
+        }
+        ensure(Some(want), None);
+        Ok(())
     }
 
     fn run_pair_dialog(&mut self, tree: &mut WidgetTree) {
-        let Some(d) = self.companion.pairing.take() else {
+        let Some((over, d)) = self.companion.pairing.take() else {
             return;
         };
+        let next = match tree_over(tree, over) {
+            Some(t) => self.next_pair_dialog(t, d),
+            // Settings closed with it.
+            None => {
+                self.end_pairing();
+                None
+            }
+        };
+        self.companion.pairing = next.map(|d| (over, d));
+    }
+
+    /// The dialog after this frame, in its window's tree.
+    fn next_pair_dialog(&mut self, tree: &mut WidgetTree, d: PairDialog) -> Option<PairDialog> {
         let state = bridge().pairing.clone();
-        self.companion.pairing = match d {
-            PairDialog::Info { overlay, choice } => {
-                if choice.get().is_some() || !tree.is_overlay(overlay) {
+        let overlay = d.overlay();
+        let gone = !tree.is_overlay(overlay);
+        match d {
+            PairDialog::Info { ref choice, .. } => {
+                if choice.get().is_some() || gone {
+                    tree.close_overlay(overlay);
+                    return None;
+                }
+                Some(d)
+            }
+            PairDialog::Off { ref choice, .. } => match choice.get() {
+                Some(0) => {
+                    tree.close_overlay(overlay);
+                    Some(match self.turn_on_companion() {
+                        Ok(()) => PairDialog::starting(tree),
+                        Err(e) => PairDialog::failed(tree, "OxIDE can't listen", &e),
+                    })
+                }
+                Some(_) => {
                     tree.close_overlay(overlay);
                     None
-                } else {
-                    Some(PairDialog::Info { overlay, choice })
+                }
+                None => (!gone).then_some(d),
+            },
+            PairDialog::Starting { ref choice, .. } => {
+                if choice.get().is_some() || gone {
+                    tree.close_overlay(overlay);
+                    return None;
+                }
+                let (busy, error) = {
+                    let b = bridge();
+                    (b.busy, b.error.clone())
+                };
+                if busy {
+                    return Some(d);
+                }
+                tree.close_overlay(overlay);
+                match error {
+                    Some(e) => Some(PairDialog::failed(tree, "OxIDE can't listen", &e)),
+                    None if running() => Some(PairDialog::show_code(
+                        tree,
+                        Rc::new(RefCell::new(Scopes::DEFAULT)),
+                    )),
+                    // Turned off again meanwhile.
+                    None => None,
                 }
             }
             PairDialog::Showing {
-                overlay,
-                choice,
-                text,
+                ref choice,
+                ref text,
+                ref chosen,
+                ..
             } => match (choice.get(), state) {
-                (Some(0), _) => {
-                    oxide_ui::clipboard::set(&text);
-                    choice.set(None);
-                    Some(PairDialog::Showing {
-                        overlay,
-                        choice,
-                        text,
-                    })
-                }
                 (Some(_), _) => {
                     tree.close_overlay(overlay);
                     self.end_pairing();
                     None
                 }
-                _ if !tree.is_overlay(overlay) => {
+                _ if gone => {
                     self.end_pairing();
                     None
                 }
@@ -1014,69 +1432,82 @@ impl Workbench {
                     }),
                 ) => {
                     tree.close_overlay(overlay);
-                    Some(PairDialog::ask(tree, pairing, &name, code))
+                    Some(PairDialog::ask(
+                        tree,
+                        pairing,
+                        &name,
+                        code,
+                        text.clone(),
+                        chosen.clone(),
+                    ))
                 }
                 (None, Some(Pairing::Closed(why))) => {
                     tree.close_overlay(overlay);
                     bridge().pairing = None;
-                    self.notice = Some(closed_text(why).into());
+                    Some(PairDialog::ended(tree, why, text, chosen.clone()))
+                }
+                (None, _) => Some(d),
+            },
+            PairDialog::Ended {
+                ref choice,
+                ref chosen,
+                ..
+            } => match choice.get() {
+                Some(0) => {
+                    tree.close_overlay(overlay);
+                    Some(PairDialog::show_code(tree, chosen.clone()))
+                }
+                Some(_) => {
+                    tree.close_overlay(overlay);
                     None
                 }
-                (None, _) => Some(PairDialog::Showing {
-                    overlay,
-                    choice,
-                    text,
-                }),
+                None => (!gone).then_some(d),
             },
             PairDialog::Asking {
-                overlay,
-                choice,
+                ref choice,
                 pairing,
-                scopes,
-                name,
+                ref text,
+                ref chosen,
+                ref name,
+                ..
             } => {
-                let gone = matches!(state, Some(Pairing::Closed(_)));
+                let closed = match &state {
+                    Some(Pairing::Closed(why)) => Some(*why),
+                    _ => None,
+                };
                 match choice.get() {
-                    Some(0) if !gone => {
+                    Some(0) if closed.is_none() => {
                         tree.close_overlay(overlay);
                         bridge().pairing = None;
-                        let s = *scopes.borrow();
-                        match companion().map(|c| c.approve_pairing(pairing, s, ProjectScope::All))
+                        let scopes = *chosen.borrow();
+                        match companion()
+                            .map(|c| c.approve_pairing(pairing, scopes, ProjectScope::All))
                         {
-                            Some(Ok(_)) => {
-                                self.notice = Some(format!("{name} is paired with OxIDE."))
-                            }
-                            Some(Err(e)) => self.notice = Some(format!("Not paired: {e}")),
-                            None => {}
+                            Some(Ok(_)) => Some(PairDialog::paired(tree, name)),
+                            Some(Err(e)) => Some(PairDialog::failed(tree, "Not paired", &e)),
+                            None => None,
                         }
-                        None
                     }
-                    Some(_) => {
+                    Some(1) => {
                         tree.close_overlay(overlay);
                         self.end_pairing_refused(pairing);
                         None
                     }
-                    None if !tree.is_overlay(overlay) => {
+                    _ if gone => {
                         self.end_pairing_refused(pairing);
                         None
                     }
-                    None if gone => {
-                        tree.close_overlay(overlay);
-                        if let Some(Pairing::Closed(why)) = bridge().pairing.take() {
-                            self.notice = Some(closed_text(why).into());
+                    _ => match closed {
+                        Some(why) => {
+                            tree.close_overlay(overlay);
+                            bridge().pairing = None;
+                            Some(PairDialog::ended(tree, why, text, chosen.clone()))
                         }
-                        None
-                    }
-                    None => Some(PairDialog::Asking {
-                        overlay,
-                        choice,
-                        pairing,
-                        scopes,
-                        name,
-                    }),
+                        None => Some(d),
+                    },
                 }
             }
-        };
+        }
     }
 
     fn end_pairing(&mut self) {
@@ -1096,9 +1527,21 @@ impl Workbench {
     // --- Devices ------------------------------------------------------------
 
     pub(crate) fn show_devices_dialog(&mut self, tree: &mut WidgetTree) {
-        if self.companion.devices.is_some() {
-            return;
+        let over = self.companion_over();
+        if let Some((o, d)) = &self.companion.devices {
+            if *o == over {
+                return;
+            }
+            // Open over the other window: it moves here.
+            let overlay = d.overlay;
+            if let Some(t) = tree_over(tree, *o) {
+                t.close_overlay(overlay);
+            }
+            self.companion.devices = None;
         }
+        let Some(tree) = tree_over(tree, over) else {
+            return;
+        };
         let body: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let b = body.clone();
         let (overlay, choice) = Dialog::show_with(
@@ -1112,18 +1555,26 @@ impl Workbench {
             1,
             1,
         );
-        self.companion.devices = Some(DevicesDialog {
-            overlay,
-            choice,
-            body,
-            reqs: Rc::default(),
-            shown: None,
-            confirm: None,
-        });
+        self.companion.devices = Some((
+            over,
+            DevicesDialog {
+                overlay,
+                choice,
+                body,
+                reqs: Rc::default(),
+                shown: None,
+                confirm: None,
+            },
+        ));
     }
 
-    fn run_devices_dialog(&mut self, tree: &mut WidgetTree) {
-        let Some(mut d) = self.companion.devices.take() else {
+    fn run_devices_dialog(&mut self, main: &mut WidgetTree) {
+        let Some((over, mut d)) = self.companion.devices.take() else {
+            return;
+        };
+        let mut open_log = None;
+        // Settings closed with it: nothing more to do.
+        let Some(tree) = tree_over(main, over) else {
             return;
         };
         if !tree.is_overlay(d.overlay) {
@@ -1138,7 +1589,7 @@ impl Workbench {
                 if let Some(c) = companion() {
                     let path = c.audit_path();
                     if path.exists() {
-                        self.open_and_focus(tree, &path, None);
+                        open_log = Some(path);
                     } else {
                         self.notice =
                             Some("No phone has acted yet: the audit log is empty.".into());
@@ -1223,102 +1674,235 @@ impl Workbench {
             let connected: Vec<DeviceId> = bridge().connected.keys().copied().collect();
             build_devices(tree, body, &devices, &connected, &d.reqs, c.is_none());
         }
-        self.companion.devices = Some(d);
+        self.companion.devices = Some((over, d));
+        if let Some(path) = open_log {
+            self.open_and_focus(main, &path, None);
+            // Asked from Settings: the IDE's window comes forward with it.
+            if over.is_some()
+                && let Some(w) = main.native_window()
+            {
+                w.focus_window();
+            }
+        }
     }
+}
+
+/// A consent dialog waiting for its answer.
+struct OpenConsent<'a> {
+    choice: &'a Cell<Option<usize>>,
+    shown: &'a crate::ide_tools::Shown,
+}
+
+/// Whether a phone may be let allow `call`: not when it's one of OxIDE's
+/// own agents' without saying which session, whose mode can't be checked.
+/// (Another MCP client has no session here.)
+fn checkable(call: &crate::agent_tools::ToolCall) -> bool {
+    call.session.is_some() || matches!(call.from, crate::agent_tools::Caller::Remote(_))
+}
+
+/// A dialog's texts' length, as [`Ask::size`] counts it.
+fn size_of(s: &crate::ide_tools::Shown) -> usize {
+    s.first.len() + s.rows.iter().map(|(l, t)| l.len() + t.len()).sum::<usize>()
+}
+
+/// An ask too long for a phone isn't cut, which could hide what would run:
+/// it can be refused there, and allowed only on the Mac.
+fn fit(mut a: Ask) -> Ask {
+    if a.size() > MAX_ASK {
+        a.details.clear();
+        a.allow = None;
+        a.text = "An agent wants OxIDE to do something too long to show here. See all of it, and allow it, on your Mac.".into();
+    }
+    a
 }
 
 /// Whether act `a` is for the window with these sessions and project.
 fn for_window(a: &ActIn, sessions: &[SessionSummary], project: &str) -> bool {
     match (&a.act.session, &a.act.kind) {
         (Some(s), _) => sessions.iter().any(|x| x.id == *s),
-        (None, ActKind::NewSession { project: p, .. }) => p == project,
+        (
+            None,
+            ActKind::NewSession { project: p, .. }
+            | ActKind::AnswerAsk { project: p, .. }
+            | ActKind::ChangePreview { project: p, .. },
+        ) => p == project,
         _ => false,
     }
 }
 
-fn closed_text(why: PairingClosed) -> &'static str {
-    match why {
-        PairingClosed::Expired => "The pairing code expired: pair again to show a new one.",
-        PairingClosed::TooManyAttempts => {
-            "Pairing stopped after three wrong attempts: pair again to show a new code."
-        }
-        PairingClosed::PhoneLeft => "The phone left before it was paired.",
-    }
-}
+type Choice = Rc<Cell<Option<usize>>>;
 
+/// Where the pairing dialog is. What each step shows is in
+/// `pair_dialog.rs`.
 pub(crate) enum PairDialog {
-    /// Not listening: why.
-    Info {
-        overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
-    },
+    /// How it went: paired, or why it can't be.
+    Info { overlay: WidgetId, choice: Choice },
+    /// Not listening: turn it on?
+    Off { overlay: WidgetId, choice: Choice },
+    /// Starting to listen; the code next.
+    Starting { overlay: WidgetId, choice: Choice },
+    /// The QR code to scan (its text), and what the phone may do.
     Showing {
         overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
+        choice: Choice,
         text: String,
+        chosen: Chosen,
     },
+    /// The code is no longer good: a new one?
+    Ended {
+        overlay: WidgetId,
+        choice: Choice,
+        chosen: Chosen,
+    },
+    /// A phone scanned it: the digits to compare.
     Asking {
         overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
+        choice: Choice,
         pairing: u64,
-        scopes: Rc<RefCell<Scopes>>,
+        text: String,
+        chosen: Chosen,
         name: String,
     },
 }
 
+/// Its title, at every step.
+const PAIR_TITLE: &str = "Pair a Device";
+
 impl PairDialog {
-    /// "Pair My iPhone?": the code to compare, and what it may do.
-    fn ask(tree: &mut WidgetTree, pairing: u64, name: &str, code: u32) -> Self {
-        let scopes = Rc::new(RefCell::new(Scopes::DEFAULT));
-        let s = scopes.clone();
-        let code_text = format_code(code);
-        let (overlay, choice) = Dialog::show_with(
+    fn overlay(&self) -> WidgetId {
+        match self {
+            PairDialog::Info { overlay, .. }
+            | PairDialog::Off { overlay, .. }
+            | PairDialog::Starting { overlay, .. }
+            | PairDialog::Showing { overlay, .. }
+            | PairDialog::Ended { overlay, .. }
+            | PairDialog::Asking { overlay, .. } => *overlay,
+        }
+    }
+
+    /// One step shown: `content` over `buttons`.
+    fn step(
+        tree: &mut WidgetTree,
+        buttons: &[&str],
+        default: usize,
+        content: impl FnOnce(&mut WidgetTree, WidgetId),
+    ) -> (WidgetId, Choice) {
+        Dialog::show_with(
             tree,
-            &format!("Pair “{name}”?"),
-            &[
-                "Check that your phone shows the same code. If it doesn't, someone else scanned the code: don't pair.",
-            ],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                let col = tree.add_child(body, Panel::new(column(8.0)));
-                tree.add_child(col, Label::new(&code_text).size(28.0).bold());
-                tree.add_child(
-                    col,
-                    Label::new("What this phone may do:").color(theme::UI_TEXT_SECONDARY),
-                );
-                let toggles: [(&str, ScopeField); 5] = [
-                    ("See sessions and their transcripts", |s| &mut s.watch),
-                    ("Answer questions and permission requests", |s| {
-                        &mut s.answer
-                    }),
-                    (
-                        "Send prompts, stop, choose the model, start sessions",
-                        |s| &mut s.prompt,
-                    ),
-                    ("Switch modes (never to one that skips approvals)", |s| {
-                        &mut s.modes
-                    }),
-                    ("Answer “Allow Always”", |s| &mut s.always),
-                ];
-                for (title, field) in toggles {
-                    let on = *field(&mut s.borrow_mut());
-                    let s = s.clone();
-                    tree.add_child(
-                        col,
-                        Toggle::new(title, on)
-                            .on_change(move |_, v| *field(&mut s.borrow_mut()) = v),
-                    );
-                }
+            PAIR_TITLE,
+            &[],
+            Some(Box::new(|tree: &mut WidgetTree, body: WidgetId| {
+                // Some room under the title.
+                let mut style = column(0.0);
+                style.padding.top = LengthPercentage::length(6.0);
+                let inner = tree.add_child(body, Panel::new(style));
+                content(tree, inner);
             })),
-            &["Pair", "Don't Pair"],
-            // Enter doesn't pair: comparing the code is the point.
-            1,
-            1,
-        );
+            buttons,
+            default,
+            buttons.len() - 1,
+        )
+    }
+
+    fn off(tree: &mut WidgetTree) -> Self {
+        let (overlay, choice) = Self::step(tree, &["Turn On and Pair", "Cancel"], 0, |t, body| {
+            pair_dialog::message(
+                t,
+                body,
+                Badge::new(oxide_ui::icons::phone(), theme::CHECKED),
+                "Let your phone connect?",
+                "OxIDE isn't listening for phones yet. Turn it on to follow and answer your agents' sessions from the OxIDE app, over your local network or VPN. Only phones you pair here can connect.",
+            );
+        });
+        PairDialog::Off { overlay, choice }
+    }
+
+    fn failed(tree: &mut WidgetTree, title: &str, why: &str) -> Self {
+        // Errors start small and end bare: a sentence here.
+        let mut chars = why.trim_end_matches('.').chars();
+        let why = chars.next().map_or_else(String::new, |c| {
+            format!("{}{}.", c.to_uppercase(), chars.as_str())
+        });
+        let (overlay, choice) = Self::step(tree, &["OK"], 0, |t, body| {
+            let icon = Badge::new(oxide_ui::icons::status_warning(), theme::WARNING);
+            pair_dialog::message(t, body, icon, title, &why);
+        });
+        PairDialog::Info { overlay, choice }
+    }
+
+    fn paired(tree: &mut WidgetTree, name: &str) -> Self {
+        let (overlay, choice) = Self::step(tree, &["Done"], 0, |t, body| {
+            pair_dialog::message(
+                t,
+                body,
+                Badge::new(oxide_ui::icons::phone(), theme::SUCCESS),
+                &format!("“{name}” is paired"),
+                "Manage Devices… changes what it may do, or revokes it.",
+            );
+        });
+        PairDialog::Info { overlay, choice }
+    }
+
+    fn starting(tree: &mut WidgetTree) -> Self {
+        let (overlay, choice) = Self::step(tree, &["Cancel"], 0, pair_dialog::starting);
+        PairDialog::Starting { overlay, choice }
+    }
+
+    /// A new pairing's QR code.
+    fn show_code(tree: &mut WidgetTree, chosen: Chosen) -> Self {
+        let invite = match companion().map(|c| c.start_pairing()) {
+            Some(Ok(i)) => i,
+            Some(Err(e)) => return Self::failed(tree, "Can't pair a device", &e),
+            None => return Self::failed(tree, "Can't pair a device", &state_text()),
+        };
+        let until = Instant::now() + pair_dialog::VALID;
+        let text = invite.to_text();
+        bridge().pairing = Some(Pairing::Showing(text.clone()));
+        let (overlay, choice) = Self::step(tree, &["Cancel"], 0, |t, body| {
+            pair_dialog::scan(t, body, &text, None, until, &chosen);
+        });
+        Dialog::plain_default(tree, overlay);
+        PairDialog::Showing {
+            overlay,
+            choice,
+            text,
+            chosen,
+        }
+    }
+
+    /// The code is no longer good, `why` in its place.
+    fn ended(tree: &mut WidgetTree, why: PairingClosed, text: &str, chosen: Chosen) -> Self {
+        let (overlay, choice) = Self::step(tree, &["New Code", "Cancel"], 0, |t, body| {
+            pair_dialog::scan(t, body, text, Some(why), Instant::now(), &chosen);
+        });
+        PairDialog::Ended {
+            overlay,
+            choice,
+            chosen,
+        }
+    }
+
+    /// "Pair My iPhone?": the code to compare, and what it may do.
+    fn ask(
+        tree: &mut WidgetTree,
+        pairing: u64,
+        name: &str,
+        code: u32,
+        text: String,
+        chosen: Chosen,
+    ) -> Self {
+        let code = format_code(code);
+        // Enter doesn't pair: comparing the code is the point.
+        let (overlay, choice) = Self::step(tree, &["Pair", "Don't Pair"], 1, |t, body| {
+            pair_dialog::compare(t, body, name, &code, &chosen);
+        });
+        Dialog::plain_default(tree, overlay);
         PairDialog::Asking {
             overlay,
             choice,
             pairing,
-            scopes,
+            text,
+            chosen,
             name: name.to_string(),
         }
     }
@@ -1461,92 +2045,6 @@ fn build_devices(
     }
 }
 
-// --- The QR code -------------------------------------------------------------
-
-/// A QR code drawn from its modules: dark on white whatever the theme
-/// (a scanner needs that contrast), with its quiet zone.
-pub struct QrCode {
-    surface: Surface,
-    frame: Option<Frame>,
-    text: String,
-}
-
-/// The code's size on screen, in logical px.
-const QR_SIZE: f32 = 240.0;
-
-impl QrCode {
-    pub fn new(text: &str) -> Self {
-        Self {
-            surface: Surface::new(),
-            frame: qr_frame(text),
-            text: text.to_string(),
-        }
-    }
-}
-
-/// The code as pixels: each module 8 px, four modules of quiet zone.
-pub fn qr_frame(text: &str) -> Option<Frame> {
-    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
-    let n = code.width();
-    let colors = code.to_colors();
-    let (quiet, scale) = (4usize, 8usize);
-    let side = (n + 2 * quiet) * scale;
-    let mut px = vec![255u8; side * side * 4];
-    for y in 0..n {
-        for x in 0..n {
-            if colors[y * n + x] == qrcode::Color::Dark {
-                for dy in 0..scale {
-                    let row = ((y + quiet) * scale + dy) * side;
-                    for dx in 0..scale {
-                        let i = (row + (x + quiet) * scale + dx) * 4;
-                        px[i..i + 3].copy_from_slice(&[0, 0, 0]);
-                    }
-                }
-            }
-        }
-    }
-    Some(Frame {
-        width: side as u32,
-        height: side as u32,
-        pixels: px.into(),
-        dirty: None,
-    })
-}
-
-impl Widget for QrCode {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            align_self: Some(oxide_ui::kit::taffy::AlignItems::CENTER),
-            size: Size {
-                width: Dimension::length(QR_SIZE),
-                height: Dimension::length(QR_SIZE),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        (QR_SIZE, QR_SIZE)
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        if let Some(f) = self.frame.take() {
-            self.surface.set_frame(f);
-        }
-        cx.scene.surface(self.surface.id(), cx.bounds(), 1.0, 4.0);
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Image);
-        cx.node
-            .set_label("Pairing code: scan it with the OxIDE app on your phone");
-        cx.node.set_value(self.text.clone());
-    }
-
-    oxide_ui::impl_as_any!();
-}
-
 mod platform {
     use std::net::{IpAddr, UdpSocket};
 
@@ -1599,18 +2097,6 @@ mod tests {
         assert_eq!(w.auto_off, None);
         assert!(Want::parse("not an address", 47800, "1h").is_err());
         assert!(Want::parse("0.0.0.0", 47800, "1h").is_err());
-    }
-
-    #[test]
-    fn a_qr_code_is_dark_modules_on_white_with_a_quiet_zone() {
-        let f = qr_frame("oxide-companion:pair?v=1").unwrap();
-        assert_eq!(f.width, f.height);
-        // The corner (quiet zone) is white; the finder pattern's first
-        // module, just inside it, is dark.
-        assert_eq!(&f.pixels[..4], &[255, 255, 255, 255]);
-        let side = f.width as usize;
-        let at = ((4 * 8) * side + 4 * 8) * 4;
-        assert_eq!(&f.pixels[at..at + 4], &[0, 0, 0, 255]);
     }
 
     #[test]

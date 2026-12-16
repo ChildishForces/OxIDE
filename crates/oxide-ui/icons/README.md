@@ -46,6 +46,8 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `scratches.svg` (a page and a pencil: the Project view's Scratches and Consoles, S12) is OxIDE's own, in the same style.
 
+`phone.svg` (a phone: pairing the mobile companion) is OxIDE's own, in the same style.
+
 `queued.svg` (a clock: a queued prompt, D-294) is OxIDE's own, in the same style.
 
 `runRestart.svg` is IntelliJ's `expui/run/restart` (dark), unmodified (Language Services' Restart, D-1120). `toolWindowLanguageServices.svg` (a pair of braces: the Language Services tool window, D-1120) is OxIDE's own, in the same style.

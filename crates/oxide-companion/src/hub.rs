@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    ByeReason, ChoiceKind, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
-    SessionSummary, ToMac, ToPhone, Validate,
+    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, OpenedFile, Preview,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -63,6 +63,17 @@ pub(crate) enum Role {
     Revoked(DeviceId),
 }
 
+/// A file's text as it was when an agent opened it, for a phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileText {
+    /// The number of its first line, from 1.
+    pub first_line: u32,
+    /// `None`: it isn't text.
+    pub text: Option<Arc<str>>,
+    /// There's more of the file than this.
+    pub truncated: bool,
+}
+
 pub(crate) struct Conn {
     tx: SyncSender<Input>,
     socket: TcpStream,
@@ -74,6 +85,13 @@ pub(crate) struct Conn {
     subscribed: Option<Vec<SessionRef>>,
     /// The projects last sent in `Projects` (once subscribed).
     projects: Vec<ProjectSummary>,
+    /// The asks it was last sent (none until some are).
+    asks: Vec<Ask>,
+    /// The previews it was last sent, likewise, and whether it shows one.
+    previews: Vec<Preview>,
+    watching: bool,
+    /// The opened files it was last sent.
+    files: Vec<OpenedFile>,
     /// Sessions open, and whether their transcript has been sent.
     open: HashMap<SessionRef, bool>,
     nonces: Vec<([u8; 16], Instant)>,
@@ -111,6 +129,8 @@ struct Ticket {
     device: DeviceId,
     name: String,
     act: act::Act,
+    /// The ask it answers, as it was shown.
+    ask: Option<Ask>,
 }
 
 pub(crate) struct State {
@@ -130,6 +150,18 @@ pub(crate) struct State {
     acts: HashMap<DeviceId, Bucket>,
     /// When a device last connected or left (for auto-off).
     last_device: Instant,
+    /// What OxIDE is asking, oldest first.
+    asks: Vec<Ask>,
+    /// What the projects' Preview windows show, their pictures by id, and
+    /// whether some phone shows one.
+    previews: Vec<Preview>,
+    pictures: HashMap<u64, Arc<[u8]>>,
+    watched: bool,
+    /// The files agents opened, oldest first, and their text by id.
+    files: Vec<OpenedFile>,
+    texts: HashMap<u64, FileText>,
+    /// What the sessions offer (their last [`ToPhone::Choices`]).
+    choices: HashMap<SessionRef, ToPhone>,
 }
 
 impl State {
@@ -174,6 +206,123 @@ impl State {
             .take(oxide_companion_proto::msg::MAX_ITEMS)
             .cloned()
             .collect()
+    }
+
+    /// What's asked that a device may see: in its projects, and of its
+    /// projects' sessions.
+    fn visible_asks(&self, dev: &Device) -> Vec<Ask> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.asks
+            .iter()
+            .filter(|a| {
+                dev.projects.allows(&a.project)
+                    && a.session
+                        .as_ref()
+                        .is_none_or(|s| dev.projects.allows(&s.project))
+            })
+            .take(oxide_companion_proto::msg::MAX_ASKS)
+            .cloned()
+            .collect()
+    }
+
+    fn visible_previews(&self, dev: &Device) -> Vec<Preview> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.previews
+            .iter()
+            .filter(|p| dev.projects.allows(&p.project))
+            .take(oxide_companion_proto::msg::MAX_PREVIEWS)
+            .cloned()
+            .collect()
+    }
+
+    /// Every following connection whose previews changed is sent them.
+    fn send_previews(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_previews(dev);
+            if seen != c.previews {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.previews = seen.clone();
+                c.push(Input::Send(ToPhone::Previews { previews: seen }));
+            }
+        }
+    }
+
+    fn visible_files(&self, dev: &Device) -> Vec<OpenedFile> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.files
+            .iter()
+            .filter(|f| {
+                dev.projects.allows(&f.project)
+                    && f.session
+                        .as_ref()
+                        .is_none_or(|s| dev.projects.allows(&s.project))
+            })
+            .take(oxide_companion_proto::msg::MAX_FILES)
+            .cloned()
+            .collect()
+    }
+
+    /// Every following connection whose opened files changed is sent them.
+    fn send_files(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_files(dev);
+            if seen != c.files {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.files = seen.clone();
+                c.push(Input::Send(ToPhone::Files { files: seen }));
+            }
+        }
+    }
+
+    /// Every following connection whose asks changed is sent them.
+    fn send_asks(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_asks(dev);
+            if seen != c.asks {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.asks = seen.clone();
+                c.push(Input::Send(ToPhone::Asks { asks: seen }));
+            }
+        }
     }
 
     fn sees(&self, dev: &Device, session: &SessionRef) -> bool {
@@ -276,6 +425,13 @@ impl Hub {
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
                 last_device: Instant::now(),
+                asks: Vec::new(),
+                previews: Vec::new(),
+                pictures: HashMap::new(),
+                watched: false,
+                files: Vec::new(),
+                texts: HashMap::new(),
+                choices: HashMap::new(),
             }),
             events: Mutex::new(events),
             wake,
@@ -454,6 +610,10 @@ impl Hub {
                 announced: None,
                 subscribed: None,
                 projects: Vec::new(),
+                asks: Vec::new(),
+                previews: Vec::new(),
+                watching: false,
+                files: Vec::new(),
                 open: HashMap::new(),
                 nonces: Vec::new(),
                 messages: Bucket::new(
@@ -544,6 +704,7 @@ impl Hub {
                 why: PairingClosed::PhoneLeft,
             });
         }
+        self.watching_changed(&mut st);
         if !c.open.is_empty() {
             self.interest_changed(&mut st);
         }
@@ -739,6 +900,7 @@ impl Hub {
             if c.role != Role::Device(device) {
                 continue;
             }
+            c.watching &= dev.scopes.watch;
             let before = c.open.len();
             c.open.retain(|s, _| ids.contains(s));
             interest |= c.open.len() != before;
@@ -755,9 +917,13 @@ impl Hub {
                 }));
             }
         }
+        st.send_asks();
+        st.send_previews();
+        st.send_files();
         if interest {
             self.interest_changed(&mut st);
         }
+        self.watching_changed(&mut st);
         drop(st);
         self.job(Job::Save);
         self.log(Record::new("scopes", &device, &dev.name, "changed"));
@@ -795,10 +961,12 @@ impl Hub {
                 c.subscribed = None;
                 interest |= !c.open.is_empty();
                 c.open.clear();
+                c.watching = false;
                 c.nonces.clear();
                 c.push(Input::Revoke);
             }
         }
+        self.watching_changed(st);
         if interest {
             self.interest_changed(st);
         }
@@ -869,6 +1037,16 @@ impl Hub {
         }
     }
 
+    /// Says when the first phone starts showing a preview and the last
+    /// stops.
+    fn watching_changed(&self, st: &mut State) {
+        let on = st.conns.values().any(|c| c.watching);
+        if on != st.watched {
+            st.watched = on;
+            self.emit(Event::WatchingPreviews { on });
+        }
+    }
+
     fn interest_changed(&self, st: &mut State) {
         let set: HashSet<&SessionRef> = st.conns.values().flat_map(|c| c.open.keys()).collect();
         let mut list: Vec<SessionRef> = set.into_iter().cloned().collect();
@@ -916,6 +1094,42 @@ impl Hub {
         }
     }
 
+    /// What the projects' Preview windows show, and their pictures.
+    pub(crate) fn set_previews(
+        &self,
+        mut previews: Vec<Preview>,
+        pictures: HashMap<u64, Arc<[u8]>>,
+    ) {
+        previews.retain(|p| p.validate().is_ok());
+        let mut st = lock(&self.state);
+        st.pictures = pictures;
+        if st.previews != previews {
+            st.previews = previews;
+            st.send_previews();
+        }
+    }
+
+    /// The files agents opened, and their text.
+    pub(crate) fn set_files(&self, mut files: Vec<OpenedFile>, texts: HashMap<u64, FileText>) {
+        files.retain(|f| f.validate().is_ok());
+        let mut st = lock(&self.state);
+        st.texts = texts;
+        if st.files != files {
+            st.files = files;
+            st.send_files();
+        }
+    }
+
+    /// What OxIDE is asking; one that isn't valid (too long) isn't sent.
+    pub(crate) fn set_asks(&self, mut asks: Vec<Ask>) {
+        asks.retain(|a| a.validate().is_ok());
+        let mut st = lock(&self.state);
+        if st.asks != asks {
+            st.asks = asks;
+            st.send_asks();
+        }
+    }
+
     pub(crate) fn set_sessions(&self, mut sessions: Vec<SessionSummary>) {
         sessions.retain(|s| s.validate().is_ok());
         let mut st = lock(&self.state);
@@ -944,6 +1158,7 @@ impl Hub {
             updates.push((*id, ids));
         }
         let live: HashSet<SessionRef> = st.sessions.iter().map(|s| s.id.clone()).collect();
+        st.choices.retain(|s, _| live.contains(s));
         let mut interest = false;
         for (id, ids) in updates {
             if let Some(c) = st.conns.get_mut(&id) {
@@ -974,6 +1189,34 @@ impl Hub {
                 c.push(Input::Pages(session.clone(), entries.clone()));
             }
         }
+    }
+
+    /// The models and modes a session offers a phone, to those with it
+    /// open; one opening it later is told then. Not sent if it isn't valid.
+    pub(crate) fn set_choices(
+        &self,
+        session: SessionRef,
+        model: Option<Choices>,
+        mode: Option<Choices>,
+    ) {
+        let m = ToPhone::Choices {
+            session: session.clone(),
+            model,
+            mode,
+        };
+        let mut st = lock(&self.state);
+        if m.validate().is_err()
+            || !st.sessions.iter().any(|s| s.id == session)
+            || st.choices.get(&session) == Some(&m)
+        {
+            return;
+        }
+        for c in st.conns.values() {
+            if c.open.contains_key(&session) {
+                c.push(Input::Send(m.clone()));
+            }
+        }
+        st.choices.insert(session, m);
     }
 
     pub(crate) fn put_entry(&self, session: SessionRef, entry: Entry) {
@@ -1056,13 +1299,74 @@ impl Hub {
             ToMac::ListSessions {} => {
                 let sessions = st.visible(&dev);
                 let projects = st.visible_projects(&dev);
+                let asks = st.visible_asks(&dev);
+                let previews = st.visible_previews(&dev);
+                let files = st.visible_files(&dev);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 c.subscribed = Some(sessions.iter().map(|s| s.id.clone()).collect());
                 c.projects = projects.clone();
-                Ok(vec![
+                let mut out = vec![
                     Out::Msg(ToPhone::Projects { projects }),
                     Out::Msg(ToPhone::Sessions { sessions }),
-                ])
+                ];
+                if !asks.is_empty() || !c.asks.is_empty() {
+                    c.asks = asks.clone();
+                    out.push(Out::Msg(ToPhone::Asks { asks }));
+                }
+                if !previews.is_empty() || !c.previews.is_empty() {
+                    c.previews = previews.clone();
+                    out.push(Out::Msg(ToPhone::Previews { previews }));
+                }
+                if !files.is_empty() || !c.files.is_empty() {
+                    c.files = files.clone();
+                    out.push(Out::Msg(ToPhone::Files { files }));
+                }
+                Ok(out)
+            }
+            ToMac::WatchPreviews { on } => {
+                let c = st.conns.get_mut(&conn).expect("found above");
+                c.watching = on && dev.scopes.watch;
+                self.watching_changed(&mut st);
+                Ok(Vec::new())
+            }
+            ToMac::GetFile { file } => {
+                let held = st
+                    .visible_files(&dev)
+                    .iter()
+                    .any(|f| f.id == file)
+                    .then(|| st.texts.get(&file).cloned())
+                    .flatten()
+                    .unwrap_or_default();
+                Ok(vec![Out::Msg(ToPhone::File {
+                    file,
+                    first_line: held.first_line.max(1),
+                    text: held.text.map(|t| t.to_string()),
+                    truncated: held.truncated,
+                })])
+            }
+            ToMac::GetPicture { picture } => {
+                let data = st
+                    .visible_previews(&dev)
+                    .iter()
+                    .any(|p| p.picture.is_some_and(|p| p.id == picture))
+                    .then(|| st.pictures.get(&picture).cloned())
+                    .flatten()
+                    .unwrap_or_default();
+                // Cut up outside the lock.
+                drop(st);
+                let chunk = |data: &[u8], last| {
+                    Out::Msg(ToPhone::PictureChunk {
+                        picture,
+                        data: data.to_vec(),
+                        last,
+                    })
+                };
+                let mut out: Vec<Out> = data.chunks(MAX_CHUNK).map(|c| chunk(c, false)).collect();
+                match out.last_mut() {
+                    Some(Out::Msg(ToPhone::PictureChunk { last, .. })) => *last = true,
+                    _ => out.push(chunk(&[], true)),
+                }
+                Ok(out)
             }
             ToMac::Open { session } => {
                 if !dev.scopes.watch || !st.sees(&dev, &session) {
@@ -1073,6 +1377,7 @@ impl Hub {
                     })]);
                 }
                 let held = st.transcripts.get(&session).cloned();
+                let choices = st.choices.get(&session).cloned().map(Out::Msg);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 if !c.open.contains_key(&session) && c.open.len() >= self.limits.max_open {
                     return Err(ByeReason::ProtocolError);
@@ -1082,9 +1387,8 @@ impl Hub {
                 if held.is_none() {
                     self.want(&mut st, session.clone());
                 }
-                Ok(held
-                    .map(|entries| vec![Out::Pages(session, entries)])
-                    .unwrap_or_default())
+                let pages = held.map(|entries| Out::Pages(session, entries));
+                Ok(choices.into_iter().chain(pages).collect())
             }
             ToMac::Close { session } => {
                 let c = st.conns.get_mut(&conn).expect("found above");
@@ -1126,8 +1430,19 @@ impl Hub {
         uploads: &mut Uploads,
     ) -> Vec<Out> {
         let id = signed.act.id;
+        let ask = match &signed.act.kind {
+            act::ActKind::AnswerAsk { project, ask, .. } => st
+                .visible_asks(dev)
+                .into_iter()
+                .find(|a| a.id == *ask && a.project == *project),
+            _ => None,
+        };
         let refuse = |reason: Refusal| {
-            self.log(Record::act(&dev.id, &dev.name, &signed.act, "").refused(&reason));
+            self.log(
+                Record::act(&dev.id, &dev.name, &signed.act, "")
+                    .about(ask.as_ref())
+                    .refused(&reason),
+            );
             vec![Out::Msg(ToPhone::ActRefused { id, reason })]
         };
         let bucket = st
@@ -1162,6 +1477,24 @@ impl Hub {
                     return refuse(Refusal::UnknownSession {});
                 }
             }
+            (None, act::ActKind::AnswerAsk { allow, .. }) => {
+                let Some(a) = &ask else {
+                    return refuse(Refusal::UnknownRequest {});
+                };
+                let button = if *allow { &a.allow } else { &a.refuse };
+                if button.is_none() {
+                    return refuse(Refusal::NotAllowed {});
+                }
+            }
+            (None, act::ActKind::ChangePreview { project, file, .. }) => {
+                if !st
+                    .visible_previews(dev)
+                    .iter()
+                    .any(|p| p.project == *project && p.file == *file)
+                {
+                    return refuse(Refusal::UnknownRequest {});
+                }
+            }
             (Some(s), kind) => {
                 if !st.sees(dev, s) {
                     return refuse(Refusal::UnknownSession {});
@@ -1194,9 +1527,10 @@ impl Hub {
                 device: dev.id,
                 name: dev.name.clone(),
                 act: signed.act.clone(),
+                ask: ask.clone(),
             },
         );
-        self.log(Record::act(&dev.id, &dev.name, &signed.act, "allowed"));
+        self.log(Record::act(&dev.id, &dev.name, &signed.act, "allowed").about(ask.as_ref()));
         self.emit(Event::Act {
             ticket,
             device: dev.id,
@@ -1217,7 +1551,8 @@ impl Hub {
         let id = t.act.id;
         let (msg, record) = match result {
             Ok(session) => {
-                let mut record = Record::act(&t.device, &t.name, &t.act, "done");
+                let mut record =
+                    Record::act(&t.device, &t.name, &t.act, "done").about(t.ask.as_ref());
                 if session.is_some() {
                     record.session = session.clone();
                 }
@@ -1228,7 +1563,9 @@ impl Hub {
                     id,
                     reason: reason.clone(),
                 },
-                Record::act(&t.device, &t.name, &t.act, "").refused(&reason),
+                Record::act(&t.device, &t.name, &t.act, "")
+                    .about(t.ask.as_ref())
+                    .refused(&reason),
             ),
         };
         if let Some(c) = st.conns.get(&t.conn)

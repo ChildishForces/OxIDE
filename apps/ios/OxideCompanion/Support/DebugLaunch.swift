@@ -3,12 +3,21 @@
 // (`xcrun simctl launch booted com.childishforces.oxide.dev -pairInvite "oxide-companion:pair?…"`).
 // Neither a release build nor any device build contains this.
 //
-// - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
-// - `-pairInvite TEXT`: the same, then taps Pair.
+// - `-pairInvite TEXT`: pairs with the invite TEXT, as if the camera had
+//   scanned it (a simulator has no camera).
 // - `-openFirstSession YES`: opens the first session once the list arrives.
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
+// - `-answerAsk allow|refuse`: answers the first thing OxIDE asks (a run,
+//   a push), 4 s after it arrives.
+// - `-readOpened YES`: reads a file the agent opens in the open session,
+//   2 s after it does.
+// - `-choose model|mode`: switches the open session to its last one, 4 s
+//   after its pickers show.
+// - `-openPreview YES`: opens the first preview once the previews arrive.
+// - `-previewNumber N`: the Nth one (from 1) instead.
+// - `-changePreview device|light|refresh`: makes that change 4 s later.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
@@ -33,6 +42,8 @@
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
 //   on Start would.
+// - `-startWorktree YES`: New Worktree is chosen in the New Session sheet
+//   (and by `-startSession`), where the project can have one.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -47,9 +58,6 @@ enum DebugLaunch {
         if let text = defaults.string(forKey: "pairInvite"), !paired {
             paired = true
             model.begin(text, app: app)
-        } else if let text = defaults.string(forKey: "pasteInvite"), !paired {
-            paired = true
-            model.pasted = text
         }
     }
 
@@ -68,6 +76,62 @@ enum DebugLaunch {
                     .answer(request: request, option: first.id), session: ref, request: request,
                     label: first.name)
                 return
+            }
+        }
+    }
+
+    private static var askAnswered = false
+
+    /// `-answerAsk allow|refuse`: taps the first ask's button.
+    static func answerAskIfAsked(_ app: AppModel) {
+        guard let how = UserDefaults.standard.string(forKey: "answerAsk"), !askAnswered,
+            let ask = app.asks.first(where: { $0.allow != nil })
+        else { return }
+        askAnswered = true
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            app.answer(ask, allow: how == "allow")
+        }
+    }
+
+    /// `-readOpened YES`.
+    static func readOpened() -> Bool { UserDefaults.standard.bool(forKey: "readOpened") }
+
+    private static var chosen = false
+
+    /// `-choose model|mode`.
+    static func chooseIfAsked(_ app: AppModel, ref: SessionRef) {
+        guard let what = UserDefaults.standard.string(forKey: "choose"), !chosen else { return }
+        chosen = true
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            let offered = app.choices[ref]
+            if what == "mode" {
+                if let last = offered?.mode?.options.last { app.setMode(last.id, session: ref) }
+            } else if let last = offered?.model?.options.last {
+                app.setModel(last.id, session: ref)
+            }
+        }
+    }
+
+    private static var previewOpened = false
+
+    /// `-openPreview YES`, `-changePreview WHAT`.
+    static func openPreviewIfAsked(_ app: AppModel, show: inout PreviewedProject?) {
+        let n = max(1, UserDefaults.standard.integer(forKey: "previewNumber"))
+        guard UserDefaults.standard.bool(forKey: "openPreview"), !previewOpened,
+            let first = app.previews.dropFirst(n - 1).first
+        else { return }
+        previewOpened = true
+        show = PreviewedProject(id: first.project)
+        guard let what = UserDefaults.standard.string(forKey: "changePreview") else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard let p = app.preview(of: first.project) else { return }
+            switch what {
+            case "device": if let d = p.devices.last { app.change(p, .device(device: d.id)) }
+            case "light": app.change(p, .appearance(dark: false))
+            default: app.change(p, .refresh)
             }
         }
     }
@@ -169,13 +233,19 @@ enum DebugLaunch {
         show = true
     }
 
+    /// `-startWorktree YES`: New Worktree chosen.
+    static var worktree: Bool { UserDefaults.standard.bool(forKey: "startWorktree") }
+
     /// `-startSession PROMPT`: taps Start once the sheet is up.
     static func startIfAsked(_ app: AppModel) {
         guard !startAsked, let prompt = UserDefaults.standard.string(forKey: "startSession"),
             let project = app.startable.first, let agent = project.agents.first
         else { return }
         startAsked = true
-        app.start(NewSession(project: project.id, agent: agent.id, prompt: prompt == "-" ? "" : prompt))
+        app.start(
+            NewSession(
+                project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
+                prompt: prompt == "-" ? "" : prompt))
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {

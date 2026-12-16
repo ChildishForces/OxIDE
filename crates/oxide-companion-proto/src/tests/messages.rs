@@ -10,6 +10,169 @@ pub(crate) fn session() -> SessionRef {
     }
 }
 
+pub(crate) fn preview() -> Preview {
+    Preview {
+        project: "p1".into(),
+        project_name: "app".into(),
+        file: "src/Card.view".into(),
+        previews: vec!["Card".into(), "Card, long".into()],
+        selected: 1,
+        devices: vec![PreviewDevice {
+            id: "sim:1".into(),
+            name: "A Phone".into(),
+        }],
+        device: None,
+        dark: true,
+        state: PreviewState::Failed {
+            message: "error: no".into(),
+        },
+        picture: Some(PreviewPicture {
+            id: 7,
+            width: 10,
+            height: 20,
+            size: 3,
+        }),
+    }
+}
+
+#[test]
+fn previews_are_bounded() {
+    let fails = |f: &dyn Fn(&mut Preview)| {
+        let mut p = preview();
+        f(&mut p);
+        assert!(p.validate().is_err());
+    };
+    assert!(preview().validate().is_ok());
+    fails(&|p| p.picture.as_mut().unwrap().size = MAX_PICTURE + 1);
+    fails(&|p| p.picture.as_mut().unwrap().size = 0);
+    fails(&|p| p.previews = vec!["x".into(); MAX_PREVIEW_NAMES + 1]);
+    fails(&|p| p.previews[0] = "a\u{202E}b".into());
+    fails(&|p| {
+        p.state = PreviewState::Failed {
+            message: "x".repeat(MAX_PREVIEW_ERROR + 1),
+        }
+    });
+    // The longest list fits a frame.
+    let mut big = preview();
+    big.previews = vec!["\u{1F4F1}".repeat(MAX_NAME); MAX_PREVIEW_NAMES];
+    big.state = PreviewState::Failed {
+        message: "\"".repeat(MAX_PREVIEW_ERROR),
+    };
+    let m = ToPhone::Previews {
+        previews: vec![big; MAX_PREVIEWS],
+    };
+    assert!(m.validate().is_ok());
+    assert!(encode(&m).is_ok());
+    let empty = ToPhone::PictureChunk {
+        picture: 1,
+        data: Vec::new(),
+        last: false,
+    };
+    assert!(empty.validate().is_err());
+}
+
+fn opened(id: u64) -> OpenedFile {
+    OpenedFile {
+        id,
+        project: "p1".into(),
+        project_name: "app".into(),
+        session: Some(session()),
+        path: "src/main.x".into(),
+        line: Some(3),
+    }
+}
+
+/// The longest text fits a frame however it's escaped, and the list is
+/// bounded.
+#[test]
+fn an_opened_files_text_fits_a_frame() {
+    let m = |n: usize| ToPhone::File {
+        file: 1,
+        first_line: 1,
+        text: Some("\u{1}".repeat(n)),
+        truncated: false,
+    };
+    assert!(m(MAX_FILE_TEXT).validate().is_ok());
+    assert!(encode(&m(MAX_FILE_TEXT)).is_ok());
+    assert!(m(MAX_FILE_TEXT + 1).validate().is_err());
+    let list = |n: usize| ToPhone::Files {
+        files: vec![opened(1); n],
+    };
+    assert!(list(MAX_FILES).validate().is_ok());
+    assert!(list(MAX_FILES + 1).validate().is_err());
+}
+
+fn choices(n: usize) -> Choices {
+    Choices {
+        current: "c0".into(),
+        name: "Choice 0".into(),
+        options: (0..n)
+            .map(|i| Choice {
+                id: format!("c{i}"),
+                name: format!("Choice {i}"),
+                description: (i > 0).then(|| "\"".repeat(MAX_TITLE)),
+            })
+            .collect(),
+    }
+}
+
+/// As many as a session may offer fit a frame, and no more pass.
+#[test]
+fn a_sessions_choices_are_bounded() {
+    let m = |n, id: &str| ToPhone::Choices {
+        session: session(),
+        model: Some(choices(n)),
+        mode: Some(Choices {
+            current: id.into(),
+            ..choices(n)
+        }),
+    };
+    assert!(m(MAX_CHOICES, "c").validate().is_ok());
+    assert!(encode(&m(MAX_CHOICES, "c")).is_ok());
+    assert!(m(MAX_CHOICES + 1, "c").validate().is_err());
+    assert!(m(1, "").validate().is_err());
+    assert!(m(1, "a\u{202E}b").validate().is_err());
+}
+
+pub(crate) fn ask() -> Ask {
+    Ask {
+        id: "a1".into(),
+        project: "p1".into(),
+        project_name: "app".into(),
+        session: Some(session()),
+        title: "Run?".into(),
+        text: "An agent wants to run a command.".into(),
+        details: vec![AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: None,
+    }
+}
+
+#[test]
+fn asks_are_bounded_together() {
+    assert!(ask().validate().is_ok());
+    let mut long = ask();
+    long.details[0].text = "x".repeat(MAX_ASK - 100);
+    assert!(long.validate().is_ok());
+    long.details.push(long.details[0].clone());
+    assert!(long.validate().is_err());
+    let asks = |n| ToPhone::Asks {
+        asks: vec![ask(); n],
+    };
+    assert!(asks(MAX_ASKS).validate().is_ok());
+    assert!(asks(MAX_ASKS + 1).validate().is_err());
+    // The longest list fits a frame, escaped.
+    let mut quoted = ask();
+    quoted.details[0].text = "\"".repeat(MAX_ASK - 100);
+    let m = ToPhone::Asks {
+        asks: vec![quoted; MAX_ASKS],
+    };
+    assert!(encode(&m).is_ok());
+}
+
 /// One of every message each way.
 pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
     let summary = SessionSummary {
@@ -175,6 +338,9 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             upload: 1,
             data: vec![1, 2, 3],
         },
+        ToMac::WatchPreviews { on: true },
+        ToMac::GetPicture { picture: 7 },
+        ToMac::GetFile { file: 7 },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![
@@ -194,10 +360,45 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
                     id: "agent".into(),
                     name: "An Agent".into(),
                 }],
+                worktrees: true,
             }],
         },
         ToPhone::Sessions {
             sessions: vec![summary.clone()],
+        },
+        ToPhone::Asks { asks: vec![ask()] },
+        ToPhone::Files {
+            files: vec![opened(1)],
+        },
+        ToPhone::File {
+            file: 1,
+            first_line: 4,
+            text: Some("fn main() {}\n".into()),
+            truncated: true,
+        },
+        ToPhone::File {
+            file: 2,
+            first_line: 1,
+            text: None,
+            truncated: false,
+        },
+        ToPhone::Choices {
+            session: session(),
+            model: Some(choices(2)),
+            mode: None,
+        },
+        ToPhone::Previews {
+            previews: vec![preview()],
+        },
+        ToPhone::PictureChunk {
+            picture: 7,
+            data: vec![1, 2, 3],
+            last: false,
+        },
+        ToPhone::PictureChunk {
+            picture: 8,
+            data: Vec::new(),
+            last: true,
         },
         ToPhone::SessionChanged { summary },
         ToPhone::Transcript {

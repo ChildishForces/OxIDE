@@ -5,9 +5,10 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use oxide_companion::proto::act::{self, Act, ActKind, Scope};
+use oxide_companion::proto::act::{self, Act, ActKind, PreviewChange, Scope};
 use oxide_companion::proto::msg::{
-    AgentChoice, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
+    AgentChoice, Ask, AskDetail, Entry, EntryBody, Preview, PreviewPicture, PreviewState,
+    ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
 };
 use oxide_companion::{Event, Limits, ProjectScope};
 
@@ -221,6 +222,7 @@ fn a_device_sees_only_its_projects() {
         ActKind::NewSession {
             project: "theirs".into(),
             agent: "agent".into(),
+            worktree: false,
         },
     );
     assert_eq!(p.act_result(2), Err(Refusal::UnknownSession {}));
@@ -305,6 +307,7 @@ fn project(id: &str, agents: &[&str]) -> ProjectSummary {
                 name: a.to_uppercase(),
             })
             .collect(),
+        worktrees: true,
     }
 }
 
@@ -312,6 +315,7 @@ fn new_session(project: &str) -> ActKind {
     ActKind::NewSession {
         project: project.into(),
         agent: "agent".into(),
+        worktree: true,
     }
 }
 
@@ -704,4 +708,310 @@ fn an_uploads_chunks_are_not_a_flood_but_stray_ones_are() {
         .is_err()
     }) || p.recv_until(|m| matches!(m, ToPhone::Bye { .. }).then_some(true));
     assert!(closed);
+}
+
+fn ask(id: &str, project: &str, session: Option<SessionRef>) -> Ask {
+    Ask {
+        id: id.into(),
+        project: project.into(),
+        project_name: format!("Project {project}"),
+        session,
+        title: "Run?".into(),
+        text: "An agent wants to run:".into(),
+        details: vec![AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: Some("Cancel".into()),
+    }
+}
+
+fn answer_ask(project: &str, ask: &str, allow: bool) -> ActKind {
+    ActKind::AnswerAsk {
+        project: project.into(),
+        ask: ask.into(),
+        allow,
+    }
+}
+
+/// The next asks the phone is sent, by id.
+fn asks(p: &mut Phone) -> Vec<String> {
+    p.recv_until(|m| match m {
+        ToPhone::Asks { asks } => Some(asks.iter().map(|a| a.id.clone()).collect()),
+        _ => None,
+    })
+}
+
+#[test]
+fn asks_reach_the_devices_of_their_project_and_are_answered_once_shown() {
+    let mac = Mac::start(quick());
+    // Asked before the phone looks: sent with the list. One whose session
+    // is in a project the phone may not see isn't.
+    mac.c.set_asks(vec![
+        ask("a1", "p", None),
+        ask("a2", "other", None),
+        ask("a3", "p", Some(session("other", "s"))),
+    ]);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(asks(&mut p), ["a1"]);
+    // Changes are sent as they come; what it may not see changes nothing.
+    let held = Ask {
+        allow: None,
+        refuse: None,
+        ..ask("a4", "p", None)
+    };
+    mac.c.set_asks(vec![ask("a5", "other", None)]);
+    assert!(asks(&mut p).is_empty());
+    mac.c
+        .set_asks(vec![ask("a1", "p", None), ask("a2", "other", None), held]);
+    assert_eq!(asks(&mut p), ["a1", "a4"]);
+
+    p.act(1, None, answer_ask("p", "a1", true));
+    let (ticket, got) = act_event(&mac);
+    assert_eq!(got.kind, answer_ask("p", "a1", true));
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    for (n, project, id, refusal) in [
+        (2, "other", "a2", Refusal::UnknownRequest {}),
+        (3, "p", "a2", Refusal::UnknownRequest {}),
+        (4, "p", "gone", Refusal::UnknownRequest {}),
+        // It has no buttons: only the Mac answers it.
+        (5, "p", "a4", Refusal::NotAllowed {}),
+    ] {
+        p.act(n, None, answer_ask(project, id, true));
+        assert_eq!(p.act_result(n), Err(refusal), "{project}/{id}");
+    }
+    // Written by the background thread: what was answered, with what it
+    // was about.
+    let end = std::time::Instant::now() + WAIT;
+    let log = loop {
+        let log = std::fs::read_to_string(mac.c.audit_path()).unwrap_or_default();
+        if log.contains("\"done\"") || std::time::Instant::now() > end {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(log.contains("\"kind\":\"answer_ask\""), "{log}");
+    assert!(log.contains("wants to run: make test"), "{log}");
+}
+
+#[test]
+fn asks_need_watch_to_see_and_answer_to_answer() {
+    let mac = Mac::start(quick());
+    mac.c.set_asks(vec![ask("a1", "p", None)]);
+    let mut p = pair(
+        &mac,
+        Scopes {
+            answer: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(asks(&mut p), ["a1"]);
+    p.act(1, None, answer_ask("p", "a1", false));
+    assert_eq!(
+        p.act_result(1),
+        Err(Refusal::Scope {
+            needed: Scope::Answer
+        })
+    );
+    // Watching taken away takes the asks with it.
+    mac.c.set_scopes(
+        p.device_id(),
+        Scopes {
+            watch: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    assert!(asks(&mut p).is_empty());
+}
+
+fn preview(project: &str, picture: Option<(u64, usize)>) -> Preview {
+    Preview {
+        project: project.into(),
+        project_name: format!("Project {project}"),
+        file: "Card.view".into(),
+        previews: vec!["Card".into()],
+        selected: 0,
+        devices: Vec::new(),
+        device: None,
+        dark: false,
+        state: PreviewState::Ready {},
+        picture: picture.map(|(id, size)| PreviewPicture {
+            id,
+            width: 1,
+            height: 1,
+            size: size as u64,
+        }),
+    }
+}
+
+/// A picture asked for: all its bytes, put together.
+fn picture(p: &mut Phone, id: u64) -> Vec<u8> {
+    p.send(&ToMac::GetPicture { picture: id }).unwrap();
+    let mut all = Vec::new();
+    loop {
+        let (data, last) = p.recv_until(|m| match m {
+            ToPhone::PictureChunk {
+                picture,
+                data,
+                last,
+            } if *picture == id => Some((data.clone(), *last)),
+            _ => None,
+        });
+        all.extend(data);
+        if last {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn previews_and_their_pictures_reach_the_devices_of_their_project() {
+    let mac = Mac::start(quick());
+    let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+    mac.c.set_previews(
+        vec![
+            preview("p", Some((1, big.len()))),
+            preview("other", Some((2, 3))),
+        ],
+        [(1, big.clone().into()), (2, vec![1, 2, 3].into())].into(),
+    );
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    p.send(&ToMac::ListSessions {}).unwrap();
+    let seen = p.recv_until(|m| match m {
+        ToPhone::Previews { previews } => Some(previews.clone()),
+        _ => None,
+    });
+    assert_eq!(seen, vec![preview("p", Some((1, big.len())))]);
+    // Three chunks' worth, whole; not one of a project it can't see, nor
+    // one that's gone.
+    assert!(picture(&mut p, 1) == big);
+    assert!(picture(&mut p, 2).is_empty());
+    assert!(picture(&mut p, 9).is_empty());
+    // Pictures are wanted only while a phone shows a preview.
+    let watching = |on: bool| {
+        mac.expect("watching", |e| match e {
+            Event::WatchingPreviews { on } => Some(*on),
+            _ => None,
+        }) == on
+    };
+    p.send(&ToMac::WatchPreviews { on: true }).unwrap();
+    assert!(watching(true));
+
+    let change = |project: &str, file: &str| ActKind::ChangePreview {
+        project: project.into(),
+        file: file.into(),
+        change: PreviewChange::Appearance { dark: true },
+    };
+    p.act(1, None, change("p", "Card.view"));
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    for (n, project, file) in [(2, "other", "Card.view"), (3, "p", "Other.view")] {
+        p.act(n, None, change(project, file));
+        assert_eq!(p.act_result(n), Err(Refusal::UnknownRequest {}));
+    }
+    // The phone leaves without saying so.
+    drop(p);
+    assert!(watching(false));
+}
+
+/// The models and modes of a session reach the phones that have it open:
+/// at once when they change, and first thing when it's opened later.
+#[test]
+fn a_sessions_choices_reach_the_phones_with_it_open() {
+    let mac = Mac::start(quick());
+    mac.c
+        .set_sessions(vec![summary("p", "s1", "One"), summary("p", "s2", "Two")]);
+    let choices = |current: &str| oxide_companion::proto::msg::Choices {
+        current: current.into(),
+        name: current.into(),
+        options: vec![oxide_companion::proto::msg::Choice {
+            id: "m1".into(),
+            name: "One".into(),
+            description: None,
+        }],
+    };
+    let heard = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Choices { session, model, .. } => {
+                Some((session.session.clone(), model.clone().unwrap().current))
+            }
+            _ => None,
+        })
+    };
+    let one = session("p", "s1");
+    mac.c.set_choices(one.clone(), Some(choices("m1")), None);
+    mac.c
+        .set_choices(session("p", "s2"), Some(choices("no")), None);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
+    p.send(&ToMac::ListSessions {}).unwrap();
+    p.send(&ToMac::Open {
+        session: one.clone(),
+    })
+    .unwrap();
+    assert_eq!(heard(&mut p), ("s1".into(), "m1".into()));
+    // Another session's, and the same again, aren't sent.
+    mac.c
+        .set_choices(session("p", "s2"), Some(choices("still no")), None);
+    mac.c.set_choices(one.clone(), Some(choices("m1")), None);
+    mac.c.set_choices(one, Some(choices("m2")), None);
+    assert_eq!(heard(&mut p), ("s1".into(), "m2".into()));
+}
+
+/// The files agents opened reach the devices of their project and their
+/// session's, and so does their text; nobody else's, nor with no Watch.
+#[test]
+fn opened_files_reach_the_devices_of_their_project() {
+    use oxide_companion::FileText;
+    use oxide_companion::proto::msg::OpenedFile;
+    let mac = Mac::start(quick());
+    let file = |id, project: &str, of: &str| OpenedFile {
+        id,
+        project: project.into(),
+        project_name: "P".into(),
+        session: Some(session(of, "s")),
+        path: "a".into(),
+        line: None,
+    };
+    let text = |t: &str| FileText {
+        first_line: 1,
+        text: Some(t.into()),
+        truncated: false,
+    };
+    mac.c.set_files(
+        vec![
+            file(1, "p", "p"),
+            file(2, "other", "other"),
+            file(3, "p", "other"),
+        ],
+        [(1, text("one")), (2, text("two")), (3, text("three"))].into(),
+    );
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    let files = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Files { files } => Some(files.iter().map(|f| f.id).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(files(&mut p), [1]);
+    let mut get = |n: u64| {
+        p.send(&ToMac::GetFile { file: n }).unwrap();
+        p.recv_until(|m| match m {
+            ToPhone::File { file, text, .. } if *file == n => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(get(1).as_deref(), Some("one"));
+    for n in [2, 3, 9] {
+        assert_eq!(get(n), None);
+    }
+    mac.c.set_files(vec![file(4, "p", "p")], Default::default());
+    assert_eq!(files(&mut p), [4]);
 }

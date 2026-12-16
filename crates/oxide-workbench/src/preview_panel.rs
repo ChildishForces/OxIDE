@@ -128,6 +128,13 @@ impl PreviewPanel {
         })
     }
 
+    /// Another of the file's previews, by its place in the status's list.
+    pub fn select(&self, index: usize) {
+        if let Some((pane, _, _)) = &self.shown {
+            pane.asked_preview.set(Some(index));
+        }
+    }
+
     /// Show on the device at `index` of the status's list (rebuilt there).
     pub fn choose_device(&self, index: usize) {
         if let Some((pane, _, _)) = &self.shown {
@@ -147,6 +154,19 @@ impl PreviewPanel {
         if let Some((pane, _, _)) = &self.shown {
             pane.asked_refresh.set(true);
         }
+    }
+
+    /// Take a picture of what shows, once what's been asked of it is done
+    /// ([`PreviewPanel::take_picture`] has it later).
+    pub fn ask_picture(&self) {
+        if let Some((pane, _, _)) = &self.shown {
+            pane.asked_picture.set(true);
+        }
+    }
+
+    /// The picture asked for, when it has come: width, height, RGBA8.
+    pub fn take_picture(&mut self) -> Option<(u32, u32, std::sync::Arc<[u8]>)> {
+        self.shown.as_mut()?.0.picture.take()
     }
 
     /// Each frame: the pane synced (its file's editor if it's open, the
@@ -194,6 +214,8 @@ pub(crate) struct LivePane {
     pub(crate) asked_preview: Rc<std::cell::Cell<Option<usize>>>,
     pub(crate) asked_dark: Rc<std::cell::Cell<Option<bool>>>,
     pub(crate) asked_refresh: Rc<std::cell::Cell<bool>>,
+    asked_picture: std::cell::Cell<bool>,
+    picture: Option<(u32, u32, std::sync::Arc<[u8]>)>,
     dark: bool,
     pub(crate) inputs: Rc<RefCell<Vec<SurfaceInput>>>,
     /// The canvas size last told the session (points).
@@ -449,6 +471,11 @@ impl LivePane {
             let r = tree.frame(self.canvas);
             tree.invalidate_at(oxide_render::Rect::new(r.x, r.y, 1.0, 1.0), at + LIVE_PAUSE);
         }
+        if self.asked_picture.take()
+            && let Some(s) = self.session.as_mut()
+        {
+            s.picture();
+        }
         let events = self.session.as_mut().map(|s| s.poll()).unwrap_or_default();
         for ev in events {
             match ev {
@@ -463,6 +490,11 @@ impl LivePane {
                         v.set_staged(staged);
                     }
                 }
+                PreviewEvent::Picture {
+                    width,
+                    height,
+                    pixels,
+                } => self.picture = Some((width, height, pixels)),
                 PreviewEvent::Screen { corner_radius } => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_corner_radius(corner_radius);
@@ -656,6 +688,8 @@ fn live_pane(
         asked_preview,
         asked_dark,
         asked_refresh,
+        asked_picture: Default::default(),
+        picture: None,
         dark: true,
         inputs,
         canvas_sent: None,

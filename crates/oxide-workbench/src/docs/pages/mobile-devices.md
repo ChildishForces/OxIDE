@@ -20,10 +20,11 @@ OxIDE listens on your Mac's address on its local network. To reach it over a VPN
 
 ## Pair a phone
 
-1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). A QR code shows, good for two minutes and one phone.
-2. In the app, tap **Pair with a Mac** and scan the code. If the camera can't, click **Copy Code** and paste the code in the app instead (through Universal Clipboard, say).
-3. OxIDE asks whether to pair the phone and shows a six-digit code. **Check that your phone shows the same code.** If it doesn't, someone else scanned the code: click **Don't Pair**.
-4. Choose what the phone may do (below), then click **Pair**.
+1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). If OxIDE isn't listening yet, click **Turn On and Pair**: it turns on **Allow paired phones to connect**, with the addresses and port shown on the page. A QR code shows, good for two minutes and one phone; the time left is under it, and **New Code** shows another once it expires.
+2. Choose what the phone may do (below).
+3. Open the app on your phone and point its camera at the code. The camera is the only way to pair: if the app says it's off, tap **Open Settings** there and allow it.
+4. OxIDE asks whether to pair the phone and shows a six-digit code. **Check that your phone shows the same code.** If it doesn't, someone else scanned the code: click **Don't Pair**.
+5. Click **Pair**. You can still change what the phone may do here first.
 
 ## What a phone may do
 
@@ -31,9 +32,9 @@ Each phone has its own permissions, which you choose when you pair it and change
 
 | Permission | Lets the phone | On at first |
 |---|---|---|
-| **Watch** | List the sessions and show their transcripts | Yes |
-| **Answer** | Answer permission requests and questions | Yes |
-| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project | Yes |
+| **Watch** | List the sessions, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
+| **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
+| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
@@ -47,9 +48,38 @@ A session's transcript reads as it does here. Steps the agent takes one after an
 
 When an agent asks you to approve its plan, the whole plan shows above the buttons.
 
+## Choose the model and mode
+
+Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
+
 ## Answer questions
 
 With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+
+## Allow what agents ask OxIDE to do
+
+Agents can ask OxIDE to run a command or a run configuration, build, debug, push a branch or create a pull request, and OxIDE asks you first. With the **Answer** permission you can answer from your phone too: the card shows who asks and everything that would be done, with the same buttons as on your Mac. It's at the end of the agent's session, or at the top of the session list when another app's MCP client asked.
+
+- Whichever of your Mac and your phone answers first counts.
+- A request too long to show whole can be refused on the phone, but only allowed on your Mac.
+- **Don't ask again** is only on your Mac.
+- In a project in Safe Mode, the phone says that the agent is waiting. Trust the project on your Mac to let it go on.
+
+## See a preview
+
+While a project's [Preview window](doc:live-preview) has a preview, the app lists it under **Previews**, above the sessions, and a session in that project has a preview button at the top. It shows a picture of the preview, or what the build said if it failed. Pinch or double-tap to zoom.
+
+With the **Prompt** permission you can pick another of the file's previews, the device, and **Light** or **Dark**, and refresh it. This changes the Preview window on your Mac too, and opens it if it's hidden. Which file it shows is up to you on your Mac, or to an agent.
+
+- The picture is taken when the preview has been built or changed. It isn't live: animations don't play, and you can't tap in it.
+- Nothing changes from the phone while the project is in Safe Mode.
+- Pictures aren't kept on the phone.
+
+## Read a file an agent opens
+
+When an agent opens a file in the editor to show you, the app offers it at the top of the session: tap **Show** to read it, at the line it was opened at. The files button at the top of the session lists the last ones. A file another app's MCP client opened is in the session list, under **Opened for you**.
+
+You see the file as it was when the agent opened it, and can't change it. Of a long file, the part around that line is shown. Only files in the project are shown, and they aren't kept on the phone.
 
 ## Send pictures and videos
 
@@ -60,6 +90,8 @@ Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a m
 ## Start a session from your phone
 
 With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
+
+If the project is in a Git repository, choose where the session works under **Works in**: **Local**, the project's folder, or **New Worktree**, a [worktree](doc:coding-agents#sessions-in-a-worktree) of its own on a new branch, so the agent can't touch your working copy. The session's transcript names the branch. If the worktree can't be made, the app says why and the session doesn't start.
 
 The session opens on your Mac in a tab behind the one you're working in, so nothing you're typing there is interrupted, and its transcript says it was started from your phone. On the phone it opens as soon as the agent has started it, and your prompt is sent to it then. If the agent can't start (it's off, needs you to sign in on the Mac, or takes more than two minutes), the app says why.
 
@@ -79,6 +111,6 @@ When a paired phone connects from an address it hasn't used before, a notificati
 
 - The connection is TLS 1.3, both ways, with keys pinned when you pair: your Mac and your phone only talk to each other. There are no passwords or tokens to steal.
 - The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID: the check the app made when it opened.
-- The phone can only do what the table above says, each checked by OxIDE as well as the app. There's no way for a phone to run commands, read files or change settings.
+- The phone can only do what the table above says, each checked by OxIDE as well as the app. A phone can't start a command, read files or change settings itself: it can only allow what an agent has asked to run.
 - OxIDE limits how often a phone may act, and stops answering an address that fails to connect too often.
 - The list of paired phones is sealed: if someone edits it, OxIDE sets it aside and trusts no phone until you pair again.

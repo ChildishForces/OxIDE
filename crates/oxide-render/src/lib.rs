@@ -26,7 +26,7 @@ pub use gpu::GpuContext;
 pub use icon::{Icon, set_icon_palette};
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
-pub use surface::{Frame, Surface, SurfaceId};
+pub use surface::{Frame, Surface, SurfaceId, frame as surface_frame};
 pub use text::{
     GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem, bundled_font,
     font_families, monospace_families, warm_fonts,

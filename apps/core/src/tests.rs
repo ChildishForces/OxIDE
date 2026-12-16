@@ -121,6 +121,12 @@ impl PairingListener for Codes {
 #[derive(Debug, Clone, PartialEq)]
 enum Heard {
     Projects(Vec<ProjectSummary>),
+    Asks(Vec<Ask>),
+    Previews(Vec<Preview>),
+    Picture(u64, Vec<u8>),
+    Files(Vec<OpenedFile>),
+    File(u64, FileText),
+    Choices(SessionRef, Option<Choices>, Option<Choices>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -139,6 +145,24 @@ struct Ears {
 impl ConnectionListener for Ears {
     fn projects(&self, projects: Vec<ProjectSummary>) {
         self.hear(Heard::Projects(projects));
+    }
+    fn asks(&self, asks: Vec<Ask>) {
+        self.hear(Heard::Asks(asks));
+    }
+    fn previews(&self, previews: Vec<Preview>) {
+        self.hear(Heard::Previews(previews));
+    }
+    fn picture(&self, id: u64, data: Vec<u8>) {
+        self.hear(Heard::Picture(id, data));
+    }
+    fn files(&self, files: Vec<OpenedFile>) {
+        self.hear(Heard::Files(files));
+    }
+    fn file(&self, id: u64, text: FileText) {
+        self.hear(Heard::File(id, text));
+    }
+    fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
+        self.hear(Heard::Choices(session, model, mode));
     }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
@@ -484,6 +508,97 @@ fn sessions_transcripts_and_their_changes_arrive() {
     assert_eq!(c.state, SessionState::Working);
 }
 
+/// The files agents opened are listed, and one's text comes when asked.
+#[test]
+fn an_opened_files_text_arrives() {
+    let mac = Mac::start(quick());
+    let file = |id| pm::OpenedFile {
+        id,
+        project: "p".into(),
+        project_name: "Project p".into(),
+        session: None,
+        path: "src/a".into(),
+        line: Some(7),
+    };
+    let text = oxide_companion::FileText {
+        first_line: 5,
+        text: Some("a\nb\n".into()),
+        truncated: true,
+    };
+    mac.c.set_files(vec![file(3)], [(3, text)].into());
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let listed = hear(&rx, |h| match h {
+        Heard::Files(f) => Some(f.clone()),
+        _ => None,
+    });
+    assert_eq!(listed, vec![file(3).into()]);
+    let ask = |id| {
+        c.get_file(id);
+        hear(&rx, |h| match h {
+            Heard::File(i, t) if *i == id => Some(t.clone()),
+            _ => None,
+        })
+    };
+    let got = ask(3);
+    assert_eq!((got.first_line, got.truncated), (5, true));
+    assert_eq!(got.text.as_deref(), Some("a\nb\n"));
+    assert_eq!(ask(4).text, None, "not one that's listed");
+}
+
+/// What an open session offers is heard as it changes.
+#[test]
+fn a_sessions_models_and_modes_arrive() {
+    let mac = Mac::start(quick());
+    let (_c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let model = pm::Choices {
+        current: "big".into(),
+        name: "Big".into(),
+        options: vec![pm::Choice {
+            id: "small".into(),
+            name: "Small".into(),
+            description: Some("Quick".into()),
+        }],
+    };
+    mac.c
+        .set_choices(s.clone().into(), Some(model.clone()), None);
+    let (of, got, mode) = hear(&rx, |h| match h {
+        Heard::Choices(s, model, mode) => Some((s.clone(), model.clone(), mode.clone())),
+        _ => None,
+    });
+    assert_eq!((of, got, mode), (s, Some(model.into()), None));
+}
+
+/// Messages many times a TLS record's size, arriving several records to a
+/// read: the connection takes them all and stays open.
+#[test]
+fn large_messages_arrive_and_the_connection_stays() {
+    let mac = Mac::start(quick());
+    let (_c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let text = "word ".repeat(50_000);
+    for id in 10..30 {
+        mac.c.put_entry(
+            s.clone().into(),
+            pm::Entry {
+                id,
+                body: pm::EntryBody::Agent {
+                    markdown: text.clone(),
+                },
+            },
+        );
+    }
+    for id in 10..30 {
+        let e = hear(&rx, |h| match h {
+            Heard::Entry(_, e) => Some(e.clone()),
+            Heard::Closed(r) => panic!("closed: {r:?}"),
+            _ => None,
+        });
+        assert_eq!(e.id, id);
+        assert!(matches!(e.body, EntryBody::Agent { markdown } if markdown == text));
+    }
+}
+
 /// The app hears the projects first, then the sessions; a new session's
 /// act comes back done with the session, whose summary came before it.
 #[test]
@@ -496,6 +611,7 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
             id: "agent".into(),
             name: "Agent".into(),
         }],
+        worktrees: true,
     }]);
     let p = pair(&mac, pm::Scopes::DEFAULT);
     let (c, rx) = connect(&p);
@@ -514,6 +630,7 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
                 id: "agent".into(),
                 name: "Agent".into(),
             }],
+            worktrees: true,
         }]
     );
     hear(&rx, |h| {
@@ -525,12 +642,20 @@ fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
         ActKind::NewSession {
             project: "p".into(),
             agent: "agent".into(),
+            worktree: true,
         },
     );
-    let ticket = mac.expect("act", |e| match e {
-        Event::Act { ticket, .. } => Some(*ticket),
+    let (ticket, kind) = mac.expect("act", |e| match e {
+        Event::Act { ticket, act, .. } => Some((*ticket, act.kind.clone())),
         _ => None,
     });
+    assert!(
+        matches!(
+            kind,
+            oxide_companion::proto::ActKind::NewSession { worktree: true, .. }
+        ),
+        "{kind:?}"
+    );
     mac.c.set_sessions(vec![summary("p", "new")]);
     mac.c.session_started(
         ticket,
@@ -882,4 +1007,126 @@ fn fingerprints_read_in_groups() {
         format_fingerprint(vec![0xAB, 0xCD, 0x01, 0x02, 0x03]),
         "ABCD 0102 03"
     );
+}
+
+#[test]
+fn an_ask_arrives_whole_and_its_answer_reaches_the_mac() {
+    let mac = Mac::start(quick());
+    mac.c.set_asks(vec![pm::Ask {
+        id: "a1".into(),
+        project: "p".into(),
+        project_name: "Project p".into(),
+        session: None,
+        title: "Run?".into(),
+        text: "An MCP client wants to run:".into(),
+        details: vec![pm::AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: Some("Cancel".into()),
+    }]);
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let asks = hear(&rx, |h| match h {
+        Heard::Asks(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].details[0].text, "make test");
+    assert_eq!(asks[0].allow.as_deref(), Some("Run"));
+    let id = c.act(
+        None,
+        ActKind::AnswerAsk {
+            project: asks[0].project.clone(),
+            ask: asks[0].id.clone(),
+            allow: true,
+        },
+    );
+    let ticket = mac.expect("act", |e| match e {
+        Event::Act { ticket, act, .. } => {
+            assert!(matches!(
+                &act.kind,
+                oxide_companion::proto::act::ActKind::AnswerAsk { ask, allow: true, .. } if ask == "a1"
+            ));
+            Some(*ticket)
+        }
+        _ => None,
+    });
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert!(matches!(outcome, ActOutcome::Done { .. }));
+}
+
+#[test]
+fn a_previews_picture_arrives_whole() {
+    let mac = Mac::start(quick());
+    let bytes: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+    mac.c.set_previews(
+        vec![pm::Preview {
+            project: "p".into(),
+            project_name: "Project p".into(),
+            file: "Card.view".into(),
+            previews: vec!["Card".into()],
+            selected: 0,
+            devices: Vec::new(),
+            device: None,
+            dark: true,
+            state: pm::PreviewState::Working {
+                step: "Building".into(),
+            },
+            picture: Some(pm::PreviewPicture {
+                id: 5,
+                width: 10,
+                height: 20,
+                size: bytes.len() as u64,
+            }),
+        }],
+        [(5, bytes.clone().into())].into(),
+    );
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let shown = hear(&rx, |h| match h {
+        Heard::Previews(p) => p.first().cloned(),
+        _ => None,
+    });
+    assert_eq!(
+        shown.state,
+        PreviewState::Working {
+            step: "Building".into()
+        }
+    );
+    c.watch_previews(true);
+    // One that's gone says nothing; the one there comes whole.
+    c.get_picture(4);
+    c.get_picture(shown.picture.unwrap().id);
+    let (id, got) = hear(&rx, |h| match h {
+        Heard::Picture(id, data) => Some((*id, data.clone())),
+        _ => None,
+    });
+    assert_eq!(id, 5);
+    assert!(got == bytes);
+    let act = c.act(
+        None,
+        ActKind::ChangePreview {
+            project: shown.project,
+            file: shown.file,
+            change: PreviewChange::Refresh,
+        },
+    );
+    let ticket = mac.expect("act", |e| match e {
+        Event::Act { ticket, .. } => Some(*ticket),
+        _ => None,
+    });
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == act => Some(o.clone()),
+        _ => None,
+    });
+    assert!(matches!(outcome, ActOutcome::Done { .. }));
 }

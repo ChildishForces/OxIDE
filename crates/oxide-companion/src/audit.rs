@@ -10,8 +10,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use oxide_companion_proto::act::{Act, ActKind};
-use oxide_companion_proto::msg::{Refusal, SessionRef};
+use oxide_companion_proto::act::{Act, ActKind, PreviewChange};
+use oxide_companion_proto::msg::{Ask, Refusal, SessionRef};
 use serde::Serialize;
 
 use crate::platform;
@@ -21,6 +21,9 @@ pub const AUDIT_FILE: &str = "companion-audit.jsonl";
 pub const AUDIT_ROTATED: &str = "companion-audit.1.jsonl";
 /// The log's size at most before it's rotated.
 pub const MAX_LOG: u64 = 1 << 20;
+
+/// An ask's description at most, in characters.
+const MAX_ABOUT: usize = 400;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Record {
@@ -33,6 +36,10 @@ pub(crate) struct Record {
     pub session: Option<SessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub act: Option<ActSummary>,
+    /// What an answered ask was about: who wanted what, and the first of
+    /// what would be done, cut to [`MAX_ABOUT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// `allowed` (handed to the session), `done`, `refused`, or what
     /// happened (`paired`, `revoked`, …).
     pub outcome: String,
@@ -49,6 +56,7 @@ impl Record {
             device_name: name.to_string(),
             session: None,
             act: None,
+            about: None,
             outcome: outcome.to_string(),
             reason: None,
         }
@@ -60,6 +68,20 @@ impl Record {
             act: Some(ActSummary::of(act)),
             ..Self::new("act", device, name, outcome)
         }
+    }
+
+    /// An answer to `ask`: what it was about, and its session.
+    pub(crate) fn about(mut self, ask: Option<&Ask>) -> Self {
+        if let Some(a) = ask {
+            let mut text = a.text.clone();
+            if let Some(d) = a.details.first() {
+                text.push(' ');
+                text.push_str(&d.text);
+            }
+            self.about = Some(text.chars().take(MAX_ABOUT).collect());
+            self.session = a.session.clone();
+        }
+        self
     }
 
     pub(crate) fn refused(mut self, reason: &Refusal) -> Self {
@@ -98,6 +120,9 @@ pub(crate) struct ActSummary {
     /// The pictures and videos a prompt carried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<usize>,
+    /// A new session's: asked for in a worktree of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
 }
 
 impl ActSummary {
@@ -109,6 +134,7 @@ impl ActSummary {
             value: None,
             bytes: None,
             media: None,
+            worktree: None,
         };
         match &act.kind {
             ActKind::Answer { request, option } => {
@@ -147,10 +173,32 @@ impl ActSummary {
                 s.kind = "set_mode";
                 s.value = Some(mode.clone());
             }
-            ActKind::NewSession { project, agent } => {
+            ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            } => {
                 s.kind = "new_session";
                 s.request = Some(project.clone());
                 s.value = Some(agent.clone());
+                s.worktree = Some(*worktree);
+            }
+            ActKind::AnswerAsk { ask, allow, .. } => {
+                s.kind = "answer_ask";
+                s.request = Some(ask.clone());
+                s.value = Some(if *allow { "allow" } else { "refuse" }.into());
+            }
+            ActKind::ChangePreview { file, change, .. } => {
+                s.kind = "change_preview";
+                s.request = Some(file.clone());
+                s.value = Some(match change {
+                    PreviewChange::Select { preview } => format!("preview {preview}"),
+                    PreviewChange::Device { device } => device.clone(),
+                    PreviewChange::Appearance { dark } => {
+                        if *dark { "dark" } else { "light" }.into()
+                    }
+                    PreviewChange::Refresh {} => "refresh".into(),
+                });
             }
         }
         s

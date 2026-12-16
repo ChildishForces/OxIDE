@@ -472,7 +472,7 @@ impl Workbench {
         } else {
             "Push"
         };
-        let (overlay, choice, brave) = crate::ide_tools::consent_dialog(
+        let (overlay, choice, brave, shown) = crate::ide_tools::consent_dialog(
             tree,
             "Publish on the Agent's Behalf?",
             &plan.first,
@@ -484,6 +484,7 @@ impl Workbench {
             overlay,
             choice,
             brave,
+            shown,
             plan: Some(Box::new(plan)),
         });
     }

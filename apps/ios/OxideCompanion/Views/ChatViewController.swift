@@ -16,6 +16,8 @@ enum ChatRow: Hashable {
     /// "Loading…" or "Nothing saved", when there are no entries.
     case placeholder(String)
     case entry(UInt64)
+    /// What OxIDE asks for the session's agent, after its entries.
+    case ask(String)
     /// Steps in a row as one line, by the first one's id.
     case run(UInt64)
 }
@@ -25,6 +27,7 @@ struct ChatView: UIViewControllerRepresentable {
     let session: SessionRef
     let notices: [ChatRow]
     let entries: [Entry]
+    let asks: [Ask]
     let app: AppModel
     /// What a tapped link does (`LinkGuard`'s confirmation).
     let openURL: OpenURLAction
@@ -34,7 +37,7 @@ struct ChatView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: ChatViewController, context: Context) {
-        controller.show(notices: notices, entries: entries)
+        controller.show(notices: notices, entries: entries, asks: asks)
     }
 }
 
@@ -47,6 +50,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private var composer: UIHostingController<AnyView>!
     /// The entries shown, by id, as the rows were last configured.
     private var entries: [UInt64: Entry] = [:]
+    private var asks: [String: Ask] = [:]
     /// The entries that start someone's part of a turn, with who: "You",
     /// or the agent's name (the desktop's actor labels).
     private var actors: [UInt64: String] = [:]
@@ -220,7 +224,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
 
     /// Shows the transcript's rows; entries that changed are configured again
     /// in place.
-    func show(notices: [ChatRow], entries all: [Entry]) {
+    func show(notices: [ChatRow], entries all: [Entry], asks waiting: [Ask]) {
         var (nextRuns, folded) = Self.fold(all)
         var next: [UInt64: Entry] = [:]
         var rows = notices
@@ -257,6 +261,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         entries = next
         actors = nextActors
         runs = nextRuns
+        // What an id asks never changes, so these are never configured again.
+        asks = Dictionary(waiting.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rows += waiting.map { .ask($0.id) }
         // Only a live row or two animates in. The whole transcript (a saved
         // copy replaced by the Mac's, pages, a session that moved on while
         // it wasn't open) appears in place, at the bottom: animated, it
@@ -314,6 +321,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
                 Note(text: text)
             case .entry(let id):
                 if let entry = entries[id] { EntryView(entry: entry, session: session, actor: actors[id]) }
+            case .ask(let id):
+                if let ask = asks[id] { AskCard(ask: ask) }
             case .run(let id):
                 if let run = runs[id] { StepsView(run: run, session: session, open: openRuns) }
             }

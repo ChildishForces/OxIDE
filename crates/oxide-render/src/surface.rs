@@ -142,6 +142,16 @@ pub(crate) fn update(id: SurfaceId, have: u64) -> Option<(Frame, u64, Option<[u3
     Some((e.frame.clone(), e.generation, rect.flatten()))
 }
 
+/// The frame surface `id` shows, if it has one (its pixels are shared, not
+/// copied).
+pub fn frame(id: SurfaceId) -> Option<Frame> {
+    registry()
+        .lock()
+        .unwrap()
+        .get(&id.0)
+        .map(|e| e.frame.clone())
+}
+
 /// Whether surface `id` still exists.
 pub(crate) fn exists(id: u64) -> bool {
     registry().lock().unwrap().contains_key(&id)

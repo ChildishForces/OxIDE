@@ -72,6 +72,8 @@ pub struct ProjectSummary {
     pub id: String,
     pub name: String,
     pub agents: Vec<AgentChoice>,
+    /// Whether a new session may work in a git worktree of its own.
+    pub worktrees: bool,
 }
 
 /// An agent, by the id a new session names it with.
@@ -94,6 +96,216 @@ impl From<pm::ProjectSummary> for ProjectSummary {
                     name: a.name,
                 })
                 .collect(),
+            worktrees: p.worktrees,
+        }
+    }
+}
+
+/// What OxIDE asks before it does something for an agent or an MCP client
+/// (or while it can't yet), answered with [`ActKind::AnswerAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Ask {
+    pub id: String,
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent asked, when it's known.
+    pub session: Option<SessionRef>,
+    pub title: String,
+    /// Who wants what.
+    pub text: String,
+    /// What would be done, whole.
+    pub details: Vec<AskDetail>,
+    /// The buttons; none: it's answered on the Mac.
+    pub allow: Option<String>,
+    pub refuse: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AskDetail {
+    pub label: String,
+    pub text: String,
+}
+
+impl From<pm::Ask> for Ask {
+    fn from(a: pm::Ask) -> Self {
+        Self {
+            id: a.id,
+            project: a.project,
+            project_name: a.project_name,
+            session: a.session.map(Into::into),
+            title: a.title,
+            text: a.text,
+            details: a
+                .details
+                .into_iter()
+                .map(|d| AskDetail {
+                    label: d.label,
+                    text: d.text,
+                })
+                .collect(),
+            allow: a.allow,
+            refuse: a.refuse,
+        }
+    }
+}
+
+/// A file an agent opened on the Mac; its text with `Connection::get_file`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedFile {
+    pub id: u64,
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent opened it, when it's known.
+    pub session: Option<SessionRef>,
+    pub path: String,
+    /// The line it was opened at, from 1.
+    pub line: Option<u32>,
+}
+
+/// An opened file's text, as it was then.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FileText {
+    /// The number of the text's first line, from 1.
+    pub first_line: u32,
+    /// None: it isn't text, or it's no longer listed.
+    pub text: Option<String>,
+    /// There's more of the file than this.
+    pub truncated: bool,
+}
+
+impl From<pm::OpenedFile> for OpenedFile {
+    fn from(f: pm::OpenedFile) -> Self {
+        Self {
+            id: f.id,
+            project: f.project,
+            project_name: f.project_name,
+            session: f.session.map(Into::into),
+            path: f.path,
+            line: f.line,
+        }
+    }
+}
+
+/// A session's model or mode, and what it may be switched to.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Choices {
+    /// The one in use: not always among the options.
+    pub current: String,
+    pub name: String,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+impl From<pm::Choices> for Choices {
+    fn from(c: pm::Choices) -> Self {
+        Self {
+            current: c.current,
+            name: c.name,
+            options: c
+                .options
+                .into_iter()
+                .map(|o| Choice {
+                    id: o.id,
+                    name: o.name,
+                    description: o.description,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What a project's Preview window on the Mac shows.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Preview {
+    pub project: String,
+    pub project_name: String,
+    pub file: String,
+    pub previews: Vec<String>,
+    pub selected: u32,
+    /// None: it shows in one place only.
+    pub devices: Vec<PreviewDevice>,
+    pub device: Option<String>,
+    pub dark: bool,
+    pub state: PreviewState,
+    /// The last picture of it, to ask for with `Connection::get_picture`.
+    pub picture: Option<PreviewPicture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PreviewDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewState {
+    Idle,
+    Working { step: String },
+    Ready,
+    Failed { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PreviewPicture {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewChange {
+    Select { preview: u32 },
+    Device { device: String },
+    Appearance { dark: bool },
+    Refresh,
+}
+
+impl From<pm::Preview> for Preview {
+    fn from(p: pm::Preview) -> Self {
+        Self {
+            project: p.project,
+            project_name: p.project_name,
+            file: p.file,
+            previews: p.previews,
+            selected: p.selected,
+            devices: p
+                .devices
+                .into_iter()
+                .map(|d| PreviewDevice {
+                    id: d.id,
+                    name: d.name,
+                })
+                .collect(),
+            device: p.device,
+            dark: p.dark,
+            state: match p.state {
+                pm::PreviewState::Idle {} => PreviewState::Idle,
+                pm::PreviewState::Working { step } => PreviewState::Working { step },
+                pm::PreviewState::Ready {} => PreviewState::Ready,
+                pm::PreviewState::Failed { message } => PreviewState::Failed { message },
+            },
+            picture: p.picture.map(|p| PreviewPicture {
+                id: p.id,
+                width: p.width,
+                height: p.height,
+            }),
+        }
+    }
+}
+
+impl From<PreviewChange> for pa::PreviewChange {
+    fn from(c: PreviewChange) -> Self {
+        match c {
+            PreviewChange::Select { preview } => pa::PreviewChange::Select { preview },
+            PreviewChange::Device { device } => pa::PreviewChange::Device { device },
+            PreviewChange::Appearance { dark } => pa::PreviewChange::Appearance { dark },
+            PreviewChange::Refresh => pa::PreviewChange::Refresh {},
         }
     }
 }
@@ -553,9 +765,24 @@ pub enum ActKind {
     SetMode {
         mode: String,
     },
+    /// A new session, in the project's folder or (`worktree`) a git
+    /// worktree the Mac makes for it.
     NewSession {
         project: String,
         agent: String,
+        worktree: bool,
+    },
+    /// Allow or refuse an [`Ask`].
+    AnswerAsk {
+        project: String,
+        ask: String,
+        allow: bool,
+    },
+    /// Change what a project's Preview window shows, while it's `file`.
+    ChangePreview {
+        project: String,
+        file: String,
+        change: PreviewChange,
     },
 }
 
@@ -598,7 +825,33 @@ impl From<ActKind> for pa::ActKind {
             ActKind::Stop => pa::ActKind::Stop {},
             ActKind::SetModel { value } => pa::ActKind::SetModel { value },
             ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },
-            ActKind::NewSession { project, agent } => pa::ActKind::NewSession { project, agent },
+            ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            } => pa::ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            },
+            ActKind::AnswerAsk {
+                project,
+                ask,
+                allow,
+            } => pa::ActKind::AnswerAsk {
+                project,
+                ask,
+                allow,
+            },
+            ActKind::ChangePreview {
+                project,
+                file,
+                change,
+            } => pa::ActKind::ChangePreview {
+                project,
+                file,
+                change: change.into(),
+            },
         }
     }
 }

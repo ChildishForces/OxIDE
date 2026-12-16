@@ -15,12 +15,15 @@
 //   a Core Animation context of its own, whose id it says
 //   (`{"event":"layer",…}`) for OxIDE to show with a `CALayerHost`. Every
 //   frame the device draws then shows, and the app sends no frames;
+// - asked for a `picture` while it shows the device's screen, copies the
+//   framebuffer as it is (`{"event":"picture",…}`, then its RGBA bytes);
 // - sends `mouse` and `scroll` to the device's screen as touches, and
 //   `key`/`text` as keyboard events, through SimulatorKit's HID client.
 //   These are Apple's private frameworks, found at run time: if they
 //   can't be, the preview shows but doesn't take input, and says so once.
 
 import AppKit
+import CoreImage
 import Foundation
 import IOSurface
 
@@ -262,6 +265,21 @@ final class Screen {
         if first { ready.signal() }
     }
 
+    /// The framebuffer as it is now: its size in pixels and RGBA bytes.
+    func picture() -> (Int, Int, Data)? {
+        guard let s = layer.contents as? IOSurface, let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        let image = CIImage(ioSurface: unsafeBitCast(s, to: IOSurfaceRef.self))
+        var bytes = Data(count: s.width * s.height * 4)
+        bytes.withUnsafeMutableBytes { buf in
+            guard let base = buf.baseAddress else { return }
+            CIContext().render(
+                image, toBitmap: base, rowBytes: s.width * 4, bounds: image.extent,
+                format: .RGBA8, colorSpace: srgb)
+        }
+        return (s.width, s.height, bytes)
+    }
+
     func drew(_ i: Int) {
         guard i == main else { return }
         // The framebuffer changed in place: the layer shows it again.
@@ -487,6 +505,13 @@ func handle(_ c: [String: Any]) {
         return
     case "show", "dark":
         toApp(c)
+        return
+    case "picture":
+        // Once a change just made has been drawn.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard let (w, h, bytes) = deviceScreenShown?.picture() else { return }
+            emit(["event": "picture", "w": w, "h": h, "bytes": bytes.count], bytes)
+        }
         return
     case "canvas":
         return  // The device's screen is its own size.

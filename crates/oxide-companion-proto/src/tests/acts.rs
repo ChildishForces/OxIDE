@@ -10,7 +10,9 @@ const DEVICE: [u8; 32] = [2; 32];
 
 fn act(kind: ActKind) -> Act {
     let session = match kind {
-        ActKind::NewSession { .. } => None,
+        ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } | ActKind::ChangePreview { .. } => {
+            None
+        }
         _ => Some(session()),
     };
     Act {
@@ -18,6 +20,18 @@ fn act(kind: ActKind) -> Act {
         nonce: [6; 16],
         session,
         kind,
+    }
+}
+
+struct ChangedPreview(&'static str, &'static str, PreviewChange);
+
+impl From<ChangedPreview> for ActKind {
+    fn from(c: ChangedPreview) -> Self {
+        ActKind::ChangePreview {
+            project: c.0.into(),
+            file: c.1.into(),
+            change: c.2,
+        }
     }
 }
 
@@ -51,6 +65,22 @@ fn kinds() -> Vec<ActKind> {
         ActKind::NewSession {
             project: "p1".into(),
             agent: "agent".into(),
+            worktree: false,
+        },
+        ActKind::AnswerAsk {
+            project: "p1".into(),
+            ask: "a1".into(),
+            allow: false,
+        },
+        ActKind::ChangePreview {
+            project: "p1".into(),
+            file: "a.view".into(),
+            change: PreviewChange::Select { preview: 1 },
+        },
+        ActKind::ChangePreview {
+            project: "p1".into(),
+            file: "a.view".into(),
+            change: PreviewChange::Device { device: "1".into() },
         },
     ]
 }
@@ -158,6 +188,7 @@ fn acts_name_their_session_except_a_new_one() {
     let mut n = act(ActKind::NewSession {
         project: "p".into(),
         agent: "x".into(),
+        worktree: false,
     });
     assert!(n.validate().is_ok());
     n.session = Some(SessionRef {
@@ -165,6 +196,14 @@ fn acts_name_their_session_except_a_new_one() {
         session: "s".into(),
     });
     assert!(n.validate().is_err());
+    n.kind = ActKind::AnswerAsk {
+        project: "p".into(),
+        ask: "a".into(),
+        allow: true,
+    };
+    assert!(n.validate().is_err());
+    n.session = None;
+    assert!(n.validate().is_ok());
     assert!(
         act(ActKind::Prompt {
             text: "  \n".into(),
@@ -240,8 +279,21 @@ fn scopes() {
     assert_eq!(
         scope(NewSession {
             project: "p".into(),
-            agent: "a".into()
+            agent: "a".into(),
+            worktree: false,
         }),
+        Scope::Prompt
+    );
+    assert_eq!(
+        scope(AnswerAsk {
+            project: "p".into(),
+            ask: "a".into(),
+            allow: true
+        }),
+        Scope::Answer
+    );
+    assert_eq!(
+        scope(ChangedPreview("p", "f", PreviewChange::Refresh {}).into()),
         Scope::Prompt
     );
     assert_eq!(scope(SetMode { mode: "m".into() }), Scope::Modes);
@@ -370,21 +422,71 @@ fn every_field_of_every_act_kind_is_signed() {
             ActKind::NewSession {
                 project: "p1".into(),
                 agent: "agent".into(),
+                worktree: false,
             },
             vec![
                 ActKind::NewSession {
                     project: "p2".into(),
                     agent: "agent".into(),
+                    worktree: false,
                 },
                 ActKind::NewSession {
                     project: "p1".into(),
                     agent: "other".into(),
+                    worktree: false,
+                },
+                ActKind::NewSession {
+                    project: "p1".into(),
+                    agent: "agent".into(),
+                    worktree: true,
                 },
                 // A string moved from one field to the other.
                 ActKind::NewSession {
                     project: "p1a".into(),
                     agent: "gent".into(),
+                    worktree: false,
                 },
+            ],
+        ),
+        (
+            ActKind::AnswerAsk {
+                project: "p1".into(),
+                ask: "a1".into(),
+                allow: false,
+            },
+            vec![
+                ActKind::AnswerAsk {
+                    project: "p1".into(),
+                    ask: "a1".into(),
+                    allow: true,
+                },
+                ActKind::AnswerAsk {
+                    project: "p1".into(),
+                    ask: "a2".into(),
+                    allow: false,
+                },
+                ActKind::AnswerAsk {
+                    project: "p2".into(),
+                    ask: "a1".into(),
+                    allow: false,
+                },
+            ],
+        ),
+        (
+            ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 1 }).into(),
+            vec![
+                ChangedPreview("p2", "a.view", PreviewChange::Select { preview: 1 }).into(),
+                ChangedPreview("p1", "b.view", PreviewChange::Select { preview: 1 }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 2 }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Device { device: "1".into() }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Refresh {}).into(),
+            ],
+        ),
+        (
+            ChangedPreview("p1", "a.view", PreviewChange::Appearance { dark: true }).into(),
+            vec![
+                ChangedPreview("p1", "a.view", PreviewChange::Appearance { dark: false }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 1 }).into(),
             ],
         ),
     ];

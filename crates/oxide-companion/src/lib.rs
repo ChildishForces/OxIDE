@@ -39,6 +39,7 @@ use oxide_companion_proto::msg::{
 };
 
 pub use audit::{AUDIT_FILE, AUDIT_ROTATED, MAX_LOG};
+pub use hub::FileText;
 pub use limits::Limits;
 pub use media::{MAX_HELD, Media};
 pub use store::{
@@ -110,6 +111,11 @@ pub enum Event {
     /// between two looks.
     TranscriptWanted {
         session: SessionRef,
+    },
+    /// Some phone started showing a preview, or the last one stopped: make
+    /// their pictures ([`Companion::set_previews`]) only meanwhile.
+    WatchingPreviews {
+        on: bool,
     },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
@@ -284,6 +290,17 @@ impl Companion {
         self.hub.put_entry(session, entry);
     }
 
+    /// The models and the modes a phone may switch a session to; each
+    /// `None` if none. Phones with it open are told when they change.
+    pub fn set_choices(
+        &self,
+        session: SessionRef,
+        model: Option<proto::msg::Choices>,
+        mode: Option<proto::msg::Choices>,
+    ) {
+        self.hub.set_choices(session, model, mode);
+    }
+
     /// The open projects (the workbench's windows), each with the agents
     /// that can start a session there: each device sees those of its
     /// projects, for a new session ([`ActKind::NewSession`]).
@@ -291,6 +308,35 @@ impl Companion {
     /// [`ActKind::NewSession`]: proto::act::ActKind::NewSession
     pub fn set_projects(&self, projects: Vec<ProjectSummary>) {
         self.hub.set_projects(projects);
+    }
+
+    /// What OxIDE is asking before it does something for an agent or an
+    /// MCP client, oldest first: each device sees those of its projects,
+    /// and answers with [`ActKind::AnswerAsk`].
+    ///
+    /// [`ActKind::AnswerAsk`]: proto::act::ActKind::AnswerAsk
+    pub fn set_asks(&self, asks: Vec<proto::msg::Ask>) {
+        self.hub.set_asks(asks);
+    }
+
+    /// What the projects' Preview windows show, and the pictures they name,
+    /// by id (PNG or JPEG).
+    pub fn set_previews(
+        &self,
+        previews: Vec<proto::msg::Preview>,
+        pictures: std::collections::HashMap<u64, Arc<[u8]>>,
+    ) {
+        self.hub.set_previews(previews, pictures);
+    }
+
+    /// The files agents opened for the user to see, oldest first, and
+    /// their text, by id.
+    pub fn set_files(
+        &self,
+        files: Vec<proto::msg::OpenedFile>,
+        texts: std::collections::HashMap<u64, FileText>,
+    ) {
+        self.hub.set_files(files, texts);
     }
 
     /// The outcome of an [`Event::Act`].

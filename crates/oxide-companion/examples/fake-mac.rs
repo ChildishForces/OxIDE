@@ -5,6 +5,7 @@
 //!
 //! ```sh
 //! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
+//!     [--pictures DARK.png,LIGHT.png] [--all]
 //! ```
 //!
 //! It prints the pairing invite (text and a QR code) and, when a phone
@@ -16,9 +17,17 @@
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
 //! session between working and waiting, `t` runs another command in it
-//! (its steps fold into one line), `s` streams a
+//! (its steps fold into one line), `o` opens a file for the user to see in
+//! it, `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
+//!
+//! Its first project shows a preview, whose pictures are the two PNGs given
+//! (without them it only says it has none); the second's failed to build. A
+//! change from the phone "builds" for a second, then shows.
+//!
+//! `--all` gives an approved phone every permission, Modes and Allow Always
+//! too.
 //!
 //! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
 //! the temporary directory), so a phone stays paired across runs; the
@@ -30,13 +39,14 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxide_companion::proto::act::ActKind;
+use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
-    AgentChoice, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind, PermissionChoice,
-    PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
-    StepStatus, ToolKind, ToolStatus,
+    AgentChoice, Ask, AskDetail, Choice, ChoiceKind, ChoiceOption, Choices, Entry, EntryBody,
+    Field, FieldKind, OpenedFile, PermissionChoice, PlanStep, Preview, PreviewDevice,
+    PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
+    SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
-use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
+use oxide_companion::{Companion, Config, Event, FileText, Limits, MacKeyStore, ProjectScope};
 
 /// The Mac's key in a file: for this example only. The real one is in the
 /// system's store (`KeychainKey`, D-887).
@@ -71,15 +81,19 @@ enum Input {
     Line(String),
     /// A streamed reply's next word (`s`), as an agent's text arrives.
     Stream(usize),
+    /// The preview has been built again.
+    Built,
     /// A new session's agent has opened it.
     Started {
         ticket: u64,
         project: String,
         agent: String,
+        worktree: bool,
     },
 }
 
-/// The open projects and their agents; `p3` has no sessions yet.
+/// The open projects and their agents; `p3` has no sessions yet, and
+/// isn't in a repository (no worktrees).
 fn projects() -> Vec<ProjectSummary> {
     let agents = || {
         vec![
@@ -103,6 +117,7 @@ fn projects() -> Vec<ProjectSummary> {
         id: id.into(),
         name: name.into(),
         agents: agents(),
+        worktrees: id != "p3",
     })
     .collect()
 }
@@ -356,6 +371,183 @@ fn sessions() -> Vec<Session> {
     ]
 }
 
+/// What OxIDE asks before doing something for an agent: in the first
+/// session, from an MCP client of its own, and one Safe Mode holds.
+fn asks() -> Vec<Ask> {
+    let detail = |label: &str, text: &str| AskDetail {
+        label: label.into(),
+        text: text.into(),
+    };
+    vec![
+        Ask {
+            id: "ask-run".into(),
+            project: "p1".into(),
+            project_name: "axum-service".into(),
+            session: Some(sref("p1", "s1")),
+            title: "Run on the Agent\u{2019}s Behalf?".into(),
+            text: "An agent wants to run a command in the Terminal:".into(),
+            details: vec![
+                detail("Command", "cargo test --test login -- --test-threads 1 && \u{23ce}\ncargo clippy --all-targets"),
+                detail("In the folder", "~/Development/axum-service"),
+            ],
+            allow: Some("Run".into()),
+            refuse: Some("Cancel".into()),
+        },
+        Ask {
+            id: "ask-push".into(),
+            project: "p3".into(),
+            project_name: "docs-site".into(),
+            session: None,
+            title: "Publish on the Agent\u{2019}s Behalf?".into(),
+            text: "An MCP client wants to push a branch:".into(),
+            details: vec![
+                detail("Branch", "fix-links \u{2192} origin/fix-links"),
+                detail("Commits", "Fix the broken links in the guide"),
+            ],
+            allow: Some("Push".into()),
+            refuse: Some("Cancel".into()),
+        },
+        Ask {
+            id: "ask-safe".into(),
+            project: "p2".into(),
+            project_name: "oxide-parser".into(),
+            session: Some(sref("p2", "s3")),
+            title: "Waiting in Safe Mode".into(),
+            text: "An agent wants to use \u{201c}build_project\u{201d}, which runs the project\u{2019}s code. It waits until you trust the project in OxIDE on your Mac.".into(),
+            details: Vec::new(),
+            allow: None,
+            refuse: None,
+        },
+    ]
+}
+
+/// What two projects' Preview windows show.
+fn previews() -> Vec<Preview> {
+    let device = |id: &str, name: &str| PreviewDevice {
+        id: id.into(),
+        name: name.into(),
+    };
+    let preview = Preview {
+        project: "p1".into(),
+        project_name: "axum-service".into(),
+        file: "clients/App/CardView.view".into(),
+        previews: vec!["Card".into(), "Card, long title".into(), "Empty".into()],
+        selected: 0,
+        devices: vec![
+            device("mac", "My Mac"),
+            device("phone", "Phone"),
+            device("tablet", "Tablet 13-inch"),
+        ],
+        device: Some("phone".into()),
+        dark: true,
+        state: PreviewState::Ready {},
+        picture: None,
+    };
+    vec![
+        preview.clone(),
+        Preview {
+            project: "p2".into(),
+            project_name: "oxide-parser".into(),
+            file: "ui/Tree.view".into(),
+            previews: vec!["Tree".into()],
+            devices: Vec::new(),
+            device: None,
+            state: PreviewState::Failed {
+                message: "Tree.view:12:9: error: cannot find 'TreeRow' in scope\n        TreeRow(node: node)\n        ^~~~~~~".into(),
+            },
+            ..preview
+        },
+    ]
+}
+
+/// Sends the previews, with a new picture of the first when `shot` is the
+/// next one's id.
+fn show_previews(c: &Companion, previews: &mut [Preview], files: &[PathBuf], shot: u64) {
+    let p = &mut previews[0];
+    let mut pictures = std::collections::HashMap::new();
+    if p.state == (PreviewState::Ready {})
+        && let Some(file) = files.get(usize::from(!p.dark))
+        && let Ok(bytes) = std::fs::read(file)
+        && bytes.len() > 24
+    {
+        // A PNG's size is in its header.
+        let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        p.picture = Some(PreviewPicture {
+            id: shot,
+            width: side(16),
+            height: side(20),
+            size: bytes.len() as u64,
+        });
+        pictures.insert(shot, bytes.into());
+    }
+    c.set_previews(previews.to_vec(), pictures);
+}
+
+/// What the first session offers: its models and modes.
+fn offered() -> (Choices, Choices) {
+    let choices = |list: &[(&str, &str, &str)]| Choices {
+        current: list[0].0.into(),
+        name: list[0].1.into(),
+        options: list
+            .iter()
+            .map(|(id, name, what)| Choice {
+                id: (*id).into(),
+                name: (*name).into(),
+                description: (!what.is_empty()).then(|| (*what).into()),
+            })
+            .collect(),
+    };
+    (
+        choices(&[
+            ("large", "Large", "The most capable, for hard work"),
+            ("medium", "Medium", "Quick, for everyday work"),
+            ("small", "Small", ""),
+        ]),
+        choices(&[
+            ("ask", "Always Ask", "Asks before it changes anything"),
+            ("plan", "Plan", "Reads and plans, changes nothing"),
+            ("edits", "Accept Edits", "Changes files without asking"),
+        ]),
+    )
+}
+
+/// A file an agent opens: one of the MCP client's at first, and with `o`,
+/// one of the first session's.
+fn opened(id: u64, session: Option<SessionRef>) -> (OpenedFile, FileText) {
+    let text: String = (1..=80)
+        .map(|n| match n % 8 {
+            1 => format!("/// Step {} of signing in.\n", n / 8 + 1),
+            2 => format!("async fn step_{}(app: &App) -> Result<(), Error> {{\n", n / 8 + 1),
+            3 => "    let store = app.store().await?;\n".into(),
+            4 => "    // Each test has a store of its own, so one clearing its sessions doesn't sign the others out.\n".into(),
+            5 => "    store.ready().await?;\n".into(),
+            6 => "    Ok(())\n".into(),
+            7 => "}\n".into(),
+            _ => "\n".into(),
+        })
+        .collect();
+    let file = OpenedFile {
+        id,
+        project: "p1".into(),
+        project_name: "axum-service".into(),
+        session,
+        path: "src/auth/login.rs".into(),
+        line: Some(44),
+    };
+    let text = FileText {
+        first_line: 1,
+        text: Some(text.into()),
+        truncated: false,
+    };
+    (file, text)
+}
+
+fn choose(c: &mut Choices, id: &str) {
+    if let Some(o) = c.options.iter().find(|o| o.id == id) {
+        (c.current, c.name) = (o.id.clone(), o.name.clone());
+    }
+}
+
 fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
@@ -367,14 +559,19 @@ fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
 struct Opts {
     listen: Vec<SocketAddr>,
     auto: bool,
+    scopes: Scopes,
     data: PathBuf,
+    /// The preview's pictures: dark, light.
+    pictures: Vec<PathBuf>,
 }
 
 fn opts() -> Result<Opts, String> {
     let mut o = Opts {
         listen: Vec::new(),
         auto: false,
+        scopes: Scopes::DEFAULT,
         data: std::env::temp_dir().join("oxide-fake-mac"),
+        pictures: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -385,7 +582,15 @@ fn opts() -> Result<Opts, String> {
                     .push(v.parse().map_err(|_| format!("not an address: {v}"))?);
             }
             "--auto-approve" => o.auto = true,
+            "--all" => {
+                o.scopes.modes = true;
+                o.scopes.always = true;
+            }
             "--data" => o.data = args.next().ok_or("--data needs a folder")?.into(),
+            "--pictures" => {
+                let v = args.next().ok_or("--pictures needs two PNGs")?;
+                o.pictures = v.split(',').map(Into::into).collect();
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -449,7 +654,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -463,8 +668,24 @@ fn main() {
 
     let mut sessions = sessions();
     let projects = projects();
+    let mut asks = asks();
     c.set_projects(projects.clone());
+    c.set_asks(asks.clone());
+    let mut previews = previews();
+    let mut shot = 1;
+    show_previews(&c, &mut previews, &o.pictures, shot);
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+    let (mut model, mut mode) = offered();
+    let first = sessions[0].summary.id.clone();
+    c.set_choices(first.clone(), Some(model.clone()), Some(mode.clone()));
+    let mut files = vec![opened(1, None)];
+    let show_files = |c: &Companion, files: &[(OpenedFile, FileText)]| {
+        c.set_files(
+            files.iter().map(|(f, _)| f.clone()).collect(),
+            files.iter().map(|(f, t)| (f.id, t.clone())).collect(),
+        );
+    };
+    show_files(&c, &files);
     if c.devices().is_empty() {
         show_invite(&c);
     }
@@ -476,7 +697,7 @@ fn main() {
             Input::Line(line) => match line.trim() {
                 "y" | "Y" if pending.is_some() => {
                     let p = pending.take().unwrap();
-                    match c.approve_pairing(p, Scopes::DEFAULT, ProjectScope::All) {
+                    match c.approve_pairing(p, o.scopes, ProjectScope::All) {
                         Ok(_) => println!("approved"),
                         Err(e) => println!("couldn't approve: {e}"),
                     }
@@ -486,6 +707,10 @@ fn main() {
                     println!("refused");
                 }
                 "p" => show_invite(&c),
+                "o" => {
+                    files.push(opened(files.len() as u64 + 1, Some(first.clone())));
+                    show_files(&c, &files);
+                }
                 "e" => {
                     next_id += 1;
                     let s = &mut sessions[0];
@@ -623,8 +848,7 @@ fn main() {
                             let code = oxide_companion::proto::pairing::format_code(code);
                             println!("\n{name} asks to pair. Code: {code}");
                             if o.auto {
-                                match c.approve_pairing(pairing, Scopes::DEFAULT, ProjectScope::All)
-                                {
+                                match c.approve_pairing(pairing, o.scopes, ProjectScope::All) {
                                     Ok(_) => println!("approved (auto)"),
                                     Err(e) => println!("couldn't approve: {e}"),
                                 }
@@ -649,7 +873,12 @@ fn main() {
                             ticket,
                             act:
                                 oxide_companion::proto::act::Act {
-                                    kind: ActKind::NewSession { project, agent },
+                                    kind:
+                                        ActKind::NewSession {
+                                            project,
+                                            agent,
+                                            worktree,
+                                        },
                                     ..
                                 },
                             ..
@@ -662,6 +891,7 @@ fn main() {
                                     ticket,
                                     project,
                                     agent,
+                                    worktree,
                                 });
                             });
                         }
@@ -671,6 +901,46 @@ fn main() {
                             println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
                             for m in &media {
                                 println!("  {} ({}) at {}", m.name, m.media_type, m.path.display());
+                            }
+                            if let ActKind::AnswerAsk { ask, .. } = &act.kind {
+                                asks.retain(|a| a.id != *ask);
+                                c.set_asks(asks.clone());
+                            }
+                            if act.session.as_ref() == Some(&first) {
+                                match &act.kind {
+                                    ActKind::SetModel { value } => choose(&mut model, value),
+                                    ActKind::SetMode { mode: to } => choose(&mut mode, to),
+                                    _ => {}
+                                }
+                                c.set_choices(
+                                    first.clone(),
+                                    Some(model.clone()),
+                                    Some(mode.clone()),
+                                );
+                            }
+                            if let ActKind::ChangePreview {
+                                project, change, ..
+                            } = &act.kind
+                                && *project == previews[0].project
+                            {
+                                let p = &mut previews[0];
+                                match change {
+                                    PreviewChange::Select { preview } => p.selected = *preview,
+                                    PreviewChange::Device { device } => {
+                                        p.device = Some(device.clone());
+                                    }
+                                    PreviewChange::Appearance { dark } => p.dark = *dark,
+                                    PreviewChange::Refresh {} => {}
+                                }
+                                p.state = PreviewState::Working {
+                                    step: "Building\u{2026}".into(),
+                                };
+                                show_previews(&c, &mut previews, &o.pictures, shot);
+                                let tx = tx.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(1));
+                                    let _ = tx.send(Input::Built);
+                                });
                             }
                             if let Some(sid) = &act.session
                                 && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)
@@ -684,10 +954,16 @@ fn main() {
                     }
                 }
             }
+            Input::Built => {
+                previews[0].state = PreviewState::Ready {};
+                shot += 1;
+                show_previews(&c, &mut previews, &o.pictures, shot);
+            }
             Input::Started {
                 ticket,
                 project,
                 agent,
+                worktree,
             } => {
                 let found = projects.iter().find(|p| p.id == project).and_then(|p| {
                     p.agents
@@ -716,7 +992,17 @@ fn main() {
                         waiting: 0,
                         updated: now(),
                     },
-                    entries: Vec::new(),
+                    entries: worktree
+                        .then(|| {
+                            entry(
+                                1,
+                                EntryBody::Notice {
+                                    text: format!("Working in a worktree on oxide/agent-{}", now()),
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
                 });
                 c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                 c.session_started(ticket, Ok(id.clone()));

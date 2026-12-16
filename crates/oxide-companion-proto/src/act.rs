@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::msg::{
-    MAX_PROMPT_MEDIA, MAX_TEXT, SessionRef, Validate, check_id, check_len, check_text,
+    MAX_PROMPT_MEDIA, MAX_TEXT, MAX_TITLE, SessionRef, Validate, check_id, check_len, check_text,
 };
 use crate::tls::{P256Key, point_of};
 
@@ -39,7 +39,8 @@ pub struct Act {
     /// From [`crate::ToPhone::Nonce`]; good for one act.
     #[serde(with = "crate::b64::fixed")]
     pub nonce: [u8; 16],
-    /// The session it's for; `None` only for [`ActKind::NewSession`].
+    /// The session it's for; `None` only for [`ActKind::NewSession`],
+    /// [`ActKind::AnswerAsk`] and [`ActKind::ChangePreview`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
     pub kind: ActKind,
@@ -82,10 +83,47 @@ pub enum ActKind {
         mode: String,
     },
     /// A new session in a project the device may see, with an agent by id.
+    /// `worktree`: in a git worktree of its own, made for it, rather than
+    /// the project's folder (only where
+    /// [`crate::msg::ProjectSummary::worktrees`] says it can be). The Mac
+    /// refuses the act if it can't make one: a session asked to stay out
+    /// of the user's checkout never starts in it.
     NewSession {
         project: String,
         agent: String,
+        worktree: bool,
     },
+    /// Allow or refuse what OxIDE asks before doing something for an agent
+    /// ([`crate::msg::Ask`]), in its project.
+    AnswerAsk {
+        project: String,
+        ask: String,
+        allow: bool,
+    },
+    /// Change what a project's Preview window shows, while it's `file`.
+    ChangePreview {
+        project: String,
+        file: String,
+        change: PreviewChange,
+    },
+}
+
+/// As the Preview window's own controls do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PreviewChange {
+    /// Another of the file's previews, by its place in the list.
+    Select {
+        preview: u32,
+    },
+    Device {
+        device: String,
+    },
+    Appearance {
+        dark: bool,
+    },
+    /// Built again from scratch.
+    Refresh {},
 }
 
 /// A picture or video uploaded on this connection, by its contents'
@@ -109,10 +147,12 @@ impl ActKind {
     /// [`ActKind::Answer`]).
     pub fn scope(&self) -> Scope {
         match self {
-            ActKind::Answer { .. } | ActKind::AnswerQuestion { .. } | ActKind::Decline { .. } => {
-                Scope::Answer
-            }
-            ActKind::Prompt { .. }
+            ActKind::Answer { .. }
+            | ActKind::AnswerQuestion { .. }
+            | ActKind::Decline { .. }
+            | ActKind::AnswerAsk { .. } => Scope::Answer,
+            ActKind::ChangePreview { .. }
+            | ActKind::Prompt { .. }
             | ActKind::Stop {}
             | ActKind::SetModel { .. }
             | ActKind::NewSession { .. } => Scope::Prompt,
@@ -134,9 +174,17 @@ pub struct SignedAct {
 impl Validate for Act {
     fn validate(&self) -> Result<(), Error> {
         match (&self.kind, &self.session) {
-            (ActKind::NewSession { .. }, None) => {}
+            (
+                ActKind::NewSession { .. }
+                | ActKind::AnswerAsk { .. }
+                | ActKind::ChangePreview { .. },
+                None,
+            ) => {}
             (ActKind::NewSession { .. }, Some(_)) => {
                 return Err(Error::Invalid("a new session names no session".into()));
+            }
+            (ActKind::AnswerAsk { .. } | ActKind::ChangePreview { .. }, Some(_)) => {
+                return Err(Error::Invalid("this act names no session".into()));
             }
             (_, None) => return Err(Error::Invalid("an act needs its session".into())),
             (_, Some(s)) => s.validate()?,
@@ -176,9 +224,25 @@ impl Validate for Act {
             ActKind::Stop {} => Ok(()),
             ActKind::SetModel { value } => check_id(value, "model"),
             ActKind::SetMode { mode } => check_id(mode, "mode"),
-            ActKind::NewSession { project, agent } => {
+            ActKind::NewSession { project, agent, .. } => {
                 check_id(project, "project id")?;
                 check_id(agent, "agent id")
+            }
+            ActKind::AnswerAsk { project, ask, .. } => {
+                check_id(project, "project id")?;
+                check_id(ask, "ask id")
+            }
+            ActKind::ChangePreview {
+                project,
+                file,
+                change,
+            } => {
+                check_id(project, "project id")?;
+                check_text(file, MAX_TITLE, "preview's file")?;
+                match change {
+                    PreviewChange::Device { device } => check_id(device, "device id"),
+                    _ => Ok(()),
+                }
             }
         }
     }
@@ -245,10 +309,49 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(7);
             w.str(mode);
         }
-        ActKind::NewSession { project, agent } => {
+        ActKind::NewSession {
+            project,
+            agent,
+            worktree,
+        } => {
             w.tag(8);
             w.str(project);
             w.str(agent);
+            w.tag(u8::from(*worktree));
+        }
+        ActKind::AnswerAsk {
+            project,
+            ask,
+            allow,
+        } => {
+            w.tag(9);
+            w.str(project);
+            w.str(ask);
+            w.tag(u8::from(*allow));
+        }
+        ActKind::ChangePreview {
+            project,
+            file,
+            change,
+        } => {
+            w.tag(10);
+            w.str(project);
+            w.str(file);
+            match change {
+                PreviewChange::Select { preview } => {
+                    w.tag(1);
+                    w.str(&preview.to_string());
+                }
+                PreviewChange::Device { device } => {
+                    w.tag(2);
+                    w.str(device);
+                }
+                PreviewChange::Appearance { dark } => {
+                    w.tag(3);
+                    w.tag(u8::from(*dark));
+                }
+                PreviewChange::Refresh {} => w.tag(4),
+            }
         }
     }
     w.0

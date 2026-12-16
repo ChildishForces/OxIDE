@@ -12,11 +12,17 @@ struct TranscriptView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var links = LinkGuard()
+    @State private var previewed: PreviewedProject?
+    @State private var reading: OpenedFile?
+    @State private var shown = false
+    /// The file the agent just opened, offered for a moment.
+    @State private var offered: OpenedFile?
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
         ChatView(
-            session: ref, notices: notices(app.transcripts[ref]), entries: entries, app: app,
+            session: ref, notices: notices(app.transcripts[ref]), entries: entries,
+            asks: app.asks(of: ref), app: app,
             openURL: links.action
         )
         // The list lays itself out under the bars, the home indicator and
@@ -31,9 +37,77 @@ struct TranscriptView: View {
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { app.open(ref) }
+        .toolbar {
+            let files = app.files(of: ref)
+            if !files.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        ForEach(files, id: \.id) { f in
+                            Button(f.name) { reading = f }
+                        }
+                    } label: {
+                        OxideIcon("docRead", size: 20)
+                    }
+                    .accessibilityLabel("Files the agent opened")
+                }
+            }
+            if app.preview(of: ref.project) != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { previewed = PreviewedProject(id: ref.project) } label: {
+                        OxideIcon("preview", size: 20)
+                    }
+                    .accessibilityLabel("Preview")
+                }
+            }
+        }
+        .sheet(item: $previewed) { PreviewView(project: $0.id) }
+        .sheet(item: $reading) { OpenedFileView(file: $0) }
+        .onChange(of: app.files(of: ref).first) { old, new in
+            // Not those there already as the session opens or reconnects.
+            guard let new, shown, (old?.id ?? 0) < new.id else { return }
+            offered = new
+            #if DEBUG && targetEnvironment(simulator)
+            if DebugLaunch.readOpened() {
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    reading = new
+                }
+            }
+            #endif
+        }
+        .onAppear {
+            app.open(ref)
+            shown = true
+        }
         .onDisappear { app.close(ref) }
-        .overlay(alignment: .top) { Toast() }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                Toast()
+                if let f = offered {
+                    Button {
+                        offered = nil
+                        reading = f
+                    } label: {
+                        HStack(spacing: 6) {
+                            OxideIcon("docRead", size: 16)
+                            Text("Opened \(f.name)").lineLimit(1)
+                            Text("Show").foregroundStyle(Oxide.link)
+                        }
+                        .font(Oxide.smallMedium)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.thinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8).padding(.horizontal, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: f.id) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if offered?.id == f.id { offered = nil }
+                    }
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: offered)
+        }
     }
 
     /// The rows above the entries.
@@ -72,6 +146,56 @@ struct Toast: View {
     }
 }
 
+/// The session's model and permission mode over the composer, as under the
+/// desktop composer's field: each a menu of what this iPhone may choose.
+struct ChoicesRow: View {
+    let ref: SessionRef
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let offered = app.choices[ref]
+        let model = app.scopes.prompt ? offered?.model : nil
+        let mode = app.scopes.modes ? offered?.mode : nil
+        if model != nil || mode != nil {
+            HStack(spacing: 8) {
+                if let model {
+                    menu(model, label: "Model") { app.setModel($0, session: ref) }
+                }
+                if let mode {
+                    menu(mode, label: "Permission mode") { app.setMode($0, session: ref) }
+                }
+            }
+            .disabled(!app.canAct || app.isChoosing(in: ref))
+            #if DEBUG && targetEnvironment(simulator)
+            .onAppear { DebugLaunch.chooseIfAsked(app, ref: ref) }
+            #endif
+        }
+    }
+
+    private func menu(_ c: Choices, label: String, pick: @escaping (String) -> Void) -> some View {
+        Menu {
+            ForEach(c.options, id: \.id) { o in
+                Toggle(isOn: Binding(get: { o.id == c.current }, set: { if $0 { pick(o.id) } })) {
+                    Text(o.name)
+                    if let d = o.description { Text(d) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(c.name).font(Oxide.small).foregroundStyle(Oxide.textSecondary).lineLimit(1)
+                OxideIcon("chevronDown", size: 14)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 32)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel(label)
+        .accessibilityValue(c.name)
+    }
+}
+
 /// The prompt field and its buttons, floating over the transcript in Liquid
 /// Glass with no bar behind them: a capsule holding the field and, once
 /// there's text, the send button; beside it a round Stop button while the
@@ -95,78 +219,81 @@ struct ComposerView: View {
         let hasText =
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !media.isEmpty
         GlassEffectContainer(spacing: 8) {
-            if !app.scopes.prompt {
-                Text("This iPhone may answer but not send prompts.")
-                    .font(Oxide.small).foregroundStyle(Oxide.textGrey)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .glassEffect(.regular, in: .capsule)
-            } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    if working {
-                        Button {
-                            app.act(.stop, session: ref, label: "Stop")
-                        } label: {
-                            OxideIcon("runStop", size: 20)
+            VStack(alignment: .leading, spacing: 8) {
+                ChoicesRow(ref: ref)
+                if !app.scopes.prompt {
+                    Text("This iPhone may answer but not send prompts.")
+                        .font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                } else {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if working {
+                            Button {
+                                app.act(.stop, session: ref, label: "Stop")
+                            } label: {
+                                OxideIcon("runStop", size: 20)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .glassEffectID("stop", in: glass)
+                            .accessibilityLabel("Stop")
+                            .disabled(!app.canAct || app.isPending(session: ref))
+                        }
+                        PhotosPicker(
+                            selection: $picks,
+                            maxSelectionCount: max(1, Self.most - media.count),
+                            matching: .any(of: [.images, .videos]),
+                            photoLibrary: .shared()
+                        ) {
+                            OxideIcon("attach", size: 20)
                                 .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: .circle)
-                        .glassEffectID("stop", in: glass)
-                        .accessibilityLabel("Stop")
-                        .disabled(!app.canAct || app.isPending(session: ref))
-                    }
-                    PhotosPicker(
-                        selection: $picks,
-                        maxSelectionCount: max(1, Self.most - media.count),
-                        matching: .any(of: [.images, .videos]),
-                        photoLibrary: .shared()
-                    ) {
-                        OxideIcon("attach", size: 20)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .glassEffectID("attach", in: glass)
-                    .accessibilityLabel("Add pictures or videos")
-                    .disabled(media.count >= Self.most)
-                    // Only the field sizes the capsule: the send button
-                    // floats over its trailing end, in room the field keeps
-                    // for it, so it never changes the composer's height.
-                    VStack(alignment: .leading, spacing: 0) {
-                        if !media.isEmpty {
-                            ComposerMediaRow(media: $media)
-                        }
-                        TextField("Describe a task", text: $text, axis: .vertical)
-                            .font(Oxide.body)
-                            .lineLimit(1...6)
-                            .focused($focused)
-                            .padding(.leading, 16)
-                            .padding(.trailing, hasText ? Self.button : 16)
-                            .padding(.vertical, 11)
-                            .frame(minHeight: Self.button)
-                    }
-                        .overlay(alignment: .bottomTrailing) {
-                            if hasText {
-                                Button(action: send) {
-                                    Image("arrowUp")
-                                        .renderingMode(.template)
-                                        .resizable()
-                                        .frame(width: 18, height: 18)
-                                        .foregroundStyle(Oxide.buttonDefaultText)
-                                        .frame(width: 32, height: 32)
-                                        .background(Oxide.checked, in: Circle())
-                                        .frame(width: Self.button, height: Self.button)
-                                        .contentShape(.rect)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Send")
-                                .disabled(!app.canAct)
-                                .opacity(app.canAct ? 1 : 0.4)
-                                .transition(.scale.combined(with: .opacity))
+                        .glassEffectID("attach", in: glass)
+                        .accessibilityLabel("Add pictures or videos")
+                        .disabled(media.count >= Self.most)
+                        // Only the field sizes the capsule: the send button
+                        // floats over its trailing end, in room the field keeps
+                        // for it, so it never changes the composer's height.
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !media.isEmpty {
+                                ComposerMediaRow(media: $media)
                             }
+                            TextField("Describe a task", text: $text, axis: .vertical)
+                                .font(Oxide.body)
+                                .lineLimit(1...6)
+                                .focused($focused)
+                                .padding(.leading, 16)
+                                .padding(.trailing, hasText ? Self.button : 16)
+                                .padding(.vertical, 11)
+                                .frame(minHeight: Self.button)
                         }
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
-                    .glassEffectID("field", in: glass)
+                            .overlay(alignment: .bottomTrailing) {
+                                if hasText {
+                                    Button(action: send) {
+                                        Image("arrowUp")
+                                            .renderingMode(.template)
+                                            .resizable()
+                                            .frame(width: 18, height: 18)
+                                            .foregroundStyle(Oxide.buttonDefaultText)
+                                            .frame(width: 32, height: 32)
+                                            .background(Oxide.checked, in: Circle())
+                                            .frame(width: Self.button, height: Self.button)
+                                            .contentShape(.rect)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Send")
+                                    .disabled(!app.canAct)
+                                    .opacity(app.canAct ? 1 : 0.4)
+                                    .transition(.scale.combined(with: .opacity))
+                                }
+                            }
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+                        .glassEffectID("field", in: glass)
+                    }
                 }
             }
         }
