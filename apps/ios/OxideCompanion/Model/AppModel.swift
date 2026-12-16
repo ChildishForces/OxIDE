@@ -82,7 +82,7 @@ final class AppModel {
     /// The last picture of each project's preview: in memory only.
     var pictures: [String: PreviewImage] = [:]
     /// A session this iPhone started, to open once it's ready (the list
-    /// takes it and clears it).
+    /// takes it and clears it, so only the list may watch it).
     var started: SessionRef?
     /// The New Session sheet's choices and prompt, kept if a start fails.
     var newSession: NewSession?
