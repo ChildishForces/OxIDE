@@ -3,8 +3,8 @@
 // (`xcrun simctl launch booted com.childishforces.oxide.dev -pairInvite "oxide-companion:pair?…"`).
 // Neither a release build nor any device build contains this.
 //
-// - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
-// - `-pairInvite TEXT`: the same, then taps Pair.
+// - `-pairInvite TEXT`: pairs with the invite TEXT, as if the camera had
+//   scanned it (a simulator has no camera).
 // - `-openFirstSession YES`: opens the first session once the list arrives.
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
@@ -40,9 +40,6 @@ enum DebugLaunch {
         if let text = defaults.string(forKey: "pairInvite"), !paired {
             paired = true
             model.begin(text, app: app)
-        } else if let text = defaults.string(forKey: "pasteInvite"), !paired {
-            paired = true
-            model.pasted = text
         }
     }
 

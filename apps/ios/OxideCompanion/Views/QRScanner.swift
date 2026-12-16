@@ -87,41 +87,106 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     }
 }
 
-/// Asks for the camera when needed, and says what to do if it's denied.
+/// The camera's picture with a frame to aim by. Asks for the camera when
+/// needed; without it, says how to allow it: nothing else pairs.
 struct CameraArea: View {
     let found: @MainActor (String) -> Void
     @State private var status = AVCaptureDevice.authorizationStatus(for: .video)
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Group {
             if !QRScanner.hasCamera {
-                note("No camera here. Paste the pairing code below instead.")
+                note(
+                    "No Camera",
+                    "Pairing needs a camera to scan the code on your Mac, and this device has none.")
             } else {
                 switch status {
                 case .authorized:
                     QRScanner(found: found)
+                        .overlay { Viewfinder() }
+                        .accessibilityLabel("Camera: point it at the code on your Mac")
                 case .notDetermined:
-                    note("Allow the camera to scan the code on your Mac.")
+                    note("Allow the Camera", "It scans the code on your Mac.")
                         .task {
                             _ = await AVCaptureDevice.requestAccess(for: .video)
                             status = AVCaptureDevice.authorizationStatus(for: .video)
                         }
+                case .restricted:
+                    note(
+                        "The Camera Is Restricted",
+                        "Screen Time or your organization doesn't allow it, and pairing needs it.")
                 default:
-                    note("The camera isn't allowed. Allow it in Settings, or paste the pairing code below.")
+                    note(
+                        "The Camera Is Off",
+                        "Pairing needs it to scan the code on your Mac. Allow it in Settings.",
+                        settings: true)
                 }
             }
         }
-        .frame(height: 280)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Oxide.card)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Oxide.border) }
+        .onReceive(
+            NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+        ) { _ in
+            status = AVCaptureDevice.authorizationStatus(for: .video)
+        }
     }
 
-    private func note(_ text: String) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground))
-            Label(text, systemImage: "qrcode.viewfinder")
+    private func note(_ title: String, _ text: String, settings: Bool = false) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 44)).foregroundStyle(Oxide.textSecondary)
+            Text(title).font(Oxide.bodyBold)
+            Text(text)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding()
+                .foregroundStyle(Oxide.textSecondary)
+            if settings {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                .foregroundStyle(Oxide.buttonDefaultText)
+                .buttonStyle(.borderedProminent)
+            }
         }
+        .padding(24)
+    }
+}
+
+/// Four corners in the middle of the camera's picture, to aim by.
+private struct Viewfinder: View {
+    var body: some View {
+        GeometryReader { g in
+            let side = min(g.size.width, g.size.height) * 0.7
+            Corners()
+                .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                .shadow(color: .black.opacity(0.4), radius: 4)
+                .frame(width: side, height: side)
+                .position(x: g.size.width / 2, y: g.size.height / 2)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct Corners: Shape {
+    func path(in r: CGRect) -> Path {
+        let arm = r.width * 0.16
+        let radius: CGFloat = 16
+        var p = Path()
+        // Each corner, with the directions its arms go in.
+        for (x, y, dx, dy) in [
+            (r.minX, r.minY, 1.0, 1.0), (r.maxX, r.minY, -1.0, 1.0),
+            (r.maxX, r.maxY, -1.0, -1.0), (r.minX, r.maxY, 1.0, -1.0),
+        ] {
+            p.move(to: CGPoint(x: x, y: y + dy * arm))
+            p.addLine(to: CGPoint(x: x, y: y + dy * radius))
+            p.addQuadCurve(
+                to: CGPoint(x: x + dx * radius, y: y), control: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x + dx * arm, y: y))
+        }
+        return p
     }
 }
