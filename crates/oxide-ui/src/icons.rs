@@ -54,6 +54,8 @@ icon!(md_reference, "mdReference.svg");
 icon!(scratches, "scratches.svg");
 icon!(attach, "attach.svg");
 icon!(microphone, "microphone.svg");
+// A phone (pairing the mobile companion), OxIDE's own.
+icon!(phone, "phone.svg");
 icon!(picture, "picture.svg");
 icon!(queued, "queued.svg");
 icon!(arrow_down, "arrowDown.svg");

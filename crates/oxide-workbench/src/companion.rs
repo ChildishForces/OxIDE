@@ -31,14 +31,14 @@ use oxide_companion::{
     Companion, Config, Device, DeviceId, Event, KeychainKey, Limits, PairingClosed, ProjectScope,
     RevocationState,
 };
-use oxide_render::{Frame, Surface};
-use oxide_ui::kit::taffy::{Dimension, Size, Style};
-use oxide_ui::kit::widgets::{Button, ButtonSize, Dialog, Label, Panel, ProgressBar, Toggle};
-use oxide_ui::kit::{AccessCx, Action, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree, WinId};
+use oxide_ui::kit::taffy::{LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Button, ButtonSize, Dialog, Label, Panel, Toggle};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree, WinId};
 use oxide_ui::theme;
 
 use crate::Workbench;
 use crate::mcp_pages::{column, row};
+use crate::pair_dialog::{self, Badge, Chosen, ScopeField};
 use crate::settings::{Scope, SettingDef};
 
 /// Settings ▸ Tools ▸ Mobile Devices.
@@ -190,8 +190,6 @@ struct Bridge {
 
 static BRIDGE: LazyLock<Mutex<Bridge>> = LazyLock::new(Mutex::default);
 type Wake = Arc<dyn Fn() + Send + Sync>;
-/// A scope's switch in the dialogs: its flag in [`Scopes`].
-type ScopeField = fn(&mut Scopes) -> &mut bool;
 /// Forget's confirmation: its overlay, its choice, the device.
 type Confirm = (WidgetId, Rc<Cell<Option<usize>>>, DeviceId);
 
@@ -972,22 +970,11 @@ impl Workbench {
             return;
         };
         let d = if running() {
-            PairDialog::show_code(t)
+            PairDialog::show_code(t, Rc::new(RefCell::new(Scopes::DEFAULT)))
         } else if bridge().busy {
             PairDialog::starting(t)
         } else {
-            let (overlay, choice) = Dialog::show(
-                t,
-                "Pair a Device",
-                &[
-                    "OxIDE isn't listening for phones yet.",
-                    "Turning it on lets phones you pair here connect over your local network or VPN.",
-                ],
-                &["Turn On and Pair", "Cancel"],
-                0,
-                1,
-            );
-            PairDialog::Off { overlay, choice }
+            PairDialog::off(t)
         };
         self.companion.pairing = Some((over, d));
     }
@@ -1059,7 +1046,7 @@ impl Workbench {
                     tree.close_overlay(overlay);
                     Some(match self.turn_on_companion() {
                         Ok(()) => PairDialog::starting(tree),
-                        Err(e) => PairDialog::info(tree, &format!("OxIDE can't listen: {e}.")),
+                        Err(e) => PairDialog::failed(tree, "OxIDE can't listen", &e),
                     })
                 }
                 Some(_) => {
@@ -1082,8 +1069,11 @@ impl Workbench {
                 }
                 tree.close_overlay(overlay);
                 match error {
-                    Some(e) => Some(PairDialog::info(tree, &format!("OxIDE can't listen: {e}."))),
-                    None if running() => Some(PairDialog::show_code(tree)),
+                    Some(e) => Some(PairDialog::failed(tree, "OxIDE can't listen", &e)),
+                    None if running() => Some(PairDialog::show_code(
+                        tree,
+                        Rc::new(RefCell::new(Scopes::DEFAULT)),
+                    )),
                     // Turned off again meanwhile.
                     None => None,
                 }
@@ -1091,13 +1081,9 @@ impl Workbench {
             PairDialog::Showing {
                 ref choice,
                 ref text,
+                ref chosen,
                 ..
             } => match (choice.get(), state) {
-                (Some(0), _) => {
-                    oxide_ui::clipboard::set(text);
-                    choice.set(None);
-                    Some(d)
-                }
                 (Some(_), _) => {
                     tree.close_overlay(overlay);
                     self.end_pairing();
@@ -1116,19 +1102,42 @@ impl Workbench {
                     }),
                 ) => {
                     tree.close_overlay(overlay);
-                    Some(PairDialog::ask(tree, pairing, &name, code))
+                    Some(PairDialog::ask(
+                        tree,
+                        pairing,
+                        &name,
+                        code,
+                        text.clone(),
+                        chosen.clone(),
+                    ))
                 }
                 (None, Some(Pairing::Closed(why))) => {
                     tree.close_overlay(overlay);
                     bridge().pairing = None;
-                    Some(PairDialog::info(tree, closed_text(why)))
+                    Some(PairDialog::ended(tree, why, text, chosen.clone()))
                 }
                 (None, _) => Some(d),
+            },
+            PairDialog::Ended {
+                ref choice,
+                ref chosen,
+                ..
+            } => match choice.get() {
+                Some(0) => {
+                    tree.close_overlay(overlay);
+                    Some(PairDialog::show_code(tree, chosen.clone()))
+                }
+                Some(_) => {
+                    tree.close_overlay(overlay);
+                    None
+                }
+                None => (!gone).then_some(d),
             },
             PairDialog::Asking {
                 ref choice,
                 pairing,
-                ref scopes,
+                ref text,
+                ref chosen,
                 ref name,
                 ..
             } => {
@@ -1140,33 +1149,29 @@ impl Workbench {
                     Some(0) if closed.is_none() => {
                         tree.close_overlay(overlay);
                         bridge().pairing = None;
-                        let s = *scopes.borrow();
-                        match companion().map(|c| c.approve_pairing(pairing, s, ProjectScope::All))
+                        let scopes = *chosen.borrow();
+                        match companion()
+                            .map(|c| c.approve_pairing(pairing, scopes, ProjectScope::All))
                         {
-                            Some(Ok(_)) => {
-                                self.notice = Some(format!("{name} is paired with OxIDE."));
-                                None
-                            }
-                            Some(Err(e)) => {
-                                Some(PairDialog::info(tree, &format!("Not paired: {e}")))
-                            }
+                            Some(Ok(_)) => Some(PairDialog::paired(tree, name)),
+                            Some(Err(e)) => Some(PairDialog::failed(tree, "Not paired", &e)),
                             None => None,
                         }
                     }
-                    Some(_) => {
+                    Some(1) => {
                         tree.close_overlay(overlay);
                         self.end_pairing_refused(pairing);
                         None
                     }
-                    None if gone => {
+                    _ if gone => {
                         self.end_pairing_refused(pairing);
                         None
                     }
-                    None => match closed {
+                    _ => match closed {
                         Some(why) => {
                             tree.close_overlay(overlay);
                             bridge().pairing = None;
-                            Some(PairDialog::info(tree, closed_text(why)))
+                            Some(PairDialog::ended(tree, why, text, chosen.clone()))
                         }
                         None => Some(d),
                     },
@@ -1361,45 +1366,43 @@ fn for_window(a: &ActIn, sessions: &[SessionSummary], project: &str) -> bool {
     }
 }
 
-fn closed_text(why: PairingClosed) -> &'static str {
-    match why {
-        PairingClosed::Expired => "The pairing code expired: pair again to show a new one.",
-        PairingClosed::TooManyAttempts => {
-            "Pairing stopped after three wrong attempts: pair again to show a new code."
-        }
-        PairingClosed::PhoneLeft => "The phone left before it was paired.",
-    }
-}
+type Choice = Rc<Cell<Option<usize>>>;
 
+/// Where the pairing dialog is. What each step shows is in
+/// `pair_dialog.rs`.
 pub(crate) enum PairDialog {
-    /// Why it ended, or can't start.
-    Info {
-        overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
-    },
+    /// How it went: paired, or why it can't be.
+    Info { overlay: WidgetId, choice: Choice },
     /// Not listening: turn it on?
-    Off {
-        overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
-    },
+    Off { overlay: WidgetId, choice: Choice },
     /// Starting to listen; the code next.
-    Starting {
-        overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
-    },
+    Starting { overlay: WidgetId, choice: Choice },
+    /// The QR code to scan (its text), and what the phone may do.
     Showing {
         overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
+        choice: Choice,
         text: String,
+        chosen: Chosen,
     },
+    /// The code is no longer good: a new one?
+    Ended {
+        overlay: WidgetId,
+        choice: Choice,
+        chosen: Chosen,
+    },
+    /// A phone scanned it: the digits to compare.
     Asking {
         overlay: WidgetId,
-        choice: Rc<Cell<Option<usize>>>,
+        choice: Choice,
         pairing: u64,
-        scopes: Rc<RefCell<Scopes>>,
+        text: String,
+        chosen: Chosen,
         name: String,
     },
 }
+
+/// Its title, at every step.
+const PAIR_TITLE: &str = "Pair a Device";
 
 impl PairDialog {
     fn overlay(&self) -> WidgetId {
@@ -1408,112 +1411,134 @@ impl PairDialog {
             | PairDialog::Off { overlay, .. }
             | PairDialog::Starting { overlay, .. }
             | PairDialog::Showing { overlay, .. }
+            | PairDialog::Ended { overlay, .. }
             | PairDialog::Asking { overlay, .. } => *overlay,
         }
     }
 
-    fn info(tree: &mut WidgetTree, text: &str) -> Self {
-        let (overlay, choice) = Dialog::show(tree, "Pair a Device", &[text], &["OK"], 0, 0);
+    /// One step shown: `content` over `buttons`.
+    fn step(
+        tree: &mut WidgetTree,
+        buttons: &[&str],
+        default: usize,
+        content: impl FnOnce(&mut WidgetTree, WidgetId),
+    ) -> (WidgetId, Choice) {
+        Dialog::show_with(
+            tree,
+            PAIR_TITLE,
+            &[],
+            Some(Box::new(|tree: &mut WidgetTree, body: WidgetId| {
+                // Some room under the title.
+                let mut style = column(0.0);
+                style.padding.top = LengthPercentage::length(6.0);
+                let inner = tree.add_child(body, Panel::new(style));
+                content(tree, inner);
+            })),
+            buttons,
+            default,
+            buttons.len() - 1,
+        )
+    }
+
+    fn off(tree: &mut WidgetTree) -> Self {
+        let (overlay, choice) = Self::step(tree, &["Turn On and Pair", "Cancel"], 0, |t, body| {
+            pair_dialog::message(
+                t,
+                body,
+                Badge::new(oxide_ui::icons::phone(), theme::CHECKED),
+                "Let your phone connect?",
+                "OxIDE isn't listening for phones yet. Turn it on to follow and answer your agents' sessions from the OxIDE app, over your local network or VPN. Only phones you pair here can connect.",
+            );
+        });
+        PairDialog::Off { overlay, choice }
+    }
+
+    fn failed(tree: &mut WidgetTree, title: &str, why: &str) -> Self {
+        // Errors start small and end bare: a sentence here.
+        let mut chars = why.trim_end_matches('.').chars();
+        let why = chars.next().map_or_else(String::new, |c| {
+            format!("{}{}.", c.to_uppercase(), chars.as_str())
+        });
+        let (overlay, choice) = Self::step(tree, &["OK"], 0, |t, body| {
+            let icon = Badge::new(oxide_ui::icons::status_warning(), theme::WARNING);
+            pair_dialog::message(t, body, icon, title, &why);
+        });
+        PairDialog::Info { overlay, choice }
+    }
+
+    fn paired(tree: &mut WidgetTree, name: &str) -> Self {
+        let (overlay, choice) = Self::step(tree, &["Done"], 0, |t, body| {
+            pair_dialog::message(
+                t,
+                body,
+                Badge::new(oxide_ui::icons::phone(), theme::SUCCESS),
+                &format!("“{name}” is paired"),
+                "Manage Devices… changes what it may do, or revokes it.",
+            );
+        });
         PairDialog::Info { overlay, choice }
     }
 
     fn starting(tree: &mut WidgetTree) -> Self {
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            "Pair a Device",
-            &["Starting to listen for phones…"],
-            Some(Box::new(|tree: &mut WidgetTree, body: WidgetId| {
-                tree.add_child(body, ProgressBar::indeterminate().width(320.0));
-            })),
-            &["Cancel"],
-            0,
-            0,
-        );
+        let (overlay, choice) = Self::step(tree, &["Cancel"], 0, pair_dialog::starting);
         PairDialog::Starting { overlay, choice }
     }
 
     /// A new pairing's QR code.
-    fn show_code(tree: &mut WidgetTree) -> Self {
+    fn show_code(tree: &mut WidgetTree, chosen: Chosen) -> Self {
         let invite = match companion().map(|c| c.start_pairing()) {
             Some(Ok(i)) => i,
-            Some(Err(e)) => return Self::info(tree, &format!("Can't pair a device: {e}")),
-            None => return Self::info(tree, &state_text()),
+            Some(Err(e)) => return Self::failed(tree, "Can't pair a device", &e),
+            None => return Self::failed(tree, "Can't pair a device", &state_text()),
         };
+        let until = Instant::now() + pair_dialog::VALID;
         let text = invite.to_text();
         bridge().pairing = Some(Pairing::Showing(text.clone()));
-        let qr = text.clone();
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            "Pair a Device",
-            &[
-                "Scan this code with the OxIDE app on your phone. It's good for two minutes and one phone.",
-            ],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                tree.add_child(body, QrCode::new(&qr));
-            })),
-            &["Copy Code", "Cancel"],
-            1,
-            1,
-        );
+        let (overlay, choice) = Self::step(tree, &["Cancel"], 0, |t, body| {
+            pair_dialog::scan(t, body, &text, None, until, &chosen);
+        });
+        Dialog::plain_default(tree, overlay);
         PairDialog::Showing {
             overlay,
             choice,
             text,
+            chosen,
+        }
+    }
+
+    /// The code is no longer good, `why` in its place.
+    fn ended(tree: &mut WidgetTree, why: PairingClosed, text: &str, chosen: Chosen) -> Self {
+        let (overlay, choice) = Self::step(tree, &["New Code", "Cancel"], 0, |t, body| {
+            pair_dialog::scan(t, body, text, Some(why), Instant::now(), &chosen);
+        });
+        PairDialog::Ended {
+            overlay,
+            choice,
+            chosen,
         }
     }
 
     /// "Pair My iPhone?": the code to compare, and what it may do.
-    fn ask(tree: &mut WidgetTree, pairing: u64, name: &str, code: u32) -> Self {
-        let scopes = Rc::new(RefCell::new(Scopes::DEFAULT));
-        let s = scopes.clone();
-        let code_text = format_code(code);
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            &format!("Pair “{name}”?"),
-            &[
-                "Check that your phone shows the same code. If it doesn't, someone else scanned the code: don't pair.",
-            ],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                let col = tree.add_child(body, Panel::new(column(8.0)));
-                tree.add_child(col, Label::new(&code_text).size(28.0).bold());
-                tree.add_child(
-                    col,
-                    Label::new("What this phone may do:").color(theme::UI_TEXT_SECONDARY),
-                );
-                let toggles: [(&str, ScopeField); 5] = [
-                    ("See sessions and their transcripts", |s| &mut s.watch),
-                    ("Answer questions and permission requests", |s| {
-                        &mut s.answer
-                    }),
-                    (
-                        "Send prompts, stop, choose the model, start sessions",
-                        |s| &mut s.prompt,
-                    ),
-                    ("Switch modes (never to one that skips approvals)", |s| {
-                        &mut s.modes
-                    }),
-                    ("Answer “Allow Always”", |s| &mut s.always),
-                ];
-                for (title, field) in toggles {
-                    let on = *field(&mut s.borrow_mut());
-                    let s = s.clone();
-                    tree.add_child(
-                        col,
-                        Toggle::new(title, on)
-                            .on_change(move |_, v| *field(&mut s.borrow_mut()) = v),
-                    );
-                }
-            })),
-            &["Pair", "Don't Pair"],
-            // Enter doesn't pair: comparing the code is the point.
-            1,
-            1,
-        );
+    fn ask(
+        tree: &mut WidgetTree,
+        pairing: u64,
+        name: &str,
+        code: u32,
+        text: String,
+        chosen: Chosen,
+    ) -> Self {
+        let code = format_code(code);
+        // Enter doesn't pair: comparing the code is the point.
+        let (overlay, choice) = Self::step(tree, &["Pair", "Don't Pair"], 1, |t, body| {
+            pair_dialog::compare(t, body, name, &code, &chosen);
+        });
+        Dialog::plain_default(tree, overlay);
         PairDialog::Asking {
             overlay,
             choice,
             pairing,
-            scopes,
+            text,
+            chosen,
             name: name.to_string(),
         }
     }
@@ -1656,92 +1681,6 @@ fn build_devices(
     }
 }
 
-// --- The QR code -------------------------------------------------------------
-
-/// A QR code drawn from its modules: dark on white whatever the theme
-/// (a scanner needs that contrast), with its quiet zone.
-pub struct QrCode {
-    surface: Surface,
-    frame: Option<Frame>,
-    text: String,
-}
-
-/// The code's size on screen, in logical px.
-const QR_SIZE: f32 = 240.0;
-
-impl QrCode {
-    pub fn new(text: &str) -> Self {
-        Self {
-            surface: Surface::new(),
-            frame: qr_frame(text),
-            text: text.to_string(),
-        }
-    }
-}
-
-/// The code as pixels: each module 8 px, four modules of quiet zone.
-pub fn qr_frame(text: &str) -> Option<Frame> {
-    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
-    let n = code.width();
-    let colors = code.to_colors();
-    let (quiet, scale) = (4usize, 8usize);
-    let side = (n + 2 * quiet) * scale;
-    let mut px = vec![255u8; side * side * 4];
-    for y in 0..n {
-        for x in 0..n {
-            if colors[y * n + x] == qrcode::Color::Dark {
-                for dy in 0..scale {
-                    let row = ((y + quiet) * scale + dy) * side;
-                    for dx in 0..scale {
-                        let i = (row + (x + quiet) * scale + dx) * 4;
-                        px[i..i + 3].copy_from_slice(&[0, 0, 0]);
-                    }
-                }
-            }
-        }
-    }
-    Some(Frame {
-        width: side as u32,
-        height: side as u32,
-        pixels: px.into(),
-        dirty: None,
-    })
-}
-
-impl Widget for QrCode {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            align_self: Some(oxide_ui::kit::taffy::AlignItems::CENTER),
-            size: Size {
-                width: Dimension::length(QR_SIZE),
-                height: Dimension::length(QR_SIZE),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        (QR_SIZE, QR_SIZE)
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        if let Some(f) = self.frame.take() {
-            self.surface.set_frame(f);
-        }
-        cx.scene.surface(self.surface.id(), cx.bounds(), 1.0, 4.0);
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Image);
-        cx.node
-            .set_label("Pairing code: scan it with the OxIDE app on your phone");
-        cx.node.set_value(self.text.clone());
-    }
-
-    oxide_ui::impl_as_any!();
-}
-
 mod platform {
     use std::net::{IpAddr, UdpSocket};
 
@@ -1794,18 +1733,6 @@ mod tests {
         assert_eq!(w.auto_off, None);
         assert!(Want::parse("not an address", 47800, "1h").is_err());
         assert!(Want::parse("0.0.0.0", 47800, "1h").is_err());
-    }
-
-    #[test]
-    fn a_qr_code_is_dark_modules_on_white_with_a_quiet_zone() {
-        let f = qr_frame("oxide-companion:pair?v=1").unwrap();
-        assert_eq!(f.width, f.height);
-        // The corner (quiet zone) is white; the finder pattern's first
-        // module, just inside it, is dark.
-        assert_eq!(&f.pixels[..4], &[255, 255, 255, 255]);
-        let side = f.width as usize;
-        let at = ((4 * 8) * side + 4 * 8) * 4;
-        assert_eq!(&f.pixels[at..at + 4], &[0, 0, 0, 255]);
     }
 
     #[test]
