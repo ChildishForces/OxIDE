@@ -32,7 +32,7 @@ pub use pairing::Invite;
 /// The protocol's version. A change to any message, the signed bytes or
 /// the framing is a new version; both sides say which they speak in
 /// [`ToMac::Hello`] and [`ToPhone::Welcome`].
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 
 /// Why a frame, a message, an invite or an act was refused. Any error on
 /// a connection closes it.

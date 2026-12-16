@@ -46,6 +46,10 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 
 A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight.
 
+## Choose the model and mode
+
+Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
+
 ## Answer questions
 
 With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.

@@ -1,0 +1,1 @@
+{"type":"choices","session":{"project":"p1","session":"s1"},"model":{"name":"Big","current":"m1","options":[{"id":"m1","name":"Big","description":"d"}]},"mode":{"name":"Ask","current":"a","options":[{"id":"a","name":"Ask"}]}}

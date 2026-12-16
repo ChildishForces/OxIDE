@@ -33,6 +33,12 @@ struct PendingAct: Equatable {
     var quiet = false
 }
 
+/// A session's model and mode, and what this iPhone may choose instead.
+struct SessionChoices: Equatable {
+    var model: Choices?
+    var mode: Choices?
+}
+
 /// A picture of a preview, as the Mac last sent it.
 struct PreviewImage: Equatable {
     var id: UInt64
@@ -87,6 +93,8 @@ final class AppModel {
     var startSheetOpen = false
     /// Opened sessions' transcripts.
     var transcripts: [SessionRef: [Entry]] = [:]
+    /// What opened sessions may be switched to.
+    var choices: [SessionRef: SessionChoices] = [:]
     /// Sessions showing cached transcripts, not live ones.
     var cachedOnly: Set<SessionRef> = []
     var pending: [UInt64: PendingAct] = [:]
@@ -275,6 +283,7 @@ final class AppModel {
         connection = nil
         // Only what the Mac is asking now can be answered.
         asks = []
+        choices = [:]
         previews = []
         // The Mac counts its pictures again when it starts again.
         pictures = [:]
@@ -297,6 +306,8 @@ final class AppModel {
             projects = list
         case .asks(let list):
             asks = list
+        case .choices(let ref, let offered):
+            choices[ref] = offered
         case .previews(let list):
             previews = list
             pictures = pictures.filter { p in
@@ -588,6 +599,28 @@ final class AppModel {
             request: ask.id, label: (allow ? ask.allow : ask.refuse) ?? "Answer")
     }
 
+    // MARK: Models and modes
+
+    func setModel(_ id: String, session: SessionRef) {
+        act(
+            .setModel(value: id), session: session, request: Self.choiceRequest(session),
+            label: "Model", quiet: true)
+    }
+
+    func setMode(_ id: String, session: SessionRef) {
+        act(
+            .setMode(mode: id), session: session, request: Self.choiceRequest(session),
+            label: "Mode", quiet: true)
+    }
+
+    func isChoosing(in session: SessionRef) -> Bool {
+        isPending(request: Self.choiceRequest(session))
+    }
+
+    private static func choiceRequest(_ s: SessionRef) -> String {
+        "choice:\(s.project):\(s.session)"
+    }
+
     // MARK: Previews
 
     func preview(of project: String) -> Preview? { previews.first { $0.project == project } }
@@ -677,6 +710,7 @@ extension ActOutcome {
 fileprivate enum News {
     case projects([ProjectSummary])
     case asks([Ask])
+    case choices(SessionRef, SessionChoices)
     case previews([Preview])
     case picture(UInt64, Data)
     case sessions([SessionSummary])
@@ -708,6 +742,9 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
 
     func projects(projects: [ProjectSummary]) { tell(.projects(projects)) }
     func asks(asks: [Ask]) { tell(.asks(asks)) }
+    func choices(session: SessionRef, model: Choices?, mode: Choices?) {
+        tell(.choices(session, SessionChoices(model: model, mode: mode)))
+    }
     func previews(previews: [Preview]) { tell(.previews(previews)) }
     func picture(id: UInt64, data: Data) { tell(.picture(id, data)) }
     func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }

@@ -45,6 +45,9 @@ pub trait ConnectionListener: Send + Sync {
     fn previews(&self, previews: Vec<Preview>);
     /// A picture asked for with `get_picture`, whole (PNG or JPEG).
     fn picture(&self, id: u64, data: Vec<u8>);
+    /// The models and modes an open session may be switched to, both
+    /// whenever either changes; `None`: nothing to choose.
+    fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>);
     /// The sessions this device may see (after `list_sessions`).
     fn sessions(&self, sessions: Vec<SessionSummary>);
     /// A session added or changed.
@@ -639,6 +642,13 @@ impl Owner {
                     last,
                 );
             }
+            ToPhone::Choices {
+                session,
+                model,
+                mode,
+            } => self
+                .listener
+                .choices(session.into(), model.map(Into::into), mode.map(Into::into)),
             ToPhone::Entry { session, entry } => self.listener.entry(session.into(), entry.into()),
             ToPhone::Nonce { nonce, .. } => {
                 let Some((id, session, kind)) = self.waiting_nonce.pop_front() else {
