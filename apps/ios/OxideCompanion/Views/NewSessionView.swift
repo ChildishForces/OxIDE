@@ -14,6 +14,7 @@ struct NewSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var projectId = ""
     @State private var agentId = ""
+    @State private var worktree = false
     @State private var prompt = ""
     @State private var asked = false
     @FocusState private var promptFocused: Bool
@@ -55,6 +56,24 @@ struct NewSessionView: View {
                         .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
                 }
                 .listRowBackground(Oxide.background)
+                // The Mac's choice above a new session's prompt, where the
+                // Mac offers it (the project is in a repository).
+                if canUseWorktree {
+                    Section {
+                        Picker("Works in", selection: $worktree) {
+                            Text("Local").tag(false)
+                            Text("New Worktree").tag(true)
+                        }
+                    } footer: {
+                        Text(
+                            worktree
+                                ? "On a new branch from your Mac's current commit, in a folder of its own: your working copy isn't touched."
+                                : "In the project's folder on your Mac, with your working copy."
+                        )
+                        .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
+                    }
+                    .listRowBackground(Oxide.background)
+                }
                 Section {
                     TextField("What should the agent do? (optional)", text: $prompt, axis: .vertical)
                         .lineLimit(3...10)
@@ -100,6 +119,7 @@ struct NewSessionView: View {
             app.startSheetOpen = true
             choose()
             #if DEBUG && targetEnvironment(simulator)
+            if DebugLaunch.worktree { worktree = true }
             Task {
                 try? await Task.sleep(for: .seconds(1))
                 DebugLaunch.startIfAsked(app)
@@ -123,6 +143,10 @@ struct NewSessionView: View {
         app.startable.first { $0.id == projectId }?.agents ?? []
     }
 
+    private var canUseWorktree: Bool {
+        app.startable.first { $0.id == projectId }?.worktrees ?? false
+    }
+
     private var agentName: String {
         agents.first { $0.id == agentId }?.name ?? "the agent"
     }
@@ -138,6 +162,7 @@ struct NewSessionView: View {
             if projectId.isEmpty {
                 projectId = last.project
                 agentId = last.agent
+                worktree = last.worktree
                 prompt = last.prompt
             }
         } else if !app.startable.contains(where: { $0.id == projectId }) {
@@ -157,6 +182,9 @@ struct NewSessionView: View {
     private func start() {
         promptFocused = false
         asked = true
-        app.start(NewSession(project: projectId, agent: agentId, prompt: prompt))
+        app.start(
+            NewSession(
+                project: projectId, agent: agentId, worktree: worktree && canUseWorktree,
+                prompt: prompt))
     }
 }

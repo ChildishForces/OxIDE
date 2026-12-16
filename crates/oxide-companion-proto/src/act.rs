@@ -82,9 +82,15 @@ pub enum ActKind {
         mode: String,
     },
     /// A new session in a project the device may see, with an agent by id.
+    /// `worktree`: in a git worktree of its own, made for it, rather than
+    /// the project's folder (only where
+    /// [`crate::msg::ProjectSummary::worktrees`] says it can be). The Mac
+    /// refuses the act if it can't make one: a session asked to stay out
+    /// of the user's checkout never starts in it.
     NewSession {
         project: String,
         agent: String,
+        worktree: bool,
     },
 }
 
@@ -176,7 +182,7 @@ impl Validate for Act {
             ActKind::Stop {} => Ok(()),
             ActKind::SetModel { value } => check_id(value, "model"),
             ActKind::SetMode { mode } => check_id(mode, "mode"),
-            ActKind::NewSession { project, agent } => {
+            ActKind::NewSession { project, agent, .. } => {
                 check_id(project, "project id")?;
                 check_id(agent, "agent id")
             }
@@ -245,10 +251,15 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(7);
             w.str(mode);
         }
-        ActKind::NewSession { project, agent } => {
+        ActKind::NewSession {
+            project,
+            agent,
+            worktree,
+        } => {
             w.tag(8);
             w.str(project);
             w.str(agent);
+            w.tag(u8::from(*worktree));
         }
     }
     w.0

@@ -210,6 +210,9 @@ pub struct ProjectSummary {
     /// The agents a new session may use here: those turned on that can
     /// start. Empty: none can.
     pub agents: Vec<AgentChoice>,
+    /// Whether a new session may work in a git worktree of its own (the
+    /// project is in a repository).
+    pub worktrees: bool,
 }
 
 /// An agent, by the id [`crate::act::ActKind::NewSession`] names it with.
@@ -268,6 +271,8 @@ pub enum EntryBody {
     },
     Tool {
         title: String,
+        /// What it does, for its icon and a folded run's summary.
+        tool: ToolKind,
         status: ToolStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
@@ -289,8 +294,12 @@ pub enum EntryBody {
     Question {
         request: String,
         title: String,
+        /// Its fields, while it waits for an answer.
         fields: Vec<Field>,
-        answered: bool,
+        /// What was answered (or "Skipped"), once it was, here or on the
+        /// phone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered: Option<String>,
     },
     Plan {
         steps: Vec<PlanStep>,
@@ -304,6 +313,24 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// What a tool call does, as the agent says (ACP's kinds, those the chat
+/// tab shows alike being one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    /// Edits, deletes or moves files.
+    Edit,
+    Search,
+    /// Runs a command.
+    Execute,
+    Fetch,
+    Think,
+    /// Launched a subagent.
+    Subagent,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +364,11 @@ pub enum ChoiceKind {
 #[serde(deny_unknown_fields)]
 pub struct Field {
     pub id: String,
+    /// The question.
     pub label: String,
+    /// A word or two naming it ("Layout"), if the agent gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
     pub kind: FieldKind,
 }
 
@@ -346,11 +377,28 @@ pub struct Field {
 pub enum FieldKind {
     Text {
         multiline: bool,
+        /// Only a number answers it.
+        number: bool,
     },
     Choice {
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
         multiple: bool,
+        /// An answer of the user's own is taken too ("Other"), sent as a
+        /// value that's none of the options' labels.
+        other: bool,
     },
+}
+
+/// One of a choice's options, answered by its label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoiceOption {
+    pub label: String,
+    /// What choosing it means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The agent recommends it.
+    pub recommended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -539,18 +587,27 @@ impl Validate for Entry {
                 request,
                 title,
                 fields,
-                ..
+                answered,
             } => {
                 check_id(request, "request id")?;
                 check_text(title, MAX_TITLE, "question title")?;
+                if let Some(a) = answered {
+                    check_text(a, MAX_TITLE, "question's answer")?;
+                }
                 check_len(fields, "fields")?;
                 for f in fields {
                     check_id(&f.id, "field id")?;
                     check_text(&f.label, MAX_TITLE, "field label")?;
+                    if let Some(h) = &f.header {
+                        check_text(h, MAX_TITLE, "field header")?;
+                    }
                     if let FieldKind::Choice { options, .. } = &f.kind {
                         check_len(options, "choices")?;
                         for o in options {
-                            check_text(o, MAX_TITLE, "choice")?;
+                            check_text(&o.label, MAX_TITLE, "choice")?;
+                            if let Some(d) = &o.description {
+                                check_text(d, MAX_TITLE, "choice's description")?;
+                            }
                         }
                     }
                 }

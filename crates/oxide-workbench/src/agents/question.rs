@@ -1395,24 +1395,41 @@ mod card_tests {
 // --- A phone's view and answers (ADR 0026) ---------------------------------
 
 impl Question {
-    /// As a phone shows it: the field's id, its label and its kind. A
-    /// choice's options are its labels; "Other" is typed as a value that
-    /// isn't one of them.
+    /// As a phone shows it: what the card shows, each text within the
+    /// protocol's limits. A choice is answered by its options' labels;
+    /// "Other" is typed as a value that isn't one of them.
     pub(super) fn remote(&self) -> oxide_companion_proto::msg::Field {
-        use oxide_companion_proto::msg::{Field, FieldKind as Remote};
-        let options = || self.options.iter().map(|o| o.label.clone()).collect();
+        use super::remote::cut;
+        use oxide_companion_proto::msg::{ChoiceOption, Field, FieldKind as Remote, MAX_TITLE};
         Field {
             id: self.key.clone(),
-            label: self.text.clone(),
+            label: cut(&self.text, MAX_TITLE),
+            header: self
+                .header
+                .as_deref()
+                .filter(|h| !h.trim().is_empty() && *h != self.text)
+                .map(|h| cut(h, MAX_TITLE)),
             kind: match self.kind {
-                Kind::Text { .. } => Remote::Text { multiline: false },
-                Kind::Single => Remote::Choice {
-                    options: options(),
-                    multiple: false,
+                Kind::Text { number } => Remote::Text {
+                    multiline: !number,
+                    number,
                 },
-                Kind::Multi => Remote::Choice {
-                    options: options(),
-                    multiple: true,
+                Kind::Single | Kind::Multi => Remote::Choice {
+                    options: self
+                        .options
+                        .iter()
+                        .map(|o| ChoiceOption {
+                            label: cut(&o.label, MAX_TITLE),
+                            description: o
+                                .description
+                                .as_deref()
+                                .filter(|d| !d.trim().is_empty())
+                                .map(|d| cut(d, MAX_TITLE)),
+                            recommended: o.recommended,
+                        })
+                        .collect(),
+                    multiple: self.kind == Kind::Multi,
+                    other: self.other.is_some(),
                 },
             },
         }
@@ -1425,6 +1442,7 @@ pub(super) fn remote_answer(
     questions: &[Question],
     answers: &[oxide_companion_proto::act::FieldAnswer],
 ) -> Result<(Map<String, Value>, String), String> {
+    use oxide_companion_proto::msg::MAX_TITLE;
     let mut form = Form::new(questions.to_vec());
     for (qi, q) in questions.iter().enumerate() {
         let Some(a) = answers.iter().find(|a| a.field == q.key) else {
@@ -1437,7 +1455,9 @@ pub(super) fn remote_answer(
             }
             Kind::Single | Kind::Multi => {
                 for v in &a.values {
-                    match q.options.iter().position(|o| o.label == *v) {
+                    // By the label the phone was shown (cut to fit).
+                    let shown = |o: &Opt| super::remote::cut(&o.label, MAX_TITLE) == *v;
+                    match q.options.iter().position(shown) {
                         Some(r) if !p.picked.contains(&r) => p.picked.push(r),
                         Some(_) => {}
                         None if q.other.is_some() && !p.other => {
@@ -1463,4 +1483,140 @@ pub(super) fn remote_answer(
         return Err("an answer to no question".into());
     }
     Ok((form.content(), form.summary()))
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use oxide_companion_proto::act::FieldAnswer;
+    use oxide_companion_proto::msg::{FieldKind as Remote, MAX_TITLE};
+
+    fn field(key: &str, title: &str, text: Option<&str>, kind: FieldKind) -> ElicitField {
+        ElicitField {
+            key: key.into(),
+            title: Some(title.into()),
+            description: text.map(Into::into),
+            kind,
+            required: false,
+        }
+    }
+
+    fn form() -> Vec<Question> {
+        let opt = |v: &str, d: Option<&str>| oxide_acp::ElicitOption {
+            value: v.into(),
+            title: v.into(),
+            description: d.map(Into::into),
+        };
+        questions(
+            "",
+            &[
+                field(
+                    "q0",
+                    "Layout",
+                    Some("Which layout?"),
+                    FieldKind::Choice {
+                        options: vec![
+                            opt("List (Recommended)", Some("One per line")),
+                            opt("Grid", Some(" ")),
+                        ],
+                        multi: false,
+                    },
+                ),
+                field("q0_custom", "Other", None, FieldKind::Text),
+                field(
+                    "q1",
+                    "Size",
+                    None,
+                    FieldKind::Choice {
+                        options: vec![opt(&"x".repeat(MAX_TITLE + 9), None)],
+                        multi: true,
+                    },
+                ),
+                field("q2", "How many?", None, FieldKind::Number),
+            ],
+        )
+    }
+
+    fn answer(field: &str, values: &[&str]) -> FieldAnswer {
+        FieldAnswer {
+            field: field.into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    /// A phone gets all the card shows: the header, each option's
+    /// description and "Recommended", whether "Other" is taken, and that
+    /// a number is wanted.
+    #[test]
+    fn a_phone_is_given_all_the_card_shows() {
+        let qs = form();
+        let layout = qs[0].remote();
+        assert_eq!(layout.label, "Which layout?");
+        assert_eq!(layout.header.as_deref(), Some("Layout"));
+        let Remote::Choice {
+            options,
+            multiple: false,
+            other: true,
+        } = layout.kind
+        else {
+            panic!("{:?}", layout.kind)
+        };
+        assert_eq!(options[0].label, "List");
+        assert!(options[0].recommended && !options[1].recommended);
+        assert_eq!(options[0].description.as_deref(), Some("One per line"));
+        assert_eq!(options[1].description, None, "a blank one isn't shown");
+
+        let size = qs[1].remote();
+        assert_eq!(size.header, None, "the question's own text, not repeated");
+        let Remote::Choice {
+            options,
+            multiple: true,
+            other: false,
+        } = size.kind
+        else {
+            panic!("{:?}", size.kind)
+        };
+        assert_eq!(options[0].label.len(), MAX_TITLE);
+        assert_eq!(
+            qs[2].remote().kind,
+            Remote::Text {
+                multiline: false,
+                number: true
+            }
+        );
+    }
+
+    /// Its answers make the form's content: options by the labels it was
+    /// shown (a long one's cut), anything else as "Other" where the
+    /// question takes one.
+    #[test]
+    fn a_phones_answers_fill_the_form() {
+        let qs = form();
+        let long = "x".repeat(MAX_TITLE);
+        let (content, summary) = remote_answer(
+            &qs,
+            &[
+                answer("q0", &["Cards"]),
+                answer("q1", &[&long]),
+                answer("q2", &["12"]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(content["q0_custom"], json!("Cards"));
+        assert!(!content.contains_key("q0"));
+        assert_eq!(content["q1"], json!(["x".repeat(MAX_TITLE + 9)]));
+        assert_eq!(content["q2"], json!(12.0));
+        assert!(summary.starts_with("Cards; "));
+
+        let refused = |q0: &[&str], q1: &str, q2: &str| {
+            remote_answer(
+                &qs,
+                &[answer("q0", q0), answer("q1", &[q1]), answer("q2", &[q2])],
+            )
+            .unwrap_err()
+        };
+        assert!(refused(&["List", "Cards"], &long, "1").contains("takes one answer"));
+        assert!(refused(&["List"], "other", "1").contains("isn't a choice"));
+        assert!(refused(&["List"], &long, "many").contains("isn't answered"));
+    }
 }
