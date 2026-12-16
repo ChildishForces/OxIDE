@@ -86,6 +86,13 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
     s[..end].to_string()
 }
 
+/// Whether `new` is `old` with entries only added or changed, so a phone
+/// can be told of those alone; else it's sent whole.
+pub(crate) fn grew(old: &[remote::Entry], new: &[remote::Entry]) -> bool {
+    let ids: std::collections::HashSet<u64> = new.iter().map(|e| e.id).collect();
+    old.iter().all(|e| ids.contains(&e.id))
+}
+
 /// What's in use and what `may` be chosen instead, for a phone; `None`
 /// when nothing may. One whose id a phone couldn't send back is left out.
 fn choices<'a>(
@@ -298,22 +305,35 @@ impl Chat {
                     options,
                     answered,
                     ..
-                } => put(
-                    0,
-                    EntryBody::Permission {
-                        request: request_id(req),
-                        title: cut(title, MAX_TITLE),
-                        options: options
-                            .iter()
-                            .map(|o| PermissionChoice {
-                                id: o.id.clone(),
-                                name: cut(&o.name, MAX_TITLE),
-                                kind: choice_kind(&o.kind),
-                            })
-                            .collect(),
-                        answered: answered.clone(),
-                    },
-                ),
+                } => {
+                    // A plan to approve is read before its card.
+                    if answered.is_none()
+                        && let Some(p) = self.plans.iter().find(|p| p.id == *req)
+                    {
+                        put(
+                            1,
+                            EntryBody::Agent {
+                                markdown: cut(&p.plan, MAX_TEXT),
+                            },
+                        );
+                    }
+                    put(
+                        0,
+                        EntryBody::Permission {
+                            request: request_id(req),
+                            title: cut(title, MAX_TITLE),
+                            options: options
+                                .iter()
+                                .map(|o| PermissionChoice {
+                                    id: o.id.clone(),
+                                    name: cut(&o.name, MAX_TITLE),
+                                    kind: choice_kind(&o.kind),
+                                })
+                                .collect(),
+                            answered: answered.clone(),
+                        },
+                    )
+                }
                 Entry::Question {
                     id: req,
                     title,
@@ -1133,6 +1153,59 @@ mod tests {
         assert_eq!(options[1].kind, ChoiceKind::AllowAlways);
         assert_eq!(perm.id & ((1 << SHIFT) - 1), 0);
         assert!(agents.remote_transcript("other").is_none());
+    }
+
+    /// A plan waiting for approval is in the transcript, right above its
+    /// card, until it's answered.
+    #[test]
+    fn a_plans_card_comes_with_the_plan() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let c = &mut agents.chats[0];
+        let before = c.remote_entries();
+        c.plans.push(super::super::plan::PlanAsk {
+            id: json!(8),
+            title: "Ready to code?".into(),
+            plan: "# Plan\n\n1. Fix it".into(),
+            options: Vec::new(),
+        });
+        c.log.push(Entry::Permission {
+            id: json!(8),
+            title: "Ready to code?".into(),
+            options: vec![PermissionOption {
+                id: "yes".into(),
+                name: "Yes".into(),
+                kind: "allow_once".into(),
+            }],
+            answered: None,
+            plan: true,
+        });
+        let t = c.remote_entries();
+        let k = t
+            .iter()
+            .position(
+                |e| matches!(&e.body, EntryBody::Permission { request, .. } if request == "8"),
+            )
+            .unwrap();
+        assert!(
+            matches!(&t[k - 1].body, EntryBody::Agent { markdown } if markdown.contains("Fix it")),
+            "{:?}",
+            t[k - 1]
+        );
+        assert_ne!(t[k - 1].id, t[k].id);
+        assert!(grew(&before, &t) && !grew(&t, &before));
+        // Answered: the card says how, and the plan goes with its review.
+        c.plans.clear();
+        let after = c.remote_entries();
+        assert_eq!(after.len(), t.len() - 1);
+        assert_eq!(after[k - 1].id, t[k].id, "the card keeps its id");
+        c.log.push(Entry::Note {
+            text: "n".into(),
+            error: false,
+        });
+        assert!(
+            !grew(&t, &c.remote_entries()),
+            "as long as it was, but not all of it is still there: sent whole"
+        );
     }
 
     /// A phone is offered the session's models and the modes it may use,
