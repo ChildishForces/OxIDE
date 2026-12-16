@@ -56,7 +56,7 @@ struct SessionListView: View {
                     }
                     .accessibilityLabel("Settings")
                 }
-                if app.canStart {
+                if app.offersStart {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             newSession = true
@@ -64,6 +64,7 @@ struct SessionListView: View {
                             OxideIcon("generalAdd", size: 20)
                         }
                         .accessibilityLabel("New Session")
+                        .disabled(!app.canStart)
                     }
                 }
             }
@@ -116,7 +117,7 @@ struct ConnectionRow: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        switch app.link {
+        switch app.resuming ? .connected : app.link {
         case .connected:
             HStack(spacing: 10) {
                 Circle().fill(Oxide.success).frame(width: 8, height: 8)
