@@ -265,6 +265,13 @@ Every pull request to `main` is checked by two more workflows (D-1153), whose re
 
 `.github/workflows/macos-rc.yml` builds a **release candidate** (D-1118): run it by hand (Actions ▸ macOS Release Candidate ▸ Run workflow) with a version (`0.3.0-rc.1`; a leading `v` is dropped). It writes that version into `Cargo.toml`'s workspace version for the build, as a release's tag does, then builds, signs the app and the DMG, and doesn't notarize them (`cargo xtask app --no-notarize`). The DMG is the run's artifact, named `…-unnotarized`; nothing is published or committed. Gatekeeper won't open it on a double-click: right-click ▸ Open, or `xattr -dr com.apple.quarantine OxIDE.app`. It needs only the certificate's two secrets.
 
+The **iOS companion app** has the same pair (D-1797406901), both uploading to App Store Connect, where the build reaches TestFlight:
+
+- `.github/workflows/ios-rc.yml`, a release candidate: run it by hand (Actions ▸ iOS Release Candidate ▸ Run workflow) with a version. The App Store takes only `X.Y.Z`, so `0.3.0-rc.1` shows there as 0.3.0 and a build number.
+- `.github/workflows/ios-release.yml` runs beside the DMG's when a GitHub Release that isn't a pre-release is published, and attaches the `.ipa` to it. Submit the build for review in App Store Connect.
+
+The repository holds no signing settings: the build (`cargo xtask ios-app`) injects them from the provisioning profile. Besides the DMG's App Store Connect API key (a Team key), the `release` environment needs `IOS_CERTIFICATE_P12` and `IOS_CERTIFICATE_PASSWORD` (an Apple Distribution certificate) and `IOS_PROVISIONING_PROFILE` (an App Store profile for the app, base64); `ios-build.yml` says how to make each. To build for your own phone, put `CODE_SIGN_STYLE = Automatic` and your `DEVELOPMENT_TEAM` in `apps/ios/Config/Local.xcconfig`, which git ignores.
+
 ## Contributing
 
 Contributions are welcome: bug reports, documentation, languages and code. [`CONTRIBUTING.md`](CONTRIBUTING.md) explains how, [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) is how we treat each other, and [`SECURITY.md`](SECURITY.md) is how to report a vulnerability privately.

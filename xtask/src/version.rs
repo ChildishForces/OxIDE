@@ -195,7 +195,7 @@ fn commit_once(repo: &Path, remote: &str, branch: &str, version: &str) -> Result
 /// A version as given (a tag, a field): spaces and a leading `v` dropped,
 /// then `X.Y.Z` with an optional prerelease of letters, digits, dots and
 /// hyphens.
-fn normalize(given: &str) -> Option<String> {
+pub(crate) fn normalize(given: &str) -> Option<String> {
     let v: String = given.chars().filter(|c| !c.is_whitespace()).collect();
     let v = v.strip_prefix('v').unwrap_or(&v);
     let (core, pre) = match v.split_once('-') {

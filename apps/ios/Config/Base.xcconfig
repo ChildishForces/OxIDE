@@ -1,15 +1,19 @@
-// OxIDE Companion's build settings. No signing identity, team, profile or
-// App Store Connect credential is kept in the repository (D-1797172324):
-// set DEVELOPMENT_TEAM in Config/Local.xcconfig (ignored by git) to build
-// for a device, e.g.
+// OxIDE Companion's build settings. No signing setting (style, team,
+// identity, profile) or App Store Connect credential is kept in the
+// repository (D-1797172324, D-1797406901). To build for a device, put
+// yours in Config/Local.xcconfig (ignored by git), e.g.
 //
+//     CODE_SIGN_STYLE = Automatic
 //     DEVELOPMENT_TEAM = ABCDE12345
 //
-// The simulator needs none.
+// The simulator needs none. The App Store's builds get theirs injected by
+// `cargo xtask ios-app` (the iOS workflows), from the profile it's given.
 
 PRODUCT_NAME = OxideCompanion
 // The maintainer's choice (D-1797266561).
 PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide.dev
+// A development build's; the App Store's builds get the release's
+// version and a build number of their own (`cargo xtask ios-app`).
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 
@@ -42,8 +46,6 @@ SWIFT_INCLUDE_PATHS = $(inherited) $(OXIDE_CORE)/$(OXIDE_CORE_SLICE)/Headers/oxi
 SWIFT_VERSION = 6.0
 SWIFT_STRICT_CONCURRENCY = complete
 ENABLE_USER_SCRIPT_SANDBOXING = NO
-CODE_SIGN_STYLE = Automatic
-DEVELOPMENT_TEAM =
 
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_KEY_CFBundleDisplayName = OxIDE

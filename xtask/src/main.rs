@@ -4,6 +4,7 @@
 mod app;
 mod coverage;
 mod ios;
+mod ios_app;
 mod notices;
 mod pr_title;
 mod update;
@@ -46,6 +47,15 @@ cargo xtask ios-core [--platform iphoneos|iphonesimulator]... [--release]
     project's build phase does), as apps/ios/Generated/
     OxideCompanionCore.xcframework, with its Swift bindings (UniFFI) and
     the app's THIRD-PARTY-NOTICES.txt beside it.
+cargo xtask ios-app --version V [--build N] [--profile FILE] [--upload]
+    Archive the iOS companion app for the App Store at version V (0.3.0;
+    a pre-release, 0.3.0-rc.1, is 0.3.0's candidate) and build N (default:
+    the time in seconds), signed with the App Store provisioning profile
+    FILE (or OXIDE_IOS_PROFILE) and the keychain's Apple Distribution
+    certificate, injected as an xcconfig (the project keeps no signing), to
+    dist/OxideCompanion-V-N.ipa. --upload sends it to App Store Connect
+    (TestFlight) with the API key in OXIDE_ASC_KEY (its AuthKey_ID.p8),
+    OXIDE_ASC_KEY_ID and OXIDE_ASC_ISSUER_ID.
 
 cargo xtask notices [OUT]
     Write THIRD-PARTY-NOTICES.txt (default target/THIRD-PARTY-NOTICES.txt):
@@ -107,6 +117,7 @@ fn main() -> ExitCode {
         "app" => app::run(rest),
         "notices" => notices::run(rest),
         "ios-core" => ios::run(rest),
+        "ios-app" => ios_app::run(rest),
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
         "version" => version::print(),

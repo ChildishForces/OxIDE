@@ -76,7 +76,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `plugins/` | Example plugins (ADR 0018): `lang-zig` (a language pack), `text-tools` (a component, built for `wasm32-wasip2` in its own workspace). How to write one: [`docs/plugins.md`](docs/plugins.md) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
-| `xtask/` | Build and release tasks, the same locally and on CI (`cargo xtask help`; D-1130): the macOS app and DMG, the iOS companion's Rust core, the third-party notices, the version, the update feeds. Put a new CI or release task here, in Rust, not in a script or a workflow's shell |
+| `xtask/` | Build and release tasks, the same locally and on CI (`cargo xtask help`; D-1130): the macOS app and DMG, the iOS companion's Rust core and its App Store build, the third-party notices, the version, the update feeds. Put a new CI or release task here, in Rust, not in a script or a workflow's shell |
 | `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference), and `docs-screenshots/`, which takes the documentation's screenshots (D-1045) |
 | `docs/` | `decisions/` (one file per decision), `contributing/` (the guides), `adr/`, and how-it-works docs |
 

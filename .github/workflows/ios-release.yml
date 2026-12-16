@@ -1,0 +1,54 @@
+# The iOS companion app's release (D-1797406901): signed and uploaded to App
+# Store Connect by ios-build.yml (its secrets are listed there). Submitting
+# the build for review is done by hand in App Store Connect.
+#
+# Runs when a GitHub Release is published, beside macos-dmg.yml: its tag
+# (v0.3.0) is the app's version, and the .ipa is attached to the release.
+# Pre-releases are skipped: ios-rc.yml makes those. It also runs by hand from
+# the Actions tab, at Cargo.toml's version, attaching nothing.
+#
+# The .ipa is signed for the App Store: it's kept as a record of what was
+# uploaded, and doesn't install on a phone by itself.
+name: iOS Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  app:
+    if: >-
+      github.event_name != 'release' ||
+      !(github.event.release.prerelease || contains(github.event.release.tag_name, '-'))
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      version: ${{ github.event.release.tag_name || '' }}
+    secrets: inherit
+
+  # Apart from the build, so only this job can write to the repository.
+  attach:
+    needs: app
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: OxideCompanion-*
+          merge-multiple: true
+          path: dist
+      - name: Attach the app to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.ipa --clobber

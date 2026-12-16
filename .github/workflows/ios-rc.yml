@@ -1,0 +1,31 @@
+# An iOS release candidate (D-1797406901): the companion app at the version
+# it's given, signed and uploaded to App Store Connect for TestFlight's
+# testers, built by ios-build.yml (its secrets are listed there).
+#
+# Runs only by hand: Actions ▸ iOS Release Candidate ▸ Run workflow, with the
+# version (0.3.0-rc.1, or v0.3.0-rc.1). The App Store takes only X.Y.Z, so
+# TestFlight shows 0.3.0 and the build number, the time of the build in
+# seconds. The .ipa is the run's artifact; nothing is committed.
+name: iOS Release Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, X.Y.Z with an optional pre-release (0.3.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-rc-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  rc:
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
