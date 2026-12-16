@@ -189,7 +189,7 @@ A diff opened from the chat (**Review Code**, a file's **Review**, or the Change
 
 ## Sessions in a worktree
 
-In a git repository, a new session can work in a **worktree** of its own instead of your checkout. Above the prompt of a new session (before its first message), choose **New Worktree** instead of **Local**. OxIDE makes a git worktree on a new branch (`oxide/agent-…`) from your current commit, kept in OxIDE's state folder, not in your project. The agent works there, so it can't touch your working copy, and several sessions can work at once. The chat's header shows the worktree's branch.
+In a git repository, a new session can work in a **worktree** of its own instead of your checkout. Above the prompt of a new session (before its first message), choose **New Worktree** instead of **Local**. OxIDE makes a git worktree on a new branch (`oxide/agent-…`) from your current commit, kept in OxIDE's state folder, not in your project. The agent works there, so it can't touch your working copy, and several sessions can work at once. The chat's header shows the worktree's branch. You can choose this from your phone too, when you [start a session there](doc:mobile-devices#start-a-session-from-your-phone).
 
 For a worktree session, the Changes sidebar comes from git: **Uncommitted** and **Committed** changes (each commit with its files), compared with where the worktree started, including changes made by commands. Rollback returns a file (or everything) to the start. **Accept** (✓) copies every changed file into your checkout, through Local History; files you've changed in your checkout since the worktree started are left as they are, and OxIDE tells you which.
 

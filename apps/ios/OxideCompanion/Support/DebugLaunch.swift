@@ -33,6 +33,8 @@
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
 //   on Start would.
+// - `-startWorktree YES`: New Worktree is chosen in the New Session sheet
+//   (and by `-startSession`), where the project can have one.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -169,13 +171,19 @@ enum DebugLaunch {
         show = true
     }
 
+    /// `-startWorktree YES`: New Worktree chosen.
+    static var worktree: Bool { UserDefaults.standard.bool(forKey: "startWorktree") }
+
     /// `-startSession PROMPT`: taps Start once the sheet is up.
     static func startIfAsked(_ app: AppModel) {
         guard !startAsked, let prompt = UserDefaults.standard.string(forKey: "startSession"),
             let project = app.startable.first, let agent = project.agents.first
         else { return }
         startAsked = true
-        app.start(NewSession(project: project.id, agent: agent.id, prompt: prompt == "-" ? "" : prompt))
+        app.start(
+            NewSession(
+                project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
+                prompt: prompt == "-" ? "" : prompt))
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {

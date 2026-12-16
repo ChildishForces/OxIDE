@@ -72,6 +72,8 @@ pub struct ProjectSummary {
     pub id: String,
     pub name: String,
     pub agents: Vec<AgentChoice>,
+    /// Whether a new session may work in a git worktree of its own.
+    pub worktrees: bool,
 }
 
 /// An agent, by the id a new session names it with.
@@ -94,6 +96,7 @@ impl From<pm::ProjectSummary> for ProjectSummary {
                     name: a.name,
                 })
                 .collect(),
+            worktrees: p.worktrees,
         }
     }
 }
@@ -553,9 +556,12 @@ pub enum ActKind {
     SetMode {
         mode: String,
     },
+    /// A new session, in the project's folder or (`worktree`) a git
+    /// worktree the Mac makes for it.
     NewSession {
         project: String,
         agent: String,
+        worktree: bool,
     },
 }
 
@@ -598,7 +604,15 @@ impl From<ActKind> for pa::ActKind {
             ActKind::Stop => pa::ActKind::Stop {},
             ActKind::SetModel { value } => pa::ActKind::SetModel { value },
             ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },
-            ActKind::NewSession { project, agent } => pa::ActKind::NewSession { project, agent },
+            ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            } => pa::ActKind::NewSession {
+                project,
+                agent,
+                worktree,
+            },
         }
     }
 }
