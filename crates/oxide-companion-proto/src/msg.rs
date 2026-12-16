@@ -52,9 +52,10 @@ pub enum ToMac {
         #[serde(with = "crate::b64::fixed")]
         proof: [u8; 32],
     },
-    /// The sessions the device may see, answered with
-    /// [`ToPhone::Sessions`] and kept current with
-    /// [`ToPhone::SessionChanged`].
+    /// The projects and sessions the device may see, answered with
+    /// [`ToPhone::Projects`] and then [`ToPhone::Sessions`], both kept
+    /// current from then on (the projects sent again whole when they
+    /// change; the sessions with [`ToPhone::SessionChanged`]).
     ListSessions {},
     /// Start following a session: its transcript in pages, then each
     /// entry as it's added or changes.
@@ -96,6 +97,11 @@ pub enum ToPhone {
     Paired {
         scopes: Scopes,
     },
+    /// The open projects the device may see, with the agents that can
+    /// start a session in each ([`crate::act::ActKind::NewSession`]).
+    Projects {
+        projects: Vec<ProjectSummary>,
+    },
     Sessions {
         sessions: Vec<SessionSummary>,
     },
@@ -122,6 +128,10 @@ pub enum ToPhone {
     },
     ActDone {
         id: u64,
+        /// The session a [`crate::act::ActKind::NewSession`] started, once
+        /// its agent has opened it (its summary is sent before this).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionRef>,
     },
     ActRefused {
         id: u64,
@@ -165,6 +175,25 @@ impl Scopes {
 pub struct SessionRef {
     pub project: String,
     pub session: String,
+}
+
+/// An open project (a window on the Mac), by the Mac's opaque id for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    /// The agents a new session may use here: those turned on that can
+    /// start. Empty: none can.
+    pub agents: Vec<AgentChoice>,
+}
+
+/// An agent, by the id [`crate::act::ActKind::NewSession`] names it with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -404,6 +433,19 @@ impl Validate for SessionRef {
     }
 }
 
+impl Validate for ProjectSummary {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.id, "project id")?;
+        check_name(&self.name, "project name")?;
+        check_len(&self.agents, "agents")?;
+        for a in &self.agents {
+            check_id(&a.id, "agent id")?;
+            check_name(&a.name, "agent name")?;
+        }
+        Ok(())
+    }
+}
+
 impl Validate for SessionSummary {
     fn validate(&self) -> Result<(), Error> {
         self.id.validate()?;
@@ -511,6 +553,13 @@ impl Validate for ToPhone {
     fn validate(&self) -> Result<(), Error> {
         match self {
             ToPhone::Welcome { mac, .. } => check_name(mac, "Mac's name"),
+            ToPhone::Projects { projects } => {
+                check_len(projects, "projects")?;
+                projects.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::ActDone {
+                session: Some(s), ..
+            } => s.validate(),
             ToPhone::Sessions { sessions } => {
                 check_len(sessions, "sessions")?;
                 sessions.iter().try_for_each(Validate::validate)

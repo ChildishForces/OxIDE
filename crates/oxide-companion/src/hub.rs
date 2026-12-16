@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    ByeReason, ChoiceKind, Entry, EntryBody, Refusal, Scopes, SessionRef, SessionSummary, ToMac,
-    ToPhone, Validate,
+    ByeReason, ChoiceKind, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
+    SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -70,6 +70,8 @@ pub(crate) struct Conn {
     announced: Option<DeviceId>,
     /// The session ids last sent in `Sessions`, once the phone asked.
     subscribed: Option<Vec<SessionRef>>,
+    /// The projects last sent in `Projects` (once subscribed).
+    projects: Vec<ProjectSummary>,
     /// Sessions open, and whether their transcript has been sent.
     open: HashMap<SessionRef, bool>,
     nonces: Vec<([u8; 16], Instant)>,
@@ -115,8 +117,12 @@ pub(crate) struct State {
     next_id: u64,
     conns: HashMap<u64, Conn>,
     sessions: Vec<SessionSummary>,
+    projects: Vec<ProjectSummary>,
     transcripts: HashMap<SessionRef, Arc<Vec<Entry>>>,
     interest: Vec<SessionRef>,
+    /// Sessions open on a phone whose transcript was asked for again
+    /// ([`Event::TranscriptWanted`]), until it's given.
+    wanted: HashSet<SessionRef>,
     tickets: HashMap<u64, Ticket>,
     throttle: Throttle,
     acts: HashMap<DeviceId, Bucket>,
@@ -151,6 +157,18 @@ impl State {
         self.sessions
             .iter()
             .filter(|s| dev.projects.allows(&s.id.project))
+            .take(oxide_companion_proto::msg::MAX_ITEMS)
+            .cloned()
+            .collect()
+    }
+
+    fn visible_projects(&self, dev: &Device) -> Vec<ProjectSummary> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.projects
+            .iter()
+            .filter(|p| dev.projects.allows(&p.id))
             .take(oxide_companion_proto::msg::MAX_ITEMS)
             .cloned()
             .collect()
@@ -245,8 +263,10 @@ impl Hub {
                 next_id: 0,
                 conns: HashMap::new(),
                 sessions: Vec::new(),
+                projects: Vec::new(),
                 transcripts: HashMap::new(),
                 interest: Vec::new(),
+                wanted: HashSet::new(),
                 tickets: HashMap::new(),
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
@@ -428,6 +448,7 @@ impl Hub {
                 role: Role::Handshaking,
                 announced: None,
                 subscribed: None,
+                projects: Vec::new(),
                 open: HashMap::new(),
                 nonces: Vec::new(),
                 messages: Bucket::new(
@@ -707,6 +728,7 @@ impl Hub {
         let dev = d.clone();
         let mut interest = false;
         let visible = st.visible(&dev);
+        let projects_seen = st.visible_projects(&dev);
         let ids: Vec<SessionRef> = visible.iter().map(|s| s.id.clone()).collect();
         for c in st.conns.values_mut() {
             if c.role != Role::Device(device) {
@@ -717,6 +739,12 @@ impl Hub {
             interest |= c.open.len() != before;
             if c.subscribed.is_some() {
                 c.subscribed = Some(ids.clone());
+                if c.projects != projects_seen {
+                    c.projects = projects_seen.clone();
+                    c.push(Input::Send(ToPhone::Projects {
+                        projects: projects_seen.clone(),
+                    }));
+                }
                 c.push(Input::Send(ToPhone::Sessions {
                     sessions: visible.clone(),
                 }));
@@ -828,14 +856,58 @@ impl Hub {
 
     // --- The projection ----------------------------------------------------
 
+    /// Asks the workbench for a session's whole transcript, once until
+    /// it's given, if a phone has it open.
+    fn want(&self, st: &mut State, session: SessionRef) {
+        if st.interest.contains(&session) && st.wanted.insert(session.clone()) {
+            self.emit(Event::TranscriptWanted { session });
+        }
+    }
+
     fn interest_changed(&self, st: &mut State) {
         let set: HashSet<&SessionRef> = st.conns.values().flat_map(|c| c.open.keys()).collect();
         let mut list: Vec<SessionRef> = set.into_iter().cloned().collect();
         list.sort_by(|a, b| (&a.project, &a.session).cmp(&(&b.project, &b.session)));
         if list != st.interest {
             st.transcripts.retain(|s, _| list.contains(s));
+            st.wanted.retain(|s| list.contains(s));
             st.interest = list.clone();
             self.emit(Event::Interest { sessions: list });
+        }
+    }
+
+    /// The open projects, and the agents that can start a session in
+    /// each: sent whole to each subscribed device whose view of them
+    /// changed.
+    pub(crate) fn set_projects(&self, mut projects: Vec<ProjectSummary>) {
+        projects.retain(|p| p.validate().is_ok());
+        let mut st = lock(&self.state);
+        if st.projects == projects {
+            return;
+        }
+        st.projects = projects;
+        let devices: HashMap<DeviceId, Device> =
+            st.devices.iter().map(|d| (d.id, d.clone())).collect();
+        let mut sends = Vec::new();
+        for (id, c) in &st.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = devices.get(&d) else {
+                continue;
+            };
+            let seen = st.visible_projects(dev);
+            if seen != c.projects {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = st.conns.get_mut(&id) {
+                c.push(Input::Send(ToPhone::Projects {
+                    projects: seen.clone(),
+                }));
+                c.projects = seen;
+            }
         }
     }
 
@@ -889,6 +961,7 @@ impl Hub {
             return;
         }
         let entries = Arc::new(entries);
+        st.wanted.remove(&session);
         st.transcripts.insert(session.clone(), entries.clone());
         for c in st.conns.values_mut() {
             if let Some(sent) = c.open.get_mut(&session) {
@@ -901,6 +974,10 @@ impl Hub {
     pub(crate) fn put_entry(&self, session: SessionRef, entry: Entry) {
         let mut st = lock(&self.state);
         let Some(t) = st.transcripts.get_mut(&session) else {
+            // Let go while the phone closed and opened it again: the
+            // workbench gives it whole, else this and every entry after it
+            // would be lost.
+            self.want(&mut st, session);
             return;
         };
         let list = Arc::make_mut(t);
@@ -946,9 +1023,14 @@ impl Hub {
             }
             ToMac::ListSessions {} => {
                 let sessions = st.visible(&dev);
+                let projects = st.visible_projects(&dev);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 c.subscribed = Some(sessions.iter().map(|s| s.id.clone()).collect());
-                Ok(vec![Out::Msg(ToPhone::Sessions { sessions })])
+                c.projects = projects.clone();
+                Ok(vec![
+                    Out::Msg(ToPhone::Projects { projects }),
+                    Out::Msg(ToPhone::Sessions { sessions }),
+                ])
             }
             ToMac::Open { session } => {
                 if !dev.scopes.watch || !st.sees(&dev, &session) {
@@ -965,6 +1047,9 @@ impl Hub {
                 }
                 c.open.insert(session.clone(), held.is_some());
                 self.interest_changed(&mut st);
+                if held.is_none() {
+                    self.want(&mut st, session.clone());
+                }
                 Ok(held
                     .map(|entries| vec![Out::Pages(session, entries)])
                     .unwrap_or_default())
@@ -1040,7 +1125,7 @@ impl Hub {
         }
         match (&signed.act.session, &signed.act.kind) {
             (None, act::ActKind::NewSession { project, .. }) => {
-                if !dev.projects.allows(project) {
+                if !dev.projects.allows(project) || !st.projects.iter().any(|p| &p.id == project) {
                     return refuse(Refusal::UnknownSession {});
                 }
             }
@@ -1079,17 +1164,22 @@ impl Hub {
         Vec::new()
     }
 
-    pub(crate) fn act_done(&self, ticket: u64, result: Result<(), Refusal>) {
+    /// How an act ended; `Ok(Some(session))` for a new session, with
+    /// the session it started.
+    pub(crate) fn act_done(&self, ticket: u64, result: Result<Option<SessionRef>, Refusal>) {
         let mut st = lock(&self.state);
         let Some(t) = st.tickets.remove(&ticket) else {
             return;
         };
         let id = t.act.id;
         let (msg, record) = match result {
-            Ok(()) => (
-                ToPhone::ActDone { id },
-                Record::act(&t.device, &t.name, &t.act, "done"),
-            ),
+            Ok(session) => {
+                let mut record = Record::act(&t.device, &t.name, &t.act, "done");
+                if session.is_some() {
+                    record.session = session.clone();
+                }
+                (ToPhone::ActDone { id, session }, record)
+            }
             Err(reason) => (
                 ToPhone::ActRefused {
                     id,

@@ -39,7 +39,7 @@ fn a_paired_phone_reconnects_with_its_scopes() {
     assert_eq!(
         q.hello().unwrap(),
         ToPhone::Welcome {
-            protocol: 1,
+            protocol: oxide_companion::proto::PROTOCOL,
             mac: "Test Mac".into(),
             scopes: Scopes::DEFAULT
         }
@@ -262,7 +262,11 @@ fn a_hello_for_another_version_is_refused() {
     let mac = Mac::start(quick());
     let p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
     let mut q = Phone::connect(mac.addr(), p.mac, p.channel.clone(), p.act.clone()).unwrap();
-    q.send(&ToMac::Hello { min: 2, max: 3 }).unwrap();
+    q.send(&ToMac::Hello {
+        min: oxide_companion::proto::PROTOCOL + 1,
+        max: oxide_companion::proto::PROTOCOL + 2,
+    })
+    .unwrap();
     assert_eq!(
         q.recv().unwrap(),
         ToPhone::Bye {

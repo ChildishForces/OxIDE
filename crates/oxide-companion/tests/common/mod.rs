@@ -207,7 +207,10 @@ impl Phone {
     }
 
     pub fn hello(&mut self) -> Result<ToPhone, String> {
-        self.send(&ToMac::Hello { min: 1, max: 1 })?;
+        self.send(&ToMac::Hello {
+            min: oxide_companion::proto::PROTOCOL,
+            max: oxide_companion::proto::PROTOCOL,
+        })?;
         self.recv()
     }
 
@@ -247,7 +250,7 @@ impl Phone {
     /// The answer to act `id`: `Ok` if done, the refusal if not.
     pub fn act_result(&mut self, id: u64) -> Result<(), oxide_companion::proto::msg::Refusal> {
         self.recv_until(|m| match m {
-            ToPhone::ActDone { id: i } if *i == id => Some(Ok(())),
+            ToPhone::ActDone { id: i, .. } if *i == id => Some(Ok(())),
             ToPhone::ActRefused { id: i, reason } if *i == id => Some(Err(reason.clone())),
             _ => None,
         })

@@ -6,6 +6,7 @@ import SwiftUI
 struct SessionListView: View {
     @Environment(AppModel.self) private var app
     @State private var showSettings = false
+    @State private var newSession = false
     @State private var path: [SessionRef] = []
 
     var body: some View {
@@ -19,6 +20,11 @@ struct SessionListView: View {
                 if sessions.isEmpty {
                     Section {
                         Text(emptyText).font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                        if app.canStart {
+                            Button("New Session") { newSession = true }
+                                .buttonStyle(OxideButtonStyle(primary: true))
+                                .padding(.vertical, 2)
+                        }
                     }
                     .listRowBackground(Oxide.background)
                 } else {
@@ -50,8 +56,25 @@ struct SessionListView: View {
                     }
                     .accessibilityLabel("Settings")
                 }
+                if app.canStart {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            newSession = true
+                        } label: {
+                            OxideIcon("generalAdd", size: 20)
+                        }
+                        .accessibilityLabel("New Session")
+                    }
+                }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $newSession) { NewSessionView() }
+            // A session this iPhone started: opened once the agent has.
+            .onChange(of: app.started) {
+                guard let ref = app.started else { return }
+                app.started = nil
+                path = [ref]
+            }
             // Nothing here takes text: a keyboard left up by a session's
             // composer, as a swipe back reveals the list under it, mustn't
             // shrink the list and show the window's black below it.
@@ -67,6 +90,7 @@ struct SessionListView: View {
                 DebugLaunch.openFirstIfAsked(app, path: &path)
             }
         }
+        .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
     }
 

@@ -14,6 +14,12 @@
 //   to its bottom.
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
+// - `-composerType TEXT`: types TEXT into the composer a character at a
+//   time (`\n` a new line), 3 s after it appears, as fingers would.
+// - `-newSession YES`: opens the New Session sheet once the projects arrive.
+// - `-startSession PROMPT`: the same, then starts a session in the first
+//   project with its first agent, sending PROMPT (`-` for none), as a tap
+//   on Start would.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -63,6 +69,12 @@ enum DebugLaunch {
         UserDefaults.standard.bool(forKey: "chatTop")
     }
 
+    /// `-composerType TEXT`: what to type into the composer.
+    static func composerType() -> String? {
+        UserDefaults.standard.string(forKey: "composerType")?
+            .replacingOccurrences(of: "\\n", with: "\n")
+    }
+
     /// `-composerFocus YES`: the composer takes focus when it appears.
     static func composerFocus() -> Bool {
         UserDefaults.standard.bool(forKey: "composerFocus")
@@ -72,6 +84,28 @@ enum DebugLaunch {
     /// push from the list once Face ID is done).
     static func openFirstDelay() -> Double {
         UserDefaults.standard.double(forKey: "openFirstSessionAfter")
+    }
+
+    private static var newSessionShown = false
+    private static var startAsked = false
+
+    /// `-newSession YES` or `-startSession PROMPT`: the New Session sheet.
+    static func newSessionIfAsked(_ app: AppModel, show: inout Bool) {
+        let defaults = UserDefaults.standard
+        guard !newSessionShown, app.canStart,
+            defaults.bool(forKey: "newSession") || defaults.string(forKey: "startSession") != nil
+        else { return }
+        newSessionShown = true
+        show = true
+    }
+
+    /// `-startSession PROMPT`: taps Start once the sheet is up.
+    static func startIfAsked(_ app: AppModel) {
+        guard !startAsked, let prompt = UserDefaults.standard.string(forKey: "startSession"),
+            let project = app.startable.first, let agent = project.agents.first
+        else { return }
+        startAsked = true
+        app.start(NewSession(project: project.id, agent: agent.id, prompt: prompt == "-" ? "" : prompt))
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
