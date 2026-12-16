@@ -12,7 +12,7 @@
 
 Agent sessions run for minutes to hours, and most of that time the agent is waiting on the user: a permission card (Allow, Reject), a question form, or the end of a turn that needs the next prompt. Today the user has to be at the Mac to answer. The maintainer wants a phone app that:
 
-- lists the open projects' agent sessions and their state (working, waiting for you, done, failed);
+- lists the open projects' agent sessions and their state (working, waiting for you, done, failed) (since D-1797446961: every recent project's, closed sessions too);
 - shows a session's transcript as the chat tab does (messages, tool calls, diffs, the plan, usage);
 - answers permission cards and questions, sends prompts, stops a turn, changes model and (safe) modes, and starts a session in a project.
 
@@ -97,7 +97,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 | `prompt` | send prompts, stop a turn, change the model, start a session in an open project | on |
 | `modes` | switch to modes that ask less (Accept Edits) | off |
 | `always` | "Allow Always" answers | off |
-| `projects` | which projects it sees: all open, or a list | all open |
+| `projects` | which projects it sees: all recent (all open, until D-1797446961), or a list | all |
 
 **Never from the phone, whatever its scopes:** Bypass, or any mode that isn't known to keep permission prompts, the IDE's tools, the terminal, file reads or writes beyond what the transcript already shows, run configurations, settings, pairing other devices, changing its own scopes. **Nor driving a session that's already in such a mode:** if the user set Bypass on the Mac, a phone's prompt or answer to that session is refused (`not_allowed`), because a prompt to it would run tools with no approvals. The bridge checks the session's mode **when it hands the act to the agent**, after any queueing, not when the phone signed it or from the mode picker, and the phone shows the session as not controllable while it's in that mode. **Which modes keep approvals is an allowlist in each agent's crate** (a field of `agents::AgentContribution`, D-690): the mode ids, as the agent reports them over ACP, that still ask before running tools. ACP's modes carry only an id, a name and a description, so nothing else can say. A mode the agent's crate doesn't list counts as skipping permissions, so a new or renamed mode fails closed until it's reviewed (D-1797201920). **Since D-1797413971** (maintainer) a phone with `answer` may allow or refuse what an agent asks OxIDE to do through the IDE's tools (run, build, debug, push, open a pull request), one dialog at a time, with all of it shown; it still can't start any of those itself. **Since D-1797419549** (maintainer) a phone with `watch` sees a picture of what a project's Preview window shows, and one with `prompt` may change it (another preview, the device, Light or Dark, Refresh), but not choose another file. **Since D-1797422522** (maintainer) one with `watch` is also shown the project's files that agents open in the editor, as they were then; it can't ask for any other.
 
@@ -180,7 +180,7 @@ Three wrong pairing attempts end the pairing window; there's no pairing without 
 
 - **App lock:** biometrics to open the app, once per launch (D-1797295529); a privacy cover in the app switcher; screenshots allowed but not of the pairing screen.
 - **Content is untrusted (T7):** Markdown is drawn without loading remote images or HTML; a link shows its full URL and asks before opening; code and diffs are text. Nothing in a transcript can trigger an act.
-- **Cache:** transcripts kept only in the app's protected storage (iOS Data Protection Complete, Android's encrypted storage), erased on revocation (the revoked connection's notice, above) or sign-out, and after 30 days without reaching that Mac (checked before anything cached is shown; erasure needs the app to run).
+- **Cache:** the session list (names, agents, projects, states; D-1797446961) and opened sessions' transcripts kept only in the app's protected storage (iOS Data Protection Complete, Android's encrypted storage), erased on revocation (the revoked connection's notice, above) or sign-out, and after 30 days without reaching that Mac (checked before anything cached is shown; erasure needs the app to run).
 
 ### Engineering safeguards
 

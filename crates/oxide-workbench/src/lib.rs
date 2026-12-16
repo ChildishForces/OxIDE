@@ -53423,6 +53423,130 @@ but your token has only been granted the: ['repo'] scopes."
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A closed session is listed for phones; one a phone opens opens here
+    /// in a tab behind the one shown, once, its project's window doing it,
+    /// and so does one closed since that a phone's act is for.
+    #[test]
+    fn a_closed_session_a_phone_opens_opens_behind_the_tab_shown() {
+        use oxide_companion::proto::act::{Act, ActKind};
+        use oxide_companion::proto::msg::{Scopes, SessionRef};
+        struct Key;
+        impl oxide_companion::MacKeyStore for Key {
+            fn load(&self) -> Result<Option<Vec<u8>>, String> {
+                Ok(None)
+            }
+            fn save(&self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (mut tree, mut wb, dir) = bench();
+        let reading = dir.join("reading.txt");
+        std::fs::write(&reading, "here").unwrap();
+        wb.open(&mut tree, &reading).unwrap();
+        let store = dir.join("phone-agents.json");
+        std::fs::write(
+            &store,
+            r#"[{"id": "s1", "agent": "fake", "title": "Earlier", "created": 1, "updated": 1},
+                {"id": "s2", "agent": "fake", "title": "Before", "created": 1, "updated": 2}]"#,
+        )
+        .unwrap();
+        let agent = agents::AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(agents::AgentCommand {
+                program: "true".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            }),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+            phone_modes: &["default"],
+            phone_modes_ask_less: &[],
+        };
+        wb.agents = std::mem::take(&mut wb.agents).with_agents(vec![agent], Some(store));
+        wb.companion.reg = Some(companion::register(
+            &wb.root_dir,
+            std::sync::Arc::new(|| {}),
+        ));
+        let session = |id: &str| SessionRef {
+            project: companion::project_id(&wb.root_dir),
+            session: id.into(),
+        };
+        let (s1, s2) = (session("s1"), session("s2"));
+        let c = oxide_companion::Companion::start(
+            oxide_companion::Config {
+                mac_name: "Test".into(),
+                listen: vec!["127.0.0.1:0".parse().unwrap()],
+                data_dir: dir.join("companion"),
+                limits: Default::default(),
+            },
+            &Key,
+            || {},
+        )
+        .unwrap();
+        companion::ask_for_tests(Some(std::sync::Arc::new(c)), None, Vec::new());
+        let tabs = wb.editors.docs.len();
+        let shown = wb.editors.active().map(|d| d.path.clone());
+        wb.run_companion(&mut tree);
+        let listed = companion::published_for_tests();
+        assert!(listed.contains(&s1) && listed.contains(&s2), "{listed:?}");
+        assert!(wb.agents.remote_sessions().is_empty(), "none is open");
+
+        // The phone opens one: its transcript is wanted.
+        let b = companion::take_for_tests();
+        companion::ask_for_tests(b, Some(s1), Vec::new());
+        wb.run_companion(&mut tree);
+        wb.run_companion(&mut tree);
+        let open: Vec<String> = wb
+            .agents
+            .remote_sessions()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(open, ["s1"]);
+        assert_eq!(wb.editors.docs.len(), tabs + 1, "in a tab, once");
+        let now = wb.editors.active().map(|d| d.path.clone());
+        assert_eq!(now, shown, "behind the one shown");
+
+        // An act for one closed meanwhile opens it again.
+        let act = companion::ActIn {
+            ticket: 1,
+            device: "Phone".into(),
+            scopes: Scopes::DEFAULT,
+            act: Act {
+                id: 1,
+                session: Some(s2),
+                kind: ActKind::Prompt {
+                    text: "Go on".into(),
+                    media: Vec::new(),
+                },
+                nonce: [0; 16],
+            },
+            media: Vec::new(),
+        };
+        let b = companion::take_for_tests();
+        companion::ask_for_tests(b, None, vec![act]);
+        wb.run_companion(&mut tree);
+        let open: Vec<String> = wb
+            .agents
+            .remote_sessions()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(open, ["s1", "s2"]);
+        companion::ask_for_tests(None, None, Vec::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Tool window controls (D-241): shown while the window holds the
     /// focus; Move To another side moves its content and stripe button
     /// (the right stripe always shows: Notifications is there, D-326) and

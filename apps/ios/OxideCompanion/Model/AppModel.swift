@@ -56,6 +56,17 @@ struct NewSession: Equatable {
     var prompt: String
 }
 
+/// How current the session list is.
+enum Listing: Equatable {
+    /// Kept from an earlier connection.
+    case cached
+    /// The Mac's, kept current.
+    case live
+    /// The Mac has no project open, so it lists none and can open none:
+    /// what it listed before.
+    case noProjects
+}
+
 struct Message: Identifiable, Equatable {
     let id = UUID()
     var title: String
@@ -72,7 +83,11 @@ final class AppModel {
     var link: LinkState = .idle
     var macName: String?
     var scopes = Scopes(watch: false, answer: false, prompt: false, modes: false, always: false)
-    var sessions: [SessionSummary] = []
+    /// Every session the Mac remembers, the last used first: from the
+    /// cache until the Mac gives its list, and kept when it goes.
+    private(set) var sessions: [SessionSummary] = []
+    /// Where `sessions` is from.
+    private(set) var listing: Listing = .cached
     /// The open projects, and the agents a new session there may use.
     var projects: [ProjectSummary] = []
     /// What OxIDE asks before it does something for an agent, oldest first.
@@ -134,6 +149,9 @@ final class AppModel {
     /// Pictures asked for, by id: whose they are.
     private var askedPictures: [UInt64: Preview] = [:]
     private var cacheWrites: [SessionRef: Task<Void, Never>] = [:]
+    private var listWrite: Task<Void, Never>?
+    /// The list changed since it was last written, or is being.
+    private var listUnsaved = false
 
     var mac: StoredMac? { macs.first { $0.id == selected } }
 
@@ -147,6 +165,7 @@ final class AppModel {
         for m in macs { TranscriptCache.expire(m) }
         TranscriptCache.eraseOrphans(keeping: Set(macs.map(\.id)))
         selected = macs.first?.id
+        showCachedList()
         ready = true
     }
 
@@ -155,12 +174,18 @@ final class AppModel {
         active = true
         failures = 0
         hold.end()
+        // Not checked since the app started, maybe long ago.
+        if connection == nil, let mac, TranscriptCache.expire(mac) {
+            sessions = []
+            transcripts = [:]
+        }
         if let connection {
             // Kept open while the app was away. The network may have changed
             // under it, so ask the Mac now rather than at the next ping.
             connection.check()
             // Nothing is written to the cache while the phone is locked.
             for s in opened where transcripts[s] != nil && !cachedOnly.contains(s) { cache(s) }
+            if listUnsaved { cacheList() }
             return
         }
         if wasConnected { resumeQuietly() }
@@ -250,7 +275,12 @@ final class AppModel {
                 try? MacStore.save(m)
                 replace(m)
             }
-            cachedOnly.removeAll()
+            if !scopes.watch {
+                // No longer allowed to see them: nor what was kept.
+                sessions = []
+                transcripts = [:]
+                TranscriptCache.erase(mac: id)
+            }
             c.listSessions()
             for s in opened { c.open(session: s) }
             if previewScreens > 0 { c.watchPreviews(on: true) }
@@ -285,6 +315,7 @@ final class AppModel {
         generation += 1
         connection?.disconnect()
         connection = nil
+        listing = .cached
         // Only what the Mac is asking now can be answered.
         asks = []
         choices = [:]
@@ -333,14 +364,19 @@ final class AppModel {
             if let held = pictures[of.project], held.id > id { return }
             pictures[of.project] = PreviewImage(id: id, file: of.file, image: image)
         case .sessions(let list):
-            sessions = list
+            took(list)
         case .changed(let s):
-            if let i = sessions.firstIndex(where: { $0.id == s.id }) {
-                sessions[i] = s
+            var list = sessions
+            if let i = list.firstIndex(where: { $0.id == s.id }) {
+                list[i] = s
             } else {
-                sessions.append(s)
+                list.append(s)
             }
+            took(list)
         case .transcript(let ref, let entries, let first, let last):
+            // It can't open sessions now: the empty one it answers with
+            // isn't the session's.
+            if listing == .noProjects { return }
             if first { pages[ref] = [] }
             pages[ref, default: []].append(contentsOf: entries)
             if last {
@@ -389,6 +425,7 @@ final class AppModel {
             }
         case .closed(let reason):
             connection = nil
+            listing = .cached
             switch reason {
             case .revoked(let acknowledged):
                 revoked(mac: mac?.id ?? "", acknowledged: acknowledged)
@@ -449,6 +486,7 @@ final class AppModel {
     fileprivate func revoking(generation gen: Int) {
         guard gen == generation else { return }
         sessions = []
+        listWrite?.cancel()
         projects = []
         asks = []
         files = []
@@ -476,6 +514,7 @@ final class AppModel {
         dropConnection()
         selected = id
         resetShown()
+        showCachedList()
         link = .idle
         connect()
     }
@@ -499,6 +538,7 @@ final class AppModel {
         if selected == id {
             selected = macs.first?.id
             resetShown()
+            showCachedList()
             link = .idle
             connect()
         }
@@ -507,6 +547,8 @@ final class AppModel {
     private func resetShown() {
         endQuiet()
         wasConnected = false
+        listWrite?.cancel()
+        listUnsaved = false
         sessions = []
         projects = []
         asks = []
@@ -530,20 +572,63 @@ final class AppModel {
 
     // MARK: Sessions
 
-    /// The sessions to list: the Mac's, or while it can't be reached, the
-    /// opened ones still cached (after the 30-day check).
+    /// The sessions to list: as the Mac last gave them, while connecting
+    /// too. Once it can't be reached, or has no project open, what they
+    /// were doing is no longer known, so it isn't said.
     var listed: [SessionSummary] {
-        if !sessions.isEmpty || link == .connected { return sessions }
-        guard let mac, !TranscriptCache.expire(mac) else { return [] }
-        return TranscriptCache.sessions(mac: mac.id).map {
-            SessionSummary(
-                id: $0.ref, projectName: $0.projectName, agent: $0.agent, title: $0.title,
-                state: .idle, waiting: 0, updated: 0)
-        }
+        if case .offline = link { return sessions.map(Self.atRest) }
+        return listing == .noProjects ? sessions.map(Self.atRest) : sessions
     }
 
     func summary(_ ref: SessionRef) -> SessionSummary? {
-        listed.first { $0.id == ref }
+        sessions.first { $0.id == ref }
+    }
+
+    private static func atRest(_ s: SessionSummary) -> SessionSummary {
+        var s = s
+        s.state = .idle
+        s.waiting = 0
+        return s
+    }
+
+    /// The chosen Mac's list as last kept, if it hasn't expired.
+    private func showCachedList() {
+        listing = .cached
+        guard let mac, !TranscriptCache.expire(mac) else { return }
+        sessions = TranscriptCache.sessions(mac: mac.id)
+    }
+
+    /// The Mac's list, as it now is.
+    private func took(_ list: [SessionSummary]) {
+        if list.isEmpty, projects.isEmpty, scopes.watch {
+            // Its last window closed (it may be quitting): the sessions are
+            // still there, to be listed again when one opens.
+            listing = .noProjects
+            return
+        }
+        let back = listing == .noProjects
+        listing = .live
+        sessions = list.sorted { $0.updated > $1.updated }
+        cacheList()
+        if back {
+            for s in opened { connection?.open(session: s) }
+        }
+    }
+
+    /// Writes the session list to the cache, a moment after its last
+    /// change. Not while the phone may be locked (its files can't be
+    /// written then): on return.
+    private func cacheList() {
+        listUnsaved = true
+        listWrite?.cancel()
+        guard active, let id = mac?.id else { return }
+        listWrite = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, self.active, self.selected == id else { return }
+            self.listUnsaved = false
+            let list = self.sessions
+            TranscriptCache.store(mac: id, sessions: list)
+        }
     }
 
     func open(_ ref: SessionRef) {
@@ -571,10 +656,7 @@ final class AppModel {
         cacheWrites[ref] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self, let entries = self.transcripts[ref] else { return }
-            let summary = self.sessions.first { $0.id == ref }
-            DispatchQueue.global(qos: .utility).async {
-                TranscriptCache.store(mac: id, summary: summary, ref: ref, entries: entries)
-            }
+            TranscriptCache.store(mac: id, ref: ref, entries: entries)
         }
     }
 

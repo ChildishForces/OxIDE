@@ -1,5 +1,6 @@
-// The session list: every agent session the Mac lets this iPhone see, its
-// project, agent and state, and how many cards wait for an answer.
+// The session list: every agent session the Mac remembers and lets this
+// iPhone see, open there or not, its project, agent and state, and how many
+// cards wait for an answer. Shown from the cache until the Mac answers.
 
 import SwiftUI
 
@@ -122,7 +123,8 @@ struct SessionListView: View {
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
-        .onChange(of: app.sessions.count) {
+        .onChange(of: app.listing) {
+            guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()
             guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
             Task {
@@ -138,9 +140,11 @@ struct SessionListView: View {
 
     private var emptyText: String {
         switch app.link {
+        case .connected where app.listing == .noProjects:
+            "Open a project in OxIDE on your Mac to see its agent sessions."
         case .connected:
             app.scopes.watch
-                ? "No agent sessions are open on your Mac."
+                ? "Your Mac has no agent sessions yet."
                 : "This iPhone isn't allowed to see sessions. You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
         default:
             "Nothing to show until your Mac can be reached."
@@ -162,7 +166,8 @@ struct ConnectionRow: View {
         case .connected:
             HStack(spacing: 10) {
                 Circle().fill(Oxide.success).frame(width: 8, height: 8)
-                Text("Connected").font(Oxide.small).foregroundStyle(Oxide.textSecondary)
+                Text(app.listing == .noProjects ? "Connected. No project is open on your Mac." : "Connected")
+                    .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
             }
         case .connecting, .idle:
             HStack(spacing: 10) {
