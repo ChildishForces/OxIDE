@@ -73,7 +73,7 @@ fn request_id(v: &Value) -> String {
 }
 
 /// `s` cut to at most `max` bytes, at a character boundary.
-fn cut(s: &str, max: usize) -> String {
+pub(super) fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -275,7 +275,7 @@ impl Chat {
                             request: request_id(req),
                             title: cut(title, MAX_TITLE),
                             fields,
-                            answered: answered.is_some(),
+                            answered: answered.as_deref().map(|a| cut(a, MAX_TITLE)),
                         },
                     );
                 }

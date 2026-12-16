@@ -41,6 +41,10 @@ Each agent names the modes that still ask before it runs tools, and those that a
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. An agent that names no modes can only be watched from a phone.
 
+## Answer questions
+
+With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+
 ## Send pictures and videos
 
 With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. On the phone, the message names them.

@@ -71,6 +71,9 @@ final class AppModel {
     /// Sessions showing cached transcripts, not live ones.
     var cachedOnly: Set<SessionRef> = []
     var pending: [UInt64: PendingAct] = [:]
+    /// Questions' forms being filled in, by request: kept here, as a row
+    /// loses its own state when it scrolls away.
+    var drafts: [String: QuestionDraft] = [:]
     var message: Message?
     /// A short note shown after an act is done.
     var toast: String?
@@ -228,6 +231,7 @@ final class AppModel {
                 cache(ref)
             }
         case .entry(let ref, let entry):
+            if case .question(let request, _, _, _?) = entry.body { drafts[request] = nil }
             var list = transcripts[ref] ?? []
             if let i = list.firstIndex(where: { $0.id == entry.id }) {
                 list[i] = entry
@@ -326,6 +330,7 @@ final class AppModel {
         sessions = []
         projects = []
         transcripts = [:]
+        drafts = [:]
         opened = []
     }
 
@@ -380,6 +385,7 @@ final class AppModel {
         newSession = nil
         transcripts = [:]
         cachedOnly = []
+        drafts = [:]
         opened = []
         pending = [:]
         macName = nil
