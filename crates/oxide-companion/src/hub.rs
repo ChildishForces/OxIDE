@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    Ask, ByeReason, ChoiceKind, Entry, EntryBody, MAX_CHUNK, Preview, ProjectSummary, Refusal,
-    Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
+    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, Preview, ProjectSummary,
+    Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -144,6 +144,8 @@ pub(crate) struct State {
     previews: Vec<Preview>,
     pictures: HashMap<u64, Arc<[u8]>>,
     watched: bool,
+    /// What the sessions offer (their last [`ToPhone::Choices`]).
+    choices: HashMap<SessionRef, ToPhone>,
 }
 
 impl State {
@@ -371,6 +373,7 @@ impl Hub {
                 previews: Vec::new(),
                 pictures: HashMap::new(),
                 watched: false,
+                choices: HashMap::new(),
             }),
             events: Mutex::new(events),
             wake,
@@ -1084,6 +1087,7 @@ impl Hub {
             updates.push((*id, ids));
         }
         let live: HashSet<SessionRef> = st.sessions.iter().map(|s| s.id.clone()).collect();
+        st.choices.retain(|s, _| live.contains(s));
         let mut interest = false;
         for (id, ids) in updates {
             if let Some(c) = st.conns.get_mut(&id) {
@@ -1114,6 +1118,34 @@ impl Hub {
                 c.push(Input::Pages(session.clone(), entries.clone()));
             }
         }
+    }
+
+    /// The models and modes a session offers a phone, to those with it
+    /// open; one opening it later is told then. Not sent if it isn't valid.
+    pub(crate) fn set_choices(
+        &self,
+        session: SessionRef,
+        model: Option<Choices>,
+        mode: Option<Choices>,
+    ) {
+        let m = ToPhone::Choices {
+            session: session.clone(),
+            model,
+            mode,
+        };
+        let mut st = lock(&self.state);
+        if m.validate().is_err()
+            || !st.sessions.iter().any(|s| s.id == session)
+            || st.choices.get(&session) == Some(&m)
+        {
+            return;
+        }
+        for c in st.conns.values() {
+            if c.open.contains_key(&session) {
+                c.push(Input::Send(m.clone()));
+            }
+        }
+        st.choices.insert(session, m);
     }
 
     pub(crate) fn put_entry(&self, session: SessionRef, entry: Entry) {
@@ -1254,6 +1286,7 @@ impl Hub {
                     })]);
                 }
                 let held = st.transcripts.get(&session).cloned();
+                let choices = st.choices.get(&session).cloned().map(Out::Msg);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 if !c.open.contains_key(&session) && c.open.len() >= self.limits.max_open {
                     return Err(ByeReason::ProtocolError);
@@ -1263,9 +1296,8 @@ impl Hub {
                 if held.is_none() {
                     self.want(&mut st, session.clone());
                 }
-                Ok(held
-                    .map(|entries| vec![Out::Pages(session, entries)])
-                    .unwrap_or_default())
+                let pages = held.map(|entries| Out::Pages(session, entries));
+                Ok(choices.into_iter().chain(pages).collect())
             }
             ToMac::Close { session } => {
                 let c = st.conns.get_mut(&conn).expect("found above");

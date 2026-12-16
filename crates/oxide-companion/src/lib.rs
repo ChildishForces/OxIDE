@@ -289,6 +289,17 @@ impl Companion {
         self.hub.put_entry(session, entry);
     }
 
+    /// The models and the modes a phone may switch a session to; each
+    /// `None` if none. Phones with it open are told when they change.
+    pub fn set_choices(
+        &self,
+        session: SessionRef,
+        model: Option<proto::msg::Choices>,
+        mode: Option<proto::msg::Choices>,
+    ) {
+        self.hub.set_choices(session, model, mode);
+    }
+
     /// The open projects (the workbench's windows), each with the agents
     /// that can start a session there: each device sees those of its
     /// projects, for a new session ([`ActKind::NewSession`]).

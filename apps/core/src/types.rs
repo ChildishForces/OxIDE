@@ -149,6 +149,40 @@ impl From<pm::Ask> for Ask {
     }
 }
 
+/// A session's model or mode, and what it may be switched to.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Choices {
+    /// The one in use: not always among the options.
+    pub current: String,
+    pub name: String,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+impl From<pm::Choices> for Choices {
+    fn from(c: pm::Choices) -> Self {
+        Self {
+            current: c.current,
+            name: c.name,
+            options: c
+                .options
+                .into_iter()
+                .map(|o| Choice {
+                    id: o.id,
+                    name: o.name,
+                    description: o.description,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// What a project's Preview window on the Mac shows.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Preview {

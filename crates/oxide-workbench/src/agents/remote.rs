@@ -12,11 +12,13 @@
 
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
-    self as remote, ChoiceKind, EntryBody, MAX_PATCH, MAX_TEXT, MAX_TITLE, PermissionChoice,
-    PlanStep, Refusal, Scopes, SessionState, StepStatus, ToolKind, ToolStatus,
+    self as remote, Choice, ChoiceKind, Choices, EntryBody, MAX_CHOICES, MAX_ID, MAX_PATCH,
+    MAX_TEXT, MAX_TITLE, PermissionChoice, PlanStep, Refusal, Scopes, SessionState, StepStatus,
+    ToolKind, ToolStatus,
 };
 
 use super::*;
+use crate::companion::name_for_phones;
 
 /// A message's text as a phone shows it: its pictures and videos (kept
 /// as links to files on this Mac, which the phone can't open) named on a
@@ -82,6 +84,42 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
         end -= 1;
     }
     s[..end].to_string()
+}
+
+/// What's in use and what `may` be chosen instead, for a phone; `None`
+/// when nothing may. One whose id a phone couldn't send back is left out.
+fn choices<'a>(
+    current: &str,
+    of: impl Iterator<Item = (&'a String, &'a String, Option<&'a str>)>,
+    may: impl Fn(&str) -> bool,
+) -> Option<Choices> {
+    let mut name = None;
+    let mut options = Vec::new();
+    for (id, n, d) in of {
+        if id == current {
+            name = Some(name_for_phones(n));
+        }
+        if options.len() < MAX_CHOICES
+            && may(id)
+            && !id.is_empty()
+            && id.len() <= MAX_ID
+            && !id.chars().any(char::is_control)
+        {
+            options.push(Choice {
+                id: id.clone(),
+                name: name_for_phones(n),
+                description: d.filter(|d| !d.is_empty()).map(|d| cut(d, MAX_TITLE)),
+            });
+        }
+    }
+    if options.is_empty() || current.is_empty() {
+        return None;
+    }
+    Some(Choices {
+        current: cut(current, MAX_ID),
+        name: name.unwrap_or_else(|| name_for_phones(current)),
+        options,
+    })
 }
 
 fn choice_kind(kind: &str) -> ChoiceKind {
@@ -367,6 +405,33 @@ impl Agents {
             .collect()
     }
 
+    /// What session `id` offers a phone: its models, and those of its
+    /// modes a phone may use (never one that skips permission requests).
+    pub fn remote_choices(&self, id: &str) -> (Option<Choices>, Option<Choices>) {
+        let Some(i) = self.remote_chat(id) else {
+            return (None, None);
+        };
+        let c = &self.chats[i];
+        let model = c
+            .config
+            .iter()
+            .find(|o| o.category.as_deref() == Some("model"))
+            .and_then(|o| {
+                let of = o.choices.iter().map(|(v, n, d)| (v, n, d.as_deref()));
+                choices(&o.current, of, |_| true)
+            });
+        let a = &self.agents[c.agent];
+        let mode = c.modes.as_ref().and_then(|m| {
+            let of = m.available.iter();
+            choices(
+                &m.current,
+                of.map(|m| (&m.id, &m.name, m.description.as_deref())),
+                |id| a.phone_modes.contains(&id) || a.phone_modes_ask_less.contains(&id),
+            )
+        });
+        (model, mode)
+    }
+
     /// The agents a phone may start a session with (id, name): those on
     /// that can start and list modes a phone may drive (an agent that
     /// lists none, a phone only watches).
@@ -600,16 +665,19 @@ impl Agents {
             }
             ActKind::SetModel { value } => {
                 let c = &self.chats[i];
-                let k = c
+                let (k, name) = c
                     .config
                     .iter()
                     .find(|o| o.category.as_deref() == Some("model"))
-                    .and_then(|o| o.choices.iter().position(|(v, _, _)| v == value))
+                    .and_then(|o| {
+                        let k = o.choices.iter().position(|(v, _, _)| v == value)?;
+                        Some((k, o.choices[k].1.clone()))
+                    })
                     .ok_or_else(|| Refusal::Failed {
                         message: "The agent doesn't offer that model.".into(),
                     })?;
                 c.clicks.borrow_mut().push(ChatClick::Model(k));
-                format!("Model set to {value} from {device}")
+                format!("Model set to {name} from {device}")
             }
             ActKind::SetMode { mode } => {
                 let c = &self.chats[i];
@@ -1065,6 +1133,58 @@ mod tests {
         assert_eq!(options[1].kind, ChoiceKind::AllowAlways);
         assert_eq!(perm.id & ((1 << SHIFT) - 1), 0);
         assert!(agents.remote_transcript("other").is_none());
+    }
+
+    /// A phone is offered the session's models and the modes it may use,
+    /// and told the one in use even when it may not choose it.
+    #[test]
+    fn a_phone_is_offered_the_models_and_the_modes_it_may_use() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        assert_eq!(agents.remote_choices("other"), (None, None));
+        let (model, mode) = agents.remote_choices("s1");
+        assert_eq!(model, None, "the agent has none");
+        let ids = |c: &Choices| c.options.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&mode.unwrap()), ["default", "auto"]);
+        let c = &mut agents.chats[0];
+        c.modes.as_mut().unwrap().current = "bypassPermissions".into();
+        c.config = vec![oxide_acp::ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: Some("model".into()),
+            current: "big".into(),
+            choices: vec![
+                ("big".into(), "Big".into(), Some("Thinks longer".into())),
+                ("small".into(), "Small".into(), None),
+                ("bad\n".into(), "Bad".into(), None),
+            ],
+        }];
+        let (model, mode) = agents.remote_choices("s1");
+        let (model, mode) = (model.unwrap(), mode.unwrap());
+        assert_eq!((model.name.as_str(), ids(&model).len()), ("Big", 2));
+        assert_eq!(
+            model.options[0].description.as_deref(),
+            Some("Thinks longer")
+        );
+        assert_eq!(mode.name, "bypassPermissions");
+        assert_eq!(ids(&mode), ["default", "auto"]);
+        // Its choice is done and noted by name.
+        agents.chats[0].modes.as_mut().unwrap().current = "default".into();
+        let small = ActKind::SetModel {
+            value: "small".into(),
+        };
+        assert_eq!(
+            agents.remote_act("s1", &small, &Scopes::DEFAULT, "Phone"),
+            Ok(())
+        );
+        let c = &agents.chats[0];
+        assert!(matches!(
+            c.clicks.borrow().last(),
+            Some(ChatClick::Model(1))
+        ));
+        assert!(matches!(
+            c.log.entries.last(),
+            Some(Entry::Note { text, .. }) if text == "Model set to Small from Phone"
+        ));
     }
 
     /// A tool call says what it does, so the phone folds and counts steps

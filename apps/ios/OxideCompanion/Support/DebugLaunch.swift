@@ -11,6 +11,8 @@
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-answerAsk allow|refuse`: answers the first thing OxIDE asks (a run,
 //   a push), 4 s after it arrives.
+// - `-choose model|mode`: switches the open session to its last one, 4 s
+//   after its pickers show.
 // - `-openPreview YES`: opens the first preview once the previews arrive.
 // - `-previewNumber N`: the Nth one (from 1) instead.
 // - `-changePreview device|light|refresh`: makes that change 4 s later.
@@ -87,6 +89,23 @@ enum DebugLaunch {
         Task {
             try? await Task.sleep(for: .seconds(4))
             app.answer(ask, allow: how == "allow")
+        }
+    }
+
+    private static var chosen = false
+
+    /// `-choose model|mode`.
+    static func chooseIfAsked(_ app: AppModel, ref: SessionRef) {
+        guard let what = UserDefaults.standard.string(forKey: "choose"), !chosen else { return }
+        chosen = true
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            let offered = app.choices[ref]
+            if what == "mode" {
+                if let last = offered?.mode?.options.last { app.setMode(last.id, session: ref) }
+            } else if let last = offered?.model?.options.last {
+                app.setModel(last.id, session: ref)
+            }
         }
     }
 

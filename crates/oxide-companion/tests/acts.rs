@@ -920,3 +920,46 @@ fn previews_and_their_pictures_reach_the_devices_of_their_project() {
     drop(p);
     assert!(watching(false));
 }
+
+/// The models and modes of a session reach the phones that have it open:
+/// at once when they change, and first thing when it's opened later.
+#[test]
+fn a_sessions_choices_reach_the_phones_with_it_open() {
+    let mac = Mac::start(quick());
+    mac.c
+        .set_sessions(vec![summary("p", "s1", "One"), summary("p", "s2", "Two")]);
+    let choices = |current: &str| oxide_companion::proto::msg::Choices {
+        current: current.into(),
+        name: current.into(),
+        options: vec![oxide_companion::proto::msg::Choice {
+            id: "m1".into(),
+            name: "One".into(),
+            description: None,
+        }],
+    };
+    let heard = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Choices { session, model, .. } => {
+                Some((session.session.clone(), model.clone().unwrap().current))
+            }
+            _ => None,
+        })
+    };
+    let one = session("p", "s1");
+    mac.c.set_choices(one.clone(), Some(choices("m1")), None);
+    mac.c
+        .set_choices(session("p", "s2"), Some(choices("no")), None);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
+    p.send(&ToMac::ListSessions {}).unwrap();
+    p.send(&ToMac::Open {
+        session: one.clone(),
+    })
+    .unwrap();
+    assert_eq!(heard(&mut p), ("s1".into(), "m1".into()));
+    // Another session's, and the same again, aren't sent.
+    mac.c
+        .set_choices(session("p", "s2"), Some(choices("still no")), None);
+    mac.c.set_choices(one.clone(), Some(choices("m1")), None);
+    mac.c.set_choices(one, Some(choices("m2")), None);
+    assert_eq!(heard(&mut p), ("s1".into(), "m2".into()));
+}
