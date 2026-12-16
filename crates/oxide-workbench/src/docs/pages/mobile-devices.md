@@ -20,7 +20,7 @@ OxIDE listens on your Mac's address on its local network. To reach it over a VPN
 
 ## Pair a phone
 
-1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). A QR code shows, good for two minutes and one phone.
+1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). If OxIDE isn't listening yet, click **Turn On and Pair**: it turns on **Allow paired phones to connect**, with the addresses and port shown on the page. A QR code shows, good for two minutes and one phone.
 2. In the app, tap **Pair with a Mac** and scan the code. If the camera can't, click **Copy Code** and paste the code in the app instead (through Universal Clipboard, say).
 3. OxIDE asks whether to pair the phone and shows a six-digit code. **Check that your phone shows the same code.** If it doesn't, someone else scanned the code: click **Don't Pair**.
 4. Choose what the phone may do (below), then click **Pair**.
