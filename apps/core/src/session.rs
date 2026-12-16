@@ -81,6 +81,8 @@ pub(crate) struct Timing {
     pub ping_after: Duration,
     /// No answer to a ping this long, the connection is lost.
     pub pong_wait: Duration,
+    /// As `pong_wait`, for a ping the app asked for (`Connection::check`).
+    pub check_wait: Duration,
 }
 
 impl Default for Timing {
@@ -88,6 +90,7 @@ impl Default for Timing {
         Self {
             ping_after: Duration::from_secs(60),
             pong_wait: Duration::from_secs(20),
+            check_wait: Duration::from_secs(5),
         }
     }
 }
@@ -96,6 +99,7 @@ enum Input {
     Bytes(Vec<u8>),
     Eof(String),
     Send(ToMac),
+    Check,
     Act {
         id: u64,
         session: Option<PSessionRef>,
@@ -208,6 +212,14 @@ impl Connection {
             media,
         });
         id
+    }
+
+    /// Asks the Mac for a sign of life now, for an app back from the
+    /// background: the network may have changed under a connection kept
+    /// open. With no answer soon, `ConnectionListener::closed` hears
+    /// `Lost`.
+    pub fn check(&self) {
+        let _ = self.tx.send(Input::Check);
     }
 
     /// Closes the connection; `ConnectionListener::closed` hears
@@ -440,9 +452,7 @@ impl Owner {
                     if self.pong_due.is_some() {
                         return Err(lost("The Mac stopped answering."));
                     }
-                    self.ping += 1;
-                    self.send(&ToMac::Ping { n: self.ping })?;
-                    self.pong_due = Some(Instant::now() + self.timing.pong_wait);
+                    self.ping(self.timing.pong_wait)?;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -459,6 +469,13 @@ impl Owner {
                     return Err(lost(&why));
                 }
                 Input::Send(m) => self.send(&m)?,
+                Input::Check => match self.pong_due {
+                    // One is on its way: only wait less for it.
+                    Some(due) => {
+                        self.pong_due = Some(due.min(Instant::now() + self.timing.check_wait));
+                    }
+                    None => self.ping(self.timing.check_wait)?,
+                },
                 Input::Act {
                     id,
                     session,
@@ -563,6 +580,13 @@ impl Owner {
             refs.push(pa::MediaRef { sha256 });
         }
         Ok(Ok(refs))
+    }
+
+    fn ping(&mut self, wait: Duration) -> Result<(), End> {
+        self.ping += 1;
+        self.send(&ToMac::Ping { n: self.ping })?;
+        self.pong_due = Some(Instant::now() + wait);
+        Ok(())
     }
 
     fn send(&mut self, m: &ToMac) -> Result<(), End> {

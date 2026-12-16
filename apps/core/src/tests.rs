@@ -1,6 +1,7 @@
 //! The core against a real Mac side (`oxide_companion::Companion`) over
 //! loopback, with real TLS and software keys in place of the enclave's.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -857,6 +858,7 @@ fn pings_keep_a_quiet_connection_open() {
         Timing {
             ping_after: Duration::from_millis(150),
             pong_wait: Duration::from_secs(2),
+            ..Timing::default()
         },
     )
     .unwrap();
@@ -870,6 +872,71 @@ fn pings_keep_a_quiet_connection_open() {
         }),
         CloseReason::Disconnected
     );
+}
+
+/// Forwards to the Mac until frozen: then, like a network the phone has
+/// left, it carries nothing and closes nothing.
+fn freezable(mac: String) -> (String, Arc<AtomicBool>) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap().to_string();
+    let frozen = Arc::new(AtomicBool::new(false));
+    let f = frozen.clone();
+    std::thread::spawn(move || {
+        let phone = l.accept().unwrap().0;
+        let mac = TcpStream::connect(mac).unwrap();
+        let ways = [
+            (phone.try_clone().unwrap(), mac.try_clone().unwrap()),
+            (mac, phone),
+        ];
+        for (mut from, mut to) in ways {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = from.read(&mut buf) {
+                    if !f.load(Ordering::SeqCst) && to.write_all(&buf[..n]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (at, frozen)
+}
+
+#[test]
+fn a_check_keeps_a_live_connection_and_ends_a_dead_one() {
+    let mac = Mac::start(quick());
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (at, frozen) = freezable(p.mac.addresses[0].clone());
+    let (ears, rx) = ears();
+    let c = Connection::connect_with(
+        PairedMac {
+            addresses: vec![at],
+            ..p.mac.clone()
+        },
+        Box::new(p.channel.clone()),
+        Box::new(p.act.clone()),
+        ears,
+        // Only a check would notice in time.
+        Timing {
+            check_wait: Duration::from_millis(400),
+            ..Timing::default()
+        },
+    )
+    .unwrap();
+    c.check();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(rx.try_recv().is_err(), "answered, so still open");
+
+    frozen.store(true, Ordering::SeqCst);
+    c.check();
+    let reason = hear(&rx, |h| match h {
+        Heard::Closed(r) => Some(r.clone()),
+        _ => None,
+    });
+    assert!(matches!(reason, CloseReason::Lost { .. }), "{reason:?}");
 }
 
 // --- Revocation (D-1797200935) ----------------------------------------------
