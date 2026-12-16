@@ -9,9 +9,16 @@
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
+// - `-openSession N`: opens the Nth session (from 1) instead of the first.
+// - `-fillQuestion TEXT`: in the first open question, picks each choice's
+//   first option, or "Other" with TEXT where it's taken, and puts 60 in text
+//   fields.
+// - `-submitQuestion YES`: then submits it, 4 s later.
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
 //   to its bottom.
+// - `-openRuns SECS`: opens every run of steps that long after the chat
+//   appears, as taps would.
 // - `-composerMedia PATHS`: attaches these files (comma-separated paths,
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
@@ -67,6 +74,42 @@ enum DebugLaunch {
         }
     }
 
+    private static var filled = false
+
+    /// `-fillQuestion TEXT`, `-submitQuestion YES`: fills in the first open
+    /// question as taps and typing would, then submits it.
+    static func fillIfAsked(_ app: AppModel, ref: SessionRef) {
+        let defaults = UserDefaults.standard
+        guard let text = defaults.string(forKey: "fillQuestion"), !filled, app.canAct else { return }
+        for entry in app.transcripts[ref] ?? [] {
+            guard case .question(let request, _, let fields, nil) = entry.body else { continue }
+            filled = true
+            var draft = QuestionDraft()
+            for field in fields {
+                switch field.kind {
+                case .text:
+                    draft.texts[field.id] = "60"
+                case .choice(let options, let multiple, let other):
+                    if other {
+                        draft.toggleOther(of: field, multiple: multiple)
+                        draft.texts[field.id] = text
+                    } else if let first = options.first {
+                        draft.toggle(first.label, of: field, multiple: multiple)
+                    }
+                }
+            }
+            app.drafts[request] = draft
+            guard defaults.bool(forKey: "submitQuestion") else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                app.act(
+                    .answerQuestion(request: request, answers: fields.map(draft.answer)),
+                    session: ref, request: request, label: "Answer")
+            }
+            return
+        }
+    }
+
     /// `-composerText TEXT`: the composer's text when it first appears.
     static func composerText() -> String? {
         UserDefaults.standard.string(forKey: "composerText")
@@ -87,6 +130,11 @@ enum DebugLaunch {
     /// Latest is tapped.
     static var chatTopUntilJump = UserDefaults.standard.bool(forKey: "chatTop")
     static func chatTop() -> Bool { chatTopUntilJump }
+
+    /// `-openRuns SECS`: when to open the runs of steps (0: never).
+    static func openRuns() -> Double {
+        UserDefaults.standard.double(forKey: "openRuns")
+    }
 
     /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
     static func tapJump() -> Double {
@@ -140,10 +188,11 @@ enum DebugLaunch {
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
         guard UserDefaults.standard.bool(forKey: "openFirstSession"), !opened,
-            let first = app.sessions.first
+            !app.sessions.isEmpty
         else { return }
         opened = true
-        path = [first.id]
+        let n = max(1, UserDefaults.standard.integer(forKey: "openSession"))
+        path = [app.sessions[min(n, app.sessions.count) - 1].id]
     }
 }
 #endif

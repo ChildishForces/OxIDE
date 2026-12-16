@@ -42,6 +42,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             id: 4,
             body: EntryBody::Tool {
                 title: "Run tests".into(),
+                tool: ToolKind::Execute,
                 status: ToolStatus::Running,
                 detail: Some("ok".into()),
             },
@@ -88,18 +89,35 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
                     Field {
                         id: "f1".into(),
                         label: "Name".into(),
-                        kind: FieldKind::Text { multiline: false },
+                        header: None,
+                        kind: FieldKind::Text {
+                            multiline: false,
+                            number: true,
+                        },
                     },
                     Field {
                         id: "f2".into(),
                         label: "Pick".into(),
+                        header: Some("Choice".into()),
                         kind: FieldKind::Choice {
-                            options: vec!["a".into(), "b".into()],
+                            options: vec![
+                                ChoiceOption {
+                                    label: "a".into(),
+                                    description: Some("The first".into()),
+                                    recommended: true,
+                                },
+                                ChoiceOption {
+                                    label: "b".into(),
+                                    description: None,
+                                    recommended: false,
+                                },
+                            ],
                             multiple: true,
+                            other: true,
                         },
                     },
                 ],
-                answered: false,
+                answered: None,
             },
         },
         Entry {
@@ -518,7 +536,7 @@ fn what_is_read_writes_back_within_a_frame() {
     let entry = |id: usize, text: &str| {
         format!(r#"{{"id":{id},"body":{{"kind":"user","text":"{text}"}}}}"#)
     };
-    let tool = r#"{"id":4,"body":{"kind":"tool","title":"t","status":"done"}}"#;
+    let tool = r#"{"id":4,"body":{"kind":"tool","title":"t","tool":"read","status":"done"}}"#;
     let full = "x".repeat(MAX_TEXT);
     let frame = |filler: usize| {
         format!(
