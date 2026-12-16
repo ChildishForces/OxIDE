@@ -33,6 +33,13 @@ pub const MAX_ASKS: usize = 8;
 /// An ask's texts together at most, in bytes. A longer one isn't cut: what
 /// would run must be shown whole, so it can only be answered on the Mac.
 pub const MAX_ASK: usize = 32 << 10;
+/// Previews listed at most (one per project window), each one's names and
+/// devices, and a failure's message in bytes: together they fit a frame.
+pub const MAX_PREVIEWS: usize = 8;
+pub const MAX_PREVIEW_NAMES: usize = 100;
+pub const MAX_PREVIEW_ERROR: usize = 16 << 10;
+/// A preview's picture at most, in bytes, as it's sent (PNG or JPEG).
+pub const MAX_PICTURE: u64 = 8 << 20;
 /// A picture or video sent from the phone at most: 100 MiB.
 pub const MAX_MEDIA: u64 = 100 << 20;
 /// An upload's chunk at most: 512 KiB, under 700 KiB of a frame in
@@ -99,6 +106,16 @@ pub enum ToMac {
         #[serde(with = "crate::b64::chunk")]
         data: Vec<u8>,
     },
+    /// Whether the phone is showing a preview: the Mac makes their
+    /// pictures only while one is.
+    WatchPreviews {
+        on: bool,
+    },
+    /// A preview's picture, by its [`PreviewPicture::id`]: answered with
+    /// [`ToPhone::PictureChunk`]s.
+    GetPicture {
+        picture: u64,
+    },
     /// Something to do, signed.
     Act {
         act: SignedAct,
@@ -138,6 +155,19 @@ pub enum ToPhone {
     /// changes. None are waiting until one is sent.
     Asks {
         asks: Vec<Ask>,
+    },
+    /// What the projects' Preview windows show: the whole list whenever it
+    /// changes. None are shown until one is sent.
+    Previews {
+        previews: Vec<Preview>,
+    },
+    /// The next bytes of a picture asked for; none at all and `last` when
+    /// it's gone (a newer one has taken its place).
+    PictureChunk {
+        picture: u64,
+        #[serde(with = "crate::b64::chunk")]
+        data: Vec<u8>,
+        last: bool,
     },
     Sessions {
         sessions: Vec<SessionSummary>,
@@ -267,6 +297,63 @@ pub struct Ask {
 pub struct AskDetail {
     pub label: String,
     pub text: String,
+}
+
+/// What a project's Preview window shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub project: String,
+    pub project_name: String,
+    /// The file previewed, in the project.
+    pub file: String,
+    /// Its previews' names, and the one shown.
+    pub previews: Vec<String>,
+    pub selected: u32,
+    /// The devices it can show on (none: one place only), and the one
+    /// it's on (`None`: the first).
+    pub devices: Vec<PreviewDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    pub dark: bool,
+    pub state: PreviewState,
+    /// The last picture made of it; it stays while the next is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PreviewPicture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PreviewState {
+    /// Not started.
+    Idle {},
+    /// Building or starting: the step.
+    Working {
+        step: String,
+    },
+    Ready {},
+    /// Why it failed (a compile error, a crash).
+    Failed {
+        message: String,
+    },
+}
+
+/// A picture to ask for with [`ToMac::GetPicture`]: its size in pixels and
+/// in bytes. Another picture has another id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewPicture {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub size: u64,
 }
 
 impl Ask {
@@ -593,6 +680,38 @@ impl Validate for ProjectSummary {
     }
 }
 
+impl Validate for Preview {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.project, "project id")?;
+        check_name(&self.project_name, "project name")?;
+        check_text(&self.file, MAX_TITLE, "preview's file")?;
+        if self.previews.len() > MAX_PREVIEW_NAMES || self.devices.len() > MAX_PREVIEW_NAMES {
+            return invalid("preview's lists");
+        }
+        for n in &self.previews {
+            check_name(n, "preview's name")?;
+        }
+        for d in &self.devices {
+            check_id(&d.id, "device id")?;
+            check_name(&d.name, "device's name")?;
+        }
+        if let Some(d) = &self.device {
+            check_id(d, "device id")?;
+        }
+        match &self.state {
+            PreviewState::Working { step } => check_text(step, MAX_TITLE, "preview's step")?,
+            PreviewState::Failed { message } => {
+                check_text(message, MAX_PREVIEW_ERROR, "preview's error")?
+            }
+            PreviewState::Idle {} | PreviewState::Ready {} => {}
+        }
+        match &self.picture {
+            Some(p) if p.size == 0 || p.size > MAX_PICTURE => invalid("preview's picture"),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl Validate for Ask {
     fn validate(&self) -> Result<(), Error> {
         check_id(&self.id, "ask id")?;
@@ -741,7 +860,9 @@ impl Validate for ToMac {
                 }
                 Ok(())
             }
-            ToMac::ListSessions {}
+            ToMac::WatchPreviews { .. }
+            | ToMac::GetPicture { .. }
+            | ToMac::ListSessions {}
             | ToMac::NonceRequest {}
             | ToMac::Ping { .. }
             | ToMac::RevocationReceived {} => Ok(()),
@@ -763,6 +884,18 @@ impl Validate for ToPhone {
             ToPhone::Sessions { sessions } => {
                 check_len(sessions, "sessions")?;
                 sessions.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::Previews { previews } => {
+                if previews.len() > MAX_PREVIEWS {
+                    return invalid("previews");
+                }
+                previews.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::PictureChunk { data, last, .. } => {
+                if data.is_empty() && !last {
+                    return invalid("an empty chunk");
+                }
+                Ok(())
             }
             ToPhone::Asks { asks } => {
                 if asks.len() > MAX_ASKS {

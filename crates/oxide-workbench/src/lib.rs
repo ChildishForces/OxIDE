@@ -51,6 +51,7 @@ mod commit_message;
 mod commit_view;
 mod commit_warnings;
 mod companion;
+mod companion_preview;
 mod completion;
 pub mod components;
 pub mod components_page;
@@ -18533,6 +18534,21 @@ impl Workbench {
         self.preview_waits
             .push((call, generation, std::time::Instant::now()));
         self.run_preview_waits(tree);
+    }
+
+    /// The Preview tool window (D-352): its file's editor if it's open, its
+    /// session running while it shows.
+    fn sync_preview(&mut self, tree: &mut WidgetTree, wake: Option<&live_preview::Wake>) {
+        let Some(file) = self.preview_panel.file().map(Path::to_path_buf) else {
+            return;
+        };
+        let editor = std::iter::once(&self.editors)
+            .chain(self.other_groups.iter())
+            .find_map(|g| g.position(&file).map(|i| g.docs[i].editor));
+        let shown = self
+            .find_tool_window(&Self::preview_action())
+            .is_some_and(|(a, w)| self.tool_shown(tree, a, w));
+        self.preview_panel.sync(tree, editor, shown, wake);
     }
 
     /// The agents' tool calls waiting on the preview, answered once it
@@ -38507,17 +38523,8 @@ impl WindowDelegate for Workbench {
             self.analysis
                 .set_local(tree, editor, "shader preview", found);
         }
-        // The Preview tool window (D-352): its file's editor if it's open,
-        // its session running while it shows.
-        if let Some(file) = self.preview_panel.file().map(Path::to_path_buf) {
-            let editor = std::iter::once(&self.editors)
-                .chain(self.other_groups.iter())
-                .find_map(|g| g.position(&file).map(|i| g.docs[i].editor));
-            let shown = self
-                .find_tool_window(&Self::preview_action())
-                .is_some_and(|(a, w)| self.tool_shown(tree, a, w));
-            self.preview_panel.sync(tree, editor, shown, wake.as_ref());
-        }
+        self.sync_preview(tree, wake.as_ref());
+        self.tell_phones_preview();
         self.editors.sync_modified(tree);
         step.done("editors.sync_modified");
         for g in &mut self.other_groups {
@@ -38793,6 +38800,16 @@ impl WindowDelegate for Workbench {
             );
         }
         self.run_tool_waits(tree);
+        // A preview an agent or a phone waits on goes on without a frame.
+        if !self.preview_waits.is_empty() || companion::previews_watched() {
+            let wake: Option<live_preview::Wake> = self
+                .waker
+                .clone()
+                .map(|w| std::sync::Arc::new(move || w.wake()) as live_preview::Wake);
+            self.sync_preview(tree, wake.as_ref());
+            self.run_preview_waits(tree);
+            self.tell_phones_preview();
+        }
         // What that asks, to phones now: a locked Mac draws no frame.
         self.tell_phones_asks(tree);
         self.run_registry();

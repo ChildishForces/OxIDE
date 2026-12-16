@@ -205,6 +205,8 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("inlineBrowse", "crates/oxide-ui/icons/inlineBrowse.svg"),
     ("lock", "crates/oxide-ui/icons/lock.svg"),
+    ("preview", "crates/oxide-ui/icons/preview.svg"),
+    ("refresh", "crates/oxide-ui/icons/refresh.svg"),
     ("queued", "crates/oxide-ui/icons/queued.svg"),
     ("runStop", "crates/oxide-ui/icons/runStop.svg"),
     ("shell", "crates/oxide-ui/icons/shell.svg"),

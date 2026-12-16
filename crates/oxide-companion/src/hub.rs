@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    Ask, ByeReason, ChoiceKind, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
-    SessionSummary, ToMac, ToPhone, Validate,
+    Ask, ByeReason, ChoiceKind, Entry, EntryBody, MAX_CHUNK, Preview, ProjectSummary, Refusal,
+    Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -76,6 +76,9 @@ pub(crate) struct Conn {
     projects: Vec<ProjectSummary>,
     /// The asks it was last sent (none until some are).
     asks: Vec<Ask>,
+    /// The previews it was last sent, likewise, and whether it shows one.
+    previews: Vec<Preview>,
+    watching: bool,
     /// Sessions open, and whether their transcript has been sent.
     open: HashMap<SessionRef, bool>,
     nonces: Vec<([u8; 16], Instant)>,
@@ -136,6 +139,11 @@ pub(crate) struct State {
     last_device: Instant,
     /// What OxIDE is asking, oldest first.
     asks: Vec<Ask>,
+    /// What the projects' Preview windows show, their pictures by id, and
+    /// whether some phone shows one.
+    previews: Vec<Preview>,
+    pictures: HashMap<u64, Arc<[u8]>>,
+    watched: bool,
 }
 
 impl State {
@@ -199,6 +207,41 @@ impl State {
             .take(oxide_companion_proto::msg::MAX_ASKS)
             .cloned()
             .collect()
+    }
+
+    fn visible_previews(&self, dev: &Device) -> Vec<Preview> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.previews
+            .iter()
+            .filter(|p| dev.projects.allows(&p.project))
+            .take(oxide_companion_proto::msg::MAX_PREVIEWS)
+            .cloned()
+            .collect()
+    }
+
+    /// Every following connection whose previews changed is sent them.
+    fn send_previews(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_previews(dev);
+            if seen != c.previews {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.previews = seen.clone();
+                c.push(Input::Send(ToPhone::Previews { previews: seen }));
+            }
+        }
     }
 
     /// Every following connection whose asks changed is sent them.
@@ -325,6 +368,9 @@ impl Hub {
                 acts: HashMap::new(),
                 last_device: Instant::now(),
                 asks: Vec::new(),
+                previews: Vec::new(),
+                pictures: HashMap::new(),
+                watched: false,
             }),
             events: Mutex::new(events),
             wake,
@@ -504,6 +550,8 @@ impl Hub {
                 subscribed: None,
                 projects: Vec::new(),
                 asks: Vec::new(),
+                previews: Vec::new(),
+                watching: false,
                 open: HashMap::new(),
                 nonces: Vec::new(),
                 messages: Bucket::new(
@@ -594,6 +642,7 @@ impl Hub {
                 why: PairingClosed::PhoneLeft,
             });
         }
+        self.watching_changed(&mut st);
         if !c.open.is_empty() {
             self.interest_changed(&mut st);
         }
@@ -789,6 +838,7 @@ impl Hub {
             if c.role != Role::Device(device) {
                 continue;
             }
+            c.watching &= dev.scopes.watch;
             let before = c.open.len();
             c.open.retain(|s, _| ids.contains(s));
             interest |= c.open.len() != before;
@@ -806,9 +856,11 @@ impl Hub {
             }
         }
         st.send_asks();
+        st.send_previews();
         if interest {
             self.interest_changed(&mut st);
         }
+        self.watching_changed(&mut st);
         drop(st);
         self.job(Job::Save);
         self.log(Record::new("scopes", &device, &dev.name, "changed"));
@@ -846,10 +898,12 @@ impl Hub {
                 c.subscribed = None;
                 interest |= !c.open.is_empty();
                 c.open.clear();
+                c.watching = false;
                 c.nonces.clear();
                 c.push(Input::Revoke);
             }
         }
+        self.watching_changed(st);
         if interest {
             self.interest_changed(st);
         }
@@ -920,6 +974,16 @@ impl Hub {
         }
     }
 
+    /// Says when the first phone starts showing a preview and the last
+    /// stops.
+    fn watching_changed(&self, st: &mut State) {
+        let on = st.conns.values().any(|c| c.watching);
+        if on != st.watched {
+            st.watched = on;
+            self.emit(Event::WatchingPreviews { on });
+        }
+    }
+
     fn interest_changed(&self, st: &mut State) {
         let set: HashSet<&SessionRef> = st.conns.values().flat_map(|c| c.open.keys()).collect();
         let mut list: Vec<SessionRef> = set.into_iter().cloned().collect();
@@ -964,6 +1028,21 @@ impl Hub {
                 }));
                 c.projects = seen;
             }
+        }
+    }
+
+    /// What the projects' Preview windows show, and their pictures.
+    pub(crate) fn set_previews(
+        &self,
+        mut previews: Vec<Preview>,
+        pictures: HashMap<u64, Arc<[u8]>>,
+    ) {
+        previews.retain(|p| p.validate().is_ok());
+        let mut st = lock(&self.state);
+        st.pictures = pictures;
+        if st.previews != previews {
+            st.previews = previews;
+            st.send_previews();
         }
     }
 
@@ -1118,6 +1197,7 @@ impl Hub {
                 let sessions = st.visible(&dev);
                 let projects = st.visible_projects(&dev);
                 let asks = st.visible_asks(&dev);
+                let previews = st.visible_previews(&dev);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 c.subscribed = Some(sessions.iter().map(|s| s.id.clone()).collect());
                 c.projects = projects.clone();
@@ -1128,6 +1208,40 @@ impl Hub {
                 if !asks.is_empty() || !c.asks.is_empty() {
                     c.asks = asks.clone();
                     out.push(Out::Msg(ToPhone::Asks { asks }));
+                }
+                if !previews.is_empty() || !c.previews.is_empty() {
+                    c.previews = previews.clone();
+                    out.push(Out::Msg(ToPhone::Previews { previews }));
+                }
+                Ok(out)
+            }
+            ToMac::WatchPreviews { on } => {
+                let c = st.conns.get_mut(&conn).expect("found above");
+                c.watching = on && dev.scopes.watch;
+                self.watching_changed(&mut st);
+                Ok(Vec::new())
+            }
+            ToMac::GetPicture { picture } => {
+                let data = st
+                    .visible_previews(&dev)
+                    .iter()
+                    .any(|p| p.picture.is_some_and(|p| p.id == picture))
+                    .then(|| st.pictures.get(&picture).cloned())
+                    .flatten()
+                    .unwrap_or_default();
+                // Cut up outside the lock.
+                drop(st);
+                let chunk = |data: &[u8], last| {
+                    Out::Msg(ToPhone::PictureChunk {
+                        picture,
+                        data: data.to_vec(),
+                        last,
+                    })
+                };
+                let mut out: Vec<Out> = data.chunks(MAX_CHUNK).map(|c| chunk(c, false)).collect();
+                match out.last_mut() {
+                    Some(Out::Msg(ToPhone::PictureChunk { last, .. })) => *last = true,
+                    _ => out.push(chunk(&[], true)),
                 }
                 Ok(out)
             }
@@ -1247,6 +1361,15 @@ impl Hub {
                 let button = if *allow { &a.allow } else { &a.refuse };
                 if button.is_none() {
                     return refuse(Refusal::NotAllowed {});
+                }
+            }
+            (None, act::ActKind::ChangePreview { project, file, .. }) => {
+                if !st
+                    .visible_previews(dev)
+                    .iter()
+                    .any(|p| p.project == *project && p.file == *file)
+                {
+                    return refuse(Refusal::UnknownRequest {});
                 }
             }
             (Some(s), kind) => {

@@ -11,6 +11,9 @@
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-answerAsk allow|refuse`: answers the first thing OxIDE asks (a run,
 //   a push), 4 s after it arrives.
+// - `-openPreview YES`: opens the first preview once the previews arrive.
+// - `-previewNumber N`: the Nth one (from 1) instead.
+// - `-changePreview device|light|refresh`: makes that change 4 s later.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
@@ -85,6 +88,28 @@ enum DebugLaunch {
         Task {
             try? await Task.sleep(for: .seconds(4))
             app.answer(ask, allow: how == "allow")
+        }
+    }
+
+    private static var previewOpened = false
+
+    /// `-openPreview YES`, `-changePreview WHAT`.
+    static func openPreviewIfAsked(_ app: AppModel, show: inout PreviewedProject?) {
+        let n = max(1, UserDefaults.standard.integer(forKey: "previewNumber"))
+        guard UserDefaults.standard.bool(forKey: "openPreview"), !previewOpened,
+            let first = app.previews.dropFirst(n - 1).first
+        else { return }
+        previewOpened = true
+        show = PreviewedProject(id: first.project)
+        guard let what = UserDefaults.standard.string(forKey: "changePreview") else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard let p = app.preview(of: first.project) else { return }
+            switch what {
+            case "device": if let d = p.devices.last { app.change(p, .device(device: d.id)) }
+            case "light": app.change(p, .appearance(dark: false))
+            default: app.change(p, .refresh)
+            }
         }
     }
 

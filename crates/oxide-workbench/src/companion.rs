@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, ProjectSummary, Refusal,
-    Scopes, SessionRef, SessionSummary,
+    AgentChoice, Ask, AskDetail, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, Preview, ProjectSummary,
+    Refusal, Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
@@ -150,6 +150,8 @@ struct Win {
     sessions: Vec<SessionSummary>,
     /// What it's asking before it does something for an agent.
     asks: Vec<Ask>,
+    /// What its Preview window shows, and its picture.
+    preview: Option<(Preview, Option<Arc<[u8]>>)>,
 }
 
 /// An act for a window: its ticket, the device's name and scopes.
@@ -178,6 +180,7 @@ struct Bridge {
     published: Vec<SessionSummary>,
     published_projects: Vec<ProjectSummary>,
     published_asks: Vec<Ask>,
+    published_previews: Vec<Preview>,
     interest: Vec<SessionRef>,
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
@@ -202,6 +205,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static VERSION: AtomicU64 = AtomicU64::new(0);
 /// A companion is running (checked each frame without a lock).
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Some phone is showing a preview.
+static WATCHED: AtomicBool = AtomicBool::new(false);
 
 fn bridge() -> MutexGuard<'static, Bridge> {
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
@@ -260,6 +265,7 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         summary: None,
         sessions: Vec::new(),
         asks: Vec::new(),
+        preview: None,
     });
     Registration(key)
 }
@@ -293,6 +299,45 @@ fn republish(b: &mut Bridge) {
         }
         b.published_asks = asks;
     }
+    let previews = previews(b);
+    if previews != b.published_previews {
+        if let Some(c) = &b.companion {
+            c.set_previews(previews.clone(), pictures(b));
+        }
+        b.published_previews = previews;
+    }
+}
+
+/// What every window's Preview window shows, and the pictures of it.
+fn previews(b: &Bridge) -> Vec<Preview> {
+    b.windows
+        .iter()
+        .filter_map(|w| Some(w.preview.as_ref()?.0.clone()))
+        .collect()
+}
+
+fn pictures(b: &Bridge) -> HashMap<u64, Arc<[u8]>> {
+    b.windows
+        .iter()
+        .filter_map(|w| {
+            let (p, bytes) = w.preview.as_ref()?;
+            Some((p.picture?.id, bytes.clone()?))
+        })
+        .collect()
+}
+
+/// What window `key`'s Preview window shows now, to phones.
+pub(crate) fn publish_preview(key: u64, preview: Option<(Preview, Option<Arc<[u8]>>)>) {
+    let mut b = bridge();
+    if let Some(w) = b.windows.iter_mut().find(|w| w.key == key) {
+        w.preview = preview;
+        republish(&mut b);
+    }
+}
+
+/// Some phone is showing a preview (checked each wake without a lock).
+pub(crate) fn previews_watched() -> bool {
+    WATCHED.load(Ordering::SeqCst)
 }
 
 /// The companion's events, sorted: acts to their windows, the rest to
@@ -331,6 +376,7 @@ fn pump(b: &mut Bridge) {
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
+            Event::WatchingPreviews { on } => WATCHED.store(on, Ordering::SeqCst),
             Event::TranscriptWanted { session } => {
                 if !b.wanted.contains(&session) {
                     b.wanted.push(session);
@@ -374,6 +420,7 @@ fn pump(b: &mut Bridge) {
                 );
                 let old = b.companion.take();
                 RUNNING.store(false, Ordering::SeqCst);
+                WATCHED.store(false, Ordering::SeqCst);
                 b.connected.clear();
                 stop_later(old);
             }
@@ -426,6 +473,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                 let (target, old) = {
                     let mut b = bridge();
                     RUNNING.store(false, Ordering::SeqCst);
+                    WATCHED.store(false, Ordering::SeqCst);
                     b.connected.clear();
                     (b.want.clone(), b.companion.take())
                 };
@@ -443,6 +491,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         c.set_projects(b.published_projects.clone());
                         c.set_sessions(b.published.clone());
                         c.set_asks(b.published_asks.clone());
+                        c.set_previews(b.published_previews.clone(), pictures(&b));
                         b.devices = c.devices();
                         b.companion = Some(c);
                         RUNNING.store(true, Ordering::SeqCst);
@@ -488,7 +537,7 @@ fn start(want: &Want, mac_name: Option<String>) -> Result<Companion, String> {
 
 /// A name a phone accepts: no control characters, at most
 /// [`MAX_NAME`] characters, never empty.
-fn name_for_phones(s: &str) -> String {
+pub(crate) fn name_for_phones(s: &str) -> String {
     let clean: String = s
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
@@ -560,11 +609,20 @@ pub struct Link {
     devices: Option<DevicesDialog>,
     /// What was last given of what this window asks.
     asks: Vec<Ask>,
+    /// What phones are shown of its Preview window.
+    pub(crate) preview: crate::companion_preview::PhonePreview,
     /// What was last given of this window's project.
     project: Option<ProjectSummary>,
     /// Sessions phones started, until their agent opens them: the act's
     /// ticket, the chat, and when it was asked.
     starting: Vec<(u64, WidgetId, Instant)>,
+}
+
+impl Link {
+    /// This window's key in the bridge, once it's registered.
+    pub(crate) fn key(&self) -> Option<u64> {
+        self.reg.as_ref().map(|r| r.0)
+    }
 }
 
 impl Drop for Link {
@@ -687,6 +745,7 @@ impl Workbench {
                 self.companion.transcripts.clear();
             }
             self.companion.asks.clear();
+            self.companion.preview = Default::default();
             // Their phone was told the connection closed.
             self.companion.starting.clear();
             self.companion.project = None;
@@ -819,6 +878,9 @@ impl Workbench {
                     self.run_tool_waits(tree);
                 }
                 Applied::Now(r)
+            }
+            (None, ActKind::ChangePreview { file, change, .. }) => {
+                Applied::Now(self.change_phone_preview(tree, file, change, &a.scopes))
             }
             (None, _) => Applied::Now(Err(Refusal::UnknownSession {})),
         }
@@ -1456,9 +1518,12 @@ fn fit(mut a: Ask) -> Ask {
 fn for_window(a: &ActIn, sessions: &[SessionSummary], project: &str) -> bool {
     match (&a.act.session, &a.act.kind) {
         (Some(s), _) => sessions.iter().any(|x| x.id == *s),
-        (None, ActKind::NewSession { project: p, .. } | ActKind::AnswerAsk { project: p, .. }) => {
-            p == project
-        }
+        (
+            None,
+            ActKind::NewSession { project: p, .. }
+            | ActKind::AnswerAsk { project: p, .. }
+            | ActKind::ChangePreview { project: p, .. },
+        ) => p == project,
         _ => false,
     }
 }

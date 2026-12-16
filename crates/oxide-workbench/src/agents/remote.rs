@@ -73,7 +73,7 @@ fn request_id(v: &Value) -> String {
 }
 
 /// `s` cut to at most `max` bytes, at a character boundary.
-pub(super) fn cut(s: &str, max: usize) -> String {
+pub(crate) fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -616,7 +616,9 @@ impl Agents {
                 format!("Mode set to {name} from {device}")
             }
             // The workbench's (it has the tree, and its dialogs).
-            ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } => {
+            ActKind::NewSession { .. }
+            | ActKind::AnswerAsk { .. }
+            | ActKind::ChangePreview { .. } => {
                 return Err(Refusal::Failed {
                     message: "Not a session's act.".into(),
                 });

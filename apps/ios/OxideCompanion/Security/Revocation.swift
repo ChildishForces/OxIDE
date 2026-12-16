@@ -114,6 +114,8 @@ private final class AcknowledgingListener: ConnectionListener, @unchecked Sendab
     init(mac: String) { self.mac = mac }
     func projects(projects: [ProjectSummary]) {}
     func asks(asks: [Ask]) {}
+    func previews(previews: [Preview]) {}
+    func picture(id: UInt64, data: Data) {}
     func sessions(sessions: [SessionSummary]) {}
     func sessionChanged(summary: SessionSummary) {}
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {}

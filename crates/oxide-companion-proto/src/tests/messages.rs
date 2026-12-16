@@ -10,6 +10,67 @@ pub(crate) fn session() -> SessionRef {
     }
 }
 
+pub(crate) fn preview() -> Preview {
+    Preview {
+        project: "p1".into(),
+        project_name: "app".into(),
+        file: "src/Card.view".into(),
+        previews: vec!["Card".into(), "Card, long".into()],
+        selected: 1,
+        devices: vec![PreviewDevice {
+            id: "sim:1".into(),
+            name: "A Phone".into(),
+        }],
+        device: None,
+        dark: true,
+        state: PreviewState::Failed {
+            message: "error: no".into(),
+        },
+        picture: Some(PreviewPicture {
+            id: 7,
+            width: 10,
+            height: 20,
+            size: 3,
+        }),
+    }
+}
+
+#[test]
+fn previews_are_bounded() {
+    let fails = |f: &dyn Fn(&mut Preview)| {
+        let mut p = preview();
+        f(&mut p);
+        assert!(p.validate().is_err());
+    };
+    assert!(preview().validate().is_ok());
+    fails(&|p| p.picture.as_mut().unwrap().size = MAX_PICTURE + 1);
+    fails(&|p| p.picture.as_mut().unwrap().size = 0);
+    fails(&|p| p.previews = vec!["x".into(); MAX_PREVIEW_NAMES + 1]);
+    fails(&|p| p.previews[0] = "a\u{202E}b".into());
+    fails(&|p| {
+        p.state = PreviewState::Failed {
+            message: "x".repeat(MAX_PREVIEW_ERROR + 1),
+        }
+    });
+    // The longest list fits a frame.
+    let mut big = preview();
+    big.previews = vec!["\u{1F4F1}".repeat(MAX_NAME); MAX_PREVIEW_NAMES];
+    big.state = PreviewState::Failed {
+        message: "\"".repeat(MAX_PREVIEW_ERROR),
+    };
+    let m = ToPhone::Previews {
+        previews: vec![big; MAX_PREVIEWS],
+    };
+    assert!(m.validate().is_ok());
+    assert!(encode(&m).is_ok());
+    let empty = ToPhone::PictureChunk {
+        picture: 1,
+        data: Vec::new(),
+        last: false,
+    };
+    assert!(empty.validate().is_err());
+}
+
 pub(crate) fn ask() -> Ask {
     Ask {
         id: "a1".into(),
@@ -214,6 +275,8 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             upload: 1,
             data: vec![1, 2, 3],
         },
+        ToMac::WatchPreviews { on: true },
+        ToMac::GetPicture { picture: 7 },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![
@@ -239,6 +302,19 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             sessions: vec![summary.clone()],
         },
         ToPhone::Asks { asks: vec![ask()] },
+        ToPhone::Previews {
+            previews: vec![preview()],
+        },
+        ToPhone::PictureChunk {
+            picture: 7,
+            data: vec![1, 2, 3],
+            last: false,
+        },
+        ToPhone::PictureChunk {
+            picture: 8,
+            data: Vec::new(),
+            last: true,
+        },
         ToPhone::SessionChanged { summary },
         ToPhone::Transcript {
             session: session(),

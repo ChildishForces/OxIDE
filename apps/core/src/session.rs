@@ -9,7 +9,7 @@
 //! signed on a thread of its own, since the act key waits for the user's
 //! biometrics, so the transcript keeps arriving meanwhile.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use oxide_companion_proto::PROTOCOL;
 use oxide_companion_proto::act::{self as pa, Act, SignedAct};
 use oxide_companion_proto::msg::{
-    ByeReason as PByeReason, SessionRef as PSessionRef, ToMac, ToPhone,
+    ByeReason as PByeReason, MAX_PICTURE, SessionRef as PSessionRef, ToMac, ToPhone,
 };
 use oxide_companion_proto::tls::P256Key;
 
@@ -40,6 +40,11 @@ pub trait ConnectionListener: Send + Sync {
     /// What OxIDE is asking before it does something for an agent, oldest
     /// first: the whole list whenever it changes (none until then).
     fn asks(&self, asks: Vec<Ask>);
+    /// What the projects' Preview windows show: the whole list whenever it
+    /// changes (none until then).
+    fn previews(&self, previews: Vec<Preview>);
+    /// A picture asked for with `get_picture`, whole (PNG or JPEG).
+    fn picture(&self, id: u64, data: Vec<u8>);
     /// The sessions this device may see (after `list_sessions`).
     fn sessions(&self, sessions: Vec<SessionSummary>);
     /// A session added or changed.
@@ -161,6 +166,18 @@ impl Connection {
         }));
     }
 
+    /// Whether the app is showing a preview: the Mac makes their pictures
+    /// only meanwhile.
+    pub fn watch_previews(&self, on: bool) {
+        let _ = self.tx.send(Input::Send(ToMac::WatchPreviews { on }));
+    }
+
+    /// Asks for a preview's picture (`ConnectionListener::picture`; nothing
+    /// comes if a newer one has taken its place).
+    pub fn get_picture(&self, id: u64) {
+        let _ = self.tx.send(Input::Send(ToMac::GetPicture { picture: id }));
+    }
+
     /// Asks the Mac to do something: requests a nonce, has the act key
     /// sign (the owner's biometrics), sends it. Returns the act's id; how
     /// it ended comes to `ConnectionListener::act_result`. `session` is
@@ -280,6 +297,7 @@ impl Connection {
             signing: HashSet::new(),
             sent: HashSet::new(),
             paging: HashSet::new(),
+            pictures: HashMap::new(),
             ping: 0,
             pong_due: None,
             quiet_since: Instant::now(),
@@ -349,6 +367,8 @@ struct Owner {
     sent: HashSet<u64>,
     /// Sessions whose transcript pages are arriving.
     paging: HashSet<PSessionRef>,
+    /// Pictures arriving, by id.
+    pictures: HashMap<u64, Vec<u8>>,
     ping: u64,
     pong_due: Option<Instant>,
     quiet_since: Instant,
@@ -552,6 +572,26 @@ impl Owner {
             ToPhone::Asks { asks } => self
                 .listener
                 .asks(asks.into_iter().map(Into::into).collect()),
+            ToPhone::Previews { previews } => self
+                .listener
+                .previews(previews.into_iter().map(Into::into).collect()),
+            ToPhone::PictureChunk {
+                picture,
+                data,
+                last,
+            } => {
+                let held: usize = self.pictures.values().map(Vec::len).sum();
+                if (held + data.len()) as u64 > 2 * MAX_PICTURE {
+                    return Err(protocol("more of a picture than it may send"));
+                }
+                self.pictures.entry(picture).or_default().extend(data);
+                if last
+                    && let Some(whole) = self.pictures.remove(&picture)
+                    && !whole.is_empty()
+                {
+                    self.listener.picture(picture, whole);
+                }
+            }
             ToPhone::Sessions { sessions } => self
                 .listener
                 .sessions(sessions.into_iter().map(Into::into).collect()),

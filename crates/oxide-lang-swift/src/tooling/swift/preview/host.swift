@@ -20,9 +20,11 @@
 //   {"cmd":"scroll","x":1,"y":2,"dx":0,"dy":-3}
 //   {"cmd":"key","key":"Enter","text":"\r","mods":0}   {"cmd":"text","text":"é"}
 //   {"cmd":"focus","on":true}   (OxIDE's canvas has the keyboard focus)
+//   {"cmd":"picture"}   (its layer shown: draw a picture of it, for a phone)
 // stdout: a JSON line, and for a frame its RGBA bytes right after:
 //   {"event":"frame","w":264,"h":252,"scale":2,"staged":false,"bytes":266112}
 //   (`staged`: the frame is the pane's room with the window in it, D-1067)
+//   {"event":"picture",…}   (as a frame, for `picture`)
 //   {"event":"layer","context":123456,"w":264,"h":252}   (points; again when it resizes)
 // With its layer shown, the window is the pane's room (`"canvas":{"w","h"}`
 // in `load`, then `{"cmd":"canvas","w":…,"h":…}`, D-348) and SwiftUI
@@ -582,12 +584,32 @@ final class Host {
         // In its window (D-1067): the whole room, the window's shadow and
         // resize corner with it.
         let shown = stage != nil ? (window.contentView ?? v) : v
+        guard let (w, h, bytes) = draw(shown), bytes != last else { return }
+        last = bytes
+        let scale = Double(w) / Double(shown.bounds.width)
+        send(["event": "frame", "w": w, "h": h, "scale": scale, "staged": stage != nil,
+              "bytes": bytes.count], Data(bytes))
+    }
+
+    /// A picture of what shows as a layer (for a phone), once a change just
+    /// made has been drawn. The layer stays the system's.
+    func picture() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            MainActor.assumeIsolated {
+                guard let v = self.stage ?? self.view, let (w, h, bytes) = self.draw(v) else { return }
+                self.send(["event": "picture", "w": w, "h": h, "bytes": bytes.count], Data(bytes))
+            }
+        }
+    }
+
+    /// `shown` drawn into a bitmap: its size in pixels and RGBA bytes.
+    func draw(_ shown: NSView) -> (Int, Int, [UInt8])? {
         let bounds = shown.bounds
         guard bounds.width >= 1, bounds.height >= 1,
-              let rep = shown.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+              let rep = shown.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
         shown.cacheDisplay(in: bounds, to: rep)
         drawFocusRing(in: shown, rep: rep)
-        guard let cg = rep.cgImage else { return }
+        guard let cg = rep.cgImage else { return nil }
         let w = cg.width, h = cg.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let drawn = bytes.withUnsafeMutableBytes { buf -> Bool in
@@ -598,11 +620,7 @@ final class Host {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn, bytes != last else { return }
-        last = bytes
-        let scale = Double(w) / Double(bounds.width)
-        send(["event": "frame", "w": w, "h": h, "scale": scale, "staged": stage != nil,
-              "bytes": bytes.count], Data(bytes))
+        return drawn ? (w, h, bytes) : nil
     }
 
     /// Should the layer leave the context anyway (the view's layer replaced),
@@ -837,6 +855,7 @@ final class Host {
                 burst()
                 render()
             }
+        case "picture": picture()
         case "mouse": mouse(c)
         case "scroll": scroll(c)
         case "key": key(c)
