@@ -19,12 +19,7 @@ struct EntryView: View {
 
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-            if let actor {
-                Text(actor)
-                    .font(Oxide.smallBold)
-                    .foregroundStyle(Oxide.text)
-                    .padding(.top, 6)
-            }
+            if let actor { ActorLabel(name: actor) }
             content
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -43,8 +38,8 @@ struct EntryView: View {
             MarkdownText(markdown: markdown)
         case .thought(let text):
             ThoughtLine(text: text)
-        case .tool(let title, let status, let detail):
-            ToolLine(title: title, status: status, detail: detail)
+        case .tool(let title, let tool, let status, let detail):
+            ToolLine(title: title, tool: tool, status: status, detail: detail)
         case .diff(let path, let patch, let truncated):
             DiffView(path: path, patch: patch, truncated: truncated)
         case .permission(let request, let title, let options, let answered):
@@ -62,6 +57,18 @@ struct EntryView: View {
         case .notice(let text):
             Note(text: text)
         }
+    }
+}
+
+/// Who speaks from here on, over their part of the turn.
+struct ActorLabel: View {
+    let name: String
+
+    var body: some View {
+        Text(name)
+            .font(Oxide.smallBold)
+            .foregroundStyle(Oxide.text)
+            .padding(.top, 6)
     }
 }
 
@@ -102,14 +109,19 @@ struct FoldLine<Label: View, Content: View>: View {
     let status: String?
     let opens: Bool
     var running = false
+    /// Whether it's open, where that's kept outside the line (a run of
+    /// steps, which changes while it's open); nil keeps it here.
+    var opened: Binding<Bool>? = nil
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
-    @State private var open = false
+    @State private var openHere = false
 
     var body: some View {
+        let isOpen = opened ?? $openHere
+        let open = isOpen.wrappedValue
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                if opens { withAnimation(.snappy(duration: 0.2)) { open.toggle() } }
+                if opens { withAnimation(.snappy(duration: 0.2)) { isOpen.wrappedValue.toggle() } }
             } label: {
                 HStack(spacing: 8) {
                     OxideIcon(open ? "chevronDown" : "chevronRight", size: 14)
@@ -128,6 +140,7 @@ struct FoldLine<Label: View, Content: View>: View {
             }
             .buttonStyle(.plain)
             .disabled(!opens)
+            .accessibilityValue(opens ? (open ? "Expanded" : "Collapsed") : "")
             if open {
                 HStack(alignment: .top, spacing: 11) {
                     Rectangle().fill(Oxide.fill).frame(width: 1)
@@ -158,13 +171,14 @@ struct ThoughtLine: View {
 /// ends; it shimmers while it runs. Opened, what it printed.
 struct ToolLine: View {
     let title: String
+    let tool: ToolKind
     let status: ToolStatus
     let detail: String?
 
     var body: some View {
         let opens = !(detail ?? "").isEmpty
         FoldLine(
-            icon: Self.icon(title), status: Self.status(status), opens: opens,
+            icon: Self.icon(tool), status: Self.status(status), opens: opens,
             running: status == .running
         ) {
             Text(title).foregroundStyle(Oxide.textLabel)
@@ -173,20 +187,16 @@ struct ToolLine: View {
         }
     }
 
-    /// The desktop picks the icon by the call's kind (`kind_icon`), which
-    /// the protocol doesn't carry yet; until it does, the title's first word
-    /// stands in for it.
-    static func icon(_ title: String) -> String {
-        let word = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
-        switch word {
-        case "read", "view", "cat", "list", "ls": return "docRead"
-        case "edit", "edited", "write", "wrote", "create", "created", "delete", "deleted", "move", "moved",
-            "update", "updated", "multiedit":
-            return "docEdit"
-        case "search", "grep", "find", "glob": return "generalSearch"
-        case "run", "ran", "bash", "execute", "terminal", "$": return "shell"
-        case "fetch", "webfetch", "websearch", "open": return "inlineBrowse"
-        default: return title.hasPrefix("`") ? "shell" : "config"
+    /// The call's kind's icon, as the desktop's (`kind_icon`).
+    static func icon(_ tool: ToolKind) -> String {
+        switch tool {
+        case .read: "docRead"
+        case .edit: "docEdit"
+        case .search: "generalSearch"
+        case .execute: "shell"
+        case .fetch: "inlineBrowse"
+        case .subagent: "toolWindowAgents"
+        case .think, .other: "config"
         }
     }
 
@@ -195,6 +205,70 @@ struct ToolLine: View {
         case .done: "testPassed"
         case .failed: "testError"
         case .pending, .running: nil
+        }
+    }
+}
+
+/// Two or more steps in a row, as the transcript folds them: which, and
+/// what they did.
+struct StepsRun: Equatable {
+    var entries: [Entry]
+    let summary: String
+    var actor: String?
+    /// It's the transcript's end, so the steps are going on while the
+    /// agent works.
+    let last: Bool
+}
+
+/// The runs of steps that are open, by their first entry: a run's row is
+/// made again as steps join it and as it scrolls away, and stays open.
+@Observable
+final class OpenRuns {
+    var ids: Set<UInt64> = []
+}
+
+/// A run of steps (the desktop's `Row::Run`): one line saying what they
+/// did, "Ran 3 commands · Read 2 files", which shimmers with what's going
+/// on now while the agent works; opened, a line each.
+struct StepsView: View {
+    let run: StepsRun
+    let session: SessionRef
+    let open: OpenRuns
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let id = run.entries[0].id
+        let working = run.last && app.summary(session)?.state == .working
+        let now = working ? current : nil
+        VStack(alignment: .leading, spacing: 4) {
+            if let actor = run.actor { ActorLabel(name: actor) }
+            FoldLine(
+                icon: nil, status: nil, opens: true, running: working,
+                opened: Binding {
+                    open.ids.contains(id)
+                } set: {
+                    if $0 { open.ids.insert(id) } else { open.ids.remove(id) }
+                }
+            ) {
+                HStack(spacing: 8) {
+                    Text(run.summary).foregroundStyle(Oxide.textMuted).layoutPriority(1)
+                    if let now { Text(now).foregroundStyle(Oxide.textSubtle) }
+                }
+            } content: {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(run.entries, id: \.id) { EntryView(entry: $0, session: session) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What the last step is doing, while it's going on.
+    private var current: String? {
+        switch run.entries.last?.body {
+        case .thought: "Thinking"
+        case .tool(let title, _, .running, _), .tool(let title, _, .pending, _): title
+        default: nil
         }
     }
 }

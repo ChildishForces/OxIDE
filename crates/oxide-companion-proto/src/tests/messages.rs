@@ -42,6 +42,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             id: 4,
             body: EntryBody::Tool {
                 title: "Run tests".into(),
+                tool: ToolKind::Execute,
                 status: ToolStatus::Running,
                 detail: Some("ok".into()),
             },
@@ -517,7 +518,7 @@ fn what_is_read_writes_back_within_a_frame() {
     let entry = |id: usize, text: &str| {
         format!(r#"{{"id":{id},"body":{{"kind":"user","text":"{text}"}}}}"#)
     };
-    let tool = r#"{"id":4,"body":{"kind":"tool","title":"t","status":"done"}}"#;
+    let tool = r#"{"id":4,"body":{"kind":"tool","title":"t","tool":"read","status":"done"}}"#;
     let full = "x".repeat(MAX_TEXT);
     let frame = |filler: usize| {
         format!(
