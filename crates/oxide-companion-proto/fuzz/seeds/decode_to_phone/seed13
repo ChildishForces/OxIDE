@@ -1,0 +1,1 @@
+{"type":"asks","asks":[{"id":"a1","project":"p1","project_name":"app","session":{"project":"p1","session":"s1"},"title":"Run?","text":"x","details":[{"label":"Command","text":"make"}],"allow":"Run","refuse":"Cancel"}]}

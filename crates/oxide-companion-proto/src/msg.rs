@@ -26,6 +26,13 @@ pub const MAX_TEXT: usize = 256 * 1024;
 pub const MAX_PATCH: usize = 512 * 1024;
 /// Items in any one list at most (entries in a page, sessions, options).
 pub const MAX_ITEMS: usize = 4096;
+/// What OxIDE asks before doing something for an agent at most, at once.
+/// With [`MAX_ASK`] each, the list fits a frame however it's escaped in
+/// practice.
+pub const MAX_ASKS: usize = 8;
+/// An ask's texts together at most, in bytes. A longer one isn't cut: what
+/// would run must be shown whole, so it can only be answered on the Mac.
+pub const MAX_ASK: usize = 32 << 10;
 /// A picture or video sent from the phone at most: 100 MiB.
 pub const MAX_MEDIA: u64 = 100 << 20;
 /// An upload's chunk at most: 512 KiB, under 700 KiB of a frame in
@@ -126,6 +133,12 @@ pub enum ToPhone {
     Projects {
         projects: Vec<ProjectSummary>,
     },
+    /// What OxIDE is asking before it does something for an agent or an
+    /// MCP client ([`Ask`]), oldest first: the whole list whenever it
+    /// changes. None are waiting until one is sent.
+    Asks {
+        asks: Vec<Ask>,
+    },
     Sessions {
         sessions: Vec<SessionSummary>,
     },
@@ -221,6 +234,54 @@ pub struct ProjectSummary {
 pub struct AgentChoice {
     pub id: String,
     pub name: String,
+}
+
+/// A dialog OxIDE shows before it does something for an agent or an MCP
+/// client (run a command, build, push), or while it can't yet (Safe Mode):
+/// answered with [`crate::act::ActKind::AnswerAsk`]. What an id asks never
+/// changes, so an answer signed for it is for what was shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    pub id: String,
+    /// The project it's in, and its name.
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent asked; `None` when it isn't known (an MCP
+    /// client of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRef>,
+    pub title: String,
+    /// Who wants what.
+    pub text: String,
+    /// What would be done, every character visible: each part's label and
+    /// text ("Command", "cargo test").
+    pub details: Vec<AskDetail>,
+    /// The buttons that allow and refuse it; `None`: not from a phone, it
+    /// waits for an answer on the Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskDetail {
+    pub label: String,
+    pub text: String,
+}
+
+impl Ask {
+    /// Its texts' length in bytes, for [`MAX_ASK`].
+    pub fn size(&self) -> usize {
+        self.text.len()
+            + self
+                .details
+                .iter()
+                .map(|d| d.label.len() + d.text.len())
+                .sum::<usize>()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -535,6 +596,31 @@ impl Validate for ProjectSummary {
     }
 }
 
+impl Validate for Ask {
+    fn validate(&self) -> Result<(), Error> {
+        check_id(&self.id, "ask id")?;
+        check_id(&self.project, "project id")?;
+        check_name(&self.project_name, "project name")?;
+        if let Some(s) = &self.session {
+            s.validate()?;
+        }
+        check_text(&self.title, MAX_TITLE, "ask title")?;
+        check_text(&self.text, MAX_ASK, "ask")?;
+        check_len(&self.details, "ask's details")?;
+        for d in &self.details {
+            check_text(&d.label, MAX_TITLE, "detail's label")?;
+            check_text(&d.text, MAX_ASK, "detail")?;
+        }
+        if self.size() > MAX_ASK {
+            return invalid("ask's size");
+        }
+        for b in [&self.allow, &self.refuse].into_iter().flatten() {
+            check_name(b, "ask's button")?;
+        }
+        Ok(())
+    }
+}
+
 impl Validate for SessionSummary {
     fn validate(&self) -> Result<(), Error> {
         self.id.validate()?;
@@ -680,6 +766,12 @@ impl Validate for ToPhone {
             ToPhone::Sessions { sessions } => {
                 check_len(sessions, "sessions")?;
                 sessions.iter().try_for_each(Validate::validate)
+            }
+            ToPhone::Asks { asks } => {
+                if asks.len() > MAX_ASKS {
+                    return invalid("asks");
+                }
+                asks.iter().try_for_each(Validate::validate)
             }
             ToPhone::SessionChanged { summary } => summary.validate(),
             ToPhone::Transcript {

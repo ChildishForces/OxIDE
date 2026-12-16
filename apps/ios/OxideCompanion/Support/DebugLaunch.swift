@@ -9,6 +9,8 @@
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
+// - `-answerAsk allow|refuse`: answers the first thing OxIDE asks (a run,
+//   a push), 4 s after it arrives.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
@@ -68,6 +70,20 @@ enum DebugLaunch {
                     label: first.name)
                 return
             }
+        }
+    }
+
+    private static var askAnswered = false
+
+    /// `-answerAsk allow|refuse`: taps the first ask's button.
+    static func answerAskIfAsked(_ app: AppModel) {
+        guard let how = UserDefaults.standard.string(forKey: "answerAsk"), !askAnswered,
+            let ask = app.asks.first(where: { $0.allow != nil })
+        else { return }
+        askAnswered = true
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            app.answer(ask, allow: how == "allow")
         }
     }
 

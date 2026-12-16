@@ -121,6 +121,7 @@ impl PairingListener for Codes {
 #[derive(Debug, Clone, PartialEq)]
 enum Heard {
     Projects(Vec<ProjectSummary>),
+    Asks(Vec<Ask>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -139,6 +140,9 @@ struct Ears {
 impl ConnectionListener for Ears {
     fn projects(&self, projects: Vec<ProjectSummary>) {
         self.hear(Heard::Projects(projects));
+    }
+    fn asks(&self, asks: Vec<Ask>) {
+        self.hear(Heard::Asks(asks));
     }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
@@ -892,4 +896,57 @@ fn fingerprints_read_in_groups() {
         format_fingerprint(vec![0xAB, 0xCD, 0x01, 0x02, 0x03]),
         "ABCD 0102 03"
     );
+}
+
+#[test]
+fn an_ask_arrives_whole_and_its_answer_reaches_the_mac() {
+    let mac = Mac::start(quick());
+    mac.c.set_asks(vec![pm::Ask {
+        id: "a1".into(),
+        project: "p".into(),
+        project_name: "Project p".into(),
+        session: None,
+        title: "Run?".into(),
+        text: "An MCP client wants to run:".into(),
+        details: vec![pm::AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: Some("Cancel".into()),
+    }]);
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let asks = hear(&rx, |h| match h {
+        Heard::Asks(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].details[0].text, "make test");
+    assert_eq!(asks[0].allow.as_deref(), Some("Run"));
+    let id = c.act(
+        None,
+        ActKind::AnswerAsk {
+            project: asks[0].project.clone(),
+            ask: asks[0].id.clone(),
+            allow: true,
+        },
+    );
+    let ticket = mac.expect("act", |e| match e {
+        Event::Act { ticket, act, .. } => {
+            assert!(matches!(
+                &act.kind,
+                oxide_companion::proto::act::ActKind::AnswerAsk { ask, allow: true, .. } if ask == "a1"
+            ));
+            Some(*ticket)
+        }
+        _ => None,
+    });
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert!(matches!(outcome, ActOutcome::Done { .. }));
 }

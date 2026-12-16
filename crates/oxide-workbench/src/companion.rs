@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Entry, MAX_NAME, MAX_TITLE, ProjectSummary, Refusal, Scopes, SessionRef,
-    SessionSummary,
+    AgentChoice, Ask, AskDetail, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, ProjectSummary, Refusal,
+    Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
@@ -150,6 +150,8 @@ struct Win {
     /// may use (`None` until the window first runs).
     summary: Option<ProjectSummary>,
     sessions: Vec<SessionSummary>,
+    /// What it's asking before it does something for an agent.
+    asks: Vec<Ask>,
 }
 
 /// An act for a window: its ticket, the device's name and scopes.
@@ -177,6 +179,7 @@ struct Bridge {
     /// What the companion was last given.
     published: Vec<SessionSummary>,
     published_projects: Vec<ProjectSummary>,
+    published_asks: Vec<Ask>,
     interest: Vec<SessionRef>,
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
@@ -256,6 +259,7 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         project: project_id(root),
         summary: None,
         sessions: Vec::new(),
+        asks: Vec::new(),
     });
     Registration(key)
 }
@@ -281,6 +285,13 @@ fn republish(b: &mut Bridge) {
             c.set_sessions(all.clone());
         }
         b.published = all;
+    }
+    let asks: Vec<Ask> = b.windows.iter().flat_map(|w| w.asks.clone()).collect();
+    if asks != b.published_asks {
+        if let Some(c) = &b.companion {
+            c.set_asks(asks.clone());
+        }
+        b.published_asks = asks;
     }
 }
 
@@ -431,6 +442,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         let c = Arc::new(c);
                         c.set_projects(b.published_projects.clone());
                         c.set_sessions(b.published.clone());
+                        c.set_asks(b.published_asks.clone());
                         b.devices = c.devices();
                         b.companion = Some(c);
                         RUNNING.store(true, Ordering::SeqCst);
@@ -546,6 +558,8 @@ pub struct Link {
     /// them, and the window each is over.
     pairing: Option<(Over, PairDialog)>,
     devices: Option<(Over, DevicesDialog)>,
+    /// What was last given of what this window asks.
+    asks: Vec<Ask>,
     /// What was last given of this window's project.
     project: Option<ProjectSummary>,
     /// Sessions phones started, until their agent opens them: the act's
@@ -686,6 +700,7 @@ impl Workbench {
                 self.companion.sent.clear();
                 self.companion.transcripts.clear();
             }
+            self.companion.asks.clear();
             // Their phone was told the connection closed.
             self.companion.starting.clear();
             self.companion.project = None;
@@ -694,7 +709,18 @@ impl Workbench {
         let Some(key) = self.companion.reg.as_ref().map(|r| r.0) else {
             return;
         };
-        let remote = self.agents.remote_sessions();
+        let mut remote = self.agents.remote_sessions();
+        let asks = self.phone_asks();
+        // A session whose agent waits on one waits for the user.
+        for s in asks.iter().filter_map(|a| a.session.as_ref()) {
+            if let Some(r) = remote
+                .iter_mut()
+                .find(|r| r.id == s.session && project_id(&r.home) == s.project)
+            {
+                r.waiting += 1;
+                r.state = oxide_companion::proto::msg::SessionState::Waiting;
+            }
+        }
         let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
         let project = project_summary(
             &self.root_dir,
@@ -705,11 +731,12 @@ impl Workbench {
             let mut b = bridge();
             pump(&mut b);
             let project_changed = self.companion.project.as_ref() != Some(&project);
-            if (sessions != self.companion.sent || project_changed)
+            if (sessions != self.companion.sent || project_changed || asks != self.companion.asks)
                 && let Some(w) = b.windows.iter_mut().find(|w| w.key == key)
             {
                 w.sessions = sessions.clone();
                 w.summary = Some(project.clone());
+                w.asks = asks.clone();
                 republish(&mut b);
             }
             let own = project_id(&self.root_dir);
@@ -748,6 +775,7 @@ impl Workbench {
         };
         self.companion.sent = sessions;
         self.companion.project = Some(project);
+        self.companion.asks = asks;
         for n in notices {
             self.notice = Some(n);
         }
@@ -755,7 +783,9 @@ impl Workbench {
             return;
         };
         let now = Instant::now();
+        let mut answered = false;
         for a in acts {
+            answered |= matches!(a.act.kind, ActKind::AnswerAsk { .. });
             match self.apply_remote_act(tree, &a) {
                 Applied::Now(result) => companion.act_done(a.ticket, result),
                 Applied::Starting(chat) => self.companion.starting.push((a.ticket, chat, now)),
@@ -767,6 +797,17 @@ impl Workbench {
             self.companion.transcripts.remove(s);
         }
         self.send_transcripts(&companion, &remote, &interest);
+        if answered {
+            self.tell_phones_asks(tree);
+        }
+    }
+
+    /// Publishes what's asked if it changed since phones were last told,
+    /// without waiting for a frame (a locked Mac draws none).
+    pub(crate) fn tell_phones_asks(&mut self, tree: &mut WidgetTree) {
+        if running() && self.companion.reg.is_some() && self.phone_asks() != self.companion.asks {
+            self.run_companion(tree);
+        }
     }
 
     fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Applied {
@@ -794,8 +835,163 @@ impl Workbench {
                 self.agents
                     .remote_act_with(&s.session, kind, &a.media, &a.scopes, &a.device),
             ),
+            (None, ActKind::AnswerAsk { ask, allow, .. }) => {
+                let r = self.answer_phone_ask(ask, *allow, &a.scopes, &a.device);
+                if r.is_ok() {
+                    // The dialog closes and what was allowed starts now.
+                    self.run_tool_waits(tree);
+                }
+                Applied::Now(r)
+            }
             (None, _) => Applied::Now(Err(Refusal::UnknownSession {})),
         }
+    }
+
+    /// The consent dialogs open now, each with its tool call.
+    fn open_consents(
+        &self,
+    ) -> impl Iterator<Item = (&crate::agent_tools::ToolCall, OpenConsent<'_>)> {
+        use crate::ide_tools::Wait;
+        self.tool_waits.iter().filter_map(|w| {
+            let (call, choice, shown) = match w {
+                Wait::Confirm {
+                    call,
+                    choice,
+                    shown,
+                    ..
+                } => (call, choice, shown),
+                Wait::Problems {
+                    call,
+                    ask: Some((_, choice, _, shown)),
+                    ..
+                } => (call, choice, shown),
+                _ => return None,
+            };
+            choice
+                .get()
+                .is_none()
+                .then_some((call, OpenConsent { choice, shown }))
+        })
+    }
+
+    /// What phones are shown of what this window asks before it does
+    /// something for an agent: its consent dialogs, with their buttons, and
+    /// the tools Safe Mode holds, which only trusting the project on the
+    /// Mac lets go.
+    pub(crate) fn phone_asks(&self) -> Vec<Ask> {
+        if self.safe.held.is_empty() && self.open_consents().next().is_none() {
+            return Vec::new();
+        }
+        let held = self.safe.held.iter().filter_map(|h| match h {
+            crate::safe_mode::Held::Tool(call) => Some(call),
+            _ => None,
+        });
+        let project = project_id(&self.root_dir);
+        let name = || {
+            name_for_phones(&self.root_dir.file_name().map_or_else(
+                || self.root_dir.display().to_string(),
+                |n| n.to_string_lossy().to_string(),
+            ))
+        };
+        let session = |call: &crate::agent_tools::ToolCall| {
+            let id = call.session.clone()?;
+            Some(SessionRef {
+                project: project_id(&self.agents.remote_home(&id)?),
+                session: id,
+            })
+        };
+        let mut out: Vec<Ask> = self
+            .open_consents()
+            .map(|(call, c)| {
+                let button = |i: usize| c.shown.buttons.get(i).cloned();
+                fit(Ask {
+                    id: c.shown.id.clone(),
+                    project: project.clone(),
+                    project_name: name(),
+                    session: session(call),
+                    title: c.shown.title.clone(),
+                    text: c.shown.first.clone(),
+                    details: c
+                        .shown
+                        .rows
+                        .iter()
+                        .map(|(label, text)| AskDetail {
+                            label: label.clone(),
+                            text: text.clone(),
+                        })
+                        .collect(),
+                    allow: button(0).filter(|_| checkable(call)),
+                    refuse: button(1),
+                })
+            })
+            .collect();
+        for (k, call) in held.enumerate() {
+            let session = session(call);
+            let id = format!("safe-mode-{project}-{k}");
+            // One for a session, however many of its calls wait.
+            if out
+                .iter()
+                .any(|a| a.id.starts_with("safe-mode-") && a.session == session)
+            {
+                continue;
+            }
+            out.push(Ask {
+                id,
+                project: project.clone(),
+                project_name: name(),
+                session,
+                title: "Waiting in Safe Mode".into(),
+                text: format!(
+                    "{} wants to use \u{201c}{}\u{201d}, which runs the project\u{2019}s code. It waits until you trust the project in OxIDE on your Mac.",
+                    self.caller_who(call.from),
+                    call.name
+                ),
+                details: Vec::new(),
+                allow: None,
+                refuse: None,
+            });
+        }
+        out
+    }
+
+    /// A phone's answer to the consent dialog `id`: its button clicked.
+    /// Allowing for a session's agent needs the session in a mode the phone
+    /// may answer in; refusing never does. "Don't ask again" isn't a
+    /// phone's to choose.
+    pub(crate) fn answer_phone_ask(
+        &mut self,
+        id: &str,
+        allow: bool,
+        scopes: &Scopes,
+        device: &str,
+    ) -> Result<(), Refusal> {
+        if !scopes.answer {
+            return Err(Refusal::Scope {
+                needed: oxide_companion::proto::act::Scope::Answer,
+            });
+        }
+        let (session, what) = {
+            let (call, c) = self
+                .open_consents()
+                .find(|(_, c)| c.shown.id == id)
+                .ok_or(Refusal::UnknownRequest {})?;
+            if allow {
+                if size_of(c.shown) > MAX_ASK || !checkable(call) {
+                    return Err(Refusal::NotAllowed {});
+                }
+                if let Some(s) = &call.session {
+                    self.agents.phone_may_allow(s, scopes)?;
+                }
+            }
+            c.choice.set(Some(usize::from(!allow)));
+            let button = c.shown.buttons.get(usize::from(!allow));
+            (call.session.clone(), button.cloned().unwrap_or_default())
+        };
+        if let Some(s) = session {
+            self.agents
+                .remote_note(&s, format!("Answered \u{201c}{what}\u{201d} from {device}"));
+        }
+        Ok(())
     }
 
     /// Sessions phones started: answered with the session once its agent
@@ -1357,11 +1553,42 @@ impl Workbench {
     }
 }
 
+/// A consent dialog waiting for its answer.
+struct OpenConsent<'a> {
+    choice: &'a Cell<Option<usize>>,
+    shown: &'a crate::ide_tools::Shown,
+}
+
+/// Whether a phone may be let allow `call`: not when it's one of OxIDE's
+/// own agents' without saying which session, whose mode can't be checked.
+/// (Another MCP client has no session here.)
+fn checkable(call: &crate::agent_tools::ToolCall) -> bool {
+    call.session.is_some() || matches!(call.from, crate::agent_tools::Caller::Remote(_))
+}
+
+/// A dialog's texts' length, as [`Ask::size`] counts it.
+fn size_of(s: &crate::ide_tools::Shown) -> usize {
+    s.first.len() + s.rows.iter().map(|(l, t)| l.len() + t.len()).sum::<usize>()
+}
+
+/// An ask too long for a phone isn't cut, which could hide what would run:
+/// it can be refused there, and allowed only on the Mac.
+fn fit(mut a: Ask) -> Ask {
+    if a.size() > MAX_ASK {
+        a.details.clear();
+        a.allow = None;
+        a.text = "An agent wants OxIDE to do something too long to show here. See all of it, and allow it, on your Mac.".into();
+    }
+    a
+}
+
 /// Whether act `a` is for the window with these sessions and project.
 fn for_window(a: &ActIn, sessions: &[SessionSummary], project: &str) -> bool {
     match (&a.act.session, &a.act.kind) {
         (Some(s), _) => sessions.iter().any(|x| x.id == *s),
-        (None, ActKind::NewSession { project: p, .. }) => p == project,
+        (None, ActKind::NewSession { project: p, .. } | ActKind::AnswerAsk { project: p, .. }) => {
+            p == project
+        }
         _ => false,
     }
 }

@@ -32,9 +32,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
-    AgentChoice, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind, PermissionChoice,
-    PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
-    StepStatus, ToolKind, ToolStatus,
+    AgentChoice, Ask, AskDetail, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind,
+    PermissionChoice, PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
+    SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -359,6 +359,56 @@ fn sessions() -> Vec<Session> {
     ]
 }
 
+/// What OxIDE asks before doing something for an agent: in the first
+/// session, from an MCP client of its own, and one Safe Mode holds.
+fn asks() -> Vec<Ask> {
+    let detail = |label: &str, text: &str| AskDetail {
+        label: label.into(),
+        text: text.into(),
+    };
+    vec![
+        Ask {
+            id: "ask-run".into(),
+            project: "p1".into(),
+            project_name: "axum-service".into(),
+            session: Some(sref("p1", "s1")),
+            title: "Run on the Agent\u{2019}s Behalf?".into(),
+            text: "An agent wants to run a command in the Terminal:".into(),
+            details: vec![
+                detail("Command", "cargo test --test login -- --test-threads 1 && \u{23ce}\ncargo clippy --all-targets"),
+                detail("In the folder", "~/Development/axum-service"),
+            ],
+            allow: Some("Run".into()),
+            refuse: Some("Cancel".into()),
+        },
+        Ask {
+            id: "ask-push".into(),
+            project: "p3".into(),
+            project_name: "docs-site".into(),
+            session: None,
+            title: "Publish on the Agent\u{2019}s Behalf?".into(),
+            text: "An MCP client wants to push a branch:".into(),
+            details: vec![
+                detail("Branch", "fix-links \u{2192} origin/fix-links"),
+                detail("Commits", "Fix the broken links in the guide"),
+            ],
+            allow: Some("Push".into()),
+            refuse: Some("Cancel".into()),
+        },
+        Ask {
+            id: "ask-safe".into(),
+            project: "p2".into(),
+            project_name: "oxide-parser".into(),
+            session: Some(sref("p2", "s3")),
+            title: "Waiting in Safe Mode".into(),
+            text: "An agent wants to use \u{201c}build_project\u{201d}, which runs the project\u{2019}s code. It waits until you trust the project in OxIDE on your Mac.".into(),
+            details: Vec::new(),
+            allow: None,
+            refuse: None,
+        },
+    ]
+}
+
 fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
@@ -466,7 +516,9 @@ fn main() {
 
     let mut sessions = sessions();
     let projects = projects();
+    let mut asks = asks();
     c.set_projects(projects.clone());
+    c.set_asks(asks.clone());
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
     if c.devices().is_empty() {
         show_invite(&c);
@@ -680,6 +732,10 @@ fn main() {
                             println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
                             for m in &media {
                                 println!("  {} ({}) at {}", m.name, m.media_type, m.path.display());
+                            }
+                            if let ActKind::AnswerAsk { ask, .. } = &act.kind {
+                                asks.retain(|a| a.id != *ask);
+                                c.set_asks(asks.clone());
                             }
                             if let Some(sid) = &act.session
                                 && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)

@@ -7,7 +7,8 @@ use std::time::Duration;
 use common::*;
 use oxide_companion::proto::act::{self, Act, ActKind, Scope};
 use oxide_companion::proto::msg::{
-    AgentChoice, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
+    AgentChoice, Ask, AskDetail, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
+    ToMac, ToPhone,
 };
 use oxide_companion::{Event, Limits, ProjectScope};
 
@@ -707,4 +708,124 @@ fn an_uploads_chunks_are_not_a_flood_but_stray_ones_are() {
         .is_err()
     }) || p.recv_until(|m| matches!(m, ToPhone::Bye { .. }).then_some(true));
     assert!(closed);
+}
+
+fn ask(id: &str, project: &str, session: Option<SessionRef>) -> Ask {
+    Ask {
+        id: id.into(),
+        project: project.into(),
+        project_name: format!("Project {project}"),
+        session,
+        title: "Run?".into(),
+        text: "An agent wants to run:".into(),
+        details: vec![AskDetail {
+            label: "Command".into(),
+            text: "make test".into(),
+        }],
+        allow: Some("Run".into()),
+        refuse: Some("Cancel".into()),
+    }
+}
+
+fn answer_ask(project: &str, ask: &str, allow: bool) -> ActKind {
+    ActKind::AnswerAsk {
+        project: project.into(),
+        ask: ask.into(),
+        allow,
+    }
+}
+
+/// The next asks the phone is sent, by id.
+fn asks(p: &mut Phone) -> Vec<String> {
+    p.recv_until(|m| match m {
+        ToPhone::Asks { asks } => Some(asks.iter().map(|a| a.id.clone()).collect()),
+        _ => None,
+    })
+}
+
+#[test]
+fn asks_reach_the_devices_of_their_project_and_are_answered_once_shown() {
+    let mac = Mac::start(quick());
+    // Asked before the phone looks: sent with the list. One whose session
+    // is in a project the phone may not see isn't.
+    mac.c.set_asks(vec![
+        ask("a1", "p", None),
+        ask("a2", "other", None),
+        ask("a3", "p", Some(session("other", "s"))),
+    ]);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(asks(&mut p), ["a1"]);
+    // Changes are sent as they come; what it may not see changes nothing.
+    let held = Ask {
+        allow: None,
+        refuse: None,
+        ..ask("a4", "p", None)
+    };
+    mac.c.set_asks(vec![ask("a5", "other", None)]);
+    assert!(asks(&mut p).is_empty());
+    mac.c
+        .set_asks(vec![ask("a1", "p", None), ask("a2", "other", None), held]);
+    assert_eq!(asks(&mut p), ["a1", "a4"]);
+
+    p.act(1, None, answer_ask("p", "a1", true));
+    let (ticket, got) = act_event(&mac);
+    assert_eq!(got.kind, answer_ask("p", "a1", true));
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    for (n, project, id, refusal) in [
+        (2, "other", "a2", Refusal::UnknownRequest {}),
+        (3, "p", "a2", Refusal::UnknownRequest {}),
+        (4, "p", "gone", Refusal::UnknownRequest {}),
+        // It has no buttons: only the Mac answers it.
+        (5, "p", "a4", Refusal::NotAllowed {}),
+    ] {
+        p.act(n, None, answer_ask(project, id, true));
+        assert_eq!(p.act_result(n), Err(refusal), "{project}/{id}");
+    }
+    // Written by the background thread: what was answered, with what it
+    // was about.
+    let end = std::time::Instant::now() + WAIT;
+    let log = loop {
+        let log = std::fs::read_to_string(mac.c.audit_path()).unwrap_or_default();
+        if log.contains("\"done\"") || std::time::Instant::now() > end {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(log.contains("\"kind\":\"answer_ask\""), "{log}");
+    assert!(log.contains("wants to run: make test"), "{log}");
+}
+
+#[test]
+fn asks_need_watch_to_see_and_answer_to_answer() {
+    let mac = Mac::start(quick());
+    mac.c.set_asks(vec![ask("a1", "p", None)]);
+    let mut p = pair(
+        &mac,
+        Scopes {
+            answer: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(asks(&mut p), ["a1"]);
+    p.act(1, None, answer_ask("p", "a1", false));
+    assert_eq!(
+        p.act_result(1),
+        Err(Refusal::Scope {
+            needed: Scope::Answer
+        })
+    );
+    // Watching taken away takes the asks with it.
+    mac.c.set_scopes(
+        p.device_id(),
+        Scopes {
+            watch: false,
+            ..Scopes::DEFAULT
+        },
+        ProjectScope::All,
+    );
+    assert!(asks(&mut p).is_empty());
 }

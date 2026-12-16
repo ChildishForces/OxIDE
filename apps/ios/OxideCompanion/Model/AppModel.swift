@@ -58,6 +58,8 @@ final class AppModel {
     var sessions: [SessionSummary] = []
     /// The open projects, and the agents a new session there may use.
     var projects: [ProjectSummary] = []
+    /// What OxIDE asks before it does something for an agent, oldest first.
+    var asks: [Ask] = []
     /// A session this iPhone started, to open once it's ready (the list
     /// takes it and clears it).
     var started: SessionRef?
@@ -200,6 +202,8 @@ final class AppModel {
         generation += 1
         connection?.disconnect()
         connection = nil
+        // Only what the Mac is asking now can be answered.
+        asks = []
         // Their outcomes would come from the connection just dropped.
         pending = [:]
     }
@@ -216,6 +220,8 @@ final class AppModel {
         switch news {
         case .projects(let list):
             projects = list
+        case .asks(let list):
+            asks = list
         case .sessions(let list):
             sessions = list
         case .changed(let s):
@@ -244,6 +250,8 @@ final class AppModel {
             cache(ref)
         case .act(let id, let outcome):
             let act = pending.removeValue(forKey: id)
+            // Answered: gone now, not only once the Mac's list comes.
+            if outcome.isDone, let request = act?.request { asks.removeAll { $0.id == request } }
             if !outcome.isDone, let act, let prompt = act.prompt, let session = act.session {
                 unsent[session] = prompt
                 if !act.media.isEmpty { unsentMedia[session] = act.media }
@@ -331,6 +339,7 @@ final class AppModel {
         guard gen == generation else { return }
         sessions = []
         projects = []
+        asks = []
         transcripts = [:]
         drafts = [:]
         opened = []
@@ -383,6 +392,7 @@ final class AppModel {
     private func resetShown() {
         sessions = []
         projects = []
+        asks = []
         started = nil
         newSession = nil
         transcripts = [:]
@@ -468,6 +478,20 @@ final class AppModel {
             session: session, request: request, label: label, prompt: prompt, media: media)
     }
 
+    /// What's asked for session `ref`'s agent.
+    func asks(of ref: SessionRef) -> [Ask] { asks.filter { $0.session == ref } }
+
+    /// What's asked by no session listed: an MCP client of its own.
+    var otherAsks: [Ask] {
+        asks.filter { a in !sessions.contains { $0.id == a.session } }
+    }
+
+    func answer(_ ask: Ask, allow: Bool) {
+        act(
+            .answerAsk(project: ask.project, ask: ask.id, allow: allow), session: nil,
+            request: ask.id, label: (allow ? ask.allow : ask.refuse) ?? "Answer")
+    }
+
     /// The projects a session may be started in: those with an agent
     /// that can start.
     var startable: [ProjectSummary] {
@@ -513,6 +537,7 @@ extension ActOutcome {
 
 fileprivate enum News {
     case projects([ProjectSummary])
+    case asks([Ask])
     case sessions([SessionSummary])
     case changed(SessionSummary)
     case transcript(SessionRef, [Entry], first: Bool, last: Bool)
@@ -541,6 +566,7 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
     }
 
     func projects(projects: [ProjectSummary]) { tell(.projects(projects)) }
+    func asks(asks: [Ask]) { tell(.asks(asks)) }
     func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }
     func sessionChanged(summary: SessionSummary) { tell(.changed(summary)) }
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {

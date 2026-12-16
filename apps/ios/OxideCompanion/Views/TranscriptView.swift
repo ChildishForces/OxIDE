@@ -16,7 +16,8 @@ struct TranscriptView: View {
     var body: some View {
         let entries = app.transcripts[ref] ?? []
         ChatView(
-            session: ref, notices: notices(app.transcripts[ref]), entries: entries, app: app,
+            session: ref, notices: notices(app.transcripts[ref]), entries: entries,
+            asks: app.asks(of: ref), app: app,
             openURL: links.action
         )
         // The list lays itself out under the bars, the home indicator and

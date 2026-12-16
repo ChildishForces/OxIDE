@@ -257,6 +257,8 @@ pub enum Caller {
 pub struct ToolCall {
     /// Who called, and the request to answer.
     pub from: Caller,
+    /// The session whose agent called, by its id, when the agent says.
+    pub session: Option<String>,
     pub id: Value,
     pub name: String,
     pub arguments: Value,
