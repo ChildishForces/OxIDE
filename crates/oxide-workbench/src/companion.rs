@@ -861,7 +861,7 @@ impl Workbench {
                 continue;
             };
             match link.transcripts.get(&r) {
-                Some((_, old, _)) if old.len() <= entries.len() => {
+                Some((_, old, _)) if crate::agents::transcript_grew(old, &entries) => {
                     for (k, e) in entries.iter().enumerate() {
                         if old.get(k) != Some(e) {
                             companion.put_entry(r.clone(), e.clone());

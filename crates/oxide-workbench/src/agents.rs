@@ -48,6 +48,7 @@ mod panes;
 mod plan;
 mod question;
 mod remote;
+pub(crate) use remote::grew as transcript_grew;
 pub use remote::{RemoteSession, RemoteStart};
 mod sessions;
 pub use asks::Ask;
