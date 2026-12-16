@@ -114,6 +114,15 @@ final class AppModel {
     private var reconnect: Task<Void, Never>?
     private var failures = 0
     private var active = false
+    private let hold = BackgroundHold()
+    /// The connection was up when the app last left the front.
+    private var wasConnected = false
+    private var quiet: Task<Void, Never>?
+    /// Reconnecting after the app was away: for a moment (`quietFor`) the
+    /// screen keeps looking as it did, so a reconnection that goes well
+    /// doesn't flash. Acts still wait for the real connection.
+    private(set) var resuming = false
+    static let quietFor: Duration = .milliseconds(1500)
     private var opened: Set<SessionRef> = []
     private var pages: [SessionRef: [Entry]] = [:]
     /// Preview screens open: the Mac makes pictures only meanwhile.
@@ -141,17 +150,55 @@ final class AppModel {
     func activate() {
         active = true
         failures = 0
+        hold.end()
+        if let connection {
+            // Kept open while the app was away. The network may have changed
+            // under it, so ask the Mac now rather than at the next ping.
+            connection.check()
+            // Nothing is written to the cache while the phone is locked.
+            for s in opened where transcripts[s] != nil && !cachedOnly.contains(s) { cache(s) }
+            return
+        }
+        if wasConnected { resumeQuietly() }
+        wasConnected = false
         connect()
     }
 
-    /// The app left the front: the connection closes (iOS would suspend
-    /// it anyway); it opens again on return.
+    /// The app left the front: the connection stays open for as long as iOS
+    /// lets the app run (`BackgroundHold`), then closes, and opens again on
+    /// return.
     func deactivate() {
         active = false
         reconnect?.cancel()
         reconnect = nil
+        endQuiet()
+        wasConnected = link == .connected
+        guard connection != nil || link == .connecting, hold.begin(over: { [weak self] in self?.release() })
+        else {
+            release()
+            return
+        }
+    }
+
+    private func release() {
         dropConnection()
         link = .idle
+    }
+
+    private func resumeQuietly() {
+        resuming = true
+        quiet?.cancel()
+        quiet = Task { [weak self] in
+            try? await Task.sleep(for: Self.quietFor)
+            guard !Task.isCancelled else { return }
+            self?.endQuiet()
+        }
+    }
+
+    private func endQuiet() {
+        quiet?.cancel()
+        quiet = nil
+        resuming = false
     }
 
     // MARK: Connecting
@@ -181,13 +228,15 @@ final class AppModel {
     private func connected(_ result: Result<Connection, Error>, generation gen: Int, mac id: String) {
         switch result {
         case .success(let c):
-            guard gen == generation, active else {
+            guard gen == generation, active || hold.isHeld else {
                 c.disconnect()
                 return
             }
             connection = c
             failures = 0
             link = .connected
+            if !active { wasConnected = true }
+            endQuiet()
             macName = c.macName()
             scopes = c.scopes()
             if var m = macs.first(where: { $0.id == id }) {
@@ -212,7 +261,9 @@ final class AppModel {
     private func retry(after why: String) {
         dropConnection()
         guard active else {
-            link = .offline(why, retry: nil)
+            // Nothing left to keep open; the app connects on return.
+            link = .idle
+            hold.end()
             return
         }
         // 1, 2, 4 … 60 seconds.
@@ -441,6 +492,8 @@ final class AppModel {
     }
 
     private func resetShown() {
+        endQuiet()
+        wasConnected = false
         sessions = []
         projects = []
         asks = []
@@ -613,7 +666,12 @@ final class AppModel {
     }
 
     /// Whether this iPhone may start a session now.
-    var canStart: Bool { canAct && scopes.prompt && !startable.isEmpty }
+    var canStart: Bool { canAct && offersStart }
+
+    /// Whether to show New Session: kept in place while `resuming`.
+    var offersStart: Bool {
+        (link == .connected || resuming) && scopes.prompt && !startable.isEmpty
+    }
 
     /// Asks the Mac for a new session; it's opened once the agent has
     /// started it, and sent `start.prompt` if there is one.
