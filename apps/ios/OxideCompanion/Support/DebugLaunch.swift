@@ -38,6 +38,8 @@
 //   the transcript has arrived (the keyboard comes up).
 // - `-composerType TEXT`: types TEXT into the composer a character at a
 //   time (`\n` a new line), 3 s after it appears, as fingers would.
+// - `-openConnection SECS`: opens the list's connection dropdown that long
+//   after the list appears.
 // - `-newSession YES`: opens the New Session sheet once the projects arrive.
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
@@ -218,6 +220,11 @@ enum DebugLaunch {
     /// push from the list once Face ID is done).
     static func openFirstDelay() -> Double {
         UserDefaults.standard.double(forKey: "openFirstSessionAfter")
+    }
+
+    /// `-openConnection SECS`: when to open the dropdown (0: never).
+    static func openConnection() -> Double {
+        UserDefaults.standard.double(forKey: "openConnection")
     }
 
     private static var newSessionShown = false
