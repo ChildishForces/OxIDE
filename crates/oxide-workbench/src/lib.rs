@@ -148,6 +148,7 @@ mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
 mod notifications;
+mod pair_dialog;
 mod params;
 mod partial;
 mod paste_checks;

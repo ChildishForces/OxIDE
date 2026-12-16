@@ -158,6 +158,22 @@ impl Dialog {
         }
     }
 
+    /// Draw the default button of the dialog shown as `overlay` as any
+    /// other: where the default is the way out (Cancel, Don't Pair), which
+    /// Enter presses but blue shouldn't recommend.
+    pub fn plain_default(tree: &mut WidgetTree, overlay: WidgetId) {
+        let Some(&b) = tree
+            .get_mut_quiet::<Dialog>(overlay)
+            .and_then(|d| d.buttons.get(d.default).copied())
+            .as_ref()
+        else {
+            return;
+        };
+        if let Some(b) = tree.get_mut::<Button>(b) {
+            b.set_default(false);
+        }
+    }
+
     /// Button `i` of the dialog shown as `overlay` (to enable it as a
     /// form's input becomes valid).
     pub fn button(tree: &mut WidgetTree, overlay: WidgetId, i: usize) -> Option<WidgetId> {
@@ -273,5 +289,20 @@ mod tests {
         assert!(tree.perform_action(&actions::SELECT_ALL).is_some());
         // A click outside the box lands on the scrim.
         assert_eq!(tree.hit_test((5.0, 5.0)), Some(overlay));
+    }
+
+    /// A default that's the way out: not blue, and Enter still presses it.
+    #[test]
+    fn a_plain_default_is_still_the_default() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let (overlay, choice) =
+            Dialog::show(&mut tree, "Pair?", &[], &["Pair", "Don't Pair"], 1, 1);
+        Dialog::plain_default(&mut tree, overlay);
+        let b = Dialog::button(&mut tree, overlay, 1);
+        assert_eq!(tree.focused(), b);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(choice.take(), Some(1));
     }
 }
