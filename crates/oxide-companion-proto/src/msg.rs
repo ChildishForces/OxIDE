@@ -268,6 +268,8 @@ pub enum EntryBody {
     },
     Tool {
         title: String,
+        /// What it does, for its icon and a folded run's summary.
+        tool: ToolKind,
         status: ToolStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
@@ -308,6 +310,24 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// What a tool call does, as the agent says (ACP's kinds, those the chat
+/// tab shows alike being one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    /// Edits, deletes or moves files.
+    Edit,
+    Search,
+    /// Runs a command.
+    Execute,
+    Fetch,
+    Think,
+    /// Launched a subagent.
+    Subagent,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
