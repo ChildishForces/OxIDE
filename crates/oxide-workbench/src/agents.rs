@@ -1394,6 +1394,9 @@ struct Chat {
     /// Its worktree, if it runs in one (D-267); being made; the picker.
     worktree: Option<SessionWorktree>,
     preparing: bool,
+    /// A phone asked for this session in a worktree: until there is one
+    /// it doesn't open, so it never works in the checkout instead.
+    needs_worktree: bool,
     place: WidgetId,
     /// The worktree's changes from git, the log's version they were asked
     /// at, whether an ask is under way, and the sidebar's rows' files.
@@ -2393,6 +2396,13 @@ impl Agents {
                 c.preparing = false;
                 match made {
                     Ok(w) => {
+                        // Its phone shows no header to name the branch.
+                        if c.needs_worktree {
+                            c.log.push(Entry::Note {
+                                text: format!("Working in a worktree on {}", w.tree.branch),
+                                error: false,
+                            });
+                        }
                         c.record.worktree = Some(w.clone());
                         c.worktree = Some(w);
                         // A session there instead of the project's (whose
@@ -2408,7 +2418,15 @@ impl Agents {
                         if let Some(p) = tree.get_mut::<PopUpButton>(c.place) {
                             p.set_selected(0);
                         }
-                        return vec![Effect::Notice(format!("Can't make a worktree: {e}"))];
+                        let why = format!("Can't make a worktree: {e}");
+                        // What its phone is told (`remote_start`).
+                        if c.needs_worktree {
+                            c.log.push(Entry::Note {
+                                text: why.clone(),
+                                error: true,
+                            });
+                        }
+                        return vec![Effect::Notice(why)];
                     }
                 }
             }
@@ -3200,6 +3218,7 @@ impl Agents {
             log: Log::for_agent(&self.agents[agent].name),
             worktree,
             preparing: false,
+            needs_worktree: false,
             place: w.place,
             git: None,
             git_rev: 0,
@@ -3499,7 +3518,12 @@ impl Agents {
             };
             let c = &mut self.chats[i];
             // In its worktree once it's made (D-267).
-            if c.session.is_none() && c.opening.is_none() && !c.preparing && !c.needs_sign_in {
+            if c.session.is_none()
+                && c.opening.is_none()
+                && !c.preparing
+                && !c.needs_sign_in
+                && !(c.needs_worktree && c.worktree.is_none())
+            {
                 c.opening = Some(if c.loading && rt.load_session && !c.record.id.is_empty() {
                     rt.client.load_session(&c.record.id, &cwd)
                 } else {
@@ -4746,6 +4770,12 @@ impl Agents {
         }
     }
 
+    /// Whether a new session here can work in a worktree: the project is
+    /// in a repository.
+    pub fn can_make_worktrees(&self) -> bool {
+        self.branch.is_some()
+    }
+
     /// Where a new chat's session works (D-267): the project, or a new
     /// worktree made off the UI thread. Only before its first message.
     fn choose_place(&mut self, i: usize, k: usize) -> Vec<Effect> {
@@ -4820,6 +4850,11 @@ impl Agents {
     /// A prompt sent now if the session's free, else queued.
     fn submit(&mut self, i: usize, text: String, att: Vec<Attachment>) {
         let c = &mut self.chats[i];
+        // The worktree a phone asked for couldn't be made, and someone at
+        // the Mac writes here: in the checkout then, as its header says.
+        if !c.preparing && c.worktree.is_none() {
+            c.needs_worktree = false;
+        }
         if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
             self.send_now(i, text, att);
         } else {

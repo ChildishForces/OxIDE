@@ -149,6 +149,7 @@ mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
 mod notifications;
+mod pair_dialog;
 mod params;
 mod partial;
 mod paste_checks;
@@ -2392,6 +2393,9 @@ pub struct Workbench {
     mcp_applied: Option<(bool, u16)>,
     /// The mobile companion's link (ADR 0026).
     companion: companion::Link,
+    /// A button on a Settings page is asking for its action now: a dialog
+    /// it shows goes over the Settings window, not behind it.
+    asked_in_settings: bool,
     /// What the agents' open-files list was last made for: the active
     /// file and every tab's.
     open_files_for: (Option<PathBuf>, Vec<PathBuf>),
@@ -5032,6 +5036,7 @@ impl Workbench {
             remote_clients: RefCell::default(),
             mcp_applied: None,
             companion: companion::Link::default(),
+            asked_in_settings: false,
             project_widget,
             project_clicked,
             project_popup: None,
@@ -5798,11 +5803,15 @@ impl Workbench {
         // own tree.
         let (outcome, page) = self.settings_dialog.poll(tree);
         // A page's buttons (D-754): their actions, as from a menu.
+        self.asked_in_settings = true;
         for a in settings_dialog::take_asked_actions() {
-            if tree.perform_action(&a).is_none() {
-                self.perform_action_without_cx(tree, &a);
+            // The workbench's own first: a dialog open in the IDE's window
+            // swallows every action sent to its widgets.
+            if !self.perform_action_without_cx(tree, &a) {
+                tree.perform_action(&a);
             }
         }
+        self.asked_in_settings = false;
         match page {
             Some(settings_dialog::PageEvent::ShowKeymap(parent)) => {
                 self.build_keymap_page(tree, parent);
@@ -53369,6 +53378,48 @@ but your token has only been granted the: ['repo'] scopes."
             wb.settings_dialog.page().as_deref(),
             Some(settings_dialog::KEYMAP_PAGE)
         );
+    }
+
+    /// Pair a Device… and Manage Devices… (D-1797410429): asked by their
+    /// buttons in Settings, their dialogs go over the Settings window, not
+    /// behind it; asked elsewhere, over the IDE's. Closing Settings ends
+    /// them.
+    #[test]
+    fn pairing_opens_over_the_window_it_was_asked_in() {
+        let (mut tree, mut wb, dir) = bench();
+        let overlays = tree.overlays().len();
+        perform(&mut wb, &mut tree, &SETTINGS);
+        for a in [companion::PAIR, companion::DEVICES] {
+            settings_dialog::ask_for_tests(a.clone());
+            wb.run_settings_dialog(&mut tree);
+            wb.run_companion(&mut tree);
+            assert_eq!(tree.overlays().len(), overlays, "{a}: not in the IDE");
+            let t = wb.settings_dialog.tree(&mut tree).unwrap();
+            assert_eq!(t.overlays().len(), 1, "{a}: over Settings");
+            // Escape answers the dialog, and Settings stays.
+            t.perform_action(&actions::CANCEL);
+            wb.run_settings_dialog(&mut tree);
+            wb.run_companion(&mut tree);
+            let t = wb.settings_dialog.tree(&mut tree).expect("still open");
+            assert!(t.overlays().is_empty(), "{a}: closed");
+        }
+        // From the IDE (Find Action, a shortcut) while Settings is open.
+        perform(&mut wb, &mut tree, &companion::PAIR);
+        assert_eq!(tree.overlays().len(), overlays + 1);
+        // Asked in Settings with that one still open: it moves there.
+        settings_dialog::ask_for_tests(companion::PAIR);
+        wb.run_settings_dialog(&mut tree);
+        assert_eq!(tree.overlays().len(), overlays, "left the IDE");
+        let t = wb.settings_dialog.tree(&mut tree).unwrap();
+        assert_eq!(t.overlays().len(), 1, "over Settings");
+        // Settings closing takes it along, and it can be asked for again.
+        wb.settings_dialog
+            .press_for_tests(settings_dialog::Outcome::Cancel);
+        wb.run_settings_dialog(&mut tree);
+        wb.run_companion(&mut tree);
+        perform(&mut wb, &mut tree, &companion::PAIR);
+        assert_eq!(tree.overlays().len(), overlays + 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Tool window controls (D-241): shown while the window holds the

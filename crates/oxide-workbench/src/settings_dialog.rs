@@ -61,6 +61,12 @@ pub fn take_help_page() -> Option<String> {
     HELP_FOR.with(|h| h.borrow_mut().take())
 }
 
+/// Click a page's button that performs `a` (tests).
+#[cfg(test)]
+pub(crate) fn ask_for_tests(a: Action) {
+    ASKED.with(|q| q.borrow_mut().push(a));
+}
+
 pub fn take_asked_actions() -> Vec<Action> {
     ASKED.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
@@ -2223,14 +2229,26 @@ impl SettingsDialog {
     }
 
     /// The window, if open.
-    #[cfg(test)]
-    fn window(&self) -> Option<WinId> {
+    pub(crate) fn window(&self) -> Option<WinId> {
         self.open.as_ref().map(|o| o.win)
     }
 
     /// The draft's settings (the Keymap page edits them too).
     pub fn draft(&self) -> Option<Rc<RefCell<Settings>>> {
         self.open.as_ref().map(|o| o.draft.0.clone())
+    }
+
+    /// `keys`' global values were applied from outside the window (a
+    /// page's button that turns its feature on): the draft has them, and
+    /// they're no edit of it. Its page is built again to show them.
+    pub(crate) fn applied(&mut self, settings: &Settings, keys: &[&str]) {
+        let Some(o) = &mut self.open else { return };
+        for key in keys {
+            let v = settings.get_in(key, Scope::Global);
+            o.draft.0.borrow_mut().set(key, v.clone(), Scope::Global);
+            o.original.set(key, v, Scope::Global);
+        }
+        o.resets += 1;
     }
 
     /// The scope the shown page's switch chooses (Global where it has
@@ -3042,6 +3060,32 @@ mod tests {
         // Neither is stored.
         let draft = dlg.draft().unwrap();
         assert_eq!(draft.borrow().get_in("lang.version", Scope::Global), None);
+        dlg.close(&mut main);
+    }
+
+    /// Values a page's button applied itself (D-1797410429): in the draft, not
+    /// an edit of it; what else was edited still is.
+    #[test]
+    fn values_applied_from_outside_are_no_edit() {
+        let mut main = WidgetTree::new();
+        let root = main.add(Panel::new(Style::default()));
+        main.set_root(root);
+        let mut settings = Settings::new(defs());
+        let mut dlg = SettingsDialog::default();
+        dlg.show(&mut main, &settings, true);
+        let path = "lang.server.path";
+        settings.set(path, Some("/bin/lang".into()), Scope::Global);
+        dlg.applied(&settings, &[path]);
+        let o = dlg.open.as_ref().unwrap();
+        assert_eq!(o.draft.0.borrow().text(path), "/bin/lang");
+        assert!(!o.draft.0.borrow().differs(&o.original), "no edit");
+        o.draft
+            .0
+            .borrow_mut()
+            .set("editor.indent.size", Some(7.into()), Scope::Global);
+        dlg.applied(&settings, &[path]);
+        let o = dlg.open.as_ref().unwrap();
+        assert!(o.draft.0.borrow().differs(&o.original), "the other edit");
         dlg.close(&mut main);
     }
 

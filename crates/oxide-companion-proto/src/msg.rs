@@ -253,6 +253,9 @@ pub struct ProjectSummary {
     /// The agents a new session may use here: those turned on that can
     /// start. Empty: none can.
     pub agents: Vec<AgentChoice>,
+    /// Whether a new session may work in a git worktree of its own (the
+    /// project is in a repository).
+    pub worktrees: bool,
 }
 
 /// An agent, by the id [`crate::act::ActKind::NewSession`] names it with.

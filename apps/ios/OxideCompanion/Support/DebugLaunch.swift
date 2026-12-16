@@ -3,8 +3,8 @@
 // (`xcrun simctl launch booted com.childishforces.oxide.dev -pairInvite "oxide-companion:pair?…"`).
 // Neither a release build nor any device build contains this.
 //
-// - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
-// - `-pairInvite TEXT`: the same, then taps Pair.
+// - `-pairInvite TEXT`: pairs with the invite TEXT, as if the camera had
+//   scanned it (a simulator has no camera).
 // - `-openFirstSession YES`: opens the first session once the list arrives.
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
@@ -38,6 +38,8 @@
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
 //   on Start would.
+// - `-startWorktree YES`: New Worktree is chosen in the New Session sheet
+//   (and by `-startSession`), where the project can have one.
 
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
@@ -52,9 +54,6 @@ enum DebugLaunch {
         if let text = defaults.string(forKey: "pairInvite"), !paired {
             paired = true
             model.begin(text, app: app)
-        } else if let text = defaults.string(forKey: "pasteInvite"), !paired {
-            paired = true
-            model.pasted = text
         }
     }
 
@@ -210,13 +209,19 @@ enum DebugLaunch {
         show = true
     }
 
+    /// `-startWorktree YES`: New Worktree chosen.
+    static var worktree: Bool { UserDefaults.standard.bool(forKey: "startWorktree") }
+
     /// `-startSession PROMPT`: taps Start once the sheet is up.
     static func startIfAsked(_ app: AppModel) {
         guard !startAsked, let prompt = UserDefaults.standard.string(forKey: "startSession"),
             let project = app.startable.first, let agent = project.agents.first
         else { return }
         startAsked = true
-        app.start(NewSession(project: project.id, agent: agent.id, prompt: prompt == "-" ? "" : prompt))
+        app.start(
+            NewSession(
+                project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
+                prompt: prompt == "-" ? "" : prompt))
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {

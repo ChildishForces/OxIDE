@@ -45,6 +45,8 @@ struct PreviewImage: Equatable {
 struct NewSession: Equatable {
     var project: String
     var agent: String
+    /// In a git worktree of its own, not the project's folder.
+    var worktree: Bool
     var prompt: String
 }
 
@@ -590,7 +592,8 @@ final class AppModel {
         newSession = start
         startFailure = nil
         let id = connection.act(
-            session: nil, kind: .newSession(project: start.project, agent: start.agent))
+            session: nil,
+            kind: .newSession(project: start.project, agent: start.agent, worktree: start.worktree))
         pending[id] = PendingAct(session: nil, request: nil, label: "New session", start: start)
     }
 

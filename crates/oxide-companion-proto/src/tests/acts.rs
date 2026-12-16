@@ -65,6 +65,7 @@ fn kinds() -> Vec<ActKind> {
         ActKind::NewSession {
             project: "p1".into(),
             agent: "agent".into(),
+            worktree: false,
         },
         ActKind::AnswerAsk {
             project: "p1".into(),
@@ -187,6 +188,7 @@ fn acts_name_their_session_except_a_new_one() {
     let mut n = act(ActKind::NewSession {
         project: "p".into(),
         agent: "x".into(),
+        worktree: false,
     });
     assert!(n.validate().is_ok());
     n.session = Some(SessionRef {
@@ -277,7 +279,8 @@ fn scopes() {
     assert_eq!(
         scope(NewSession {
             project: "p".into(),
-            agent: "a".into()
+            agent: "a".into(),
+            worktree: false,
         }),
         Scope::Prompt
     );
@@ -419,20 +422,29 @@ fn every_field_of_every_act_kind_is_signed() {
             ActKind::NewSession {
                 project: "p1".into(),
                 agent: "agent".into(),
+                worktree: false,
             },
             vec![
                 ActKind::NewSession {
                     project: "p2".into(),
                     agent: "agent".into(),
+                    worktree: false,
                 },
                 ActKind::NewSession {
                     project: "p1".into(),
                     agent: "other".into(),
+                    worktree: false,
+                },
+                ActKind::NewSession {
+                    project: "p1".into(),
+                    agent: "agent".into(),
+                    worktree: true,
                 },
                 // A string moved from one field to the other.
                 ActKind::NewSession {
                     project: "p1a".into(),
                     agent: "gent".into(),
+                    worktree: false,
                 },
             ],
         ),
