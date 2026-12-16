@@ -45,6 +45,10 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 
 A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight.
 
+## Answer questions
+
+With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+
 ## Send pictures and videos
 
 With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. On the phone, the message names them.

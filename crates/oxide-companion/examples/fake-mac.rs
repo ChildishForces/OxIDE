@@ -32,9 +32,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
-    AgentChoice, ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep,
-    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
-    ToolKind, ToolStatus,
+    AgentChoice, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind, PermissionChoice,
+    PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary,
+    StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -297,23 +297,29 @@ fn sessions() -> Vec<Session> {
                         fields: vec![
                             Field {
                                 id: "scope".into(),
-                                label: "Limit by".into(),
+                                label: "What should requests be counted by?".into(),
+                                header: Some("Limit by".into()),
                                 kind: FieldKind::Choice {
                                     options: vec![
-                                        "IP address".into(),
-                                        "API key".into(),
-                                        "Both".into(),
+                                        choice("IP address", "No sign-in needed; shared networks share a limit.", false),
+                                        choice("API key", "Each client has a limit of its own.", true),
+                                        choice("Both", "Whichever runs out first.", false),
                                     ],
                                     multiple: false,
+                                    other: true,
                                 },
                             },
                             Field {
                                 id: "rate".into(),
-                                label: "Requests per minute".into(),
-                                kind: FieldKind::Text { multiline: false },
+                                label: "How many requests per minute?".into(),
+                                header: Some("Rate".into()),
+                                kind: FieldKind::Text {
+                                    multiline: false,
+                                    number: true,
+                                },
                             },
                         ],
-                        answered: false,
+                        answered: None,
                     },
                 ),
             ],
@@ -348,6 +354,14 @@ fn sessions() -> Vec<Session> {
             ],
         },
     ]
+}
+
+fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
+    ChoiceOption {
+        label: label.into(),
+        description: Some(description.into()),
+        recommended,
+    }
 }
 
 struct Opts {
@@ -763,7 +777,14 @@ fn apply(
                 .cloned()
             {
                 if let EntryBody::Question { answered, .. } = &mut e.body {
-                    *answered = true;
+                    *answered = Some(match kind {
+                        ActKind::AnswerQuestion { answers, .. } => answers
+                            .iter()
+                            .map(|a| a.values.join(", "))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                        _ => "Skipped".into(),
+                    });
                 }
                 put(s, e);
                 put(s, notice);

@@ -167,7 +167,8 @@ pub enum EntryBody {
         request: String,
         title: String,
         fields: Vec<Field>,
-        answered: bool,
+        /// What was answered (or "Skipped"), once it was.
+        answered: Option<String>,
     },
     Plan {
         steps: Vec<PlanStep>,
@@ -220,7 +221,10 @@ pub enum ChoiceKind {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Field {
     pub id: String,
+    /// The question.
     pub label: String,
+    /// A word or two naming it, if the agent gave one.
+    pub header: Option<String>,
     pub kind: FieldKind,
 }
 
@@ -228,11 +232,72 @@ pub struct Field {
 pub enum FieldKind {
     Text {
         multiline: bool,
+        /// Only a number answers it.
+        number: bool,
     },
     Choice {
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
         multiple: bool,
+        /// An answer of the user's own is taken too, sent as a value
+        /// that's none of the options' labels.
+        other: bool,
     },
+}
+
+/// One of a choice's options, answered by its label.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChoiceOption {
+    pub label: String,
+    pub description: Option<String>,
+    pub recommended: bool,
+}
+
+impl From<pm::FieldKind> for FieldKind {
+    fn from(k: pm::FieldKind) -> Self {
+        match k {
+            pm::FieldKind::Text { multiline, number } => FieldKind::Text { multiline, number },
+            pm::FieldKind::Choice {
+                options,
+                multiple,
+                other,
+            } => FieldKind::Choice {
+                options: options
+                    .into_iter()
+                    .map(|o| ChoiceOption {
+                        label: o.label,
+                        description: o.description,
+                        recommended: o.recommended,
+                    })
+                    .collect(),
+                multiple,
+                other,
+            },
+        }
+    }
+}
+
+impl From<FieldKind> for pm::FieldKind {
+    fn from(k: FieldKind) -> Self {
+        match k {
+            FieldKind::Text { multiline, number } => pm::FieldKind::Text { multiline, number },
+            FieldKind::Choice {
+                options,
+                multiple,
+                other,
+            } => pm::FieldKind::Choice {
+                options: options
+                    .into_iter()
+                    .map(|o| pm::ChoiceOption {
+                        label: o.label,
+                        description: o.description,
+                        recommended: o.recommended,
+                    })
+                    .collect(),
+                multiple,
+                other,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -325,12 +390,8 @@ impl From<pm::Entry> for Entry {
                     .map(|f| Field {
                         id: f.id,
                         label: f.label,
-                        kind: match f.kind {
-                            pm::FieldKind::Text { multiline } => FieldKind::Text { multiline },
-                            pm::FieldKind::Choice { options, multiple } => {
-                                FieldKind::Choice { options, multiple }
-                            }
-                        },
+                        header: f.header,
+                        kind: f.kind.into(),
                     })
                     .collect(),
                 answered,
@@ -434,12 +495,8 @@ impl From<Entry> for pm::Entry {
                     .map(|f| pm::Field {
                         id: f.id,
                         label: f.label,
-                        kind: match f.kind {
-                            FieldKind::Text { multiline } => pm::FieldKind::Text { multiline },
-                            FieldKind::Choice { options, multiple } => {
-                                pm::FieldKind::Choice { options, multiple }
-                            }
-                        },
+                        header: f.header,
+                        kind: f.kind.into(),
                     })
                     .collect(),
                 answered,

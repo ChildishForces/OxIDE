@@ -89,18 +89,35 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
                     Field {
                         id: "f1".into(),
                         label: "Name".into(),
-                        kind: FieldKind::Text { multiline: false },
+                        header: None,
+                        kind: FieldKind::Text {
+                            multiline: false,
+                            number: true,
+                        },
                     },
                     Field {
                         id: "f2".into(),
                         label: "Pick".into(),
+                        header: Some("Choice".into()),
                         kind: FieldKind::Choice {
-                            options: vec!["a".into(), "b".into()],
+                            options: vec![
+                                ChoiceOption {
+                                    label: "a".into(),
+                                    description: Some("The first".into()),
+                                    recommended: true,
+                                },
+                                ChoiceOption {
+                                    label: "b".into(),
+                                    description: None,
+                                    recommended: false,
+                                },
+                            ],
                             multiple: true,
+                            other: true,
                         },
                     },
                 ],
-                answered: false,
+                answered: None,
             },
         },
         Entry {

@@ -9,6 +9,11 @@
 // - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
+// - `-openSession N`: opens the Nth session (from 1) instead of the first.
+// - `-fillQuestion TEXT`: in the first open question, picks each choice's
+//   first option, or "Other" with TEXT where it's taken, and puts 60 in text
+//   fields.
+// - `-submitQuestion YES`: then submits it, 4 s later.
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
 //   to its bottom.
@@ -64,6 +69,42 @@ enum DebugLaunch {
                     label: first.name)
                 return
             }
+        }
+    }
+
+    private static var filled = false
+
+    /// `-fillQuestion TEXT`, `-submitQuestion YES`: fills in the first open
+    /// question as taps and typing would, then submits it.
+    static func fillIfAsked(_ app: AppModel, ref: SessionRef) {
+        let defaults = UserDefaults.standard
+        guard let text = defaults.string(forKey: "fillQuestion"), !filled, app.canAct else { return }
+        for entry in app.transcripts[ref] ?? [] {
+            guard case .question(let request, _, let fields, nil) = entry.body else { continue }
+            filled = true
+            var draft = QuestionDraft()
+            for field in fields {
+                switch field.kind {
+                case .text:
+                    draft.texts[field.id] = "60"
+                case .choice(let options, let multiple, let other):
+                    if other {
+                        draft.toggleOther(of: field, multiple: multiple)
+                        draft.texts[field.id] = text
+                    } else if let first = options.first {
+                        draft.toggle(first.label, of: field, multiple: multiple)
+                    }
+                }
+            }
+            app.drafts[request] = draft
+            guard defaults.bool(forKey: "submitQuestion") else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                app.act(
+                    .answerQuestion(request: request, answers: fields.map(draft.answer)),
+                    session: ref, request: request, label: "Answer")
+            }
+            return
         }
     }
 
@@ -139,10 +180,11 @@ enum DebugLaunch {
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {
         guard UserDefaults.standard.bool(forKey: "openFirstSession"), !opened,
-            let first = app.sessions.first
+            !app.sessions.isEmpty
         else { return }
         opened = true
-        path = [first.id]
+        let n = max(1, UserDefaults.standard.integer(forKey: "openSession"))
+        path = [app.sessions[min(n, app.sessions.count) - 1].id]
     }
 }
 #endif
