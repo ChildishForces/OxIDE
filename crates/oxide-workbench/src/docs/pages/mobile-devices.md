@@ -32,7 +32,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 | Permission | Lets the phone | On at first |
 |---|---|---|
 | **Watch** | List the sessions and show their transcripts | Yes |
-| **Answer** | Answer permission requests and questions | Yes |
+| **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
 | **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
@@ -44,6 +44,15 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 ## Answer questions
 
 With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+
+## Allow what agents ask OxIDE to do
+
+Agents can ask OxIDE to run a command or a run configuration, build, debug, push a branch or create a pull request, and OxIDE asks you first. With the **Answer** permission you can answer from your phone too: the card shows who asks and everything that would be done, with the same buttons as on your Mac. It's at the end of the agent's session, or at the top of the session list when another app's MCP client asked.
+
+- Whichever of your Mac and your phone answers first counts.
+- A request too long to show whole can be refused on the phone, but only allowed on your Mac.
+- **Don't ask again** is only on your Mac.
+- In a project in Safe Mode, the phone says that the agent is waiting. Trust the project on your Mac to let it go on.
 
 ## Send pictures and videos
 
@@ -73,6 +82,6 @@ When a paired phone connects from an address it hasn't used before, a notificati
 
 - The connection is TLS 1.3, both ways, with keys pinned when you pair: your Mac and your phone only talk to each other. There are no passwords or tokens to steal.
 - The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID: the check the app made when it opened.
-- The phone can only do what the table above says, each checked by OxIDE as well as the app. There's no way for a phone to run commands, read files or change settings.
+- The phone can only do what the table above says, each checked by OxIDE as well as the app. A phone can't start a command, read files or change settings itself: it can only allow what an agent has asked to run.
 - OxIDE limits how often a phone may act, and stops answering an address that fails to connect too often.
 - The list of paired phones is sealed: if someone edits it, OxIDE sets it aside and trusts no phone until you pair again.

@@ -10,7 +10,7 @@ const DEVICE: [u8; 32] = [2; 32];
 
 fn act(kind: ActKind) -> Act {
     let session = match kind {
-        ActKind::NewSession { .. } => None,
+        ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } => None,
         _ => Some(session()),
     };
     Act {
@@ -51,6 +51,11 @@ fn kinds() -> Vec<ActKind> {
         ActKind::NewSession {
             project: "p1".into(),
             agent: "agent".into(),
+        },
+        ActKind::AnswerAsk {
+            project: "p1".into(),
+            ask: "a1".into(),
+            allow: false,
         },
     ]
 }
@@ -165,6 +170,14 @@ fn acts_name_their_session_except_a_new_one() {
         session: "s".into(),
     });
     assert!(n.validate().is_err());
+    n.kind = ActKind::AnswerAsk {
+        project: "p".into(),
+        ask: "a".into(),
+        allow: true,
+    };
+    assert!(n.validate().is_err());
+    n.session = None;
+    assert!(n.validate().is_ok());
     assert!(
         act(ActKind::Prompt {
             text: "  \n".into(),
@@ -243,6 +256,14 @@ fn scopes() {
             agent: "a".into()
         }),
         Scope::Prompt
+    );
+    assert_eq!(
+        scope(AnswerAsk {
+            project: "p".into(),
+            ask: "a".into(),
+            allow: true
+        }),
+        Scope::Answer
     );
     assert_eq!(scope(SetMode { mode: "m".into() }), Scope::Modes);
 }
@@ -384,6 +405,30 @@ fn every_field_of_every_act_kind_is_signed() {
                 ActKind::NewSession {
                     project: "p1a".into(),
                     agent: "gent".into(),
+                },
+            ],
+        ),
+        (
+            ActKind::AnswerAsk {
+                project: "p1".into(),
+                ask: "a1".into(),
+                allow: false,
+            },
+            vec![
+                ActKind::AnswerAsk {
+                    project: "p1".into(),
+                    ask: "a1".into(),
+                    allow: true,
+                },
+                ActKind::AnswerAsk {
+                    project: "p1".into(),
+                    ask: "a2".into(),
+                    allow: false,
+                },
+                ActKind::AnswerAsk {
+                    project: "p2".into(),
+                    ask: "a1".into(),
+                    allow: false,
                 },
             ],
         ),

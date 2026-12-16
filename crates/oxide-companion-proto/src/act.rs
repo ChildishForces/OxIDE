@@ -39,7 +39,8 @@ pub struct Act {
     /// From [`crate::ToPhone::Nonce`]; good for one act.
     #[serde(with = "crate::b64::fixed")]
     pub nonce: [u8; 16],
-    /// The session it's for; `None` only for [`ActKind::NewSession`].
+    /// The session it's for; `None` only for [`ActKind::NewSession`] and
+    /// [`ActKind::AnswerAsk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
     pub kind: ActKind,
@@ -86,6 +87,13 @@ pub enum ActKind {
         project: String,
         agent: String,
     },
+    /// Allow or refuse what OxIDE asks before doing something for an agent
+    /// ([`crate::msg::Ask`]), in its project.
+    AnswerAsk {
+        project: String,
+        ask: String,
+        allow: bool,
+    },
 }
 
 /// A picture or video uploaded on this connection, by its contents'
@@ -109,9 +117,10 @@ impl ActKind {
     /// [`ActKind::Answer`]).
     pub fn scope(&self) -> Scope {
         match self {
-            ActKind::Answer { .. } | ActKind::AnswerQuestion { .. } | ActKind::Decline { .. } => {
-                Scope::Answer
-            }
+            ActKind::Answer { .. }
+            | ActKind::AnswerQuestion { .. }
+            | ActKind::Decline { .. }
+            | ActKind::AnswerAsk { .. } => Scope::Answer,
             ActKind::Prompt { .. }
             | ActKind::Stop {}
             | ActKind::SetModel { .. }
@@ -134,9 +143,12 @@ pub struct SignedAct {
 impl Validate for Act {
     fn validate(&self) -> Result<(), Error> {
         match (&self.kind, &self.session) {
-            (ActKind::NewSession { .. }, None) => {}
+            (ActKind::NewSession { .. } | ActKind::AnswerAsk { .. }, None) => {}
             (ActKind::NewSession { .. }, Some(_)) => {
                 return Err(Error::Invalid("a new session names no session".into()));
+            }
+            (ActKind::AnswerAsk { .. }, Some(_)) => {
+                return Err(Error::Invalid("an ask's answer names no session".into()));
             }
             (_, None) => return Err(Error::Invalid("an act needs its session".into())),
             (_, Some(s)) => s.validate()?,
@@ -179,6 +191,10 @@ impl Validate for Act {
             ActKind::NewSession { project, agent } => {
                 check_id(project, "project id")?;
                 check_id(agent, "agent id")
+            }
+            ActKind::AnswerAsk { project, ask, .. } => {
+                check_id(project, "project id")?;
+                check_id(ask, "ask id")
             }
         }
     }
@@ -249,6 +265,16 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(8);
             w.str(project);
             w.str(agent);
+        }
+        ActKind::AnswerAsk {
+            project,
+            ask,
+            allow,
+        } => {
+            w.tag(9);
+            w.str(project);
+            w.str(ask);
+            w.tag(u8::from(*allow));
         }
     }
     w.0

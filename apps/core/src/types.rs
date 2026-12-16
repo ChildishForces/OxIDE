@@ -98,6 +98,54 @@ impl From<pm::ProjectSummary> for ProjectSummary {
     }
 }
 
+/// What OxIDE asks before it does something for an agent or an MCP client
+/// (or while it can't yet), answered with [`ActKind::AnswerAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Ask {
+    pub id: String,
+    pub project: String,
+    pub project_name: String,
+    /// The session whose agent asked, when it's known.
+    pub session: Option<SessionRef>,
+    pub title: String,
+    /// Who wants what.
+    pub text: String,
+    /// What would be done, whole.
+    pub details: Vec<AskDetail>,
+    /// The buttons; none: it's answered on the Mac.
+    pub allow: Option<String>,
+    pub refuse: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AskDetail {
+    pub label: String,
+    pub text: String,
+}
+
+impl From<pm::Ask> for Ask {
+    fn from(a: pm::Ask) -> Self {
+        Self {
+            id: a.id,
+            project: a.project,
+            project_name: a.project_name,
+            session: a.session.map(Into::into),
+            title: a.title,
+            text: a.text,
+            details: a
+                .details
+                .into_iter()
+                .map(|d| AskDetail {
+                    label: d.label,
+                    text: d.text,
+                })
+                .collect(),
+            allow: a.allow,
+            refuse: a.refuse,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SessionSummary {
     pub id: SessionRef,
@@ -521,6 +569,12 @@ pub enum ActKind {
         project: String,
         agent: String,
     },
+    /// Allow or refuse an [`Ask`].
+    AnswerAsk {
+        project: String,
+        ask: String,
+        allow: bool,
+    },
 }
 
 /// A picture or video to send: a file the app can read (a copy of the
@@ -563,6 +617,15 @@ impl From<ActKind> for pa::ActKind {
             ActKind::SetModel { value } => pa::ActKind::SetModel { value },
             ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },
             ActKind::NewSession { project, agent } => pa::ActKind::NewSession { project, agent },
+            ActKind::AnswerAsk {
+                project,
+                ask,
+                allow,
+            } => pa::ActKind::AnswerAsk {
+                project,
+                ask,
+                allow,
+            },
         }
     }
 }

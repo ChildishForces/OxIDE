@@ -4379,6 +4379,7 @@ impl Agents {
             // calls by the workbench.
             AcpEvent::McpRequest {
                 id,
+                session_id,
                 server_id,
                 method,
                 params,
@@ -4396,6 +4397,18 @@ impl Agents {
                         let (name, arguments) = tools::call_of(&params);
                         out.push(Effect::Tool(tools::ToolCall {
                             from: tools::Caller::Agent(a),
+                            // An agent that doesn't say, with one session
+                            // open: that one.
+                            session: match session_id.as_deref() {
+                                Some(s) => self.chat_of(a, s),
+                                None => {
+                                    let mut of =
+                                        (0..self.chats.len()).filter(|&i| self.chats[i].agent == a);
+                                    of.next().filter(|_| of.next().is_none())
+                                }
+                            }
+                            .map(|i| self.chats[i].record.id.clone())
+                            .filter(|s| !s.is_empty()),
                             id: id.clone(),
                             name,
                             arguments,

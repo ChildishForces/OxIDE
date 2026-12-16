@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    ByeReason, ChoiceKind, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
+    Ask, ByeReason, ChoiceKind, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
     SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
@@ -74,6 +74,8 @@ pub(crate) struct Conn {
     subscribed: Option<Vec<SessionRef>>,
     /// The projects last sent in `Projects` (once subscribed).
     projects: Vec<ProjectSummary>,
+    /// The asks it was last sent (none until some are).
+    asks: Vec<Ask>,
     /// Sessions open, and whether their transcript has been sent.
     open: HashMap<SessionRef, bool>,
     nonces: Vec<([u8; 16], Instant)>,
@@ -111,6 +113,8 @@ struct Ticket {
     device: DeviceId,
     name: String,
     act: act::Act,
+    /// The ask it answers, as it was shown.
+    ask: Option<Ask>,
 }
 
 pub(crate) struct State {
@@ -130,6 +134,8 @@ pub(crate) struct State {
     acts: HashMap<DeviceId, Bucket>,
     /// When a device last connected or left (for auto-off).
     last_device: Instant,
+    /// What OxIDE is asking, oldest first.
+    asks: Vec<Ask>,
 }
 
 impl State {
@@ -174,6 +180,48 @@ impl State {
             .take(oxide_companion_proto::msg::MAX_ITEMS)
             .cloned()
             .collect()
+    }
+
+    /// What's asked that a device may see: in its projects, and of its
+    /// projects' sessions.
+    fn visible_asks(&self, dev: &Device) -> Vec<Ask> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.asks
+            .iter()
+            .filter(|a| {
+                dev.projects.allows(&a.project)
+                    && a.session
+                        .as_ref()
+                        .is_none_or(|s| dev.projects.allows(&s.project))
+            })
+            .take(oxide_companion_proto::msg::MAX_ASKS)
+            .cloned()
+            .collect()
+    }
+
+    /// Every following connection whose asks changed is sent them.
+    fn send_asks(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_asks(dev);
+            if seen != c.asks {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.asks = seen.clone();
+                c.push(Input::Send(ToPhone::Asks { asks: seen }));
+            }
+        }
     }
 
     fn sees(&self, dev: &Device, session: &SessionRef) -> bool {
@@ -276,6 +324,7 @@ impl Hub {
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
                 last_device: Instant::now(),
+                asks: Vec::new(),
             }),
             events: Mutex::new(events),
             wake,
@@ -454,6 +503,7 @@ impl Hub {
                 announced: None,
                 subscribed: None,
                 projects: Vec::new(),
+                asks: Vec::new(),
                 open: HashMap::new(),
                 nonces: Vec::new(),
                 messages: Bucket::new(
@@ -755,6 +805,7 @@ impl Hub {
                 }));
             }
         }
+        st.send_asks();
         if interest {
             self.interest_changed(&mut st);
         }
@@ -916,6 +967,16 @@ impl Hub {
         }
     }
 
+    /// What OxIDE is asking; one that isn't valid (too long) isn't sent.
+    pub(crate) fn set_asks(&self, mut asks: Vec<Ask>) {
+        asks.retain(|a| a.validate().is_ok());
+        let mut st = lock(&self.state);
+        if st.asks != asks {
+            st.asks = asks;
+            st.send_asks();
+        }
+    }
+
     pub(crate) fn set_sessions(&self, mut sessions: Vec<SessionSummary>) {
         sessions.retain(|s| s.validate().is_ok());
         let mut st = lock(&self.state);
@@ -1056,13 +1117,19 @@ impl Hub {
             ToMac::ListSessions {} => {
                 let sessions = st.visible(&dev);
                 let projects = st.visible_projects(&dev);
+                let asks = st.visible_asks(&dev);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 c.subscribed = Some(sessions.iter().map(|s| s.id.clone()).collect());
                 c.projects = projects.clone();
-                Ok(vec![
+                let mut out = vec![
                     Out::Msg(ToPhone::Projects { projects }),
                     Out::Msg(ToPhone::Sessions { sessions }),
-                ])
+                ];
+                if !asks.is_empty() || !c.asks.is_empty() {
+                    c.asks = asks.clone();
+                    out.push(Out::Msg(ToPhone::Asks { asks }));
+                }
+                Ok(out)
             }
             ToMac::Open { session } => {
                 if !dev.scopes.watch || !st.sees(&dev, &session) {
@@ -1126,8 +1193,19 @@ impl Hub {
         uploads: &mut Uploads,
     ) -> Vec<Out> {
         let id = signed.act.id;
+        let ask = match &signed.act.kind {
+            act::ActKind::AnswerAsk { project, ask, .. } => st
+                .visible_asks(dev)
+                .into_iter()
+                .find(|a| a.id == *ask && a.project == *project),
+            _ => None,
+        };
         let refuse = |reason: Refusal| {
-            self.log(Record::act(&dev.id, &dev.name, &signed.act, "").refused(&reason));
+            self.log(
+                Record::act(&dev.id, &dev.name, &signed.act, "")
+                    .about(ask.as_ref())
+                    .refused(&reason),
+            );
             vec![Out::Msg(ToPhone::ActRefused { id, reason })]
         };
         let bucket = st
@@ -1162,6 +1240,15 @@ impl Hub {
                     return refuse(Refusal::UnknownSession {});
                 }
             }
+            (None, act::ActKind::AnswerAsk { allow, .. }) => {
+                let Some(a) = &ask else {
+                    return refuse(Refusal::UnknownRequest {});
+                };
+                let button = if *allow { &a.allow } else { &a.refuse };
+                if button.is_none() {
+                    return refuse(Refusal::NotAllowed {});
+                }
+            }
             (Some(s), kind) => {
                 if !st.sees(dev, s) {
                     return refuse(Refusal::UnknownSession {});
@@ -1194,9 +1281,10 @@ impl Hub {
                 device: dev.id,
                 name: dev.name.clone(),
                 act: signed.act.clone(),
+                ask: ask.clone(),
             },
         );
-        self.log(Record::act(&dev.id, &dev.name, &signed.act, "allowed"));
+        self.log(Record::act(&dev.id, &dev.name, &signed.act, "allowed").about(ask.as_ref()));
         self.emit(Event::Act {
             ticket,
             device: dev.id,
@@ -1217,7 +1305,8 @@ impl Hub {
         let id = t.act.id;
         let (msg, record) = match result {
             Ok(session) => {
-                let mut record = Record::act(&t.device, &t.name, &t.act, "done");
+                let mut record =
+                    Record::act(&t.device, &t.name, &t.act, "done").about(t.ask.as_ref());
                 if session.is_some() {
                     record.session = session.clone();
                 }
@@ -1228,7 +1317,9 @@ impl Hub {
                     id,
                     reason: reason.clone(),
                 },
-                Record::act(&t.device, &t.name, &t.act, "").refused(&reason),
+                Record::act(&t.device, &t.name, &t.act, "")
+                    .about(t.ask.as_ref())
+                    .refused(&reason),
             ),
         };
         if let Some(c) = st.conns.get(&t.conn)
