@@ -62,7 +62,7 @@ Above the app's message field, as beside the prompt here, are the session's mode
 
 ## Answer questions
 
-With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. Several questions come one at a time: **Next** and **Previous** go between them, as does tapping the bars at the top, which are colored for the questions you've answered. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
 
 ## Allow what agents ask OxIDE to do
 

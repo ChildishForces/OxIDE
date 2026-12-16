@@ -46,6 +46,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private let app: AppModel
     private let openURL: OpenURLAction
     private let list = ChatCollectionView(frame: .zero, collectionViewLayout: ChatViewController.layout())
+    private lazy var listRef = TranscriptListRef(list)
     private var source: UICollectionViewDiffableDataSource<Int, ChatRow>!
     private var composer: UIHostingController<AnyView>!
     /// The entries shown, by id, as the rows were last configured.
@@ -339,6 +340,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         .onTapGesture { [weak self] in self?.dismissKeyboard() }
         .environment(app)
         .environment(\.openURL, openURL)
+        .environment(\.transcriptList, listRef)
     }
 
     private static func layout() -> UICollectionViewCompositionalLayout {
@@ -487,10 +489,39 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     }
 }
 
+/// The list a row is in, for a row that animates its own height
+/// (`ChatCollectionView.followRows`). Weak, as the list holds its rows.
+final class TranscriptListRef {
+    weak var list: ChatCollectionView?
+    init(_ list: ChatCollectionView) { self.list = list }
+}
+
+extension EnvironmentValues {
+    @Entry var transcriptList: TranscriptListRef? = nil
+}
+
 /// A collection view that says when its content size changes, so the list
 /// can keep its bottom as rows arrive and size themselves.
 final class ChatCollectionView: UICollectionView {
     var contentSizeChanged: (() -> Void)?
+    /// Until when rows' new heights are taken as they come.
+    private var followingUntil: CFTimeInterval = 0
+
+    /// A row is about to animate its own height (a question sliding in): for
+    /// as long as that takes, the list lays out without animating. UIKit
+    /// would animate to each frame's height as well, and the row's frame
+    /// would trail its content.
+    func followRows() {
+        followingUntil = CACurrentMediaTime() + 1
+    }
+
+    override func layoutSubviews() {
+        if CACurrentMediaTime() < followingUntil {
+            UIView.performWithoutAnimation { super.layoutSubviews() }
+        } else {
+            super.layoutSubviews()
+        }
+    }
 
     override var contentSize: CGSize {
         didSet { if contentSize != oldValue { contentSizeChanged?() } }
