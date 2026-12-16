@@ -14,7 +14,7 @@ struct TranscriptView: View {
     var body: some View {
         let entries = app.transcripts[ref] ?? []
         ChatView(
-            session: ref, notices: notices(entries), entries: entries, app: app,
+            session: ref, notices: notices(app.transcripts[ref]), entries: entries, app: app,
             openURL: links.action
         )
         // The list lays itself out under the bars, the home indicator and
@@ -32,11 +32,16 @@ struct TranscriptView: View {
     }
 
     /// The rows above the entries.
-    private func notices(_ entries: [Entry]) -> [ChatRow] {
+    private func notices(_ entries: [Entry]?) -> [ChatRow] {
         var rows: [ChatRow] = []
         if app.cachedOnly.contains(ref) { rows.append(.cached) }
-        if entries.isEmpty {
+        switch entries {
+        case nil:
             rows.append(.placeholder(app.link == .connected ? "Loading…" : "Nothing saved for this session."))
+        case let e? where e.isEmpty:
+            rows.append(.placeholder("Nothing here yet. Send a prompt to start."))
+        default:
+            break
         }
         return rows
     }

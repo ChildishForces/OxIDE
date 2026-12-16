@@ -33,6 +33,17 @@ pub struct RemoteSession {
     pub version: u64,
 }
 
+/// How a session a phone started is getting on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteStart {
+    /// The agent is starting, or opening the session.
+    Starting,
+    /// Open, with the agent's id for it.
+    Open(String),
+    /// It won't open, saying why.
+    Failed(String),
+}
+
 /// Entry ids: a log entry's index, shifted, so one entry may become
 /// several (a tool call and its diffs).
 const SHIFT: u32 = 8;
@@ -322,6 +333,87 @@ impl Agents {
                 })
             })
             .collect()
+    }
+
+    /// The agents a phone may start a session with (id, name): those on
+    /// that can start and list modes a phone may drive (an agent that
+    /// lists none, a phone only watches).
+    pub fn phone_agents(&self) -> Vec<(String, String)> {
+        (0..self.agents.len())
+            .filter(|&i| {
+                let a = &self.agents[i];
+                self.enabled[i] && a.command.is_ok() && !a.phone_modes.is_empty()
+            })
+            .map(|i| (self.agents[i].id.to_string(), self.agents[i].name.clone()))
+            .collect()
+    }
+
+    /// A phone's new session with agent `id` in this window's project:
+    /// its tab added behind the one shown (the Mac's user may be typing),
+    /// a note saying where it came from. Gives the chat's container, to
+    /// follow its start with [`Agents::remote_start`].
+    pub fn remote_new_session(
+        &mut self,
+        tree: &mut WidgetTree,
+        id: &str,
+        scopes: &Scopes,
+        device: &str,
+    ) -> Result<(WidgetId, Vec<Effect>), Refusal> {
+        if !scopes.prompt {
+            return Err(Refusal::Scope {
+                needed: oxide_companion_proto::act::Scope::Prompt,
+            });
+        }
+        let i = self.index_of(id).ok_or_else(|| Refusal::Failed {
+            message: "OxIDE doesn't have that agent.".into(),
+        })?;
+        if !self.phone_agents().iter().any(|(a, _)| a == id) {
+            let a = &self.agents[i];
+            return Err(Refusal::Failed {
+                message: if !self.enabled[i] {
+                    format!("{} is off on the Mac.", a.name)
+                } else if let Err(why) = &a.command {
+                    format!("{} can't start: {why}", a.name)
+                } else {
+                    format!("{}'s sessions can only be watched from a phone.", a.name)
+                },
+            });
+        }
+        let n = self.chats.len();
+        let effects = self.open_new_session(tree, None, Some(i), true);
+        if self.chats.len() == n {
+            return Err(Refusal::Failed {
+                message: "The session couldn't be opened.".into(),
+            });
+        }
+        let c = self.chats.last_mut().expect("just opened");
+        c.log.push(Entry::Note {
+            text: format!("Started from {device}"),
+            error: false,
+        });
+        Ok((c.container, effects))
+    }
+
+    /// How the session a phone started in chat `container` is getting on:
+    /// open once the agent has named it, failed when the chat is gone or
+    /// says why it can't open (the agent stopped, wants signing in).
+    pub fn remote_start(&self, container: WidgetId) -> RemoteStart {
+        let Some(c) = self.chats.iter().find(|c| c.container == container) else {
+            return RemoteStart::Failed("The session was closed on the Mac.".into());
+        };
+        if !c.record.id.is_empty() {
+            return RemoteStart::Open(c.record.id.clone());
+        }
+        let error = c.log.entries.iter().rev().find_map(|e| match e {
+            Entry::Note { text, error: true } => Some(text.clone()),
+            _ => None,
+        });
+        match error {
+            Some(text) if c.session.is_none() && c.opening.is_none() => {
+                RemoteStart::Failed(cut(&text, MAX_TITLE))
+            }
+            _ => RemoteStart::Starting,
+        }
     }
 
     fn remote_chat(&self, id: &str) -> Option<usize> {
@@ -726,6 +818,130 @@ mod tests {
         assert_eq!(options[1].kind, ChoiceKind::AllowAlways);
         assert_eq!(perm.id & ((1 << SHIFT) - 1), 0);
         assert!(agents.remote_transcript("other").is_none());
+    }
+
+    fn agent(
+        id: &'static str,
+        starts: bool,
+        phone_modes: &'static [&'static str],
+    ) -> AgentContribution {
+        AgentContribution {
+            id,
+            name: id.to_uppercase(),
+            icon: None,
+            command: if starts {
+                Ok(AgentCommand {
+                    program: "true".into(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                })
+            } else {
+                Err("not installed".into())
+            },
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+            phone_modes,
+        }
+    }
+
+    /// A phone may start a session only with an agent that's on, can
+    /// start and lists modes a phone may drive; its tab goes behind the
+    /// one shown, the focus left alone, and its start is followed until
+    /// the agent names it or says why not.
+    #[test]
+    fn a_phone_starts_sessions_behind_the_tab_shown_with_agents_it_may_drive() {
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(
+            std::env::temp_dir(),
+            vec![
+                agent("ok", true, &["default"]),
+                agent("watch", true, &[]),
+                agent("broken", false, &["default"]),
+                agent("off", true, &["default"]),
+            ],
+            None,
+        );
+        agents.set_enabled(|id| id != "off");
+        assert_eq!(agents.phone_agents(), vec![("ok".into(), "OK".into())]);
+
+        let phone = Scopes::DEFAULT;
+        let failed = |agents: &mut Agents, tree: &mut WidgetTree, id: &str| match agents
+            .remote_new_session(tree, id, &phone, "Phone")
+        {
+            Err(Refusal::Failed { message }) => message,
+            other => panic!("{id}: {other:?}"),
+        };
+        assert_eq!(
+            failed(&mut agents, &mut tree, "watch"),
+            "WATCH's sessions can only be watched from a phone."
+        );
+        assert_eq!(
+            failed(&mut agents, &mut tree, "broken"),
+            "BROKEN can't start: not installed"
+        );
+        assert_eq!(
+            failed(&mut agents, &mut tree, "off"),
+            "OFF is off on the Mac."
+        );
+        assert_eq!(
+            failed(&mut agents, &mut tree, "nope"),
+            "OxIDE doesn't have that agent."
+        );
+        assert_eq!(
+            agents
+                .remote_new_session(
+                    &mut tree,
+                    "ok",
+                    &Scopes {
+                        prompt: false,
+                        ..phone
+                    },
+                    "Phone"
+                )
+                .map(|(c, _)| c),
+            Err(Refusal::Scope {
+                needed: oxide_companion_proto::act::Scope::Prompt
+            })
+        );
+        assert!(agents.chats.is_empty());
+
+        let focus = tree.focused();
+        let (chat, effects) = agents
+            .remote_new_session(&mut tree, "ok", &phone, "My iPhone")
+            .unwrap();
+        assert!(matches!(
+            &effects[..],
+            [Effect::AddTab { container, .. }] if *container == chat
+        ));
+        assert_eq!(tree.focused(), focus, "the Mac's focus stays put");
+        assert!(agents.chats[0].log.entries.iter().any(|e| matches!(
+            e,
+            Entry::Note { text, error: false } if text == "Started from My iPhone"
+        )));
+
+        assert_eq!(agents.remote_start(chat), RemoteStart::Starting);
+        agents.chats[0].log.push(Entry::Note {
+            text: "OK stopped: no such thing".into(),
+            error: true,
+        });
+        assert_eq!(
+            agents.remote_start(chat),
+            RemoteStart::Failed("OK stopped: no such thing".into())
+        );
+        agents.chats[0].record.id = "s9".into();
+        assert_eq!(agents.remote_start(chat), RemoteStart::Open("s9".into()));
+        assert!(matches!(
+            agents.remote_start(tree.add(oxide_ui::kit::widgets::Label::new("other"))),
+            RemoteStart::Failed(_)
+        ));
     }
 
     #[test]

@@ -18597,6 +18597,16 @@ impl Workbench {
                     tree.set_focus(keep);
                 }
             }
+            agents::Effect::AddTab {
+                container,
+                title,
+                icon,
+            } => {
+                let path = self.root_dir.join(tab_name(title));
+                let i = self.editors.add_widget_behind(tree, &path, *container);
+                self.editors.docs[i].icon = icon.clone();
+                self.editors.refresh_tabs(tree);
+            }
             agents::Effect::AgentMenu { agents: _, at } => {
                 self.show_agents_menu(tree, *at);
             }

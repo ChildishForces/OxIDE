@@ -1488,6 +1488,46 @@ impl EditorArea {
         i
     }
 
+    /// Add `widget` as a tab titled by `path`'s file name behind the one
+    /// shown: the selection and the focus stay where they are (with no
+    /// tab shown, it's shown, the focus still left). Returns its index.
+    pub fn add_widget_behind(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        widget: WidgetId,
+    ) -> usize {
+        self.finish_leaving(tree);
+        if self.selected.is_none() {
+            let focus = tree.focused();
+            let i = self.add_widget(tree, path, widget);
+            tree.set_focus(focus);
+            return i;
+        }
+        let n = tree.children(self.deck).len();
+        tree.insert_at(self.deck, n, widget);
+        tree.set_hidden(widget, true);
+        let i = self.new_tab_index(path);
+        self.selected = self.selected.map(|s| if s >= i { s + 1 } else { s });
+        self.docs.insert(
+            i,
+            Document {
+                path: path.to_path_buf(),
+                editor: widget,
+                host: None,
+                preview: None,
+                toolbar: None,
+                icon: None,
+                working: false,
+                needs_input: false,
+                pinned: false,
+                previewing: false,
+            },
+        );
+        self.refresh_tabs(tree);
+        i
+    }
+
     /// Take tab `i` out (not closed: its widget kept, detached) to put in
     /// another group (D-340). Selects a neighbour.
     pub fn take(&mut self, tree: &mut WidgetTree, i: usize) -> Option<Document> {
@@ -2192,6 +2232,33 @@ mod tests {
         assert!((half - steps[0] / 2.0).abs() < 0.01, "{half}");
         e.scroll_y = 0.0;
         assert_eq!(preview_offset(&e, &anchors, 0.0), 0.0);
+    }
+
+    /// A tab added behind (a session a phone started) leaves the tab
+    /// shown and the focus where they were; with no tab shown, it's shown.
+    #[test]
+    fn a_tab_added_behind_leaves_the_one_shown() {
+        use oxide_ui::kit::widgets::Label;
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        let first = tree.add(Label::new("first"));
+        let a = area.add_widget(&mut tree, Path::new("/p/First"), first);
+        let focus = tree.focused();
+        let second = tree.add(Label::new("second"));
+        let b = area.add_widget_behind(&mut tree, Path::new("/p/Second"), second);
+        assert_ne!(a, b);
+        let shown = area.selected.map(|i| area.docs[i].editor);
+        assert_eq!(shown, Some(first));
+        assert!(tree.is_hidden(second));
+        assert!(!tree.is_hidden(first));
+        assert_eq!(tree.focused(), focus);
+
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        let only = tree.add(Label::new("only"));
+        area.add_widget_behind(&mut tree, Path::new("/p/Only"), only);
+        assert_eq!(area.selected.map(|i| area.docs[i].editor), Some(only));
+        assert_eq!(tree.focused(), None);
     }
 
     /// A table file (D-387): opens as text and a table; an edit in the

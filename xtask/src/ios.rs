@@ -195,6 +195,7 @@ const ICONS: &[(&str, &str)] = &[
     ("docEdit", "crates/oxide-ui/icons/docEdit.svg"),
     ("docRead", "crates/oxide-ui/icons/docRead.svg"),
     ("folder", "crates/oxide-ui/icons/folder.svg"),
+    ("generalAdd", "crates/oxide-ui/icons/generalAdd.svg"),
     ("generalSearch", "crates/oxide-ui/icons/generalSearch.svg"),
     (
         "generalSettings",
