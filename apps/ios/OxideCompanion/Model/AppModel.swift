@@ -8,6 +8,7 @@
 
 import Foundation
 import Observation
+import UIKit
 
 enum LinkState: Equatable {
     case idle
@@ -28,6 +29,16 @@ struct PendingAct: Equatable {
     var media: [ComposerMedia] = []
     /// A new session's: the prompt to send it once it's open.
     var start: NewSession?
+    /// What it does shows by itself: no note when it's done.
+    var quiet = false
+}
+
+/// A picture of a preview, as the Mac last sent it.
+struct PreviewImage: Equatable {
+    var id: UInt64
+    /// What it's a picture of: not shown for another file's preview.
+    var file: String
+    var image: UIImage
 }
 
 /// A new session asked for from the New Session sheet.
@@ -60,6 +71,10 @@ final class AppModel {
     var projects: [ProjectSummary] = []
     /// What OxIDE asks before it does something for an agent, oldest first.
     var asks: [Ask] = []
+    /// What the projects' Preview windows show.
+    var previews: [Preview] = []
+    /// The last picture of each project's preview: in memory only.
+    var pictures: [String: PreviewImage] = [:]
     /// A session this iPhone started, to open once it's ready (the list
     /// takes it and clears it).
     var started: SessionRef?
@@ -102,6 +117,10 @@ final class AppModel {
     static let quietFor: Duration = .milliseconds(1500)
     private var opened: Set<SessionRef> = []
     private var pages: [SessionRef: [Entry]] = [:]
+    /// Preview screens open: the Mac makes pictures only meanwhile.
+    private(set) var previewScreens = 0
+    /// Pictures asked for, by id: whose they are.
+    private var askedPictures: [UInt64: Preview] = [:]
     private var cacheWrites: [SessionRef: Task<Void, Never>] = [:]
 
     var mac: StoredMac? { macs.first { $0.id == selected } }
@@ -222,6 +241,7 @@ final class AppModel {
             cachedOnly.removeAll()
             c.listSessions()
             for s in opened { c.open(session: s) }
+            if previewScreens > 0 { c.watchPreviews(on: true) }
         case .failure(CompanionError.Revoked(let acknowledged)):
             revoked(mac: id, acknowledged: acknowledged)
         case .failure(let e):
@@ -255,6 +275,10 @@ final class AppModel {
         connection = nil
         // Only what the Mac is asking now can be answered.
         asks = []
+        previews = []
+        // The Mac counts its pictures again when it starts again.
+        pictures = [:]
+        askedPictures = [:]
         // Their outcomes would come from the connection just dropped.
         pending = [:]
     }
@@ -273,6 +297,19 @@ final class AppModel {
             projects = list
         case .asks(let list):
             asks = list
+        case .previews(let list):
+            previews = list
+            pictures = pictures.filter { p in
+                list.contains { $0.project == p.key && $0.file == p.value.file }
+            }
+            askPictures()
+        case .picture(let id, let data):
+            guard let of = askedPictures.removeValue(forKey: id), let image = UIImage(data: data),
+                previews.contains(where: { $0.project == of.project && $0.file == of.file })
+            else { return }
+            // Not over a newer one that came first.
+            if let held = pictures[of.project], held.id > id { return }
+            pictures[of.project] = PreviewImage(id: id, file: of.file, image: image)
         case .sessions(let list):
             sessions = list
         case .changed(let s):
@@ -315,6 +352,7 @@ final class AppModel {
             }
             switch outcome {
             case .done:
+                if act?.quiet == true { return }
                 toast = "\(act?.label ?? "Done") sent to \(macName ?? "your Mac")."
             case .refused(let reason):
                 message = Message(title: "Not done", text: reason.plainWords)
@@ -391,6 +429,8 @@ final class AppModel {
         sessions = []
         projects = []
         asks = []
+        previews = []
+        pictures = [:]
         transcripts = [:]
         drafts = [:]
         opened = []
@@ -446,6 +486,8 @@ final class AppModel {
         sessions = []
         projects = []
         asks = []
+        previews = []
+        pictures = [:]
         started = nil
         newSession = nil
         transcripts = [:]
@@ -518,7 +560,7 @@ final class AppModel {
     /// (Face ID), and the outcome comes back as news.
     func act(
         _ kind: ActKind, session: SessionRef?, request: String? = nil, label: String,
-        media: [ComposerMedia] = []
+        media: [ComposerMedia] = [], quiet: Bool = false
     ) {
         guard let connection else {
             message = Message(title: "Not connected", text: "Your Mac can't be reached right now.")
@@ -528,7 +570,8 @@ final class AppModel {
         var prompt: String?
         if case .prompt(let text, _) = kind { prompt = text }
         pending[id] = PendingAct(
-            session: session, request: request, label: label, prompt: prompt, media: media)
+            session: session, request: request, label: label, prompt: prompt, media: media,
+            quiet: quiet)
     }
 
     /// What's asked for session `ref`'s agent.
@@ -544,6 +587,44 @@ final class AppModel {
             .answerAsk(project: ask.project, ask: ask.id, allow: allow), session: nil,
             request: ask.id, label: (allow ? ask.allow : ask.refuse) ?? "Answer")
     }
+
+    // MARK: Previews
+
+    func preview(of project: String) -> Preview? { previews.first { $0.project == project } }
+
+    /// A preview's screen opened or closed.
+    func watchPreviews(_ on: Bool) {
+        previewScreens = max(0, previewScreens + (on ? 1 : -1))
+        if previewScreens == (on ? 1 : 0) { connection?.watchPreviews(on: on) }
+        askPictures()
+    }
+
+    /// Asks for the pictures not here yet, while a preview's screen is open.
+    private func askPictures() {
+        guard previewScreens > 0, let connection else { return }
+        for p in previews {
+            guard let id = p.picture?.id, pictures[p.project]?.id != id, askedPictures[id] == nil
+            else { continue }
+            // Only its newest is wanted.
+            askedPictures = askedPictures.filter { $0.value.project != p.project }
+            askedPictures[id] = p
+            connection.getPicture(id: id)
+        }
+    }
+
+    /// Changes what the Mac's Preview window shows.
+    func change(_ preview: Preview, _ change: PreviewChange) {
+        act(
+            .changePreview(project: preview.project, file: preview.file, change: change),
+            session: nil, request: Self.previewRequest(preview.project), label: "Preview",
+            quiet: true)
+    }
+
+    func isChangingPreview(of project: String) -> Bool {
+        isPending(request: Self.previewRequest(project))
+    }
+
+    private static func previewRequest(_ project: String) -> String { "preview:\(project)" }
 
     /// The projects a session may be started in: those with an agent
     /// that can start.
@@ -596,6 +677,8 @@ extension ActOutcome {
 fileprivate enum News {
     case projects([ProjectSummary])
     case asks([Ask])
+    case previews([Preview])
+    case picture(UInt64, Data)
     case sessions([SessionSummary])
     case changed(SessionSummary)
     case transcript(SessionRef, [Entry], first: Bool, last: Bool)
@@ -625,6 +708,8 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
 
     func projects(projects: [ProjectSummary]) { tell(.projects(projects)) }
     func asks(asks: [Ask]) { tell(.asks(asks)) }
+    func previews(previews: [Preview]) { tell(.previews(previews)) }
+    func picture(id: UInt64, data: Data) { tell(.picture(id, data)) }
     func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }
     func sessionChanged(summary: SessionSummary) { tell(.changed(summary)) }
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {

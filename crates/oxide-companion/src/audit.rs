@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use oxide_companion_proto::act::{Act, ActKind};
+use oxide_companion_proto::act::{Act, ActKind, PreviewChange};
 use oxide_companion_proto::msg::{Ask, Refusal, SessionRef};
 use serde::Serialize;
 
@@ -187,6 +187,18 @@ impl ActSummary {
                 s.kind = "answer_ask";
                 s.request = Some(ask.clone());
                 s.value = Some(if *allow { "allow" } else { "refuse" }.into());
+            }
+            ActKind::ChangePreview { file, change, .. } => {
+                s.kind = "change_preview";
+                s.request = Some(file.clone());
+                s.value = Some(match change {
+                    PreviewChange::Select { preview } => format!("preview {preview}"),
+                    PreviewChange::Device { device } => device.clone(),
+                    PreviewChange::Appearance { dark } => {
+                        if *dark { "dark" } else { "light" }.into()
+                    }
+                    PreviewChange::Refresh {} => "refresh".into(),
+                });
             }
         }
         s

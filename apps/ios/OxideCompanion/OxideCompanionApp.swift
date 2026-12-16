@@ -81,7 +81,10 @@ struct RootView: View {
         .alert(
             app.message?.title ?? "",
             isPresented: Binding(
-                get: { app.message != nil && lock.state == .unlocked },
+                // An open preview says it over its own sheet.
+                get: {
+                    app.message != nil && lock.state == .unlocked && app.previewScreens == 0
+                },
                 set: { if !$0 { app.message = nil } })
         ) {
             Button("OK") { app.message = nil }

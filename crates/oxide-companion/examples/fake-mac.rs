@@ -5,6 +5,7 @@
 //!
 //! ```sh
 //! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
+//!     [--pictures DARK.png,LIGHT.png]
 //! ```
 //!
 //! It prints the pairing invite (text and a QR code) and, when a phone
@@ -20,6 +21,10 @@
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
+//! Its first project shows a preview, whose pictures are the two PNGs given
+//! (without them it only says it has none); the second's failed to build. A
+//! change from the phone "builds" for a second, then shows.
+//!
 //! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
 //! the temporary directory), so a phone stays paired across runs; the
 //! devices' file is in the same folder. Neither is the real Mac's.
@@ -30,11 +35,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxide_companion::proto::act::ActKind;
+use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
     AgentChoice, Ask, AskDetail, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind,
-    PermissionChoice, PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
-    SessionSummary, StepStatus, ToolKind, ToolStatus,
+    PermissionChoice, PlanStep, Preview, PreviewDevice, PreviewPicture, PreviewState,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
+    ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -71,6 +77,8 @@ enum Input {
     Line(String),
     /// A streamed reply's next word (`s`), as an agent's text arrives.
     Stream(usize),
+    /// The preview has been built again.
+    Built,
     /// A new session's agent has opened it.
     Started {
         ticket: u64,
@@ -409,6 +417,68 @@ fn asks() -> Vec<Ask> {
     ]
 }
 
+/// What two projects' Preview windows show.
+fn previews() -> Vec<Preview> {
+    let device = |id: &str, name: &str| PreviewDevice {
+        id: id.into(),
+        name: name.into(),
+    };
+    let preview = Preview {
+        project: "p1".into(),
+        project_name: "axum-service".into(),
+        file: "clients/App/CardView.view".into(),
+        previews: vec!["Card".into(), "Card, long title".into(), "Empty".into()],
+        selected: 0,
+        devices: vec![
+            device("mac", "My Mac"),
+            device("phone", "Phone"),
+            device("tablet", "Tablet 13-inch"),
+        ],
+        device: Some("phone".into()),
+        dark: true,
+        state: PreviewState::Ready {},
+        picture: None,
+    };
+    vec![
+        preview.clone(),
+        Preview {
+            project: "p2".into(),
+            project_name: "oxide-parser".into(),
+            file: "ui/Tree.view".into(),
+            previews: vec!["Tree".into()],
+            devices: Vec::new(),
+            device: None,
+            state: PreviewState::Failed {
+                message: "Tree.view:12:9: error: cannot find 'TreeRow' in scope\n        TreeRow(node: node)\n        ^~~~~~~".into(),
+            },
+            ..preview
+        },
+    ]
+}
+
+/// Sends the previews, with a new picture of the first when `shot` is the
+/// next one's id.
+fn show_previews(c: &Companion, previews: &mut [Preview], files: &[PathBuf], shot: u64) {
+    let p = &mut previews[0];
+    let mut pictures = std::collections::HashMap::new();
+    if p.state == (PreviewState::Ready {})
+        && let Some(file) = files.get(usize::from(!p.dark))
+        && let Ok(bytes) = std::fs::read(file)
+        && bytes.len() > 24
+    {
+        // A PNG's size is in its header.
+        let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        p.picture = Some(PreviewPicture {
+            id: shot,
+            width: side(16),
+            height: side(20),
+            size: bytes.len() as u64,
+        });
+        pictures.insert(shot, bytes.into());
+    }
+    c.set_previews(previews.to_vec(), pictures);
+}
+
 fn choice(label: &str, description: &str, recommended: bool) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
@@ -421,6 +491,8 @@ struct Opts {
     listen: Vec<SocketAddr>,
     auto: bool,
     data: PathBuf,
+    /// The preview's pictures: dark, light.
+    pictures: Vec<PathBuf>,
 }
 
 fn opts() -> Result<Opts, String> {
@@ -428,6 +500,7 @@ fn opts() -> Result<Opts, String> {
         listen: Vec::new(),
         auto: false,
         data: std::env::temp_dir().join("oxide-fake-mac"),
+        pictures: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -439,6 +512,10 @@ fn opts() -> Result<Opts, String> {
             }
             "--auto-approve" => o.auto = true,
             "--data" => o.data = args.next().ok_or("--data needs a folder")?.into(),
+            "--pictures" => {
+                let v = args.next().ok_or("--pictures needs two PNGs")?;
+                o.pictures = v.split(',').map(Into::into).collect();
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -519,6 +596,9 @@ fn main() {
     let mut asks = asks();
     c.set_projects(projects.clone());
     c.set_asks(asks.clone());
+    let mut previews = previews();
+    let mut shot = 1;
+    show_previews(&c, &mut previews, &o.pictures, shot);
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
     if c.devices().is_empty() {
         show_invite(&c);
@@ -737,6 +817,30 @@ fn main() {
                                 asks.retain(|a| a.id != *ask);
                                 c.set_asks(asks.clone());
                             }
+                            if let ActKind::ChangePreview {
+                                project, change, ..
+                            } = &act.kind
+                                && *project == previews[0].project
+                            {
+                                let p = &mut previews[0];
+                                match change {
+                                    PreviewChange::Select { preview } => p.selected = *preview,
+                                    PreviewChange::Device { device } => {
+                                        p.device = Some(device.clone());
+                                    }
+                                    PreviewChange::Appearance { dark } => p.dark = *dark,
+                                    PreviewChange::Refresh {} => {}
+                                }
+                                p.state = PreviewState::Working {
+                                    step: "Building\u{2026}".into(),
+                                };
+                                show_previews(&c, &mut previews, &o.pictures, shot);
+                                let tx = tx.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(1));
+                                    let _ = tx.send(Input::Built);
+                                });
+                            }
                             if let Some(sid) = &act.session
                                 && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)
                             {
@@ -748,6 +852,11 @@ fn main() {
                         other => println!("{other:?}"),
                     }
                 }
+            }
+            Input::Built => {
+                previews[0].state = PreviewState::Ready {};
+                shot += 1;
+                show_previews(&c, &mut previews, &o.pictures, shot);
             }
             Input::Started {
                 ticket,

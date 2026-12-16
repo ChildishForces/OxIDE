@@ -123,6 +123,8 @@ impl PairingListener for Codes {
 enum Heard {
     Projects(Vec<ProjectSummary>),
     Asks(Vec<Ask>),
+    Previews(Vec<Preview>),
+    Picture(u64, Vec<u8>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -144,6 +146,12 @@ impl ConnectionListener for Ears {
     }
     fn asks(&self, asks: Vec<Ask>) {
         self.hear(Heard::Asks(asks));
+    }
+    fn previews(&self, previews: Vec<Preview>) {
+        self.hear(Heard::Previews(previews));
+    }
+    fn picture(&self, id: u64, data: Vec<u8>) {
+        self.hear(Heard::Picture(id, data));
     }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
@@ -1042,6 +1050,75 @@ fn an_ask_arrives_whole_and_its_answer_reaches_the_mac() {
     mac.c.act_done(ticket, Ok(()));
     let outcome = hear(&rx, |h| match h {
         Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert!(matches!(outcome, ActOutcome::Done { .. }));
+}
+
+#[test]
+fn a_previews_picture_arrives_whole() {
+    let mac = Mac::start(quick());
+    let bytes: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+    mac.c.set_previews(
+        vec![pm::Preview {
+            project: "p".into(),
+            project_name: "Project p".into(),
+            file: "Card.view".into(),
+            previews: vec!["Card".into()],
+            selected: 0,
+            devices: Vec::new(),
+            device: None,
+            dark: true,
+            state: pm::PreviewState::Working {
+                step: "Building".into(),
+            },
+            picture: Some(pm::PreviewPicture {
+                id: 5,
+                width: 10,
+                height: 20,
+                size: bytes.len() as u64,
+            }),
+        }],
+        [(5, bytes.clone().into())].into(),
+    );
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let shown = hear(&rx, |h| match h {
+        Heard::Previews(p) => p.first().cloned(),
+        _ => None,
+    });
+    assert_eq!(
+        shown.state,
+        PreviewState::Working {
+            step: "Building".into()
+        }
+    );
+    c.watch_previews(true);
+    // One that's gone says nothing; the one there comes whole.
+    c.get_picture(4);
+    c.get_picture(shown.picture.unwrap().id);
+    let (id, got) = hear(&rx, |h| match h {
+        Heard::Picture(id, data) => Some((*id, data.clone())),
+        _ => None,
+    });
+    assert_eq!(id, 5);
+    assert!(got == bytes);
+    let act = c.act(
+        None,
+        ActKind::ChangePreview {
+            project: shown.project,
+            file: shown.file,
+            change: PreviewChange::Refresh,
+        },
+    );
+    let ticket = mac.expect("act", |e| match e {
+        Event::Act { ticket, .. } => Some(*ticket),
+        _ => None,
+    });
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == act => Some(o.clone()),
         _ => None,
     });
     assert!(matches!(outcome, ActOutcome::Done { .. }));

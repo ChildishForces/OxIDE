@@ -32,9 +32,9 @@ Each phone has its own permissions, which you choose when you pair it and change
 
 | Permission | Lets the phone | On at first |
 |---|---|---|
-| **Watch** | List the sessions and show their transcripts | Yes |
+| **Watch** | List the sessions, show their transcripts, and show what the Preview window shows | Yes |
 | **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
-| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project | Yes |
+| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
@@ -58,6 +58,16 @@ Agents can ask OxIDE to run a command or a run configuration, build, debug, push
 - A request too long to show whole can be refused on the phone, but only allowed on your Mac.
 - **Don't ask again** is only on your Mac.
 - In a project in Safe Mode, the phone says that the agent is waiting. Trust the project on your Mac to let it go on.
+
+## See a preview
+
+While a project's [Preview window](doc:live-preview) has a preview, the app lists it under **Previews**, above the sessions, and a session in that project has a preview button at the top. It shows a picture of the preview, or what the build said if it failed. Pinch or double-tap to zoom.
+
+With the **Prompt** permission you can pick another of the file's previews, the device, and **Light** or **Dark**, and refresh it. This changes the Preview window on your Mac too, and opens it if it's hidden. Which file it shows is up to you on your Mac, or to an agent.
+
+- The picture is taken when the preview has been built or changed. It isn't live: animations don't play, and you can't tap in it.
+- Nothing changes from the phone while the project is in Safe Mode.
+- Pictures aren't kept on the phone.
 
 ## Send pictures and videos
 

@@ -5,10 +5,10 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use oxide_companion::proto::act::{self, Act, ActKind, Scope};
+use oxide_companion::proto::act::{self, Act, ActKind, PreviewChange, Scope};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Entry, EntryBody, ProjectSummary, Refusal, Scopes, SessionRef,
-    ToMac, ToPhone,
+    AgentChoice, Ask, AskDetail, Entry, EntryBody, Preview, PreviewPicture, PreviewState,
+    ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
 };
 use oxide_companion::{Event, Limits, ProjectScope};
 
@@ -828,4 +828,95 @@ fn asks_need_watch_to_see_and_answer_to_answer() {
         ProjectScope::All,
     );
     assert!(asks(&mut p).is_empty());
+}
+
+fn preview(project: &str, picture: Option<(u64, usize)>) -> Preview {
+    Preview {
+        project: project.into(),
+        project_name: format!("Project {project}"),
+        file: "Card.view".into(),
+        previews: vec!["Card".into()],
+        selected: 0,
+        devices: Vec::new(),
+        device: None,
+        dark: false,
+        state: PreviewState::Ready {},
+        picture: picture.map(|(id, size)| PreviewPicture {
+            id,
+            width: 1,
+            height: 1,
+            size: size as u64,
+        }),
+    }
+}
+
+/// A picture asked for: all its bytes, put together.
+fn picture(p: &mut Phone, id: u64) -> Vec<u8> {
+    p.send(&ToMac::GetPicture { picture: id }).unwrap();
+    let mut all = Vec::new();
+    loop {
+        let (data, last) = p.recv_until(|m| match m {
+            ToPhone::PictureChunk {
+                picture,
+                data,
+                last,
+            } if *picture == id => Some((data.clone(), *last)),
+            _ => None,
+        });
+        all.extend(data);
+        if last {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn previews_and_their_pictures_reach_the_devices_of_their_project() {
+    let mac = Mac::start(quick());
+    let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+    mac.c.set_previews(
+        vec![
+            preview("p", Some((1, big.len()))),
+            preview("other", Some((2, 3))),
+        ],
+        [(1, big.clone().into()), (2, vec![1, 2, 3].into())].into(),
+    );
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    p.send(&ToMac::ListSessions {}).unwrap();
+    let seen = p.recv_until(|m| match m {
+        ToPhone::Previews { previews } => Some(previews.clone()),
+        _ => None,
+    });
+    assert_eq!(seen, vec![preview("p", Some((1, big.len())))]);
+    // Three chunks' worth, whole; not one of a project it can't see, nor
+    // one that's gone.
+    assert!(picture(&mut p, 1) == big);
+    assert!(picture(&mut p, 2).is_empty());
+    assert!(picture(&mut p, 9).is_empty());
+    // Pictures are wanted only while a phone shows a preview.
+    let watching = |on: bool| {
+        mac.expect("watching", |e| match e {
+            Event::WatchingPreviews { on } => Some(*on),
+            _ => None,
+        }) == on
+    };
+    p.send(&ToMac::WatchPreviews { on: true }).unwrap();
+    assert!(watching(true));
+
+    let change = |project: &str, file: &str| ActKind::ChangePreview {
+        project: project.into(),
+        file: file.into(),
+        change: PreviewChange::Appearance { dark: true },
+    };
+    p.act(1, None, change("p", "Card.view"));
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    for (n, project, file) in [(2, "other", "Card.view"), (3, "p", "Other.view")] {
+        p.act(n, None, change(project, file));
+        assert_eq!(p.act_result(n), Err(Refusal::UnknownRequest {}));
+    }
+    // The phone leaves without saying so.
+    drop(p);
+    assert!(watching(false));
 }
