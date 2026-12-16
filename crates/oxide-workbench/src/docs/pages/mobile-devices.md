@@ -41,6 +41,12 @@ Each agent names the modes that still ask before it runs tools, and those that a
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. An agent that names no modes can only be watched from a phone.
 
+## Start a session from your phone
+
+With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
+
+The session opens on your Mac in a tab behind the one you're working in, so nothing you're typing there is interrupted, and its transcript says it was started from your phone. On the phone it opens as soon as the agent has started it, and your prompt is sent to it then. If the agent can't start (it's off, needs you to sign in on the Mac, or takes more than two minutes), the app says why.
+
 Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID when it opens, and that lasts until you quit it.
 
 ## Manage devices

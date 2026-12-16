@@ -11,9 +11,11 @@
 //! asks to pair, the code to compare, then approves (at once with
 //! `--auto-approve`, else when you type `y`). Each act a phone sends is
 //! printed and done, and the made-up transcript changes as the chat tab
-//! would (a card answered, a prompt answered by a canned reply). Type a
+//! would (a card answered, a prompt answered by a canned reply, a new
+//! session started two seconds after it's asked for). Type a
 //! command and Return: `p` pairs again, `e` adds an agent message, `w`
-//! toggles the first session between working and waiting, `r` revokes
+//! toggles the first session between working and waiting, `s` streams a
+//! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
@@ -28,8 +30,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
-    ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep, Scopes, SessionRef,
-    SessionState, SessionSummary, StepStatus, ToolStatus,
+    AgentChoice, ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
+    ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -64,7 +67,50 @@ impl MacKeyStore for FileKey {
 enum Input {
     Wake,
     Line(String),
+    /// A streamed reply's next word (`s`), as an agent's text arrives.
+    Stream(usize),
+    /// A new session's agent has opened it.
+    Started {
+        ticket: u64,
+        project: String,
+        agent: String,
+    },
 }
+
+/// The open projects and their agents; `p3` has no sessions yet.
+fn projects() -> Vec<ProjectSummary> {
+    let agents = || {
+        vec![
+            AgentChoice {
+                id: "agent".into(),
+                name: "Agent".into(),
+            },
+            AgentChoice {
+                id: "other".into(),
+                name: "Other Agent".into(),
+            },
+        ]
+    };
+    [
+        ("p1", "axum-service"),
+        ("p2", "oxide-parser"),
+        ("p3", "docs-site"),
+    ]
+    .into_iter()
+    .map(|(id, name)| ProjectSummary {
+        id: id.into(),
+        name: name.into(),
+        agents: agents(),
+    })
+    .collect()
+}
+
+/// The words `s` streams, one every 150 ms.
+const STREAM: &[&str] = &[
+    "Looking", "at", "the", "login", "test,", "the", "flake", "comes", "from", "a", "shared",
+    "session", "store", "that", "another", "test", "clears.", "Giving", "each", "test", "its",
+    "own", "store", "fixes", "it.",
+];
 
 struct Session {
     summary: SessionSummary,
@@ -359,7 +405,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, e add a message, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, e add a message, s stream a reply, w toggle working, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -372,12 +418,15 @@ fn main() {
     });
 
     let mut sessions = sessions();
+    let projects = projects();
+    c.set_projects(projects.clone());
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
     if c.devices().is_empty() {
         show_invite(&c);
     }
     let mut pending: Option<u64> = None;
     let mut next_id = 100;
+    let mut stream_id = 0;
     for input in rx {
         match input {
             Input::Line(line) => match line.trim() {
@@ -405,6 +454,23 @@ fn main() {
                     s.entries.push(e.clone());
                     c.put_entry(s.summary.id.clone(), e);
                     println!("added entry {next_id}");
+                }
+                "s" => {
+                    next_id += 1;
+                    stream_id = next_id;
+                    let s = &mut sessions[0];
+                    s.summary.state = SessionState::Working;
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        for k in 0..STREAM.len() {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            if tx.send(Input::Stream(k)).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    println!("streaming entry {stream_id}");
                 }
                 "w" => {
                     let s = &mut sessions[0].summary;
@@ -437,6 +503,24 @@ fn main() {
                 "" => {}
                 other => println!("unknown command {other:?}"),
             },
+            Input::Stream(k) => {
+                let s = &mut sessions[0];
+                let e = entry(
+                    stream_id,
+                    EntryBody::Agent {
+                        markdown: STREAM[..=k].join(" "),
+                    },
+                );
+                match s.entries.iter_mut().find(|x| x.id == stream_id) {
+                    Some(x) => *x = e.clone(),
+                    None => s.entries.push(e.clone()),
+                }
+                c.put_entry(s.summary.id.clone(), e);
+                if k + 1 == STREAM.len() {
+                    s.summary.state = SessionState::Idle;
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                }
+            }
             Input::Wake => {
                 for e in c.take_events() {
                     match e {
@@ -465,6 +549,31 @@ fn main() {
                                 }
                             }
                         }
+                        Event::TranscriptWanted { session } => {
+                            if let Some(s) = sessions.iter().find(|s| s.summary.id == session) {
+                                c.set_transcript(session, s.entries.clone());
+                            }
+                        }
+                        Event::Act {
+                            ticket,
+                            act:
+                                oxide_companion::proto::act::Act {
+                                    kind: ActKind::NewSession { project, agent },
+                                    ..
+                                },
+                            ..
+                        } => {
+                            println!("new session in {project} with {agent}");
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(2));
+                                let _ = tx.send(Input::Started {
+                                    ticket,
+                                    project,
+                                    agent,
+                                });
+                            });
+                        }
                         Event::Act { ticket, act, .. } => {
                             println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
                             if let Some(sid) = &act.session
@@ -478,6 +587,44 @@ fn main() {
                         other => println!("{other:?}"),
                     }
                 }
+            }
+            Input::Started {
+                ticket,
+                project,
+                agent,
+            } => {
+                let found = projects.iter().find(|p| p.id == project).and_then(|p| {
+                    p.agents
+                        .iter()
+                        .find(|a| a.id == agent)
+                        .map(|a| (p.name.clone(), a.name.clone()))
+                });
+                let Some((project_name, agent)) = found else {
+                    c.session_started(
+                        ticket,
+                        Err(Refusal::Failed {
+                            message: "OxIDE doesn't have that agent.".into(),
+                        }),
+                    );
+                    continue;
+                };
+                next_id += 1;
+                let id = sref(&project, &format!("n{next_id}"));
+                sessions.push(Session {
+                    summary: SessionSummary {
+                        id: id.clone(),
+                        project_name,
+                        agent,
+                        title: "New Session".into(),
+                        state: SessionState::Idle,
+                        waiting: 0,
+                        updated: now(),
+                    },
+                    entries: Vec::new(),
+                });
+                c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                c.session_started(ticket, Ok(id.clone()));
+                println!("started {}", id.session);
             }
         }
     }

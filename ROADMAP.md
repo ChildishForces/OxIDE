@@ -115,7 +115,7 @@ Low gaps placed here by S19 (D-918):
 - [ ] Stop listening while the Mac sleeps and start again on waking (the platform's sleep notification, through `oxide-ui`), so a phone can't wake a closed laptop's companion (Small)
 - [ ] Check each agent's `phone_modes` against its live `availableModes` before release (D-1797217479) (Small)
 - [ ] The iOS app on a real iPhone: the Secure Enclave keys and the act key's Face ID prompt, the local network prompt, camera scanning, then TestFlight and App Store submission on the maintainer's account (the app is built and checked in the simulator, D-1797218024) (Small; needs the maintainer's device and account)
-- [ ] Model and mode pickers, and starting a session, on the phone: the protocol carries no session's models or modes nor a project's agents, so the app can't offer them; a new `PROTOCOL` version with them in `SessionSummary` (or a message of their own), the bridge filling them, and the composer's pickers shown only with the `modes` scope (Small)
+- [ ] Model and mode pickers on the phone: the protocol carries no session's models or modes, so the app can't offer them; a new `PROTOCOL` version with them in `SessionSummary` (or a message of their own), the bridge filling them, and the composer's pickers shown only with the `modes` scope (Small)
 - [ ] An external security review before release; then Android, and a relay with notifications if chosen (Medium)
 
 ## Platforms and infrastructure
