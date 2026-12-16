@@ -120,6 +120,7 @@ impl PairingListener for Codes {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Heard {
+    Projects(Vec<ProjectSummary>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -136,6 +137,9 @@ struct Ears {
 }
 
 impl ConnectionListener for Ears {
+    fn projects(&self, projects: Vec<ProjectSummary>) {
+        self.hear(Heard::Projects(projects));
+    }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
     }
@@ -480,6 +484,82 @@ fn sessions_transcripts_and_their_changes_arrive() {
     assert_eq!(c.state, SessionState::Working);
 }
 
+/// The app hears the projects first, then the sessions; a new session's
+/// act comes back done with the session, whose summary came before it.
+#[test]
+fn a_new_session_starts_in_a_project_and_comes_back_with_its_ref() {
+    let mac = Mac::start(quick());
+    mac.c.set_projects(vec![pm::ProjectSummary {
+        id: "p".into(),
+        name: "app".into(),
+        agents: vec![pm::AgentChoice {
+            id: "agent".into(),
+            name: "Agent".into(),
+        }],
+    }]);
+    let p = pair(&mac, pm::Scopes::DEFAULT);
+    let (c, rx) = connect(&p);
+    c.list_sessions();
+    let projects = hear(&rx, |h| match h {
+        Heard::Projects(p) => Some(p.clone()),
+        Heard::Sessions(_) => panic!("the projects come first"),
+        _ => None,
+    });
+    assert_eq!(
+        projects,
+        vec![ProjectSummary {
+            id: "p".into(),
+            name: "app".into(),
+            agents: vec![AgentChoice {
+                id: "agent".into(),
+                name: "Agent".into(),
+            }],
+        }]
+    );
+    hear(&rx, |h| {
+        matches!(h, Heard::Sessions(s) if s.is_empty()).then_some(())
+    });
+
+    let id = c.act(
+        None,
+        ActKind::NewSession {
+            project: "p".into(),
+            agent: "agent".into(),
+        },
+    );
+    let ticket = mac.expect("act", |e| match e {
+        Event::Act { ticket, .. } => Some(*ticket),
+        _ => None,
+    });
+    mac.c.set_sessions(vec![summary("p", "new")]);
+    mac.c.session_started(
+        ticket,
+        Ok(pm::SessionRef {
+            project: "p".into(),
+            session: "new".into(),
+        }),
+    );
+    let listed = hear(&rx, |h| match h {
+        Heard::Sessions(s) => Some(s.clone()),
+        Heard::Act(..) => panic!("the session's summary comes first"),
+        _ => None,
+    });
+    assert_eq!(listed[0].id.session, "new");
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        outcome,
+        ActOutcome::Done {
+            session: Some(SessionRef {
+                project: "p".into(),
+                session: "new".into(),
+            })
+        }
+    );
+}
+
 #[test]
 fn a_signed_act_reaches_the_mac_and_its_outcome_the_app() {
     let mac = Mac::start(quick());
@@ -501,7 +581,7 @@ fn a_signed_act_reaches_the_mac_and_its_outcome_the_app() {
         Heard::Act(i, o) if *i == id => Some(o.clone()),
         _ => None,
     });
-    assert_eq!(outcome, ActOutcome::Done);
+    assert_eq!(outcome, ActOutcome::Done { session: None });
 
     // Allow Always without the scope: refused by the Mac, said why.
     let id = c.act(

@@ -24,6 +24,15 @@ struct PendingAct: Equatable {
     var label: String
     /// A prompt's text, given back to the composer if it isn't done.
     var prompt: String?
+    /// A new session's: the prompt to send it once it's open.
+    var start: NewSession?
+}
+
+/// A new session asked for from the New Session sheet.
+struct NewSession: Equatable {
+    var project: String
+    var agent: String
+    var prompt: String
 }
 
 struct Message: Identifiable, Equatable {
@@ -43,6 +52,18 @@ final class AppModel {
     var macName: String?
     var scopes = Scopes(watch: false, answer: false, prompt: false, modes: false, always: false)
     var sessions: [SessionSummary] = []
+    /// The open projects, and the agents a new session there may use.
+    var projects: [ProjectSummary] = []
+    /// A session this iPhone started, to open once it's ready (the list
+    /// takes it and clears it).
+    var started: SessionRef?
+    /// The New Session sheet's choices and prompt, kept if a start fails.
+    var newSession: NewSession?
+    /// Why the last start didn't go, shown in the New Session sheet while
+    /// it's open (an alert can't show over it).
+    var startFailure: String?
+    /// The New Session sheet is open.
+    var startSheetOpen = false
     /// Opened sessions' transcripts.
     var transcripts: [SessionRef: [Entry]] = [:]
     /// Sessions showing cached transcripts, not live ones.
@@ -184,6 +205,8 @@ final class AppModel {
     fileprivate func handle(_ news: News, generation gen: Int) {
         guard gen == generation else { return }
         switch news {
+        case .projects(let list):
+            projects = list
         case .sessions(let list):
             sessions = list
         case .changed(let s):
@@ -211,8 +234,12 @@ final class AppModel {
             cache(ref)
         case .act(let id, let outcome):
             let act = pending.removeValue(forKey: id)
-            if outcome != .done, let act, let prompt = act.prompt, let session = act.session {
+            if !outcome.isDone, let act, let prompt = act.prompt, let session = act.session {
                 unsent[session] = prompt
+            }
+            if let start = act?.start {
+                finishStart(start, outcome)
+                return
             }
             switch outcome {
             case .done:
@@ -243,6 +270,37 @@ final class AppModel {
         }
     }
 
+    /// A new session's outcome: open it, and send it its first prompt;
+    /// or say why not, keeping the sheet's choices and prompt.
+    private func finishStart(_ start: NewSession, _ outcome: ActOutcome) {
+        let why: String
+        switch outcome {
+        case .done(let session?):
+            newSession = nil
+            startFailure = nil
+            started = session
+            let text = start.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                act(.prompt(text: text), session: session, label: "Prompt")
+            }
+            return
+        case .done(nil):
+            why = "Your Mac didn't say which session it started."
+        case .refused(let reason):
+            why = reason.plainWords
+        case .notSent(let message):
+            if message == "Canceled." { return }
+            why = message
+        case .unanswered:
+            why = "The connection closed before your Mac answered. Check the session list to see whether it started."
+        }
+        if startSheetOpen {
+            startFailure = why
+        } else {
+            message = Message(title: "Session not started", text: why)
+        }
+    }
+
     /// The Mac revoked this device: the cache is already gone (the core
     /// asked before acknowledging); now the keys and the pin.
     private func revoked(mac id: String, acknowledged: Bool) {
@@ -259,6 +317,7 @@ final class AppModel {
     fileprivate func revoking(generation gen: Int) {
         guard gen == generation else { return }
         sessions = []
+        projects = []
         transcripts = [:]
         opened = []
     }
@@ -309,6 +368,9 @@ final class AppModel {
 
     private func resetShown() {
         sessions = []
+        projects = []
+        started = nil
+        newSession = nil
         transcripts = [:]
         cachedOnly = []
         opened = []
@@ -387,6 +449,32 @@ final class AppModel {
         pending[id] = PendingAct(session: session, request: request, label: label, prompt: prompt)
     }
 
+    /// The projects a session may be started in: those with an agent
+    /// that can start.
+    var startable: [ProjectSummary] {
+        projects.filter { !$0.agents.isEmpty }
+    }
+
+    /// Whether this iPhone may start a session now.
+    var canStart: Bool { canAct && scopes.prompt && !startable.isEmpty }
+
+    /// Asks the Mac for a new session; it's opened once the agent has
+    /// started it, and sent `start.prompt` if there is one.
+    func start(_ start: NewSession) {
+        guard let connection else {
+            message = Message(title: "Not connected", text: "Your Mac can't be reached right now.")
+            return
+        }
+        newSession = start
+        startFailure = nil
+        let id = connection.act(
+            session: nil, kind: .newSession(project: start.project, agent: start.agent))
+        pending[id] = PendingAct(session: nil, request: nil, label: "New session", start: start)
+    }
+
+    /// A new session is on its way.
+    var isStarting: Bool { pending.values.contains { $0.start != nil } }
+
     func isPending(request: String) -> Bool {
         pending.values.contains { $0.request == request }
     }
@@ -396,7 +484,15 @@ final class AppModel {
     }
 }
 
+extension ActOutcome {
+    var isDone: Bool {
+        if case .done = self { return true }
+        return false
+    }
+}
+
 fileprivate enum News {
+    case projects([ProjectSummary])
     case sessions([SessionSummary])
     case changed(SessionSummary)
     case transcript(SessionRef, [Entry], first: Bool, last: Bool)
@@ -424,6 +520,7 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
         onMain { [weak model] in model?.handle(news, generation: gen) }
     }
 
+    func projects(projects: [ProjectSummary]) { tell(.projects(projects)) }
     func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }
     func sessionChanged(summary: SessionSummary) { tell(.changed(summary)) }
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {
