@@ -85,6 +85,10 @@ With the **Prompt** permission, tap the paperclip beside the app's message field
 
 Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a message didn't end up sending is deleted when the phone disconnects.
 
+## When you leave the app
+
+The app stays connected for about 20 seconds after you switch to another app or lock your phone, so a quick look elsewhere doesn't interrupt it. After that iOS pauses the app, and it connects again when you come back. Your sessions keep working on your Mac meanwhile.
+
 ## Start a session from your phone
 
 With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
