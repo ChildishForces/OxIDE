@@ -1699,6 +1699,7 @@ impl Workbench {
                     )
                 });
                 self.jump(tree, &path, at);
+                self.show_phones_file(tree, &call, &path, at.map(|(l, _)| l + 1));
                 self.answer_tool(&call, text(format!("Opened {}", self.rel(&path)), false));
             }
             "list_directory_tree" => {

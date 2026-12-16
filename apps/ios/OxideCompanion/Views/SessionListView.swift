@@ -9,6 +9,8 @@ struct SessionListView: View {
     @State private var newSession = false
     /// The project whose preview is open.
     @State private var previewed: PreviewedProject?
+    /// The file an agent opened that's being read.
+    @State private var reading: OpenedFile?
     @State private var path: [SessionRef] = []
 
     var body: some View {
@@ -34,6 +36,19 @@ struct SessionListView: View {
                         }
                     } header: {
                         Text("Previews").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
+                    }
+                    .listRowBackground(Oxide.background)
+                    .listRowSeparatorTint(Oxide.fill)
+                }
+                let files = app.otherFiles
+                if !files.isEmpty {
+                    Section {
+                        ForEach(files, id: \.id) { f in
+                            Button { reading = f } label: { OpenedFileRow(file: f) }
+                        }
+                    } header: {
+                        Text("Opened for you").font(Oxide.smallBold).foregroundStyle(Oxide.text)
+                            .textCase(nil)
                     }
                     .listRowBackground(Oxide.background)
                     .listRowSeparatorTint(Oxide.fill)
@@ -92,6 +107,7 @@ struct SessionListView: View {
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $newSession) { NewSessionView() }
             .sheet(item: $previewed) { PreviewView(project: $0.id) }
+            .sheet(item: $reading) { OpenedFileView(file: $0) }
             // A session this iPhone started: opened once the agent has.
             .onChange(of: app.started) {
                 guard let ref = app.started else { return }

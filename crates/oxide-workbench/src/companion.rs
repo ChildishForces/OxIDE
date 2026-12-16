@@ -23,13 +23,13 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Choices, Entry, MAX_ASK, MAX_NAME, MAX_TITLE, Preview,
-    ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
+    AgentChoice, Ask, AskDetail, Choices, Entry, MAX_ASK, MAX_FILES, MAX_NAME, MAX_TITLE,
+    OpenedFile, Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
-    Companion, Config, Device, DeviceId, Event, KeychainKey, Limits, PairingClosed, ProjectScope,
-    RevocationState,
+    Companion, Config, Device, DeviceId, Event, FileText, KeychainKey, Limits, PairingClosed,
+    ProjectScope, RevocationState,
 };
 use oxide_ui::kit::taffy::{LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Button, ButtonSize, Dialog, Label, Panel, Toggle};
@@ -154,6 +154,8 @@ struct Win {
     asks: Vec<Ask>,
     /// What its Preview window shows, and its picture.
     preview: Option<(Preview, Option<Arc<[u8]>>)>,
+    /// The last files agents opened in it, oldest first.
+    files: Vec<(OpenedFile, FileText)>,
 }
 
 type Offered = (Option<Choices>, Option<Choices>);
@@ -185,6 +187,7 @@ struct Bridge {
     published_projects: Vec<ProjectSummary>,
     published_asks: Vec<Ask>,
     published_previews: Vec<Preview>,
+    published_files: Vec<OpenedFile>,
     /// What each session phones have had open offers: its models, modes.
     choices: HashMap<SessionRef, Offered>,
     interest: Vec<SessionRef>,
@@ -270,6 +273,7 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         sessions: Vec::new(),
         asks: Vec::new(),
         preview: None,
+        files: Vec::new(),
     });
     Registration(key)
 }
@@ -311,6 +315,13 @@ fn republish(b: &mut Bridge) {
         }
         b.published_previews = previews;
     }
+    let files = files(b);
+    if files != b.published_files {
+        if let Some(c) = &b.companion {
+            c.set_files(files.clone(), file_texts(b));
+        }
+        b.published_files = files;
+    }
 }
 
 /// What every window's Preview window shows, and the pictures of it.
@@ -329,6 +340,41 @@ fn pictures(b: &Bridge) -> HashMap<u64, Arc<[u8]>> {
             Some((p.picture?.id, bytes.clone()?))
         })
         .collect()
+}
+
+/// The files agents opened in every window, oldest first.
+fn files(b: &Bridge) -> Vec<OpenedFile> {
+    let mut all: Vec<OpenedFile> = b
+        .windows
+        .iter()
+        .flat_map(|w| w.files.iter().map(|(f, _)| f.clone()))
+        .collect();
+    all.sort_by_key(|f| f.id);
+    all.split_off(all.len().saturating_sub(MAX_FILES))
+}
+
+fn file_texts(b: &Bridge) -> HashMap<u64, FileText> {
+    b.windows
+        .iter()
+        .flat_map(|w| w.files.iter().map(|(f, t)| (f.id, t.clone())))
+        .collect()
+}
+
+/// Files a window keeps for phones.
+const FILES_KEPT: usize = 8;
+
+/// An agent opened `file` in window `key`, to phones. Opened again, it
+/// takes its earlier place.
+pub(crate) fn publish_opened(key: u64, file: OpenedFile, text: FileText) {
+    let mut b = bridge();
+    if let Some(w) = b.windows.iter_mut().find(|w| w.key == key) {
+        w.files
+            .retain(|(f, _)| f.path != file.path || f.session != file.session);
+        w.files.push((file, text));
+        let extra = w.files.len().saturating_sub(FILES_KEPT);
+        w.files.drain(..extra);
+        republish(&mut b);
+    }
 }
 
 /// What window `key`'s Preview window shows now, to phones.
@@ -497,6 +543,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         c.set_sessions(b.published.clone());
                         c.set_asks(b.published_asks.clone());
                         c.set_previews(b.published_previews.clone(), pictures(&b));
+                        c.set_files(b.published_files.clone(), file_texts(&b));
                         for (s, (model, mode)) in &b.choices {
                             c.set_choices(s.clone(), model.clone(), mode.clone());
                         }

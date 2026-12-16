@@ -13,6 +13,10 @@ struct TranscriptView: View {
     @Environment(AppModel.self) private var app
     @State private var links = LinkGuard()
     @State private var previewed: PreviewedProject?
+    @State private var reading: OpenedFile?
+    @State private var shown = false
+    /// The file the agent just opened, offered for a moment.
+    @State private var offered: OpenedFile?
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
@@ -34,6 +38,19 @@ struct TranscriptView: View {
         .navigationTitle(app.summary(ref)?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            let files = app.files(of: ref)
+            if !files.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        ForEach(files, id: \.id) { f in
+                            Button(f.name) { reading = f }
+                        }
+                    } label: {
+                        OxideIcon("docRead", size: 20)
+                    }
+                    .accessibilityLabel("Files the agent opened")
+                }
+            }
             if app.preview(of: ref.project) != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { previewed = PreviewedProject(id: ref.project) } label: {
@@ -44,9 +61,53 @@ struct TranscriptView: View {
             }
         }
         .sheet(item: $previewed) { PreviewView(project: $0.id) }
-        .onAppear { app.open(ref) }
+        .sheet(item: $reading) { OpenedFileView(file: $0) }
+        .onChange(of: app.files(of: ref).first) { old, new in
+            // Not those there already as the session opens or reconnects.
+            guard let new, shown, (old?.id ?? 0) < new.id else { return }
+            offered = new
+            #if DEBUG && targetEnvironment(simulator)
+            if DebugLaunch.readOpened() {
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    reading = new
+                }
+            }
+            #endif
+        }
+        .onAppear {
+            app.open(ref)
+            shown = true
+        }
         .onDisappear { app.close(ref) }
-        .overlay(alignment: .top) { Toast() }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                Toast()
+                if let f = offered {
+                    Button {
+                        offered = nil
+                        reading = f
+                    } label: {
+                        HStack(spacing: 6) {
+                            OxideIcon("docRead", size: 16)
+                            Text("Opened \(f.name)").lineLimit(1)
+                            Text("Show").foregroundStyle(Oxide.link)
+                        }
+                        .font(Oxide.smallMedium)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.thinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8).padding(.horizontal, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: f.id) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if offered?.id == f.id { offered = nil }
+                    }
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: offered)
+        }
     }
 
     /// The rows above the entries.

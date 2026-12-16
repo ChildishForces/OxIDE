@@ -32,7 +32,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 
 | Permission | Lets the phone | On at first |
 |---|---|---|
-| **Watch** | List the sessions, show their transcripts, and show what the Preview window shows | Yes |
+| **Watch** | List the sessions, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
 | **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
 | **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
@@ -72,6 +72,12 @@ With the **Prompt** permission you can pick another of the file's previews, the 
 - The picture is taken when the preview has been built or changed. It isn't live: animations don't play, and you can't tap in it.
 - Nothing changes from the phone while the project is in Safe Mode.
 - Pictures aren't kept on the phone.
+
+## Read a file an agent opens
+
+When an agent opens a file in the editor to show you, the app offers it at the top of the session: tap **Show** to read it, at the line it was opened at. The files button at the top of the session lists the last ones. A file another app's MCP client opened is in the session list, under **Opened for you**.
+
+You see the file as it was when the agent opened it, and can't change it. Of a long file, the part around that line is shown. Only files in the project are shown, and they aren't kept on the phone.
 
 ## Send pictures and videos
 
