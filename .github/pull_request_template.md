@@ -45,8 +45,16 @@ Delete any section that doesn't apply, and say why where it isn't obvious.
 
 ## User-visible changes
 
-<!-- Screenshots or a short video, before and after. -->
+<!--
+Required when the pull request changes UI, on the desktop or the phone (D-1797451216):
+- a screenshot when a still picture shows the change;
+- a short video when it doesn't: motion, scrolling, dragging, a gesture, anything that happens over steps.
+Show before and after when something that was there changes, both themes when colors or drawing change, and only made-up data.
+Attach them with `gh pr create --attach FILE` (or `gh pr edit`), or drop them here on GitHub; don't commit them.
+No UI change: say so, and leave the media out.
+-->
 
+- [ ] UI changed: a screenshot (or a video, if a still can't show it) is above, taken from this branch's build
 - [ ] User documentation updated (`crates/oxide-workbench/src/docs/pages/`, or the language crate's `docs/`), keys written as `{{action:id}}`
 - [ ] Screenshots that show it retaken (`python3 tools/docs-screenshots/shoot.py NAME`) and looked at
 - [ ] UI text in American English
