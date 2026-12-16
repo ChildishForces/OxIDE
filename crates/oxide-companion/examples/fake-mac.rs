@@ -15,7 +15,8 @@
 //! session started two seconds after it's asked for). Type a
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
-//! session between working and waiting, `s` streams a
+//! session between working and waiting, `t` runs another command in it
+//! (its steps fold into one line), `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
@@ -33,7 +34,7 @@ use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
     AgentChoice, Ask, AskDetail, ChoiceKind, ChoiceOption, Entry, EntryBody, Field, FieldKind,
     PermissionChoice, PlanStep, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
-    SessionSummary, StepStatus, ToolStatus,
+    SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -136,6 +137,16 @@ fn entry(id: u64, body: EntryBody) -> Entry {
     Entry { id, body }
 }
 
+/// A tool call that printed `detail` (nothing when empty).
+fn tool(title: &str, tool: ToolKind, status: ToolStatus, detail: &str) -> EntryBody {
+    EntryBody::Tool {
+        title: title.into(),
+        tool,
+        status,
+        detail: (!detail.is_empty()).then(|| detail.into()),
+    }
+}
+
 fn sessions() -> Vec<Session> {
     let agent = |markdown: &str| EntryBody::Agent {
         markdown: markdown.into(),
@@ -186,11 +197,25 @@ fn sessions() -> Vec<Session> {
                 ),
                 entry(
                     4,
-                    EntryBody::Tool {
-                        title: "Read tests/login.rs".into(),
-                        status: ToolStatus::Done,
-                        detail: None,
+                    tool("Read tests/login.rs", ToolKind::Read, ToolStatus::Done, ""),
+                ),
+                entry(
+                    20,
+                    tool("cargo test --test login", ToolKind::Execute, ToolStatus::Failed, "test login_works ... FAILED"),
+                ),
+                entry(
+                    21,
+                    EntryBody::Thought {
+                        text: "It fails before the store answers. Who else waits on it?".into(),
                     },
+                ),
+                entry(
+                    22,
+                    tool("store.insert", ToolKind::Search, ToolStatus::Done, "src/session.rs:41"),
+                ),
+                entry(
+                    23,
+                    tool("git log --oneline -5 -- src/session.rs", ToolKind::Execute, ToolStatus::Done, "a1b2c3d Store sessions in the background"),
                 ),
                 entry(
                     5,
@@ -200,6 +225,10 @@ fn sessions() -> Vec<Session> {
                          ```rust\nstore.insert(id, session).await;\nnotify.notify_one();\n```\n\n\
                          ![a tracking pixel](https://example.com/pixel.png) <b>HTML is shown as text</b>",
                     ),
+                ),
+                entry(
+                    24,
+                    tool("Edit tests/login.rs", ToolKind::Edit, ToolStatus::Done, ""),
                 ),
                 entry(
                     6,
@@ -560,6 +589,31 @@ fn main() {
                         }
                     });
                     println!("streaming entry {stream_id}");
+                }
+                // A step at a time: each starts, and ends when the next does.
+                "t" => {
+                    let s = &mut sessions[0];
+                    s.summary.state = SessionState::Working;
+                    if let Some(last) = s.entries.last_mut()
+                        && let EntryBody::Tool { status, .. } = &mut last.body
+                    {
+                        *status = ToolStatus::Done;
+                        c.put_entry(s.summary.id.clone(), last.clone());
+                    }
+                    next_id += 1;
+                    let e = entry(
+                        next_id,
+                        tool(
+                            &format!("cargo test --test login -- --seed {next_id}"),
+                            ToolKind::Execute,
+                            ToolStatus::Running,
+                            "running 3 tests",
+                        ),
+                    );
+                    s.entries.push(e.clone());
+                    c.put_entry(s.summary.id.clone(), e);
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                    println!("running step {next_id}");
                 }
                 "w" => {
                     let s = &mut sessions[0].summary;

@@ -196,6 +196,7 @@ pub enum EntryBody {
     },
     Tool {
         title: String,
+        tool: ToolKind,
         status: ToolStatus,
         detail: Option<String>,
     },
@@ -227,6 +228,19 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// What a tool call does: its icon, and how a folded run counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Search,
+    Execute,
+    Fetch,
+    Think,
+    Subagent,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -356,10 +370,21 @@ impl From<pm::Entry> for Entry {
             B::Thought { text } => EntryBody::Thought { text },
             B::Tool {
                 title,
+                tool,
                 status,
                 detail,
             } => EntryBody::Tool {
                 title,
+                tool: match tool {
+                    pm::ToolKind::Read => ToolKind::Read,
+                    pm::ToolKind::Edit => ToolKind::Edit,
+                    pm::ToolKind::Search => ToolKind::Search,
+                    pm::ToolKind::Execute => ToolKind::Execute,
+                    pm::ToolKind::Fetch => ToolKind::Fetch,
+                    pm::ToolKind::Think => ToolKind::Think,
+                    pm::ToolKind::Subagent => ToolKind::Subagent,
+                    pm::ToolKind::Other => ToolKind::Other,
+                },
                 status: match status {
                     pm::ToolStatus::Pending => ToolStatus::Pending,
                     pm::ToolStatus::Running => ToolStatus::Running,
@@ -450,10 +475,21 @@ impl From<Entry> for pm::Entry {
             EntryBody::Thought { text } => B::Thought { text },
             EntryBody::Tool {
                 title,
+                tool,
                 status,
                 detail,
             } => B::Tool {
                 title,
+                tool: match tool {
+                    ToolKind::Read => pm::ToolKind::Read,
+                    ToolKind::Edit => pm::ToolKind::Edit,
+                    ToolKind::Search => pm::ToolKind::Search,
+                    ToolKind::Execute => pm::ToolKind::Execute,
+                    ToolKind::Fetch => pm::ToolKind::Fetch,
+                    ToolKind::Think => pm::ToolKind::Think,
+                    ToolKind::Subagent => pm::ToolKind::Subagent,
+                    ToolKind::Other => pm::ToolKind::Other,
+                },
                 status: match status {
                     ToolStatus::Pending => pm::ToolStatus::Pending,
                     ToolStatus::Running => pm::ToolStatus::Running,
