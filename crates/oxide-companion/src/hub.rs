@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, Preview, ProjectSummary,
-    Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
+    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, OpenedFile, Preview,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -63,6 +63,17 @@ pub(crate) enum Role {
     Revoked(DeviceId),
 }
 
+/// A file's text as it was when an agent opened it, for a phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileText {
+    /// The number of its first line, from 1.
+    pub first_line: u32,
+    /// `None`: it isn't text.
+    pub text: Option<Arc<str>>,
+    /// There's more of the file than this.
+    pub truncated: bool,
+}
+
 pub(crate) struct Conn {
     tx: SyncSender<Input>,
     socket: TcpStream,
@@ -79,6 +90,8 @@ pub(crate) struct Conn {
     /// The previews it was last sent, likewise, and whether it shows one.
     previews: Vec<Preview>,
     watching: bool,
+    /// The opened files it was last sent.
+    files: Vec<OpenedFile>,
     /// Sessions open, and whether their transcript has been sent.
     open: HashMap<SessionRef, bool>,
     nonces: Vec<([u8; 16], Instant)>,
@@ -144,6 +157,9 @@ pub(crate) struct State {
     previews: Vec<Preview>,
     pictures: HashMap<u64, Arc<[u8]>>,
     watched: bool,
+    /// The files agents opened, oldest first, and their text by id.
+    files: Vec<OpenedFile>,
+    texts: HashMap<u64, FileText>,
     /// What the sessions offer (their last [`ToPhone::Choices`]).
     choices: HashMap<SessionRef, ToPhone>,
 }
@@ -242,6 +258,46 @@ impl State {
             if let Some(c) = self.conns.get_mut(&id) {
                 c.previews = seen.clone();
                 c.push(Input::Send(ToPhone::Previews { previews: seen }));
+            }
+        }
+    }
+
+    fn visible_files(&self, dev: &Device) -> Vec<OpenedFile> {
+        if !dev.scopes.watch {
+            return Vec::new();
+        }
+        self.files
+            .iter()
+            .filter(|f| {
+                dev.projects.allows(&f.project)
+                    && f.session
+                        .as_ref()
+                        .is_none_or(|s| dev.projects.allows(&s.project))
+            })
+            .take(oxide_companion_proto::msg::MAX_FILES)
+            .cloned()
+            .collect()
+    }
+
+    /// Every following connection whose opened files changed is sent them.
+    fn send_files(&mut self) {
+        let mut sends = Vec::new();
+        for (id, c) in &self.conns {
+            let (Role::Device(d), Some(_)) = (c.role, &c.subscribed) else {
+                continue;
+            };
+            let Some(dev) = self.device(d) else {
+                continue;
+            };
+            let seen = self.visible_files(dev);
+            if seen != c.files {
+                sends.push((*id, seen));
+            }
+        }
+        for (id, seen) in sends {
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.files = seen.clone();
+                c.push(Input::Send(ToPhone::Files { files: seen }));
             }
         }
     }
@@ -373,6 +429,8 @@ impl Hub {
                 previews: Vec::new(),
                 pictures: HashMap::new(),
                 watched: false,
+                files: Vec::new(),
+                texts: HashMap::new(),
                 choices: HashMap::new(),
             }),
             events: Mutex::new(events),
@@ -555,6 +613,7 @@ impl Hub {
                 asks: Vec::new(),
                 previews: Vec::new(),
                 watching: false,
+                files: Vec::new(),
                 open: HashMap::new(),
                 nonces: Vec::new(),
                 messages: Bucket::new(
@@ -860,6 +919,7 @@ impl Hub {
         }
         st.send_asks();
         st.send_previews();
+        st.send_files();
         if interest {
             self.interest_changed(&mut st);
         }
@@ -1049,6 +1109,17 @@ impl Hub {
         }
     }
 
+    /// The files agents opened, and their text.
+    pub(crate) fn set_files(&self, mut files: Vec<OpenedFile>, texts: HashMap<u64, FileText>) {
+        files.retain(|f| f.validate().is_ok());
+        let mut st = lock(&self.state);
+        st.texts = texts;
+        if st.files != files {
+            st.files = files;
+            st.send_files();
+        }
+    }
+
     /// What OxIDE is asking; one that isn't valid (too long) isn't sent.
     pub(crate) fn set_asks(&self, mut asks: Vec<Ask>) {
         asks.retain(|a| a.validate().is_ok());
@@ -1230,6 +1301,7 @@ impl Hub {
                 let projects = st.visible_projects(&dev);
                 let asks = st.visible_asks(&dev);
                 let previews = st.visible_previews(&dev);
+                let files = st.visible_files(&dev);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 c.subscribed = Some(sessions.iter().map(|s| s.id.clone()).collect());
                 c.projects = projects.clone();
@@ -1245,6 +1317,10 @@ impl Hub {
                     c.previews = previews.clone();
                     out.push(Out::Msg(ToPhone::Previews { previews }));
                 }
+                if !files.is_empty() || !c.files.is_empty() {
+                    c.files = files.clone();
+                    out.push(Out::Msg(ToPhone::Files { files }));
+                }
                 Ok(out)
             }
             ToMac::WatchPreviews { on } => {
@@ -1252,6 +1328,21 @@ impl Hub {
                 c.watching = on && dev.scopes.watch;
                 self.watching_changed(&mut st);
                 Ok(Vec::new())
+            }
+            ToMac::GetFile { file } => {
+                let held = st
+                    .visible_files(&dev)
+                    .iter()
+                    .any(|f| f.id == file)
+                    .then(|| st.texts.get(&file).cloned())
+                    .flatten()
+                    .unwrap_or_default();
+                Ok(vec![Out::Msg(ToPhone::File {
+                    file,
+                    first_line: held.first_line.max(1),
+                    text: held.text.map(|t| t.to_string()),
+                    truncated: held.truncated,
+                })])
             }
             ToMac::GetPicture { picture } => {
                 let data = st

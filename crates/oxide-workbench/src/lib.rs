@@ -51,6 +51,7 @@ mod commit_message;
 mod commit_view;
 mod commit_warnings;
 mod companion;
+mod companion_files;
 mod companion_preview;
 mod completion;
 pub mod components;

@@ -963,3 +963,55 @@ fn a_sessions_choices_reach_the_phones_with_it_open() {
     mac.c.set_choices(one, Some(choices("m2")), None);
     assert_eq!(heard(&mut p), ("s1".into(), "m2".into()));
 }
+
+/// The files agents opened reach the devices of their project and their
+/// session's, and so does their text; nobody else's, nor with no Watch.
+#[test]
+fn opened_files_reach_the_devices_of_their_project() {
+    use oxide_companion::FileText;
+    use oxide_companion::proto::msg::OpenedFile;
+    let mac = Mac::start(quick());
+    let file = |id, project: &str, of: &str| OpenedFile {
+        id,
+        project: project.into(),
+        project_name: "P".into(),
+        session: Some(session(of, "s")),
+        path: "a".into(),
+        line: None,
+    };
+    let text = |t: &str| FileText {
+        first_line: 1,
+        text: Some(t.into()),
+        truncated: false,
+    };
+    mac.c.set_files(
+        vec![
+            file(1, "p", "p"),
+            file(2, "other", "other"),
+            file(3, "p", "other"),
+        ],
+        [(1, text("one")), (2, text("two")), (3, text("three"))].into(),
+    );
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::Only(vec!["p".into()]));
+    let files = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Files { files } => Some(files.iter().map(|f| f.id).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    p.send(&ToMac::ListSessions {}).unwrap();
+    assert_eq!(files(&mut p), [1]);
+    let mut get = |n: u64| {
+        p.send(&ToMac::GetFile { file: n }).unwrap();
+        p.recv_until(|m| match m {
+            ToPhone::File { file, text, .. } if *file == n => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(get(1).as_deref(), Some("one"));
+    for n in [2, 3, 9] {
+        assert_eq!(get(n), None);
+    }
+    mac.c.set_files(vec![file(4, "p", "p")], Default::default());
+    assert_eq!(files(&mut p), [4]);
+}

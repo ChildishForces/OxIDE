@@ -39,6 +39,7 @@ use oxide_companion_proto::msg::{
 };
 
 pub use audit::{AUDIT_FILE, AUDIT_ROTATED, MAX_LOG};
+pub use hub::FileText;
 pub use limits::Limits;
 pub use media::{MAX_HELD, Media};
 pub use store::{
@@ -326,6 +327,16 @@ impl Companion {
         pictures: std::collections::HashMap<u64, Arc<[u8]>>,
     ) {
         self.hub.set_previews(previews, pictures);
+    }
+
+    /// The files agents opened for the user to see, oldest first, and
+    /// their text, by id.
+    pub fn set_files(
+        &self,
+        files: Vec<proto::msg::OpenedFile>,
+        texts: std::collections::HashMap<u64, FileText>,
+    ) {
+        self.hub.set_files(files, texts);
     }
 
     /// The outcome of an [`Event::Act`].
