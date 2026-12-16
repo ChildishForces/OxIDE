@@ -75,10 +75,12 @@ enum Input {
         ticket: u64,
         project: String,
         agent: String,
+        worktree: bool,
     },
 }
 
-/// The open projects and their agents; `p3` has no sessions yet.
+/// The open projects and their agents; `p3` has no sessions yet, and
+/// isn't in a repository (no worktrees).
 fn projects() -> Vec<ProjectSummary> {
     let agents = || {
         vec![
@@ -102,6 +104,7 @@ fn projects() -> Vec<ProjectSummary> {
         id: id.into(),
         name: name.into(),
         agents: agents(),
+        worktrees: id != "p3",
     })
     .collect()
 }
@@ -581,7 +584,12 @@ fn main() {
                             ticket,
                             act:
                                 oxide_companion::proto::act::Act {
-                                    kind: ActKind::NewSession { project, agent },
+                                    kind:
+                                        ActKind::NewSession {
+                                            project,
+                                            agent,
+                                            worktree,
+                                        },
                                     ..
                                 },
                             ..
@@ -594,6 +602,7 @@ fn main() {
                                     ticket,
                                     project,
                                     agent,
+                                    worktree,
                                 });
                             });
                         }
@@ -620,6 +629,7 @@ fn main() {
                 ticket,
                 project,
                 agent,
+                worktree,
             } => {
                 let found = projects.iter().find(|p| p.id == project).and_then(|p| {
                     p.agents
@@ -648,7 +658,17 @@ fn main() {
                         waiting: 0,
                         updated: now(),
                     },
-                    entries: Vec::new(),
+                    entries: worktree
+                        .then(|| {
+                            entry(
+                                1,
+                                EntryBody::Notice {
+                                    text: format!("Working in a worktree on oxide/agent-{}", now()),
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
                 });
                 c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                 c.session_started(ticket, Ok(id.clone()));

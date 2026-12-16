@@ -51,6 +51,8 @@ Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a m
 
 With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
 
+If the project is in a Git repository, choose where the session works under **Works in**: **Local**, the project's folder, or **New Worktree**, a [worktree](doc:coding-agents#sessions-in-a-worktree) of its own on a new branch, so the agent can't touch your working copy. The session's transcript names the branch. If the worktree can't be made, the app says why and the session doesn't start.
+
 The session opens on your Mac in a tab behind the one you're working in, so nothing you're typing there is interrupted, and its transcript says it was started from your phone. On the phone it opens as soon as the agent has started it, and your prompt is sent to it then. If the agent can't start (it's off, needs you to sign in on the Mac, or takes more than two minutes), the app says why.
 
 Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID when it opens, and that lasts until you quit it.

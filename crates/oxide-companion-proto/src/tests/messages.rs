@@ -176,6 +176,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
                     id: "agent".into(),
                     name: "An Agent".into(),
                 }],
+                worktrees: true,
             }],
         },
         ToPhone::Sessions {

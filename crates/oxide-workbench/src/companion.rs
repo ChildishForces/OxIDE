@@ -590,8 +590,9 @@ const TRANSCRIPT_EVERY: Duration = Duration::from_millis(200);
 const START_WAIT: Duration = Duration::from_secs(120);
 
 /// A window's project as phones see it: its id, its folder's name, and
-/// the agents a phone may start a session with there.
-fn project_summary(root: &Path, agents: Vec<(String, String)>) -> ProjectSummary {
+/// the agents a phone may start a session with there, and whether it may
+/// work in a worktree.
+fn project_summary(root: &Path, agents: Vec<(String, String)>, worktrees: bool) -> ProjectSummary {
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -606,6 +607,7 @@ fn project_summary(root: &Path, agents: Vec<(String, String)>) -> ProjectSummary
                 name: name_for_phones(&name),
             })
             .collect(),
+        worktrees,
     }
 }
 
@@ -682,7 +684,11 @@ impl Workbench {
         };
         let remote = self.agents.remote_sessions();
         let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
-        let project = project_summary(&self.root_dir, self.agents.phone_agents());
+        let project = project_summary(
+            &self.root_dir,
+            self.agents.phone_agents(),
+            self.agents.can_make_worktrees(),
+        );
         let (acts, interest, wanted, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
@@ -753,10 +759,15 @@ impl Workbench {
 
     fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Applied {
         match (&a.act.session, &a.act.kind) {
-            (None, ActKind::NewSession { agent, .. }) => {
+            (
+                None,
+                ActKind::NewSession {
+                    agent, worktree, ..
+                },
+            ) => {
                 match self
                     .agents
-                    .remote_new_session(tree, agent, &a.scopes, &a.device)
+                    .remote_new_session(tree, agent, *worktree, &a.scopes, &a.device)
                 {
                     Ok((chat, effects)) => {
                         for e in effects {
