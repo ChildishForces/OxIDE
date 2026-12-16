@@ -12,6 +12,7 @@ struct TranscriptView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var links = LinkGuard()
+    @State private var previewed: PreviewedProject?
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
@@ -32,6 +33,17 @@ struct TranscriptView: View {
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if app.preview(of: ref.project) != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { previewed = PreviewedProject(id: ref.project) } label: {
+                        OxideIcon("preview", size: 20)
+                    }
+                    .accessibilityLabel("Preview")
+                }
+            }
+        }
+        .sheet(item: $previewed) { PreviewView(project: $0.id) }
         .onAppear { app.open(ref) }
         .onDisappear { app.close(ref) }
         .overlay(alignment: .top) { Toast() }

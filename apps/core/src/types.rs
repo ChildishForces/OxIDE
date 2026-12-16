@@ -149,6 +149,96 @@ impl From<pm::Ask> for Ask {
     }
 }
 
+/// What a project's Preview window on the Mac shows.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Preview {
+    pub project: String,
+    pub project_name: String,
+    pub file: String,
+    pub previews: Vec<String>,
+    pub selected: u32,
+    /// None: it shows in one place only.
+    pub devices: Vec<PreviewDevice>,
+    pub device: Option<String>,
+    pub dark: bool,
+    pub state: PreviewState,
+    /// The last picture of it, to ask for with `Connection::get_picture`.
+    pub picture: Option<PreviewPicture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PreviewDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewState {
+    Idle,
+    Working { step: String },
+    Ready,
+    Failed { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PreviewPicture {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewChange {
+    Select { preview: u32 },
+    Device { device: String },
+    Appearance { dark: bool },
+    Refresh,
+}
+
+impl From<pm::Preview> for Preview {
+    fn from(p: pm::Preview) -> Self {
+        Self {
+            project: p.project,
+            project_name: p.project_name,
+            file: p.file,
+            previews: p.previews,
+            selected: p.selected,
+            devices: p
+                .devices
+                .into_iter()
+                .map(|d| PreviewDevice {
+                    id: d.id,
+                    name: d.name,
+                })
+                .collect(),
+            device: p.device,
+            dark: p.dark,
+            state: match p.state {
+                pm::PreviewState::Idle {} => PreviewState::Idle,
+                pm::PreviewState::Working { step } => PreviewState::Working { step },
+                pm::PreviewState::Ready {} => PreviewState::Ready,
+                pm::PreviewState::Failed { message } => PreviewState::Failed { message },
+            },
+            picture: p.picture.map(|p| PreviewPicture {
+                id: p.id,
+                width: p.width,
+                height: p.height,
+            }),
+        }
+    }
+}
+
+impl From<PreviewChange> for pa::PreviewChange {
+    fn from(c: PreviewChange) -> Self {
+        match c {
+            PreviewChange::Select { preview } => pa::PreviewChange::Select { preview },
+            PreviewChange::Device { device } => pa::PreviewChange::Device { device },
+            PreviewChange::Appearance { dark } => pa::PreviewChange::Appearance { dark },
+            PreviewChange::Refresh => pa::PreviewChange::Refresh {},
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SessionSummary {
     pub id: SessionRef,
@@ -617,6 +707,12 @@ pub enum ActKind {
         ask: String,
         allow: bool,
     },
+    /// Change what a project's Preview window shows, while it's `file`.
+    ChangePreview {
+        project: String,
+        file: String,
+        change: PreviewChange,
+    },
 }
 
 /// A picture or video to send: a file the app can read (a copy of the
@@ -675,6 +771,15 @@ impl From<ActKind> for pa::ActKind {
                 project,
                 ask,
                 allow,
+            },
+            ActKind::ChangePreview {
+                project,
+                file,
+                change,
+            } => pa::ActKind::ChangePreview {
+                project,
+                file,
+                change: change.into(),
             },
         }
     }

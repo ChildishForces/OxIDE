@@ -41,6 +41,14 @@ pub enum PreviewEvent {
         scale: f32,
         staged: bool,
     },
+    /// A picture of what shows, asked for with
+    /// [`PreviewSession::picture`]: straight or premultiplied RGBA8, rows
+    /// of `width * 4` bytes, top first.
+    Picture {
+        width: u32,
+        height: u32,
+        pixels: std::sync::Arc<[u8]>,
+    },
     /// The preview's own layer, shown by the platform (D-347): its id and
     /// size in points. It replaces the frames until another comes.
     Layer { id: u32, width: f32, height: f32 },
@@ -93,6 +101,9 @@ pub trait PreviewSession {
     /// Show the file's preview `index` instead.
     fn select(&mut self, index: usize);
     fn set_dark(&mut self, dark: bool);
+    /// Take a picture of what shows now (for a phone):
+    /// [`PreviewEvent::Picture`] follows, once any change just made shows.
+    fn picture(&mut self);
     /// The room the pane has for it, in points (D-348): a preview shown
     /// as its own layer lays itself out in that (centred by its own
     /// toolkit), so a change of its size never waits on the pane.
@@ -216,6 +227,16 @@ pub mod test_session {
 
         fn poll(&mut self) -> Vec<PreviewEvent> {
             std::mem::take(&mut self.events)
+        }
+
+        fn picture(&mut self) {
+            if let Some(f) = oxide_render::surface_frame(self.surface.id()) {
+                self.events.push(PreviewEvent::Picture {
+                    width: f.width,
+                    height: f.height,
+                    pixels: f.pixels,
+                });
+            }
         }
 
         fn input(&mut self, input: &SurfaceInput) {

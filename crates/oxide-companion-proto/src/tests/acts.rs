@@ -10,7 +10,9 @@ const DEVICE: [u8; 32] = [2; 32];
 
 fn act(kind: ActKind) -> Act {
     let session = match kind {
-        ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } => None,
+        ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } | ActKind::ChangePreview { .. } => {
+            None
+        }
         _ => Some(session()),
     };
     Act {
@@ -18,6 +20,18 @@ fn act(kind: ActKind) -> Act {
         nonce: [6; 16],
         session,
         kind,
+    }
+}
+
+struct ChangedPreview(&'static str, &'static str, PreviewChange);
+
+impl From<ChangedPreview> for ActKind {
+    fn from(c: ChangedPreview) -> Self {
+        ActKind::ChangePreview {
+            project: c.0.into(),
+            file: c.1.into(),
+            change: c.2,
+        }
     }
 }
 
@@ -57,6 +71,16 @@ fn kinds() -> Vec<ActKind> {
             project: "p1".into(),
             ask: "a1".into(),
             allow: false,
+        },
+        ActKind::ChangePreview {
+            project: "p1".into(),
+            file: "a.view".into(),
+            change: PreviewChange::Select { preview: 1 },
+        },
+        ActKind::ChangePreview {
+            project: "p1".into(),
+            file: "a.view".into(),
+            change: PreviewChange::Device { device: "1".into() },
         },
     ]
 }
@@ -268,6 +292,10 @@ fn scopes() {
         }),
         Scope::Answer
     );
+    assert_eq!(
+        scope(ChangedPreview("p", "f", PreviewChange::Refresh {}).into()),
+        Scope::Prompt
+    );
     assert_eq!(scope(SetMode { mode: "m".into() }), Scope::Modes);
 }
 
@@ -442,6 +470,23 @@ fn every_field_of_every_act_kind_is_signed() {
                     ask: "a1".into(),
                     allow: false,
                 },
+            ],
+        ),
+        (
+            ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 1 }).into(),
+            vec![
+                ChangedPreview("p2", "a.view", PreviewChange::Select { preview: 1 }).into(),
+                ChangedPreview("p1", "b.view", PreviewChange::Select { preview: 1 }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 2 }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Device { device: "1".into() }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Refresh {}).into(),
+            ],
+        ),
+        (
+            ChangedPreview("p1", "a.view", PreviewChange::Appearance { dark: true }).into(),
+            vec![
+                ChangedPreview("p1", "a.view", PreviewChange::Appearance { dark: false }).into(),
+                ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 1 }).into(),
             ],
         ),
     ];

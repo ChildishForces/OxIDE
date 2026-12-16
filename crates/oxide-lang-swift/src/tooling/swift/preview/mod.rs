@@ -96,6 +96,8 @@ struct Shared {
     generation: AtomicU64,
     /// Whether to ask hosts for their layers rather than frames.
     layers: bool,
+    /// Its layer is what shows (it sends no frames).
+    layered: AtomicBool,
     /// The pane's room for the preview (points), for a host showing its
     /// layer to lay out in (D-348).
     canvas: Mutex<Option<(f32, f32)>>,
@@ -201,6 +203,7 @@ impl SwiftPreview {
             previous: Mutex::default(),
             generation: AtomicU64::new(0),
             layers: req.layers,
+            layered: AtomicBool::new(false),
             canvas: Mutex::default(),
             titles: Mutex::default(),
             window: Mutex::default(),
@@ -386,6 +389,19 @@ impl PreviewSession for SwiftPreview {
     fn set_canvas(&mut self, width: f32, height: f32) {
         *self.shared.canvas.lock().unwrap() = Some((width, height));
         self.send(serde_json::json!({ "cmd": "canvas", "w": width, "h": height }));
+    }
+
+    fn picture(&mut self) {
+        if self.shared.layered.load(Ordering::Relaxed) {
+            // Its layer is the system's to draw: the host draws one.
+            self.send(serde_json::json!({ "cmd": "picture" }));
+        } else if let Some(f) = oxide_render::surface_frame(self.shared.surface.id()) {
+            self.shared.event(PreviewEvent::Picture {
+                width: f.width,
+                height: f.height,
+                pixels: f.pixels,
+            });
+        }
     }
 
     fn set_dark(&mut self, dark: bool) {
@@ -1651,7 +1667,8 @@ fn read_frames(
             continue;
         };
         match v["event"].as_str() {
-            Some("frame") => {
+            Some(event @ ("frame" | "picture")) => {
+                let picture = event == "picture";
                 let (w, h) = (
                     v["w"].as_u64().unwrap_or(0) as u32,
                     v["h"].as_u64().unwrap_or(0) as u32,
@@ -1664,6 +1681,15 @@ fn read_frames(
                 if !current(shared) || n != (w * h * 4) as usize || w == 0 || h == 0 {
                     continue;
                 }
+                if picture {
+                    shared.event(PreviewEvent::Picture {
+                        width: w,
+                        height: h,
+                        pixels: pixels.into(),
+                    });
+                    continue;
+                }
+                shared.layered.store(false, Ordering::Relaxed);
                 shared.surface.set_frame(Frame {
                     width: w,
                     height: h,
@@ -1699,6 +1725,7 @@ fn read_frames(
                 else {
                     continue;
                 };
+                shared.layered.store(true, Ordering::Relaxed);
                 if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
                     eprintln!("preview: layer {id}, {w}×{h} pt");
                 }

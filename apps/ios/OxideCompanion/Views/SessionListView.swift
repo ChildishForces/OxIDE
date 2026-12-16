@@ -7,6 +7,8 @@ struct SessionListView: View {
     @Environment(AppModel.self) private var app
     @State private var showSettings = false
     @State private var newSession = false
+    /// The project whose preview is open.
+    @State private var previewed: PreviewedProject?
     @State private var path: [SessionRef] = []
 
     var body: some View {
@@ -24,6 +26,17 @@ struct SessionListView: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                     .listRowBackground(Oxide.background)
                     .listRowSeparator(.hidden)
+                }
+                if !app.previews.isEmpty {
+                    Section {
+                        ForEach(app.previews, id: \.project) { p in
+                            Button { previewed = PreviewedProject(id: p.project) } label: { PreviewRow(preview: p) }
+                        }
+                    } header: {
+                        Text("Previews").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
+                    }
+                    .listRowBackground(Oxide.background)
+                    .listRowSeparatorTint(Oxide.fill)
                 }
                 let sessions = app.listed
                 if sessions.isEmpty {
@@ -78,6 +91,7 @@ struct SessionListView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $newSession) { NewSessionView() }
+            .sheet(item: $previewed) { PreviewView(project: $0.id) }
             // A session this iPhone started: opened once the agent has.
             .onChange(of: app.started) {
                 guard let ref = app.started else { return }
@@ -100,6 +114,7 @@ struct SessionListView: View {
             }
         }
         .onChange(of: app.asks) { DebugLaunch.answerAskIfAsked(app) }
+        .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
     }

@@ -111,6 +111,11 @@ pub enum Event {
     TranscriptWanted {
         session: SessionRef,
     },
+    /// Some phone started showing a preview, or the last one stopped: make
+    /// their pictures ([`Companion::set_previews`]) only meanwhile.
+    WatchingPreviews {
+        on: bool,
+    },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
     /// permissions) and answer with [`Companion::act_done`] (or, for a
@@ -300,6 +305,16 @@ impl Companion {
     /// [`ActKind::AnswerAsk`]: proto::act::ActKind::AnswerAsk
     pub fn set_asks(&self, asks: Vec<proto::msg::Ask>) {
         self.hub.set_asks(asks);
+    }
+
+    /// What the projects' Preview windows show, and the pictures they name,
+    /// by id (PNG or JPEG).
+    pub fn set_previews(
+        &self,
+        previews: Vec<proto::msg::Preview>,
+        pictures: std::collections::HashMap<u64, Arc<[u8]>>,
+    ) {
+        self.hub.set_previews(previews, pictures);
     }
 
     /// The outcome of an [`Event::Act`].
