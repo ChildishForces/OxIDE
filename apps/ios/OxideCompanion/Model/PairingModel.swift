@@ -1,6 +1,6 @@
 // Pairing with a Mac (ADR 0026, "Pairing"): the invite from its QR code
-// (scanned, or pasted), new enclave keys for this pairing, the exchange in
-// the core, the six-digit code to compare, and the Mac's Approve.
+// (scanned with the camera), new enclave keys for this pairing, the exchange in
+// the core, the six-digit code to compare, and Pair on the Mac.
 
 import Foundation
 import Observation
@@ -9,7 +9,7 @@ import UIKit
 @MainActor @Observable
 final class PairingModel {
     enum Step: Equatable {
-        case entering
+        case scanning
         case connecting
         /// The code to compare with the Mac's.
         case code(String, mac: String)
@@ -17,16 +17,13 @@ final class PairingModel {
         case done
     }
 
-    var step: Step = .entering
-    var pasted = ""
+    var step: Step = .scanning
     private var pairing: Pairing?
     private var id: String?
 
-    /// Starts pairing from an invite's text. The text holds a single-use
-    /// secret, so it's cleared from the field at once.
+    /// Starts pairing from a scanned invite's text.
     func begin(_ text: String, app: AppModel) {
-        guard step == .entering || isFailed else { return }
-        pasted = ""
+        guard step == .scanning else { return }
         let pairing: Pairing
         do {
             pairing = try Pairing(invite: text)
@@ -51,11 +48,6 @@ final class PairingModel {
             }
             self.finished(result, id: id, app: app)
         }
-    }
-
-    private var isFailed: Bool {
-        if case .failed = step { return true }
-        return false
     }
 
     fileprivate func show(code: String, mac: String) {
@@ -84,7 +76,7 @@ final class PairingModel {
         case .failure(let e):
             Keys.delete(pairing: id)
             if case CompanionError.Canceled = e {
-                step = .entering
+                step = .scanning
             } else {
                 step = .failed(e.plainWords)
             }
@@ -99,11 +91,12 @@ final class PairingModel {
         pairing = nil
         Keys.delete(pairing: id)
         self.id = nil
-        step = .entering
+        step = .scanning
     }
 
+    /// Scan Again, after a failure.
     func again() {
-        step = .entering
+        step = .scanning
     }
 }
 
