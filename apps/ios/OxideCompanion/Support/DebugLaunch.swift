@@ -12,6 +12,8 @@
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
 //   to its bottom.
+// - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
+//   (with `-chatTop`).
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
 // - `-composerType TEXT`: types TEXT into the composer a character at a
@@ -64,9 +66,14 @@ enum DebugLaunch {
         UserDefaults.standard.string(forKey: "composerText")
     }
 
-    /// `-chatTop YES`: the transcript opens at its top.
-    static func chatTop() -> Bool {
-        UserDefaults.standard.bool(forKey: "chatTop")
+    /// `-chatTop YES`: the transcript opens at its top, until Jump to
+    /// Latest is tapped.
+    static var chatTopUntilJump = UserDefaults.standard.bool(forKey: "chatTop")
+    static func chatTop() -> Bool { chatTopUntilJump }
+
+    /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
+    static func tapJump() -> Double {
+        UserDefaults.standard.double(forKey: "tapJump")
     }
 
     /// `-composerType TEXT`: what to type into the composer.
