@@ -1,7 +1,8 @@
-// The pairing screen: scan the Mac's QR code (or paste its text), then
-// compare the six-digit code with the Mac's and wait for Approve there.
-// While the screen is being recorded or mirrored, the code and the pasted
-// invite are hidden (iOS offers no way to keep a screen out of screenshots).
+// The pairing screen: scan the Mac's QR code with the camera (the only way
+// in: the code is a secret, never copied or typed), then compare the
+// six-digit code with the Mac's and wait for Pair there. While the screen is
+// being recorded or mirrored, the six digits are hidden (iOS offers no way to
+// keep a screen out of screenshots).
 
 import SwiftUI
 
@@ -16,8 +17,10 @@ struct PairingView: View {
         NavigationStack {
             Group {
                 switch model.step {
-                case .entering, .failed:
-                    entering
+                case .scanning:
+                    scanning
+                case .failed(let why):
+                    failed(why)
                 case .connecting:
                     VStack(spacing: 16) {
                         ProgressView()
@@ -57,52 +60,35 @@ struct PairingView: View {
         #endif
     }
 
-    private var entering: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("On your Mac, open OxIDE's Settings ▸ Tools ▸ Mobile Devices, turn it on, and click Pair a Device. Then scan the code it shows.")
+    private var scanning: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 6) {
+                Text("Scan the code on your Mac")
+                    .font(Oxide.font(22, .bold, relativeTo: .title2))
+                Text("In OxIDE, open Settings ▸ Tools ▸ Mobile Devices and click Pair a Device.")
                     .foregroundStyle(Oxide.textSecondary)
-                if case .failed(let why) = model.step {
-                    Label(why, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Oxide.error)
-                }
-                CameraArea { text in model.begin(text, app: app) }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Or paste the code").font(Oxide.bodyBold)
-                    Text("Copy the pairing code's text from your Mac and paste it here.")
-                        .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
-                    HStack {
-                        Group {
-                            if captured.isCaptured {
-                                Text("Hidden while the screen is recorded")
-                                    .foregroundStyle(Oxide.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                TextField("oxide-companion:pair?…", text: $model.pasted, axis: .vertical)
-                                    .lineLimit(1...4)
-                                    .font(Oxide.mono())
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            }
-                        }
-                        .padding(8)
-                        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 8))
-                        PasteButton(payloadType: String.self) { strings in
-                            if let s = strings.first { model.pasted = s }
-                        }
-                        .labelStyle(.iconOnly)
-                    }
-                    Button {
-                        model.begin(model.pasted, app: app)
-                    } label: {
-                        Text("Pair").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
             }
-            .padding()
+            .multilineTextAlignment(.center)
+            CameraArea { text in model.begin(text, app: app) }
         }
+        .padding()
+    }
+
+    /// Scanning waits for a tap: the code that failed is likely still in
+    /// front of the camera.
+    private func failed(_ why: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 44)).foregroundStyle(Oxide.warning)
+            Text("Not paired").font(Oxide.font(22, .bold, relativeTo: .title2))
+            Text(why)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Oxide.textSecondary)
+            Button("Scan Again") { model.again() }
+                .foregroundStyle(Oxide.buttonDefaultText)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding()
     }
 
     private func compare(code: String, mac: String) -> some View {
@@ -114,7 +100,7 @@ struct PairingView: View {
             Text(captured.isCaptured ? "••• •••" : code)
                 .font(.custom("Menlo-Bold", size: 44, relativeTo: .largeTitle))
                 .accessibilityLabel(code.map(String.init).joined(separator: " "))
-            Text("If they match, click Approve on your Mac. If they don't, click Refuse there: someone else may be trying to pair.")
+            Text("If they match, click Pair on your Mac. If they don't, click Don't Pair there: someone else may be trying to pair.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Oxide.textSecondary)
             ProgressView()
