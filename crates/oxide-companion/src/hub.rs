@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,6 +26,7 @@ use rustls::ServerConfig;
 use crate::audit::{Audit, Record};
 use crate::conn::Input;
 use crate::limits::{Bucket, Limits, Throttle};
+use crate::media::Uploads;
 use crate::store::{
     Device, DeviceFile, DeviceId, MAX_ADDRESSES, MacKeyStore, ProjectScope, Revocation,
     RevocationState,
@@ -203,6 +205,8 @@ pub(crate) struct Hub {
     pub(crate) mac_name: String,
     pub(crate) key: Arc<dyn P256Key>,
     pub(crate) mac_fp: [u8; 32],
+    /// The data folder's `media`: phones' pictures and videos.
+    pub(crate) media_dir: PathBuf,
     state: Mutex<State>,
     events: Mutex<Vec<Event>>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -257,6 +261,7 @@ impl Hub {
             mac_name: config.mac_name,
             key: Arc::new(key),
             mac_fp,
+            media_dir: config.data_dir.join("media"),
             state: Mutex::new(State {
                 devices,
                 pairing: None,
@@ -1003,11 +1008,17 @@ impl Hub {
         conn: u64,
         device: DeviceId,
         msg: ToMac,
+        uploads: &mut Uploads,
     ) -> Result<Vec<Out>, ByeReason> {
         let now = Instant::now();
         let mut st = lock(&self.state);
         let c = st.conns.get_mut(&conn).ok_or(ByeReason::ProtocolError)?;
-        if !c.messages.take(now) {
+        // An open upload's chunks are bounded by its size (and the
+        // connection's MAX_HELD), not by the message rate: a video is
+        // hundreds of them.
+        let expected =
+            matches!(&msg, ToMac::Chunk { upload, data } if uploads.expects(*upload, data.len()));
+        if !expected && !c.messages.take(now) {
             return Err(ByeReason::ProtocolError);
         }
         if c.role != Role::Device(device) {
@@ -1018,6 +1029,27 @@ impl Hub {
             return Ok(Vec::new());
         };
         match msg {
+            // Written outside the lock. Only a device that may prompt
+            // keeps them; its prompt would be refused anyway.
+            ToMac::Upload {
+                upload,
+                name,
+                media_type,
+                size,
+            } => {
+                drop(st);
+                if dev.scopes.prompt {
+                    uploads.start(upload, &name, &media_type, size);
+                }
+                Ok(Vec::new())
+            }
+            ToMac::Chunk { upload, data } => {
+                drop(st);
+                if dev.scopes.prompt {
+                    uploads.chunk(upload, &data);
+                }
+                Ok(Vec::new())
+            }
             ToMac::Hello { .. } | ToMac::Pair { .. } | ToMac::RevocationReceived {} => {
                 Err(ByeReason::ProtocolError)
             }
@@ -1076,7 +1108,7 @@ impl Hub {
                     valid_ms: self.limits.nonce_valid.as_millis().min(u32::MAX as u128) as u32,
                 })])
             }
-            ToMac::Act { act } => Ok(self.act(&mut st, conn, &dev, act, now)),
+            ToMac::Act { act } => Ok(self.act(&mut st, conn, &dev, act, now, uploads)),
             ToMac::Ping { n } => Ok(vec![Out::Msg(ToPhone::Pong { n })]),
         }
     }
@@ -1091,6 +1123,7 @@ impl Hub {
         dev: &Device,
         signed: SignedAct,
         now: Instant,
+        uploads: &mut Uploads,
     ) -> Vec<Out> {
         let id = signed.act.id;
         let refuse = |reason: Refusal| {
@@ -1144,6 +1177,15 @@ impl Hub {
             }
             (None, _) => return refuse(Refusal::UnknownSession {}),
         }
+        // Last, so nothing is kept for an act refused: the uploads move
+        // to where the session keeps them (a rename each).
+        let media = match &signed.act.kind {
+            act::ActKind::Prompt { media, .. } if !media.is_empty() => match uploads.claim(media) {
+                Ok(m) => m,
+                Err(message) => return refuse(Refusal::Failed { message }),
+            },
+            _ => Vec::new(),
+        };
         let ticket = st.id();
         st.tickets.insert(
             ticket,
@@ -1160,6 +1202,7 @@ impl Hub {
             device: dev.id,
             scopes: dev.scopes,
             act: signed.act,
+            media,
         });
         Vec::new()
     }

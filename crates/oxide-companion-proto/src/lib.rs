@@ -24,7 +24,7 @@ pub mod msg;
 pub mod pairing;
 pub mod tls;
 
-pub use act::{Act, ActKind, Scope, SignedAct};
+pub use act::{Act, ActKind, MediaRef, Scope, SignedAct};
 pub use frame::{FrameReader, MAX_FRAME, decode, encode};
 pub use msg::{ToMac, ToPhone, Validate};
 pub use pairing::Invite;

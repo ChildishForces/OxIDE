@@ -84,6 +84,7 @@ enum Input {
         id: u64,
         session: Option<PSessionRef>,
         kind: pa::ActKind,
+        media: Vec<MediaFile>,
     },
     Signed(SignedAct),
     NotSigned {
@@ -163,10 +164,15 @@ impl Connection {
     /// none only for a new session.
     pub fn act(&self, session: Option<SessionRef>, kind: ActKind) -> u64 {
         let id = self.next_act.fetch_add(1, Ordering::SeqCst);
+        let media = match &kind {
+            ActKind::Prompt { media, .. } => media.clone(),
+            _ => Vec::new(),
+        };
         let _ = self.tx.send(Input::Act {
             id,
             session: session.map(Into::into),
             kind: kind.into(),
+            media,
         });
         id
     }
@@ -274,6 +280,7 @@ impl Connection {
             ping: 0,
             pong_due: None,
             quiet_since: Instant::now(),
+            uploads: 0,
         };
         std::thread::Builder::new()
             .name("companion-connection".into())
@@ -342,6 +349,8 @@ struct Owner {
     ping: u64,
     pong_due: Option<Instant>,
     quiet_since: Instant,
+    /// Uploads sent so far (their ids).
+    uploads: u64,
 }
 
 /// What ends the connection.
@@ -414,7 +423,26 @@ impl Owner {
                     return Err(lost(&why));
                 }
                 Input::Send(m) => self.send(&m)?,
-                Input::Act { id, session, kind } => {
+                Input::Act {
+                    id,
+                    session,
+                    mut kind,
+                    media,
+                } => {
+                    if !media.is_empty() {
+                        match self.upload(&media)? {
+                            Ok(refs) => {
+                                if let pa::ActKind::Prompt { media, .. } = &mut kind {
+                                    *media = refs;
+                                }
+                            }
+                            Err(message) => {
+                                self.listener
+                                    .act_result(id, ActOutcome::NotSent { message });
+                                continue;
+                            }
+                        }
+                    }
                     self.waiting_nonce.push_back((id, session, kind));
                     self.send(&ToMac::NonceRequest {})?;
                 }
@@ -434,6 +462,71 @@ impl Owner {
                 Input::Disconnect => return Ok(()),
             }
         }
+    }
+
+    /// Sends each file as an upload, in chunks, hashing it as it goes:
+    /// the hashes the prompt's act names (and its signature covers). The
+    /// Mac reads them in order, so they're whole before the act arrives.
+    /// `Ok(Err(why))` for a file that can't be sent.
+    fn upload(&mut self, files: &[MediaFile]) -> Result<Result<Vec<pa::MediaRef>, String>, End> {
+        use oxide_companion_proto::msg::{MAX_CHUNK, MAX_MEDIA, MAX_PROMPT_MEDIA, Validate};
+        use std::io::Read as _;
+        if files.len() > MAX_PROMPT_MEDIA {
+            return Ok(Err(format!(
+                "A message can carry at most {MAX_PROMPT_MEDIA} pictures and videos."
+            )));
+        }
+        let mut refs = Vec::new();
+        for f in files {
+            let opened = std::fs::File::open(&f.path).and_then(|file| {
+                let size = file.metadata()?.len();
+                Ok((file, size))
+            });
+            let Ok((mut file, size)) = opened else {
+                return Ok(Err(format!("Couldn't read “{}”.", f.name)));
+            };
+            if size > MAX_MEDIA {
+                return Ok(Err(format!(
+                    "“{}” is too large to send (at most {} MB).",
+                    f.name,
+                    MAX_MEDIA >> 20
+                )));
+            }
+            self.uploads += 1;
+            let upload = self.uploads;
+            let start = ToMac::Upload {
+                upload,
+                name: f.name.clone(),
+                media_type: f.media_type.clone(),
+                size,
+            };
+            if start.validate().is_err() {
+                return Ok(Err(format!("“{}” can't be sent.", f.name)));
+            }
+            self.send(&start)?;
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buf = vec![0u8; MAX_CHUNK];
+            let mut left = size;
+            while left > 0 {
+                let want = (left as usize).min(MAX_CHUNK);
+                if file.read_exact(&mut buf[..want]).is_err() {
+                    return Ok(Err(format!("Couldn't read “{}”.", f.name)));
+                }
+                hash.update(&buf[..want]);
+                self.send(&ToMac::Chunk {
+                    upload,
+                    data: buf[..want].to_vec(),
+                })?;
+                left -= want as u64;
+            }
+            let sha256 = hash
+                .finish()
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 is 32 bytes");
+            refs.push(pa::MediaRef { sha256 });
+        }
+        Ok(Ok(refs))
     }
 
     fn send(&mut self, m: &ToMac) -> Result<(), End> {

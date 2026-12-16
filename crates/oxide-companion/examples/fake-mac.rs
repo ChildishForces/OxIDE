@@ -597,12 +597,17 @@ fn main() {
                                 });
                             });
                         }
-                        Event::Act { ticket, act, .. } => {
+                        Event::Act {
+                            ticket, act, media, ..
+                        } => {
                             println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
+                            for m in &media {
+                                println!("  {} ({}) at {}", m.name, m.media_type, m.path.display());
+                            }
                             if let Some(sid) = &act.session
                                 && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)
                             {
-                                apply(&c, s, &act.kind, &mut next_id);
+                                apply(&c, s, &act.kind, &media, &mut next_id);
                             }
                             c.act_done(ticket, Ok(()));
                             c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
@@ -655,7 +660,13 @@ fn main() {
 }
 
 /// What the chat tab would do with the act, roughly.
-fn apply(c: &Companion, s: &mut Session, kind: &ActKind, next_id: &mut u64) {
+fn apply(
+    c: &Companion,
+    s: &mut Session,
+    kind: &ActKind,
+    media: &[oxide_companion::Media],
+    next_id: &mut u64,
+) {
     let id = s.summary.id.clone();
     let put = |s: &mut Session, e: Entry| {
         match s.entries.iter_mut().find(|x| x.id == e.id) {
@@ -706,7 +717,12 @@ fn apply(c: &Companion, s: &mut Session, kind: &ActKind, next_id: &mut u64) {
                 s.summary.state = SessionState::Working;
             }
         }
-        ActKind::Prompt { text } => {
+        ActKind::Prompt { text, .. } => {
+            // As the chat writes a message's media: a link to each file.
+            let mut text = text.clone();
+            for m in media {
+                text.push_str(&format!("\n[{}](file://{})", m.name, m.path.display()));
+            }
             put(s, entry(*next_id, EntryBody::User { text: text.clone() }));
             *next_id += 1;
             put(

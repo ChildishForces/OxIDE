@@ -18,6 +18,18 @@ use oxide_companion_proto::msg::{
 
 use super::*;
 
+/// A message's text as a phone shows it: its pictures and videos (kept
+/// as links to files on this Mac, which the phone can't open) named on a
+/// line each after the text.
+fn phone_text(text: &str) -> String {
+    let (mut out, media) = super::media::split(text);
+    for m in media {
+        let name = m.file_name().map(|n| n.to_string_lossy().into_owned());
+        out.push_str(&format!("\n📎 {}", name.unwrap_or_default()));
+    }
+    out
+}
+
 /// An open session as a phone lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteSession {
@@ -176,7 +188,7 @@ impl Chat {
                         }
                     } else {
                         EntryBody::User {
-                            text: cut(text, MAX_TEXT),
+                            text: cut(&phone_text(text), MAX_TEXT),
                         }
                     },
                 ),
@@ -475,6 +487,20 @@ impl Agents {
         scopes: &Scopes,
         device: &str,
     ) -> Result<(), Refusal> {
+        self.remote_act_with(id, act, &[], scopes, device)
+    }
+
+    /// [`Agents::remote_act`], for a prompt with the pictures and videos
+    /// the phone sent with it (`media`, kept by the companion), attached
+    /// as files are (D-1137).
+    pub fn remote_act_with(
+        &mut self,
+        id: &str,
+        act: &ActKind,
+        media: &[PathBuf],
+        scopes: &Scopes,
+        device: &str,
+    ) -> Result<(), Refusal> {
         let i = self.remote_chat(id).ok_or(Refusal::UnknownSession {})?;
         let needed = act.scope();
         let has = match needed {
@@ -503,8 +529,16 @@ impl Agents {
                 self.remote_question(i, request, Some(answers), device)?
             }
             ActKind::Decline { request } => self.remote_question(i, request, None, device)?,
-            ActKind::Prompt { text } => {
-                self.send_text(i, text);
+            ActKind::Prompt { text, .. } => {
+                if media.is_empty() {
+                    self.send_text(i, text);
+                } else {
+                    let att = media.iter().cloned().map(Attachment::File).collect();
+                    self.chats[i]
+                        .clicks
+                        .borrow_mut()
+                        .push(ChatClick::SendWith(text.clone(), att));
+                }
                 format!("Sent from {device}")
             }
             ActKind::SetModel { value } => {
@@ -814,14 +848,65 @@ mod tests {
         // can no longer drive it.
         agents.chats[0].modes.as_mut().unwrap().current = "bypassPermissions".into();
         assert_eq!(
-            agents.remote_act("s1", &ActKind::Prompt { text: "go".into() }, &all, "Phone"),
+            agents.remote_act(
+                "s1",
+                &ActKind::Prompt {
+                    text: "go".into(),
+                    media: Vec::new()
+                },
+                &all,
+                "Phone"
+            ),
             Err(Refusal::NotAllowed {})
         );
         agents.chats[0].modes = None;
         assert_eq!(
-            agents.remote_act("s1", &ActKind::Prompt { text: "go".into() }, &all, "Phone"),
+            agents.remote_act(
+                "s1",
+                &ActKind::Prompt {
+                    text: "go".into(),
+                    media: Vec::new()
+                },
+                &all,
+                "Phone"
+            ),
             Err(Refusal::NotAllowed {})
         );
+    }
+
+    /// A phone's prompt with pictures sends them as attached files.
+    #[test]
+    fn a_prompts_pictures_are_attached_as_files() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let shot = PathBuf::from("/data/media/ab/shot.png");
+        let prompt = ActKind::Prompt {
+            text: String::new(),
+            media: vec![oxide_companion_proto::MediaRef { sha256: [1; 32] }],
+        };
+        assert_eq!(
+            agents.remote_act_with(
+                "s1",
+                &prompt,
+                std::slice::from_ref(&shot),
+                &Scopes::DEFAULT,
+                "Phone"
+            ),
+            Ok(())
+        );
+        assert!(matches!(
+            agents.chats[0].clicks.borrow().last(),
+            Some(ChatClick::SendWith(text, att))
+                if text.is_empty() && att == &vec![Attachment::File(shot.clone())]
+        ));
+    }
+
+    #[test]
+    fn a_messages_pictures_are_named_for_the_phone() {
+        assert_eq!(
+            phone_text("Look\n\n[shot.png](file:///tmp/a/shot.png)"),
+            "Look\n📎 shot.png"
+        );
+        assert_eq!(phone_text("No pictures"), "No pictures");
     }
 
     /// A mode that asks less (Auto) is the phone's to drive, and to
@@ -838,7 +923,10 @@ mod tests {
         let needs_modes = Err(Refusal::Scope {
             needed: oxide_companion_proto::act::Scope::Modes,
         });
-        let prompt = ActKind::Prompt { text: "go".into() };
+        let prompt = ActKind::Prompt {
+            text: "go".into(),
+            media: vec![],
+        };
         let (_t, mut agents) = agents_with_chat(&["default"]);
         agents.chats[0].modes.as_mut().unwrap().current = "auto".into();
         assert_eq!(

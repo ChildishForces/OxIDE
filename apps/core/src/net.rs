@@ -127,6 +127,10 @@ fn handshake(
     sock.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut conn = ClientConnection::new(config, tls::server_name())
         .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
+    // Each frame (an upload's chunk is most of 1 MiB) is written whole
+    // and then flushed, so rustls's default 64 KiB limit would only cut it
+    // (as on the Mac's side).
+    conn.set_buffer_limit(None);
     let end = Instant::now() + SETUP_TIMEOUT;
     while conn.is_handshaking() {
         if Instant::now() >= end {

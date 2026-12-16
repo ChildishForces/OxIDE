@@ -71,6 +71,7 @@ fn an_act_outside_the_devices_scopes_is_refused() {
         Some(s.clone()),
         ActKind::Prompt {
             text: "rm -rf".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(
@@ -511,6 +512,7 @@ fn the_audit_log_records_acts_without_what_was_typed() {
         Some(s.clone()),
         ActKind::Prompt {
             text: "my secret plan".into(),
+            media: Vec::new(),
         },
     );
     let (ticket, _) = act_event(&mac);
@@ -541,4 +543,165 @@ fn the_audit_log_records_acts_without_what_was_typed() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+
+/// Sends `data` as upload `upload`, in chunks of `chunk` bytes.
+fn upload(p: &mut Phone, upload: u64, name: &str, data: &[u8], chunk: usize) {
+    p.send(&ToMac::Upload {
+        upload,
+        name: name.into(),
+        media_type: "image/png".into(),
+        size: data.len() as u64,
+    })
+    .unwrap();
+    for part in data.chunks(chunk) {
+        p.send(&ToMac::Chunk {
+            upload,
+            data: part.to_vec(),
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_prompts_pictures_are_uploaded_then_claimed_by_their_signed_hash() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let picture: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
+    upload(
+        &mut p,
+        1,
+        "../shot.png",
+        &picture,
+        oxide_companion::proto::msg::MAX_CHUNK,
+    );
+    let media = vec![act::MediaRef {
+        sha256: sha256(&picture),
+    }];
+    p.act(
+        1,
+        Some(s.clone()),
+        ActKind::Prompt {
+            text: String::new(),
+            media: media.clone(),
+        },
+    );
+    let (ticket, kept) = mac.expect("act", |e| match e {
+        Event::Act { ticket, media, .. } => Some((*ticket, media.clone())),
+        _ => None,
+    });
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].name, "../shot.png");
+    assert!(
+        kept[0].path.starts_with(mac.dir.join("media")),
+        "{:?}",
+        kept[0].path
+    );
+    assert!(kept[0].path.ends_with("shot.png"));
+    assert_eq!(std::fs::read(&kept[0].path).unwrap(), picture);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+
+    // Claimed once: naming it again, or naming bytes never sent, is
+    // refused before the workbench hears of it.
+    p.act(
+        2,
+        Some(s.clone()),
+        ActKind::Prompt {
+            text: "again".into(),
+            media,
+        },
+    );
+    assert!(matches!(p.act_result(2), Err(Refusal::Failed { .. })));
+    // An upload longer than it said is dropped, and the prompt says so.
+    p.send(&ToMac::Upload {
+        upload: 2,
+        name: "b.png".into(),
+        media_type: "image/png".into(),
+        size: 2,
+    })
+    .unwrap();
+    p.send(&ToMac::Chunk {
+        upload: 2,
+        data: b"abc".to_vec(),
+    })
+    .unwrap();
+    p.act(
+        3,
+        Some(s),
+        ActKind::Prompt {
+            text: "look".into(),
+            media: vec![act::MediaRef {
+                sha256: sha256(b"abc"),
+            }],
+        },
+    );
+    match p.act_result(3) {
+        Err(Refusal::Failed { message }) => assert!(message.contains("longer"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!mac.sees(Duration::from_millis(100), |e| matches!(
+        e,
+        Event::Act { .. }
+    )));
+}
+
+#[test]
+fn uploads_no_prompt_claimed_are_deleted_when_the_phone_leaves() {
+    let mac = Mac::start(quick());
+    let (mut p, _s) = watching(&mac, Scopes::DEFAULT);
+    upload(&mut p, 1, "a.png", b"never sent", 4);
+    // A round trip: everything before it has been read.
+    p.send(&ToMac::Ping { n: 7 }).unwrap();
+    p.recv_until(|m| matches!(m, ToPhone::Pong { n: 7 }).then_some(()));
+    let incoming = mac.dir.join("media/incoming");
+    assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 1);
+    drop(p);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_dir(&incoming).unwrap().count() > 0 {
+        assert!(std::time::Instant::now() < deadline, "the upload was kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An upload's chunks don't count against the message rate (a video is
+/// hundreds of them); chunks nobody awaits do.
+#[test]
+fn an_uploads_chunks_are_not_a_flood_but_stray_ones_are() {
+    let mac = Mac::start(Limits {
+        messages_burst: 20,
+        messages_per_sec: 1.0,
+        ..quick()
+    });
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let data: Vec<u8> = (0..100u8).collect();
+    upload(&mut p, 1, "a.png", &data, 1);
+    p.act(
+        1,
+        Some(s),
+        ActKind::Prompt {
+            text: String::new(),
+            media: vec![act::MediaRef {
+                sha256: sha256(&data),
+            }],
+        },
+    );
+    let (ticket, _) = act_event(&mac);
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(1), Ok(()));
+    let closed = (0..100).any(|_| {
+        p.send(&ToMac::Chunk {
+            upload: 9,
+            data: vec![1],
+        })
+        .is_err()
+    }) || p.recv_until(|m| matches!(m, ToPhone::Bye { .. }).then_some(true));
+    assert!(closed);
 }

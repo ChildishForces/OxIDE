@@ -12,6 +12,10 @@
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
 //   to its bottom.
+// - `-composerMedia PATHS`: attaches these files (comma-separated paths,
+//   which the simulator reads from the Mac) to the composer, as a pick
+//   from the library would.
+// - `-composerSend YES`: taps Send 4 s after the composer appears.
 // - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
 //   (with `-chatTop`).
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
@@ -64,6 +68,17 @@ enum DebugLaunch {
     /// `-composerText TEXT`: the composer's text when it first appears.
     static func composerText() -> String? {
         UserDefaults.standard.string(forKey: "composerText")
+    }
+
+    /// `-composerMedia PATHS`: the files attached to the composer.
+    static func composerMedia() -> [String] {
+        (UserDefaults.standard.string(forKey: "composerMedia") ?? "")
+            .split(separator: ",").map(String.init)
+    }
+
+    /// `-composerSend YES`: Send is tapped once the composer is ready.
+    static func composerSend() -> Bool {
+        UserDefaults.standard.bool(forKey: "composerSend")
     }
 
     /// `-chatTop YES`: the transcript opens at its top, until Jump to

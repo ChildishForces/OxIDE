@@ -619,6 +619,7 @@ fn a_canceled_signature_sends_nothing() {
         }),
         ActKind::Prompt {
             text: "Carry on".into(),
+            media: Vec::new(),
         },
     );
     let outcome = hear(&rx, |h| match h {
@@ -635,10 +636,79 @@ fn a_canceled_signature_sends_nothing() {
 }
 
 #[test]
+fn a_prompts_pictures_are_uploaded_and_reach_the_mac_whole() {
+    let mac = Mac::start(quick());
+    let (c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let dir = std::env::temp_dir().join(format!("oxide-core-media-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Over two chunks, and a small one.
+    let big: Vec<u8> = (0..(pm::MAX_CHUNK * 2 + 17))
+        .map(|i| (i % 253) as u8)
+        .collect();
+    std::fs::write(dir.join("clip.mov"), &big).unwrap();
+    std::fs::write(dir.join("shot.png"), b"png bytes").unwrap();
+    let file = |name: &str, media_type: &str| MediaFile {
+        path: dir.join(name).to_string_lossy().into_owned(),
+        name: name.into(),
+        media_type: media_type.into(),
+    };
+    let id = c.act(
+        Some(s.clone()),
+        ActKind::Prompt {
+            text: "Look".into(),
+            media: vec![
+                file("clip.mov", "video/quicktime"),
+                file("shot.png", "image/png"),
+            ],
+        },
+    );
+    let (ticket, media) = mac.expect("act", |e| match e {
+        Event::Act { ticket, media, .. } => Some((*ticket, media.clone())),
+        _ => None,
+    });
+    assert_eq!(media.len(), 2);
+    assert_eq!(std::fs::read(&media[0].path).unwrap(), big);
+    assert_eq!(media[1].name, "shot.png");
+    assert_eq!(std::fs::read(&media[1].path).unwrap(), b"png bytes");
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert_eq!(outcome, ActOutcome::Done { session: None });
+
+    // A file that isn't there, or isn't a picture or video, isn't sent.
+    for f in [
+        file("gone.png", "image/png"),
+        file("shot.png", "text/plain"),
+    ] {
+        let id = c.act(
+            Some(s.clone()),
+            ActKind::Prompt {
+                text: String::new(),
+                media: vec![f],
+            },
+        );
+        let outcome = hear(&rx, |h| match h {
+            Heard::Act(i, o) if *i == id => Some(o.clone()),
+            _ => None,
+        });
+        assert!(matches!(outcome, ActOutcome::NotSent { .. }), "{outcome:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_invalid_act_is_not_sent() {
     let mac = Mac::start(quick());
     let (c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
-    let id = c.act(Some(s), ActKind::Prompt { text: "   ".into() });
+    let id = c.act(
+        Some(s),
+        ActKind::Prompt {
+            text: "   ".into(),
+            media: Vec::new(),
+        },
+    );
     let outcome = hear(&rx, |h| match h {
         Heard::Act(i, o) if *i == id => Some(o.clone()),
         _ => None,

@@ -23,6 +23,7 @@ mod audit;
 mod conn;
 mod hub;
 mod limits;
+mod media;
 pub mod store;
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -39,6 +40,7 @@ use oxide_companion_proto::msg::{
 
 pub use audit::{AUDIT_FILE, AUDIT_ROTATED, MAX_LOG};
 pub use limits::Limits;
+pub use media::{MAX_HELD, Media};
 pub use store::{
     DEVICES_FILE, Device, DeviceId, KeychainKey, LoadError, MacKeyStore, MemoryKey, ProjectScope,
     Revocation, RevocationState,
@@ -118,6 +120,9 @@ pub enum Event {
         device: DeviceId,
         scopes: Scopes,
         act: Act,
+        /// A prompt's pictures and videos, kept in the data folder's
+        /// `media/` (in the order the act names them).
+        media: Vec<Media>,
     },
     /// Listening stopped by itself.
     TurnedOff {

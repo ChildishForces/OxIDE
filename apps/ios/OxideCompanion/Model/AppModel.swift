@@ -24,6 +24,8 @@ struct PendingAct: Equatable {
     var label: String
     /// A prompt's text, given back to the composer if it isn't done.
     var prompt: String?
+    /// Its pictures and videos: deleted once it's done, else given back.
+    var media: [ComposerMedia] = []
     /// A new session's: the prompt to send it once it's open.
     var start: NewSession?
 }
@@ -74,6 +76,8 @@ final class AppModel {
     var toast: String?
     /// Prompts that weren't done, for the composer to show again.
     var unsent: [SessionRef: String] = [:]
+    /// The pictures and videos of a prompt that wasn't done.
+    var unsentMedia: [SessionRef: [ComposerMedia]] = [:]
 
     private var connection: Connection?
     private var generation = 0
@@ -236,6 +240,9 @@ final class AppModel {
             let act = pending.removeValue(forKey: id)
             if !outcome.isDone, let act, let prompt = act.prompt, let session = act.session {
                 unsent[session] = prompt
+                if !act.media.isEmpty { unsentMedia[session] = act.media }
+            } else {
+                act?.media.forEach { $0.discard() }
             }
             if let start = act?.start {
                 finishStart(start, outcome)
@@ -281,7 +288,7 @@ final class AppModel {
             started = session
             let text = start.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
-                act(.prompt(text: text), session: session, label: "Prompt")
+                act(.prompt(text: text, media: []), session: session, label: "Prompt")
             }
             return
         case .done(nil):
@@ -438,15 +445,19 @@ final class AppModel {
 
     /// Sends an act: the core asks the Mac for a nonce, the act key signs
     /// (Face ID), and the outcome comes back as news.
-    func act(_ kind: ActKind, session: SessionRef?, request: String? = nil, label: String) {
+    func act(
+        _ kind: ActKind, session: SessionRef?, request: String? = nil, label: String,
+        media: [ComposerMedia] = []
+    ) {
         guard let connection else {
             message = Message(title: "Not connected", text: "Your Mac can't be reached right now.")
             return
         }
         let id = connection.act(session: session, kind: kind)
         var prompt: String?
-        if case .prompt(let text) = kind { prompt = text }
-        pending[id] = PendingAct(session: session, request: request, label: label, prompt: prompt)
+        if case .prompt(let text, _) = kind { prompt = text }
+        pending[id] = PendingAct(
+            session: session, request: request, label: label, prompt: prompt, media: media)
     }
 
     /// The projects a session may be started in: those with an agent
