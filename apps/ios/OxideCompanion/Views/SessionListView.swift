@@ -109,10 +109,14 @@ struct SessionListView: View {
             .sheet(isPresented: $newSession) { NewSessionView() }
             .sheet(item: $previewed) { PreviewView(project: $0.id) }
             .sheet(item: $reading) { OpenedFileView(file: $0) }
-            // A session this iPhone started: opened once the agent has.
+            // A session this iPhone started: opened once the agent has, and
+            // the New Session sheet closed. The sheet can't watch for this
+            // itself: it may update only once this has cleared `started`,
+            // and would stay open.
             .onChange(of: app.started) {
                 guard let ref = app.started else { return }
                 app.started = nil
+                newSession = false
                 path = [ref]
             }
             // Nothing here takes text: a keyboard left up by a session's

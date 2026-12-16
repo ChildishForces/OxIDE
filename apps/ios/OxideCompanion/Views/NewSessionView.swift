@@ -132,10 +132,10 @@ struct NewSessionView: View {
         }
         .onChange(of: projectId) { keepAgent() }
         .onChange(of: app.startable) { choose() }
-        // Started: the list opens it.
-        .onChange(of: app.started) { if app.started != nil { dismiss() } }
-        // Not started: the reason is shown, the choices kept.
-        .onChange(of: app.isStarting) { if !app.isStarting, asked, app.started == nil { asked = false } }
+        // Started: the list opens it and closes this sheet. Not started:
+        // the reason is shown, the choices kept (`newSession` is cleared
+        // only by a start that went).
+        .onChange(of: app.isStarting) { if !app.isStarting, app.newSession != nil { asked = false } }
         .interactiveDismissDisabled(app.isStarting)
     }
 
