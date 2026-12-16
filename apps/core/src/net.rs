@@ -193,9 +193,24 @@ impl Link {
                 .map_err(|e| CompanionError::Protocol {
                     message: e.to_string(),
                 })?;
+            self.take_plaintext()?;
         }
         // Alerts or key updates the TLS layer wants to answer.
         self.flush()
+    }
+
+    /// What's been decrypted into the frame reader. Between two reads of
+    /// the TLS layer: it holds one record's worth, and refuses more until
+    /// it's taken. (The end of the stream is `next_message`'s to report.)
+    fn take_plaintext(&mut self) -> Result<(), CompanionError> {
+        let mut buf = [0u8; 16 * 1024];
+        while let Ok(n) = self.conn.reader().read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            self.frames.push(&buf[..n])?;
+        }
+        Ok(())
     }
 
     /// Waits up to `timeout` for the next message, reading the socket on

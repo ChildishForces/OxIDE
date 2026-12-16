@@ -488,6 +488,35 @@ fn sessions_transcripts_and_their_changes_arrive() {
     assert_eq!(c.state, SessionState::Working);
 }
 
+/// Messages many times a TLS record's size, arriving several records to a
+/// read: the connection takes them all and stays open.
+#[test]
+fn large_messages_arrive_and_the_connection_stays() {
+    let mac = Mac::start(quick());
+    let (_c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let text = "word ".repeat(50_000);
+    for id in 10..30 {
+        mac.c.put_entry(
+            s.clone().into(),
+            pm::Entry {
+                id,
+                body: pm::EntryBody::Agent {
+                    markdown: text.clone(),
+                },
+            },
+        );
+    }
+    for id in 10..30 {
+        let e = hear(&rx, |h| match h {
+            Heard::Entry(_, e) => Some(e.clone()),
+            Heard::Closed(r) => panic!("closed: {r:?}"),
+            _ => None,
+        });
+        assert_eq!(e.id, id);
+        assert!(matches!(e.body, EntryBody::Agent { markdown } if markdown == text));
+    }
+}
+
 /// The app hears the projects first, then the sessions; a new session's
 /// act comes back done with the session, whose summary came before it.
 #[test]
