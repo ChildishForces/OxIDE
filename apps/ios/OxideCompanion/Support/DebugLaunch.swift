@@ -12,6 +12,8 @@
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
 //   to its bottom.
+// - `-openRuns SECS`: opens every run of steps that long after the chat
+//   appears, as taps would.
 // - `-composerMedia PATHS`: attaches these files (comma-separated paths,
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
@@ -85,6 +87,11 @@ enum DebugLaunch {
     /// Latest is tapped.
     static var chatTopUntilJump = UserDefaults.standard.bool(forKey: "chatTop")
     static func chatTop() -> Bool { chatTopUntilJump }
+
+    /// `-openRuns SECS`: when to open the runs of steps (0: never).
+    static func openRuns() -> Double {
+        UserDefaults.standard.double(forKey: "openRuns")
+    }
 
     /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
     static func tapJump() -> Double {

@@ -1,1 +1,1 @@
-{"type":"welcome","protocol":2,"mac":"Mac","scopes":{"watch":true,"answer":true,"prompt":true,"modes":false,"always":false}}
+{"type":"welcome","protocol":3,"mac":"Mac","scopes":{"watch":true,"answer":true,"prompt":true,"modes":false,"always":false}}
